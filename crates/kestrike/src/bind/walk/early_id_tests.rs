@@ -130,12 +130,12 @@ impl Joins {
             walkers: 1,
         };
         let queue = Queue::<String>::default();
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let listed = queue.list(&tasks, &String::new(), &mut Default::default());
         Walker::new(&tasks, &queue, &|_| true, facts).walk(&found);
         let state = tasks.state.into_inner().unwrap();
         Walked {
-            answer: answer(found, listed),
+            answer: answer(found, listed).ok(),
             step: state.step,
             reads: state.reads,
         }
@@ -308,7 +308,7 @@ impl Joins {
             begun: Some(BEGUN),
             walkers: 1,
         };
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let matches = |_| true;
         let mut rounds = 0;
         let round = |seen: &mut BTreeSet<Listed>| {
@@ -322,11 +322,11 @@ impl Joins {
         let state = tasks.state.into_inner().unwrap();
         Rounds {
             walked: Walked {
-                answer: answer(found, ended),
+                answer: answer(found, ended).ok(),
                 step: state.step,
                 reads: state.reads,
             },
-            settled: ended,
+            settled: ended.is_ok(),
             rounds,
         }
     }

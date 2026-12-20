@@ -27,7 +27,7 @@ use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
 use crate::fis_support::window::{
     ignores, nocldwait, passed, role, window, window_with_input, window_with_paths,
 };
-use crate::fis_support::{Scratch, absent};
+use crate::fis_support::{Folder, absent};
 
 const VARIABLES: [&str; 5] = [
     "KESTRIKE_FIS_TIMEOUT_US",
@@ -75,7 +75,7 @@ fn timed(script: &str) -> String {
     script.replace("TURNS", &TURNS.to_string())
 }
 
-fn stand_in(scratch: &Scratch) -> PathBuf {
+fn stand_in(scratch: &Folder) -> PathBuf {
     let path = scratch.path().join("lane");
     crate::stand_in::executable_private(&path, &timed(STAND_IN));
     path
@@ -138,15 +138,10 @@ struct Started {
     case: Held,
     state: PathBuf,
     log: PathBuf,
-    _scratch: Scratch,
+    _scratch: Folder,
 }
 
-fn started(
-    label: &str,
-    mode: &str,
-    reservation: Option<&Reservation>,
-    scratch: Scratch,
-) -> Started {
+fn started(label: &str, mode: &str, reservation: Option<&Reservation>, scratch: Folder) -> Started {
     let program = stand_in(&scratch);
     let (case, state, log) = begin(label, mode, reservation, &scratch, &program);
     let mut started = Started {
@@ -171,7 +166,7 @@ fn begin(
     label: &str,
     mode: &str,
     reservation: Option<&Reservation>,
-    scratch: &Scratch,
+    scratch: &Folder,
     program: &Path,
 ) -> (std::io::Result<LaneCase>, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
@@ -225,7 +220,7 @@ fn group_and_session(stat: &str) -> (String, String) {
 /// streams in the log; SIGTERM reaches it, and the wait reads its exit code.
 #[test]
 fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
-    let scratch = Scratch::new("lane-case");
+    let scratch = Folder::new("lane-case");
     let mut run = started("e1", "4", None, scratch);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
@@ -272,7 +267,7 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
 /// the code -9.
 #[test]
 fn the_real_case_outlives_a_bounded_wait_and_ends_at_sigkill() {
-    let scratch = Scratch::new("lane-kill");
+    let scratch = Folder::new("lane-kill");
     let mut run = started("e1", "stays", None, scratch);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
@@ -300,7 +295,7 @@ fn the_real_case_outlives_a_bounded_wait_and_ends_at_sigkill() {
 #[test]
 fn the_real_case_holds_the_reservation_only_where_the_start_passes_it() {
     for reserved in [true, false] {
-        let scratch = Scratch::new("lane-reserve");
+        let scratch = Folder::new("lane-reserve");
         let custody = scratch.path().join("custody");
         fs::create_dir(&custody).expect("the custody directory is made");
         let reservation = reserve_host(&custody)
@@ -331,9 +326,9 @@ fn the_real_case_holds_the_reservation_only_where_the_start_passes_it() {
 /// 3 keeps its code through a kill, with the record read ahead of an ended case's code.
 #[test]
 fn the_real_case_keeps_the_case_contract() {
-    let mut case = started("e1", "stays", None, Scratch::new("lane-contract"));
-    let mut closing = started("e1", "7", None, Scratch::new("lane-contract"));
-    let mut ended = started("e1", "3", None, Scratch::new("lane-contract"));
+    let mut case = started("e1", "stays", None, Folder::new("lane-contract"));
+    let mut closing = started("e1", "7", None, Folder::new("lane-contract"));
+    let mut ended = started("e1", "3", None, Folder::new("lane-contract"));
     super::fakes::case_contract(
         &mut *case.case,
         &mut *closing.case,
@@ -351,7 +346,7 @@ fn launched(
     words: &[OsString],
     added: &[(OsString, OsString)],
     reservation: Option<&Reservation>,
-    scratch: &Scratch,
+    scratch: &Folder,
     log: &str,
 ) -> std::io::Result<LaneCase> {
     let file = OpenOptions::new()
@@ -375,7 +370,7 @@ fn start_under(
     words: &[OsString],
     added: &[(OsString, OsString)],
     reservation: Option<&Reservation>,
-    scratch: &Scratch,
+    scratch: &Folder,
     log: &str,
 ) -> std::io::Result<Held> {
     launched(base, words, added, reservation, scratch, log).map(Held)
@@ -386,7 +381,7 @@ fn start_under(
 fn start_of(
     words: &[OsString],
     reservation: Option<&Reservation>,
-    scratch: &Scratch,
+    scratch: &Folder,
     log: &str,
 ) -> std::io::Result<LaneCase> {
     launched(
@@ -416,7 +411,7 @@ fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
         (false, false, true),
         (false, true, true),
     ] {
-        let scratch = Scratch::new("lane-enoexec");
+        let scratch = Folder::new("lane-enoexec");
         let custody = scratch.path().join("custody");
         fs::create_dir(&custody).expect("the custody directory is made");
         let reservation = reserve_host(&custody)
@@ -527,7 +522,7 @@ fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
     const PROGRAM: &str = "KESTRIKE_FIS_CHLD_LANE";
     let name = "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case";
     let Some(role) = role() else {
-        let scratch = Scratch::new("lane-chld-program");
+        let scratch = Folder::new("lane-chld-program");
         let program = stand_in(&scratch);
         for (role, option) in [
             ("ignored", "--ignore-signal=CHLD"),
@@ -550,7 +545,7 @@ fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
         "the window starts with SIGCHLD as its role names"
     );
     for reserved in [false, true] {
-        let scratch = Scratch::new("lane-chld");
+        let scratch = Folder::new("lane-chld");
         let custody = scratch.path().join("custody");
         fs::create_dir(&custody).expect("the custody directory is made");
         let reservation = reserve_host(&custody)
@@ -607,7 +602,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
         return;
     };
     assert_eq!(role, "lost", "the window's one role");
-    let scratch = Scratch::new("lane-lost");
+    let scratch = Folder::new("lane-lost");
     let words: Vec<OsString> = [
         OsString::from("/bin/sh"),
         OsString::from("-c"),
@@ -718,7 +713,7 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
         return;
     }
     for (held_bad, reserved) in [(false, false), (false, true), (true, false), (true, true)] {
-        let scratch = Scratch::new("lane-environment");
+        let scratch = Folder::new("lane-environment");
         let custody = scratch.path().join("custody");
         fs::create_dir(&custody).expect("the custody directory is made");
         let reservation = reserve_host(&custody)
@@ -787,7 +782,7 @@ fn real_start_gives(
     base: Vec<(OsString, OsString)>,
     words: &[OsString],
     added: &[(OsString, OsString)],
-    scratch: &Scratch,
+    scratch: &Folder,
     marker: &std::path::Path,
 ) -> Gives {
     let mut held = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
@@ -819,7 +814,7 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
         OsString::from("-c"),
         OsString::from("/usr/bin/touch \"$0\""),
     ]) {
-        let scratch = Scratch::new("lane-unlaunchable");
+        let scratch = Folder::new("lane-unlaunchable");
         let marker = scratch.path().join("ran");
         let mut words = words;
         if words.len() == 3 {
@@ -835,7 +830,7 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
 #[test]
 fn the_real_start_refuses_the_bases_the_fake_start_refuses() {
     for (label, base, starts) in bases() {
-        let scratch = Scratch::new("lane-bases");
+        let scratch = Folder::new("lane-bases");
         let marker = scratch.path().join("ran");
         let words = [
             OsString::from("/bin/sh"),
@@ -857,7 +852,7 @@ fn the_real_start_refuses_the_bases_the_fake_start_refuses() {
 fn the_real_case_inherits_the_controller_s_standard_input() {
     let name = "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input";
     let Some(role) = role() else {
-        let scratch = Scratch::new("lane-stdin");
+        let scratch = Folder::new("lane-stdin");
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -878,7 +873,7 @@ fn the_real_case_inherits_the_controller_s_standard_input() {
         .write_all(b"one\ntwo\n")
         .expect("the window writes its standard input's file");
     for reserved in [false, true] {
-        let scratch = Scratch::new("lane-stdin");
+        let scratch = Folder::new("lane-stdin");
         let custody = scratch.path().join("custody");
         fs::create_dir(&custody).expect("the custody directory is made");
         let reservation = reserve_host(&custody)
@@ -930,7 +925,7 @@ fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
             &b"GOOD=v"[..],
         ),
     ] {
-        let scratch = Scratch::new("lane-environment-entries");
+        let scratch = Folder::new("lane-environment-entries");
         let words = ["/usr/bin/cat", "/proc/self/environ"].map(OsString::from);
         let mut case = start_under(Vec::new(), &words, &added, None, &scratch, "environ")
             .expect("the case starts");

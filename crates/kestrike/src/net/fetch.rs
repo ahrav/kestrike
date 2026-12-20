@@ -1246,6 +1246,13 @@ impl<'p> FetchCore<'p> {
         })
     }
 
+    /// Whether the transport took request `id`'s first GET frame: `Some` once the request's outcome is decided and until it retires, `None` before and after. The request holds its admission time until [`taken`](Self::taken) times that frame, so a decided request that still holds it was never sent.
+    pub(super) fn first_taken(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<bool> {
+        self.check_pair(requests);
+        let fetch = requests.fetch(id)?;
+        fetch.outcome.map(|_| fetch.admitted_us.is_none())
+    }
+
     /// Retires request `id` after its outcome is decided and any CANCEL is sent. Retirement drops unclaimed fragments and frees the wire slot for the peer's next request. Issued leases remain valid. Returns whether the entry was retired.
     pub fn close(&mut self, requests: &mut ClientRequests<'p>, id: RequestId) -> bool {
         self.check_pair(requests);

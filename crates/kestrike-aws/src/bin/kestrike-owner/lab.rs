@@ -78,11 +78,15 @@ impl Metadata for Service {
     }
 }
 
-/// What a subcommand reads and writes beside its files: the host, whose instance and boot `init` reads
-/// through the reader the binder stamps by, the host's metadata, which names its zone, and the two
-/// streams it prints to.
+/// What a subcommand reads and writes beside its files: the host, whose mount table the admission of the
+/// configuration's places reads, the read of the host's instance and boot, the host's metadata, which names
+/// its zone, and the two streams it prints to. The process's own invocation gives the reader the binder
+/// stamps by (`Host::shown_instance_and_boot`) as that read, and `init` reads the pair nowhere else. That
+/// reader takes a file for the kernel's text only where the host's `sys` stands on a `sysfs` mount and its
+/// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
 pub(crate) struct Lab<'a> {
     pub(crate) host: &'a Host,
+    pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
@@ -95,6 +99,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
+        identity: &|| host.shown_instance_and_boot(),
         metadata: &Service,
         out: &mut out,
         err: &mut err,
@@ -160,10 +165,11 @@ impl Lab<'_> {
             Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        // One read of the host's identity, by the reader the binder stamps its record by and a start
-        // compares it by: a file a mount covers gives no identity, so no assignment is signed for a text
-        // that a start, which reads past no cover either, would not find.
-        let Some((instance, boot)) = self.host.shown_instance_and_boot() else {
+        // One read of the host's identity, which the process's own invocation takes from the reader the
+        // binder stamps its record by and a start compares it by: a file a mount covers gives no identity,
+        // so no assignment is signed for a text that a start, which reads past no cover either, would not
+        // find.
+        let Some((instance, boot)) = (self.identity)() else {
             return self.ended(
                 FAILED,
                 "init: the host's instance or its boot cannot be read",

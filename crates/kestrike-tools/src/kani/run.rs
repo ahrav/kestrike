@@ -52,7 +52,7 @@ pub fn expected_command(
         _ => None,
     };
     head.push(word.clone().unwrap_or_default());
-    head.push(Text::from("--exact"));
+    head.extend(["--lib", "--exact"].map(Text::from));
     for name in names {
         head.push(Text::from("--harness"));
         head.push(Text::from(name.as_str()));
@@ -92,11 +92,11 @@ pub fn expected_command(
     Err(Refusal::new(
         Code::ToolFailure,
         format!(
-            "the lane ran {}..., not cargo kani -p {} --exact with the batch's {} harnesses, -j N for N \
+            "the lane ran {}..., not cargo kani -p {} --lib --exact with the batch's {} harnesses, -j N for N \
              of 2 or more, --output-format terse, --target-dir DIR, -Z unstable-options and --cbmc-args {}",
             texts(
                 argv.iter()
-                    .take(8)
+                    .take(9)
                     .map(|argument| Text::from(argument.as_str()))
             ),
             str_of(package),

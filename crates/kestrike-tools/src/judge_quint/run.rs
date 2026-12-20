@@ -16,6 +16,7 @@ use regex::Regex;
 
 use crate::classes::compiled;
 use crate::genmc::refusal::{Code, Refusal};
+use crate::host_stop::{civil_from_days, days_from_civil, days_in};
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::python;
@@ -43,8 +44,9 @@ static HOST_NAME: LazyLock<Regex> =
 
 const MICROS: i64 = 1_000_000;
 const DAY: i64 = 86_400;
-const FIRST_SECOND: i64 = days_from_civil(1, 1, 1) * DAY;
-const LAST_SECOND: i64 = days_from_civil(9999, 12, 31) * DAY + DAY - 1;
+const FIRST_SECOND: i64 = days_from_civil(1, 1, 1).expect("the year 1 fits i64") * DAY;
+const LAST_SECOND: i64 =
+    days_from_civil(9999, 12, 31).expect("the year 9999 fits i64") * DAY + DAY - 1;
 
 /// The run of a shard or a join. Its fields are private, so a `Run` comes from [`shard_run`] alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,8 +178,10 @@ fn calendar_second(
     minute: i64,
     second: i64,
 ) -> Option<i64> {
-    (civil(year, month, day) && hour <= 23 && minute <= 59 && second <= 59)
-        .then(|| days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second)
+    if !(civil(year, month, day) && hour <= 23 && minute <= 59 && second <= 59) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day)? * DAY + hour * 3600 + minute * 60 + second)
 }
 
 /// The earliest and the latest start, in seconds, that a host run whose name states `stated`
@@ -189,46 +193,7 @@ fn window(stated: i64) -> (i64, i64) {
 
 /// Whether the year, month and day name a day of the calendar's years 1 to 9999.
 fn civil(year: i64, month: i64, day: i64) -> bool {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=9999).contains(&year) && (1..=days).contains(&day)
-}
-
-/// The signed day count from the Unix epoch to a proleptic Gregorian date (Hinnant,
-/// *chrono-Compatible Low-Level Date Algorithms*, `days_from_civil`).
-const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let shifted = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The proleptic Gregorian date `days` days from the Unix epoch (Hinnant, `civil_from_days`).
-const fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    (year, month, day)
+    (1..=9999).contains(&year) && days_in(year, month).is_some_and(|days| (1..=days).contains(&day))
 }
 
 /// The members `ci` and `host` a record of `run` holds, with a null for each variable the run

@@ -79,7 +79,7 @@ struct Seen {
 fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
     let storage = prefixed_storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let (possible, mut stage) = reserved(dev.pair());
     let operation = if read {
@@ -236,7 +236,7 @@ struct Closed {
 fn closed_volume(outstanding: bool) -> Result<Closed, String> {
     let storage = prefixed_storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let (possible, mut stage) = reserved(dev.pair());
     let before = submitted(&dev.control, Operation::Write).len();

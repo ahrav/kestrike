@@ -14,22 +14,27 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
 use super::budget::WorkBudget;
+#[cfg(test)]
 use super::finalize::{Blockers, Finalization, FinalizeError};
 use super::init::InitPhase;
 use super::mapping::Region;
 use super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+#[cfg(test)]
 use super::owner::Storage;
 use super::placement::{NodeMask, Topology};
 
 /// One finalization call with an allowance that covers every inspection
 /// visit and every release of a test-sized owner.
+#[cfg(test)]
 pub(super) fn finalize(storage: &mut Storage<TestPlatform>) -> Result<Finalization, FinalizeError> {
     storage.finalize(&mut WorkBudget::new(1 << 20))
 }
 
 /// The blockers a fully funded finalization names, or a panic if it did
 /// anything but block.
+#[cfg(test)]
 pub(super) fn blocked(storage: &mut Storage<TestPlatform>) -> Blockers {
     match finalize(storage) {
         Ok(Finalization::Blocked(blockers)) => blockers,
@@ -153,14 +158,17 @@ impl Default for LogInner {
 
 impl Log {
     /// Heap allocations counted when the armed failure fired.
+    #[cfg(test)]
     pub(crate) fn allocations_at_fail(&self) -> Option<usize> {
         self.0.lock().unwrap().allocations_at_fail
     }
 
+    #[cfg(test)]
     pub(crate) fn all(&self) -> Vec<Call> {
         self.0.lock().unwrap().calls.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn calls(&self, op: Op) -> Vec<Call> {
         self.0
             .lock()
@@ -172,22 +180,26 @@ impl Log {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn masks(&self) -> Vec<(Op, NodeMask)> {
         self.0.lock().unwrap().masks.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn status_lens(&self) -> Vec<usize> {
         self.0.lock().unwrap().status_lens.clone()
     }
 
     /// How many heap ranges are mapped now: neither released nor freed by
     /// the platform's drop.
+    #[cfg(test)]
     pub(crate) fn live(&self) -> usize {
         self.0.lock().unwrap().live.len()
     }
 
     /// Bases and extents of every successful mapping of either kind, in
     /// order, for release oracles that cover hugepage mappings too.
+    #[cfg(test)]
     pub(crate) fn mapped(&self) -> Vec<(usize, usize)> {
         self.0
             .lock()
@@ -201,6 +213,7 @@ impl Log {
 
     /// Bases and extents of every call of `op`, in order. Excludes a `Map`
     /// that failed and therefore has no base.
+    #[cfg(test)]
     pub(crate) fn ranges(&self, op: Op) -> Vec<(usize, usize)> {
         self.calls(op)
             .into_iter()
@@ -265,6 +278,7 @@ impl TestPlatform {
     }
 
     /// A shared count of the samples `now_ticks` handed out, readable apart from the platform.
+    #[cfg(test)]
     pub(crate) fn sample_counter(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         self.counted.clone()
     }
@@ -276,40 +290,49 @@ impl TestPlatform {
         clock.queue = samples.iter().copied().collect();
     }
 
+    #[cfg(test)]
     pub(crate) fn last_sample(&self) -> Option<u64> {
         self.clock.lock().unwrap().sticky
     }
 
     /// Samples taken so far.
+    #[cfg(test)]
     pub(crate) fn samples_taken(&self) -> usize {
         self.clock.lock().unwrap().taken
     }
 
+    #[cfg(test)]
     pub(crate) fn samples_after_stores(&self) -> usize {
         self.clock.lock().unwrap().after_stores
     }
 
+    #[cfg(test)]
     pub(crate) fn log(&self) -> Log {
         self.log.clone()
     }
 
     /// Arms one failure; several may be armed at once.
+    #[cfg(test)]
     pub(crate) fn fail_at(&self, fail: Fail) {
         self.fails.lock().unwrap().push(fail);
     }
 
+    #[cfg(test)]
     pub(crate) fn before_unmap(&self, observer: impl Fn() + Send + 'static) {
         *self.before_unmap.lock().unwrap() = Some(Box::new(observer));
     }
 
+    #[cfg(test)]
     pub(crate) fn fake_residency(&self, status: Vec<u8>) {
         *self.fake_residency.lock().unwrap() = Some(status);
     }
 
+    #[cfg(test)]
     pub(crate) fn fake_page_nodes(&self, status: Vec<i32>) {
         *self.fake_page_nodes.lock().unwrap() = Some(status);
     }
 
+    #[cfg(test)]
     pub(crate) fn misalign_hugepages(&self) {
         self.misalign_hugepages.store(true, Ordering::Relaxed);
     }
@@ -624,8 +647,10 @@ impl super::Storage<TestPlatform> {
     /// Offers the tenure's suffix log one REMOVE record of a planted entry at `now` in nanoseconds, so a test reads
     /// the log's own verdict on an append: the LSN it took, or its refusal. `None` when the storage is closed or its
     /// capture mutex is busy or poisoned.
+    #[cfg(test)]
     pub(crate) fn probe_append(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
         use super::recovery::delta::Cause;
+        #[cfg(test)]
         use super::recovery::delta_tests::{remove, wide};
         let record = remove(&wide(0, 8, 1), Cause::Invalidate);
         self.with_suffix(|log| log.append(now, &record)).ok()

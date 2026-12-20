@@ -1744,6 +1744,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         decided.then(|| crate::failover::report::Retention::of(&self.volume.recovery_record()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn warm_committed(&self) -> bool {
+        self.volume.warm_decided()
+            && self.volume.metadata_outcome() == crate::storage::MetadataOutcome::Open
+    }
+
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
     #[cfg(test)]
     pub(crate) fn volume_bound(

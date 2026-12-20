@@ -117,6 +117,53 @@ pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
     Ok(text.into_bytes())
 }
 
+/// The target ids each arm of a run owes a line of, which `RECORD` states under `arms` as each arm's `owed`. A run that was given no targets file owes the ids of [`Owed::plain`]. A run with a targets file owes, for each arm, the ids of the rows that the arm's copy of the file holds ([`owed_of`]), and an arm whose copy the run did not seal has `None`: its judge was asked for no row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) none: Option<Vec<String>>,
+    pub(crate) capture: Option<Vec<String>>,
+}
+
+impl Owed {
+    /// The ids both arms owe in a run of `kind` that was given no targets file: for the arm "none" the kind's word, a dot and each name of [`NONE`], and for the capture arm each name of [`CAPTURED`] so, with [`SUFFIX`] behind it.
+    pub(crate) fn plain(kind: &str) -> Self {
+        let ids = |names: &[&str], suffix: &str| -> Vec<String> {
+            let id = |name: &&str| format!("{kind}.{name}{suffix}");
+            names.iter().map(id).collect()
+        };
+        Self {
+            none: Some(ids(&NONE, "")),
+            capture: Some(ids(&CAPTURED, SUFFIX)),
+        }
+    }
+}
+
+/// The ids of the rows in `copy`, the copy of a targets file that [`copy_of`] wrote for `arm`, in the copy's order and as the targets file spells them: the arm "none"'s rows stand in its copy as the file holds them, and the capture arm's stand there with [`SUFFIX`] taken off, which is put back here. They are the ids under which the arm's lines are relayed, so an arm that relayed a line of each has a line of every row it owes. `None` for bytes that are no object with a list of rows that each state an id as a text, which no copy of [`copy_of`] is.
+pub(crate) fn owed_of(copy: &[u8], arm: Copied) -> Option<Vec<String>> {
+    use json::Value as Read;
+    let Ok(Read::Object(root)) = json::parse(copy) else {
+        return None;
+    };
+    let rows = root.into_iter().find_map(|(name, value)| match value {
+        Read::Array(rows) if name == "targets" => Some(rows),
+        _ => None,
+    })?;
+    let suffix = match arm {
+        Copied::None => "",
+        Copied::Capture => SUFFIX,
+    };
+    let id = |row: Read| {
+        let Read::Object(members) = row else {
+            return None;
+        };
+        members.into_iter().find_map(|(name, value)| match value {
+            Read::Text(id) if name == "id" => Some(format!("{id}{suffix}")),
+            _ => None,
+        })
+    };
+    rows.into_iter().map(id).collect()
+}
+
 /// Writes `value`, a tree of the cell's reader, behind `text` as JSON with no space between its tokens: an integer in its decimal digits and a decimal by the token the reader kept, each as its file spelled it, a text and a key with the escapes a JSON string needs, and an object's members in the tree's order. The reader bounds the tree's depth, which bounds this function's.
 fn written(value: &json::Value, text: &mut String) {
     use json::Value as Read;
@@ -226,7 +273,32 @@ impl Saturated {
     }
 }
 
+/// One closed span of the arm "none" for `RECORD`'s `spans`: the phase, the span's microseconds from its opening reading to its closing one in the five phases' samples, and the count of the rows it sampled between its opening line and its closing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Phased {
+    pub(crate) phase: &'static str,
+    pub(crate) length_us: u64,
+    pub(crate) rows: Counted,
+}
+
+impl Phased {
+    /// The span's object: `phase`, `length_us`, the four counts as `saturation` states them, and `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error.
+    fn json(&self) -> Value {
+        let stated = json!({
+            "phase": self.phase,
+            "length_us": self.length_us,
+            "fills_refused": self.rows.fills_refused,
+            "fills_failed": self.rows.fills_failed,
+        });
+        counted(stated, self.rows)
+    }
+}
+
 /// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
+///
+/// `cut_span` states the capture span that did not close ([`CutSpan`](super::tenure::CutSpan)): its phase, the four counts of the rows it sampled up to there, and `hits_from_draining`, the count of its hits that reported from the draining state, read behind the span's timed loop whatever ended it. It is null where each capture span that opened also closed.
+///
+/// `pass.ended` records the pass's clipped early-end cause independently of `cut`. Proof completion or an owner cut alone leaves `pass.ended` null.
 pub(crate) fn record(
     captured: &Captured,
     samples_sha256: Option<&str>,
@@ -245,15 +317,24 @@ pub(crate) fn record(
             counted(stated, span.rows)
         })
         .collect();
+    let cut_span = captured.cut_span.map(|span| {
+        let stated = json!({
+            "phase": span.phase,
+            "hits_from_draining": span.drained_hits,
+        });
+        counted(stated, span.rows)
+    });
     json!({
         "samples_sha256": samples_sha256,
         "open": captured.open.as_ref().map(|open| open.json()),
         "spans": spans,
+        "cut_span": cut_span,
         "pass": {
             "units": captured.units,
             "pace_us": captured.pace_us,
             "encode_us": captured.encode_us,
             "intact": captured.intact,
+            "ended": captured.ended.as_ref().map(|ended| clipped(&ended.what)),
         },
         "working": {
             "in_flight_share_percent": SHARE_PERCENT,
@@ -298,7 +379,7 @@ pub(crate) fn capture_withheld(
     })
 }
 
-/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. The line is read by the cell's reader, which keeps a decimal by its token, and the figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) of at most six places behind the point, its trailing zeros dropped, that the shortest decimal of its parsed double equals once those zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
+/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. Of the line with the head `MEASURE {"target": "<kind>.<measure>", ` the cell's reader, which keeps a decimal by its token, reads the one token behind `"value": ` directly after that head: a text to its closing quote, an object or a list to its closing bracket, any other token to the next `,` or `}`. The lines are read in their order: a line of that head with no `"value": ` directly behind the head ends the read with null, and a line whose token the reader refuses is passed over, so the next line of the same head is read in its place and the figure is null where no such line gives a token the reader takes. The figure is stated as the number it is only where that number restates the token and lies at or below [`MOST_S`], the bound the record's checker holds the figure to: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) of at most six places behind the point, its trailing zeros dropped, that the shortest decimal of its parsed double equals once those zeros, and a point left bare, are dropped, and whose double lies below [`TIED_FROM`]; every other figure is refused by the member's name, so the record states no figure that a float rounded.
 pub(super) fn line_value(
     lines: &[String],
     kind: &str,
@@ -307,24 +388,56 @@ pub(super) fn line_value(
     use json::Value as Read;
     let target = format!("{kind}.{measure}");
     let figure = |line: &String| {
-        let line = line.strip_prefix("MEASURE ")?;
-        let Ok(Read::Object(members)) = json::parse(line.as_bytes()) else {
-            return None;
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        let rest = rest.strip_prefix(target.as_str())?.strip_prefix("\", ")?;
+        let Some(rest) = rest.strip_prefix("\"value\": ") else {
+            return Some(None);
         };
-        let of = |key: &str| members.iter().find(|(name, _)| name == key);
-        let named = matches!(of("target"), Some((_, Read::Text(named))) if *named == target);
-        named.then(|| of("value").map(|(_, figure)| figure.clone()))
+        let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+        let ends = |(at, byte): (usize, u8)| {
+            if quoted {
+                let closes = byte == b'"' && !escaped;
+                escaped = byte == b'\\' && !escaped;
+                quoted = !closes;
+                return (closes && depth == 0).then_some(at + 1);
+            }
+            match byte {
+                b'"' => quoted = true,
+                b'{' | b'[' => depth += 1,
+                b',' | b'}' if depth == 0 => return Some(at),
+                b'}' | b']' if depth > 0 => {
+                    depth -= 1;
+                    return (depth == 0).then_some(at + 1);
+                }
+                _ => {}
+            }
+            None
+        };
+        let end = rest.bytes().enumerate().find_map(ends);
+        let token = &rest[..end.unwrap_or(rest.len())];
+        json::parse(token.as_bytes()).ok().map(Some)
     };
     let refused = |token: &str| {
         format!("{member}: the judge's figure {token} is restated by no number of the record")
     };
+    let within = |figure: &Value| {
+        figure
+            .as_f64()
+            .is_some_and(|seconds| seconds <= MOST_S as f64)
+    };
     match lines.iter().find_map(figure).flatten() {
         None | Some(Read::Null) => Ok(Value::Null),
-        Some(Read::Integer(integer)) => Ok(integer.into()),
-        Some(Read::Decimal(token)) => restated(&token).ok_or_else(|| refused(&token)),
+        Some(Read::Integer(integer)) if integer <= MOST_S => Ok(integer.into()),
+        Some(Read::Integer(integer)) => Err(refused(&integer.to_string())),
+        Some(Read::Decimal(token)) => {
+            (restated(&token).filter(within)).ok_or_else(|| refused(&token))
+        }
         Some(_) => Err(format!("{member}: the judge's figure is no number")),
     }
 }
+
+/// The most seconds a recovery figure of `RECORD` states: 2^32. [`line_value`] refuses a figure above it, so the record states null there, and the checker of a record refuses one that states more (`judged`'s read of the two figures): the two read this one bound, so the checker refuses no figure that a run's record states.
+pub(crate) const MOST_S: u64 = 1 << 32;
 
 /// The bound of [`restated`]: 2^33. From it on two decimals of six places can read as one double that lies exactly between them. On such a tie, where the two are the shortest decimals that read as that double, the one this check states and the one the record's writer states differ in their last digit where the lower of the two decimals ends in an even digit, and are one decimal where it ends in an odd one: of `8589934592.007812` and `8589934592.007813` the check's formatter states the second and the writer the first, and of `8589934592.023437` and `8589934592.023438` both state the second.
 const TIED_FROM: f64 = 8_589_934_592.0;
@@ -351,15 +464,86 @@ fn restated(token: &str) -> Option<Value> {
     (number.to_string() == shortest).then(|| number.into())
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. It states what the run's end selected ahead of the final seal: a record whose `unsynced` is not null or whose `exit` is not 0 printed no line, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure with a point is stated only below 2^33 seconds and with at most six places behind its point once its trailing zeros are dropped, and the record states none at or above that bound and none of more such places: from the bound on two figures of six places can read as one double, below it two figures of more places can, and on such a double the record's writer can state another last digit than the judge wrote. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// The target ids of `lines`, a judge's lines as a run relays them, in the lines' order: for each line the text between the head `MEASURE {"target": "` and the next quote, where `, ` follows that quote: the head by which [`renamed`] reads and writes a judge's line and by which [`amended`] takes the capture arm's lines. Nothing behind the head is read, so a line whose figure the cell's reader does not take, an integer past 64 bits among them, gives its id as every other relayed line does. A line of another head gives no id.
+fn targets_of(lines: &[String]) -> Vec<String> {
+    let target = |line: &String| {
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        let (id, rest) = rest.split_once('"')?;
+        rest.starts_with(", ").then(|| id.to_owned())
+    };
+    lines.iter().filter_map(target).collect()
+}
+
+/// What a run's driver hands [`amended`] beside the run's end, its capture tenure and the capture judge's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Driven {
+    /// The arm "none"'s saturation span, or `None` where its samples closed none.
+    pub(crate) saturation: Option<Saturated>,
+    /// The arm "none"'s closed spans, in the phases' order; empty where its samples closed none.
+    pub(crate) spans: Vec<Phased>,
+    /// The ids each arm owes a line of: those of the targets copies the run sealed, or of a run with no targets file.
+    pub(crate) owed: Owed,
+    /// The plan's restart span in seconds, which the judge's line of the first recovered hit reads where the span holds no recovered hit.
+    pub(crate) restart_span_s: u64,
+    /// The workload's open-loop rate.
+    pub(crate) rate: u64,
+    /// The install tick of the run's executable, which each relayed line carries as its member.
+    pub(crate) install_run: usize,
+}
+
+/// The member `seen` of `RECORD`: for each of the two recovery figures, whether the arm "none"'s lines show that its event was seen, as true or false, or null where the run took no line that can show it. `told` says that the lines can show the events: the run was given no targets file and its end took lines of the arm "none"'s judge. `first` and `refill` are the two figures as [`line_value`] read them, and `refilled` says that the lines hold the line `refill-time`.
+///
+/// A recovered hit was seen where the figure of the first recovered hit lies below `restart_span_s`, the plan's restart span, and was not where the figure equals it: the judge's line reads the span's seconds where the span holds no recovered hit. It reads them for a hit that ends exactly at the span's end as well, so such a hit reads as not seen. A figure above the span is no figure of that judge, and `seen` states null for it, as for a line with no figure and for a figure that the record refuses to restate. The refill was seen where the lines hold the line `refill-time` with a figure the record states, which the judge prints only where the acknowledged fills hold every key of the population, and was not where the lines hold no such line.
+fn seen(
+    told: bool,
+    (first, refill): (&Result<Value, String>, &Result<Value, String>),
+    refilled: bool,
+    restart_span_s: u64,
+) -> Value {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let span = restart_span_s as f64;
+    let hit = match first {
+        Ok(figure) if told => {
+            figure
+                .as_f64()
+                .and_then(|seconds| match seconds.partial_cmp(&span)? {
+                    Less => Some(true),
+                    Equal => Some(false),
+                    Greater => None,
+                })
+        }
+        _ => None,
+    };
+    let refill = match refill {
+        _ if !told => None,
+        Ok(figure) if refilled => (!figure.is_null()).then_some(true),
+        Ok(_) => Some(false),
+        Err(_) => None,
+    };
+    json!({"first_recovered_hit": hit, "refill_time": refill})
+}
+
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. A successful `judged` holds the capture judge's lines already kept and renamed for the capture arm, as [`renamed`] gives them for [`CAPTURED`] and [`SUFFIX`] and as `measure::relayed` returns them, with no `members` yet. Of the lines it is handed `amended` takes those of the arm's measures under the suffix alone and adds the member to each: a judge's output handed as the judge printed it holds none, so it prints no line under the arm "none"'s names and none of a measure the capture arm did not run, and the arm reads as one whose judge printed none. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. Beside them it states under `targets` the target ids of the lines the arm relayed, in their order, and under `owed` the ids of the rows it owes, as `driven.owed` holds them, or null. For the arm "none" the relayed ids are those of the lines in `ended.measures` as the cell's end took them, the lines of a run with no targets file that are no row of the arm among them; for the capture arm they are those of the lines added here, under the suffix; an arm that relayed no line states an empty list. `arms` states what the run's end selected ahead of the final seal: a record whose `unsynced` or `undelivered` is not null, or whose `exit` is not 0, delivered no whole output, whatever `arms` reads. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure. A figure is stated only at or below 2^32 seconds ([`MOST_S`]), the bound the record's checker holds it to, and a figure with a point only with at most six places behind its point once its trailing zeros are dropped; the record states none above that bound and none of more such places: from 2^33 on two figures of six places can read as one double, below it two figures of more places can, and on such a double the record's writer can state another last digit than the judge wrote. The judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit: `seen` states for each of the two figures whether its event was seen, as [`seen`] reads the lines against `driven.restart_span_s`. Each of its two members, `first_recovered_hit` and `refill_time`, is true where the event was seen, false where the lines show that it was not, and null where the run took no line that can show it: a run with a targets file, which the record states by a `targets_sha256` that is not null, an end that took no line of that judge, and a figure that the record does not restate. A hit that ends exactly at the restart span's end reads as not seen, and a first figure above the span is no figure of that judge and reads null. A run with a targets file states null for both figures: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null. `spans` holds one object for each closed span of the arm "none", in the phases' order, as `driven.spans` gives them: `phase`, `length_us` and the four counts as `saturation` states them, with `fills_refused` and `fills_failed`, the span's fills that the cache refused and that ended in an error; a run whose samples closed no span states an empty list. `capture`'s spans state no count of fills: a capture span carries none.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
     judged: Option<&Result<Vec<String>, String>>,
-    (saturation, rate, install_run): (Option<Saturated>, u64, usize),
+    driven: Driven,
 ) -> Ended {
+    let Driven {
+        saturation,
+        spans,
+        owed,
+        restart_span_s,
+        rate,
+        install_run,
+    } = driven;
     let none = none_withheld(&ended);
+    let relayed = targets_of(&ended.measures);
     let kind = ended.record["kind"].as_str().unwrap_or_default().to_owned();
+    // The lines can show the two recovery events only in a run with no targets file whose end took lines of the arm "none"'s judge.
+    let told = ended.record["targets_sha256"].is_null() && !ended.measures.is_empty();
+    let refilled = relayed.contains(&format!("{kind}.refill-time"));
     let own = |line: &&String| {
         let named = |name: &&str| {
             line.starts_with(&format!(
@@ -380,7 +564,10 @@ pub(crate) fn amended(
         ("first-recovered-hit", "first_recovered_hit"),
     );
     let refill = line_value(&ended.measures, &kind, ("refill-time", "refill_time"));
+    ended.record["seen"] = seen(told, (&first, &refill), refilled, restart_span_s);
+    let mut added = Vec::new();
     if let (None, Some(Ok(lines))) = (withheld, judged) {
+        added = targets_of(lines);
         let lines = lines.iter().map(|line| membered(line, install_run));
         ended.measures.extend(lines);
         ended.record["measures"] = ended.measures.len().into();
@@ -390,12 +577,23 @@ pub(crate) fn amended(
         ended.record["capture"] = record(captured, digest, judged, rate);
     }
     ended.record["arms"] = json!({
-        "none": {"printed": none.is_none(), "withheld": none},
-        "capture": {"printed": withheld.is_none(), "withheld": withheld},
+        "none": {
+            "printed": none.is_none(), "withheld": none,
+            "targets": relayed, "owed": owed.none,
+        },
+        "capture": {
+            "printed": withheld.is_none(), "withheld": withheld,
+            "targets": added, "owed": owed.capture,
+        },
     });
     // A figure that was refused is stated as null, as the figure of a line that cannot be read is.
     ended.record["first_recovered_hit"] = first.unwrap_or(Value::Null);
     ended.record["refill_time"] = refill.unwrap_or(Value::Null);
     ended.record["saturation"] = saturation.map_or(Value::Null, |span| span.json());
+    ended.record["spans"] = spans
+        .iter()
+        .map(Phased::json)
+        .collect::<Vec<Value>>()
+        .into();
     ended
 }

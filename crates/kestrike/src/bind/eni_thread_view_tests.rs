@@ -16,6 +16,8 @@ use super::fixture::{
     mountinfo, watched,
 };
 use super::host::Host;
+use super::identity::PLANTED_BASE;
+use super::identity_tests::{RESPELLED_PROC, RESPELLED_ROOT, RESPELLED_SYS, respelled};
 use crate::exact_child;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -360,6 +362,51 @@ fn each_namespace_file_is_judged_at_its_own_spelled_and_resolved_path() {
         numbered("tmpfs /proc/77/ns/net tmpfs rw 0 0\n"),
         refused,
         "a mount at the resolved path of both files, which neither spelled path names"
+    );
+}
+
+/// A mount over a namespace file refuses the comparison under either text for the place of `proc`. The table names
+/// a mount below `proc` from the place it prints for the `proc` mount, so where that place is spelled otherwise
+/// than the base's canonical name, the record of a mount over the file names neither the file's resolved path nor
+/// the file as spelled. `shown_link` holds each record against the file's two paths from the mount's place as
+/// well: the file as spelled, and its resolved path, which neither spelled path names where both task links lead
+/// to a numbered directory. Each control row is the same table with no mount below `proc`.
+#[test]
+fn a_mount_at_a_namespace_file_refuses_from_the_place_the_table_names_the_proc_mount_at() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    fs::write(host.proc.join(PLANTED_BASE), "22\n").unwrap();
+    let compared = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        host.leader_network("route")
+    };
+    assert_eq!(
+        compared(""),
+        Ok(()),
+        "control: no mount below proc, the proc mount named in another case than the base's canonical name"
+    );
+    for task in ["self", "thread-self"] {
+        assert_eq!(
+            compared(&format!(
+                "24 22 0:40 / /host/proc/{task}/ns/net rw - tmpfs tmpfs rw\n"
+            )),
+            Err(EniError::Unverifiable("route")),
+            "a mount at {task}/ns/net, named from the place of the proc mount"
+        );
+    }
+    fs::rename(host.proc.join("self"), host.proc.join("77")).unwrap();
+    symlink("77", host.proc.join("self")).unwrap();
+    assert_eq!(
+        compared(""),
+        Ok(()),
+        "control: both task links lead to the directory 77, no mount below proc"
+    );
+    assert_eq!(
+        compared("24 22 0:40 / /host/proc/77/ns/net rw - tmpfs tmpfs rw\n"),
+        Err(EniError::Unverifiable("route")),
+        "a mount at the resolved path of both files, named from the place of the proc mount"
     );
 }
 

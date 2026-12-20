@@ -44,9 +44,19 @@ pub(super) struct Limits {
 #[derive(Debug)]
 pub enum RunFailure {
     Io(io::Error),
-    IoAt { path: PathBuf, error: io::Error },
+    IoAt {
+        path: PathBuf,
+        error: io::Error,
+    },
+    Step {
+        step: String,
+        error: io::Error,
+    },
     Case(Error),
-    Decode(std::str::Utf8Error),
+    Decode {
+        name: String,
+        error: std::str::Utf8Error,
+    },
     Invalid(String),
     Runtime(String),
     Limit(String),
@@ -58,14 +68,16 @@ pub enum RunFailure {
 impl RunFailure {
     pub fn class(&self) -> &'static str {
         match self {
-            Self::Io(_) | Self::IoAt { .. } | Self::Case(Error::Os { .. }) | Self::Stream(_) => {
-                "OSError"
-            }
+            Self::Io(_)
+            | Self::IoAt { .. }
+            | Self::Step { .. }
+            | Self::Case(Error::Os { .. })
+            | Self::Stream(_) => "OSError",
             Self::Invalid(_) | Self::Case(Error::Refused(_)) => "ValueError",
             Self::Case(Error::NoStatus(_)) => "StopIteration",
             Self::Case(Error::Pattern(_)) => "error",
             Self::Case(Error::Type(_)) => "TypeError",
-            Self::Decode(_) => "UnicodeDecodeError",
+            Self::Decode { .. } => "UnicodeDecodeError",
             Self::Runtime(_) => "RuntimeError",
             Self::Limit(_) => "Limit",
             Self::Sigchld(_) => "Sigchld",
@@ -79,8 +91,9 @@ impl fmt::Display for RunFailure {
         match self {
             Self::Io(error) | Self::Stream(error) => error.fmt(out),
             Self::IoAt { path, error } => write!(out, "{}: {error}", shown(path)),
+            Self::Step { step, error } => write!(out, "{step}: {error}"),
             Self::Case(error) => error.fmt(out),
-            Self::Decode(error) => error.fmt(out),
+            Self::Decode { name, error } => write!(out, "{name} is not UTF-8: {error}"),
             Self::Interrupted(signal) => write!(out, "interrupted by signal {signal}"),
             Self::Invalid(text) | Self::Runtime(text) | Self::Limit(text) | Self::Sigchld(text) => {
                 out.write_str(text)
@@ -92,17 +105,14 @@ impl fmt::Display for RunFailure {
 impl std::error::Error for RunFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) | Self::IoAt { error, .. } | Self::Stream(error) => Some(error),
-            Self::Case(error) => Some(error),
-            Self::Decode(error) => Some(error),
+            Self::Io(error)
+            | Self::IoAt { error, .. }
+            | Self::Step { error, .. }
+            | Self::Stream(error) => error.source(),
+            Self::Case(error) => error.source(),
+            Self::Decode { error, .. } => error.source(),
             _ => None,
         }
-    }
-}
-
-impl From<io::Error> for RunFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
     }
 }
 
@@ -123,6 +133,13 @@ pub(super) fn at(path: &Path) -> impl FnOnce(io::Error) -> RunFailure + '_ {
     }
 }
 
+fn during<'a>(step: &'a str, subject: &'a str) -> impl FnOnce(io::Error) -> RunFailure + 'a {
+    move |error| RunFailure::Step {
+        step: format!("{step} {subject}"),
+        error,
+    }
+}
+
 fn component(name: &str) -> Result<&Path, RunFailure> {
     let path = Path::new(name);
     if crate::paths::single(path.as_os_str()) {
@@ -132,15 +149,36 @@ fn component(name: &str) -> Result<&Path, RunFailure> {
     }
 }
 
+/// Java on Linux splits the `-cp` operand at each colon, so a jar path that holds a colon names
+/// other entries than the one file whose digest the run records.
+pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
+    let bytes = jar.as_os_str().as_encoded_bytes();
+    if bytes.contains(&b':') {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a colon, which splits a Java class path",
+            shown(jar)
+        )));
+    }
+    if !bytes.is_ascii() {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a byte outside ASCII, which Java's decode of a class path can change",
+            shown(jar)
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
     name: &str,
+    failed: impl FnOnce(io::Error) -> RunFailure,
 ) -> Result<Vec<u8>, RunFailure> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
     if bytes.len() as u64 > limit {
         return Err(over_limit(name, limit));
     }
@@ -155,7 +193,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
     let mut digests = BTreeMap::new();
     let mut target = None;
     for entry in fs::read_dir(source).map_err(at(source))? {
-        let entry = entry?;
+        let entry = entry.map_err(at(source))?;
         let name = entry.file_name();
         if !name.as_encoded_bytes().ends_with(b".tla") {
             continue;
@@ -171,7 +209,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         if !meta.is_file() {
             return Err(RunFailure::Invalid(format!("{key} is no regular file")));
         }
-        let bytes = read_limited(input, limit, &key.to_string())?;
+        let bytes = read_limited(input, limit, &key.to_string(), at(&path))?;
         let output = directory.join(&name);
         let copy = OpenOptions::new()
             .create_new(true)
@@ -190,12 +228,12 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
     }
     if let Some((old, new)) = &case.mutation {
         let (bytes, copy) = target.ok_or_else(|| {
-            io::Error::new(
+            RunFailure::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: no copied mutation target", case.target),
-            )
+            ))
         })?;
-        let text = normalized(bytes)?;
+        let text = normalized(bytes, &case.target)?;
         if text.matches(old).count() != 1 {
             return Err(RunFailure::Invalid(format!(
                 "{}: mutation target is not unique",
@@ -234,26 +272,41 @@ fn rewrite_copy(path: &Path, copy: &File, bytes: &[u8]) -> Result<(), RunFailure
         .map_err(at(path))
 }
 
-pub(super) fn normalized(bytes: Vec<u8>) -> Result<String, RunFailure> {
+pub(super) fn normalized(bytes: Vec<u8>, name: &str) -> Result<String, RunFailure> {
     String::from_utf8(bytes)
         .map(crate::text::newlines)
-        .map_err(|error| RunFailure::Decode(error.utf8_error()))
+        .map_err(|error| RunFailure::Decode {
+            name: name.to_owned(),
+            error: error.utf8_error(),
+        })
 }
 
 pub(super) fn new_file(path: &Path, data: &[u8]) -> Result<(), RunFailure> {
     write_with_close(path, data, close)
 }
 
-fn write_with_close(
+pub(super) fn write_with_close(
     path: &Path,
     data: &[u8],
     finish: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(), RunFailure> {
+    write_created(path, data, finish, &mut false)
+}
+
+pub(super) fn write_created(
+    path: &Path,
+    data: &[u8],
+    finish: impl FnOnce(File) -> io::Result<()>,
+    created: &mut bool,
 ) -> Result<(), RunFailure> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .and_then(|mut file| file.write_all(data).and(finish(file)))
+        .and_then(|mut file| {
+            *created = true;
+            file.write_all(data).and(finish(file))
+        })
         .map_err(at(path))
 }
 
@@ -285,6 +338,14 @@ const CAPTURE_JOIN: Duration = Duration::from_secs(1);
 /// `REAP` bounds the polls for Java's exit status after SIGKILL.
 const REAP: Duration = Duration::from_secs(5);
 
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(held) = tests::held_clock() {
+        return held;
+    }
+    Instant::now()
+}
+
 type CaptureEnd = (Instant, Result<Vec<u8>, RunFailure>);
 type CaptureResult = Arc<Mutex<Option<CaptureEnd>>>;
 
@@ -306,10 +367,14 @@ impl Capture {
         let result: CaptureResult = Arc::default();
         let publish = Arc::clone(&result);
         let supervisor = thread::current();
+        #[cfg(test)]
+        let clock = tests::shared_clock();
         let task = thread::Builder::new().spawn(move || {
+            #[cfg(test)]
+            tests::adopt_clock(clock);
             before_read();
             let result = drain(reader, limit, &name, &stopped);
-            let finished = Instant::now();
+            let finished = now();
             *publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
@@ -346,8 +411,10 @@ fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
     slot.take().or_else(|| {
         (Arc::strong_count(result) == 1).then(|| {
             (
-                Instant::now(),
-                Err(io::Error::other("the Java capture reader exited without a result").into()),
+                now(),
+                Err(RunFailure::Io(io::Error::other(
+                    "the Java capture reader exited without a result",
+                ))),
             )
         })
     })
@@ -368,9 +435,11 @@ fn drain(
                 return Err(over_limit(name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_pipe(&reader)?,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wait_for_pipe(&reader).map_err(during("the wait for", name))?;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(during("the read of", name)(error)),
         }
     }
     Ok(bytes)
@@ -611,11 +680,11 @@ impl Java<'_> {
             },
         )
         .map_err(at(Path::new("java")))?;
-        let started = Instant::now();
+        let started = now();
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
-                ended_by_id(&mut child, REAP)?;
+                ended_by_id(&mut child, REAP).map_err(during("the end of", "java"))?;
                 return Err(at(Path::new("java"))(error));
             }
         };
@@ -642,7 +711,7 @@ impl Java<'_> {
             &mut status,
             || reap_java(&launched.descriptor),
             capture,
-            (Instant::now, |pending, pause| {
+            (now, |pending, pause| {
                 if pending {
                     thread::park_timeout(pause);
                 } else {
@@ -651,10 +720,13 @@ impl Java<'_> {
             }),
         );
         if outcome.is_err() {
-            if status.is_none() {
-                launched.end()?;
-            }
+            let ended = if status.is_none() {
+                launched.end()
+            } else {
+                Ok(())
+            };
             check_interrupt(self.interrupt)?;
+            ended.map_err(during("the end of", "java"))?;
         }
         outcome
     }
@@ -671,7 +743,9 @@ impl Java<'_> {
         let mut bytes = None;
         loop {
             if status.is_none() {
-                *status = poll()?.map(|status| (status, now()));
+                *status = poll()
+                    .map_err(during("the wait for", "java"))?
+                    .map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;
             if let Some((_, observed)) = *status {
@@ -742,7 +816,7 @@ impl Java<'_> {
         wrap: impl FnOnce(io::PipeReader) -> R,
         release: impl FnOnce(io::PipeWriter) + Send + 'static,
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
-        let (reader, writer) = io::pipe()?;
+        let (reader, writer) = io::pipe().map_err(during("the pipe of", name))?;
         // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
         if unsafe {
             libc::fcntl(
@@ -752,7 +826,8 @@ impl Java<'_> {
             )
         } == -1
         {
-            return Err(io::Error::last_os_error().into());
+            let error = io::Error::last_os_error();
+            return Err(during("the pipe of", name)(error));
         }
         let (launching, handoff) = mpsc::channel::<()>();
         // Reverse drop order also releases the launcher's writer before the sender on unwind.
@@ -761,7 +836,8 @@ impl Java<'_> {
         let capture = Capture::start(wrap(reader), bytes, name.to_owned(), move || {
             let _ = handoff.recv();
             release(Arc::into_inner(held_writer).expect("the launcher released the writer"));
-        })?;
+        })
+        .map_err(during("the reader of", name))?;
         let launched = self.spawn(|| writer.try_clone().map(Stdio::from));
         drop(writer);
         drop(launching);
@@ -893,6 +969,7 @@ pub(super) fn run_with(
     interrupt: Option<&process::Interrupt>,
 ) -> Result<Object, RunFailure> {
     check_interrupt(interrupt)?;
+    sole_entry(paths.jar)?;
     case.clone().checked()?;
     let directory = paths.output.join(component(&case.name)?);
     component(&case.module)?;
@@ -933,7 +1010,7 @@ pub(super) fn run_with(
         ),
     }
     .captured(limits.log, "SANY output")?;
-    let sany = normalized(sany)?;
+    let sany = normalized(sany, "SANY output")?;
     let sany_log = directory.join("sany.log");
     new_file(&sany_log, sany.as_bytes())?;
     if !status.success() || !parsed(case, &sany) {
@@ -1002,7 +1079,7 @@ pub(super) fn run_with(
         )));
     }
     log.seek(SeekFrom::Start(0)).map_err(at(&path))?;
-    let bytes = read_limited(&log, limits.log, "tlc.log");
+    let bytes = read_limited(&log, limits.log, "tlc.log", at(&path));
     let closed = close(log).map_err(at(&path));
     let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;
     let code = process::exit_code(status);
