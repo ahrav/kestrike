@@ -1,6 +1,7 @@
 //! The fixture clock: a scripted physical-clock provider for tests, and the lab clock, the one provider of this
-//! module a build outside the test build reaches. The module compiles in the test build and under the lab cfg
-//! alone, so a default build's one provider is `SegmentV2`.
+//! module that a lab build reaches. The module compiles in the test build, under the lab cfg and under the
+//! feature `measure`, so a default build's one provider is `SegmentV2`. A build under the feature `measure`
+//! reaches the scripted provider, as the test build does.
 //!
 //! The scripted provider hands out queued readings in order, repeats the last one once the queue is spent, and reads untrusted with `Untrusted::NoSnapshot` until a reading is queued.
 //!
@@ -16,16 +17,16 @@
 //! lab door, `host::lab`, states both directions of that mismatch and holds the whole list of the limits a
 //! run's record states.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use std::collections::VecDeque;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use std::sync::{Arc, Mutex};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use super::clock::Untrusted;
 use super::clock::{ClockScale, PhysicalClock, Reading, Trust};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 type Observer = Box<dyn Fn() -> usize + Send>;
 
 /// The earliest bound of `ScriptedClock::trusted`'s reading and of the lab clock's: 2023-11-14T22:13:20Z in nanoseconds since the Unix epoch.
@@ -34,7 +35,7 @@ pub(crate) const TEST_EARLIEST: u64 = 1_700_000_000_000_000_000;
 /// The width of that reading, in nanoseconds: 2 ms.
 const TEST_WIDTH: u64 = 2_000_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Default)]
 struct Script {
     queue: VecDeque<Reading>,
@@ -44,11 +45,11 @@ struct Script {
 }
 
 /// The shared handle to a [`ScriptedClock`]'s script.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Clone, Default)]
 pub(crate) struct ClockScript(Arc<Mutex<Script>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl ClockScript {
     /// Appends `readings` to the queue.
     pub(crate) fn queue(&self, readings: &[Reading]) {
@@ -69,21 +70,23 @@ impl ClockScript {
     }
 
     /// Records `observer`'s value at every later read.
+    #[cfg(test)]
     pub(crate) fn observe(&self, observer: impl Fn() -> usize + Send + 'static) {
         self.0.lock().unwrap().observer = Some(Box::new(observer));
     }
 
     /// The observer's value at each read since [`observe`](Self::observe), in read order.
+    #[cfg(test)]
     pub(crate) fn observed(&self) -> Vec<usize> {
         self.0.lock().unwrap().observed.clone()
     }
 }
 
 /// A provider that reads its [`ClockScript`] on its own scale.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct ScriptedClock(ClockScript, ClockScale);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl ScriptedClock {
     /// A boxed provider on [`ClockScale::UtcSmeared`] with an empty script, and the script's handle.
     pub(crate) fn with_script() -> (Box<dyn PhysicalClock>, ClockScript) {
@@ -97,6 +100,7 @@ impl ScriptedClock {
     }
 
     /// A boxed provider whose script stays empty, so every reading is untrusted.
+    #[cfg(test)]
     pub(crate) fn untrusted() -> Box<dyn PhysicalClock> {
         Self::with_script().0
     }
@@ -109,10 +113,10 @@ impl ScriptedClock {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl super::clock::sealed::Sealed for ScriptedClock {}
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl PhysicalClock for ScriptedClock {
     fn scale(&self) -> ClockScale {
         self.1
@@ -156,8 +160,8 @@ impl PhysicalClock for LabClock {
 
 /// The lab clock: a boxed provider on [`ClockScale::UtcSmeared`] that reads
 /// `[TEST_EARLIEST, TEST_EARLIEST + 2 ms]`, trusted, on every read, the reading of the test build's
-/// `ScriptedClock::trusted`. It is the one item through which a build outside the test build gets a provider of
-/// this module, for an owner and for a standby alike, and it stands under the lab cfg alone.
+/// `ScriptedClock::trusted`. It is the one item through which a lab build gets a provider of this module, for
+/// an owner and for a standby alike, and it stands under the lab cfg alone.
 #[cfg(kestrike_lab)]
 pub fn lab_clock() -> Box<dyn PhysicalClock> {
     Box::new(LabClock)

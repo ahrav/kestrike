@@ -10,6 +10,12 @@ fn read(watch: &Watch) -> Result<(), String> {
     watch.open().map_err(|error| error.to_string())
 }
 
+impl Watch {
+    pub(in super::super) fn cutoff(&self) -> Instant {
+        self.cutoff
+    }
+}
+
 #[test]
 fn a_wait_to_an_instant_ends_at_that_instant_however_late_it_begins() {
     // Each reading of the step records whether the instant had arrived at it.

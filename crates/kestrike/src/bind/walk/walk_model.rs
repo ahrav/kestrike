@@ -687,7 +687,7 @@ fn walk(table: &std::sync::Arc<Table>, fault: Fault) -> Seen {
     let table = std::sync::Arc::clone(table);
     let queue = std::sync::Arc::new(ModelQueue::default());
     QUEUE.with(|current| *current.borrow_mut() = Some(queue.clone()));
-    let found = std::sync::Arc::new(Mutex::new(Some(Vec::new())));
+    let found = std::sync::Arc::new(Mutex::new(Ok(Vec::new())));
     let walkers: Vec<_> = (0..2)
         .map(|actor| {
             let (table, queue, found) = (table.clone(), queue.clone(), found.clone());
@@ -743,7 +743,7 @@ fn walk(table: &std::sync::Arc<Table>, fault: Fault) -> Seen {
     let answer = answer(found, listed);
     if let Some(stranded) = stranded {
         assert!(
-            aborted && answer.is_none(),
+            aborted && answer.is_err(),
             "a failed walker yielded an answer"
         );
         assert_eq!(
@@ -753,11 +753,7 @@ fn walk(table: &std::sync::Arc<Table>, fault: Fault) -> Seen {
         );
     } else {
         assert!(!aborted, "a walk without a failure aborted");
-        assert_eq!(
-            answer.as_deref(),
-            Some(&table.nodes[..]),
-            "the walk's answer"
-        );
+        assert_eq!(answer.as_deref(), Ok(&table.nodes[..]), "the walk's answer");
         assert_eq!(outstanding(), 0, "counted work left at quiescence");
         assert_eq!(
             queue.queued.load(Ordering::Relaxed),

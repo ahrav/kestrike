@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
         .eq(held)
 }
 
-fn compare(model: &[u8], mut notices: impl std::io::Write) {
+fn compare(model: &[u8], say: &dyn Fn(&str)) {
     let dir = Scratch::new("session-rows");
     let src = &dir.0;
     let ids: std::collections::BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
@@ -110,15 +111,15 @@ fn compare(model: &[u8], mut notices: impl std::io::Write) {
                 "{name}"
             );
         } else {
-            writeln!(notices, "{name}: skipped simulation argv").unwrap();
+            say(&format!("{name}: skipped simulation argv"));
         }
         let expected = array(get(&input, "texts"));
         assert_eq!(expected.len(), 2);
         if !same {
             if name.starts_with("reach-") {
-                writeln!(notices, "{name}: skipped reach declaration").unwrap();
+                say(&format!("{name}: skipped reach declaration"));
             }
-            writeln!(notices, "{name}: skipped session.qnt digest").unwrap();
+            say(&format!("{name}: skipped session.qnt digest"));
         }
         let actual = DISPATCH.inputs(&case, src).unwrap();
         assert_eq!(actual.len(), 2);
@@ -146,12 +147,12 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
  {
     compare(
         &fs::read(source().join("session.qnt")).unwrap(),
-        std::io::stderr(),
+        &recorded_tests::noticed,
     );
-    let mut notices = Vec::new();
+    let notices = RefCell::new(Vec::new());
     compare(
         b"  val witnessOther = true\r\n  action step = any {\r\n    a,\r\n  }\r\n",
-        &mut notices,
+        &|line| notices.borrow_mut().push(line.to_owned()),
     );
     let mut expected = Vec::new();
     for f in rows("cases").iter().map(fields) {
@@ -163,13 +164,7 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
         }
         expected.push(format!("{}: skipped session.qnt digest", f.name));
     }
-    assert_eq!(
-        String::from_utf8(notices)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(notices.into_inner(), expected);
 }
 
 fn selected(op: &str, n: usize) -> Vec<Value> {

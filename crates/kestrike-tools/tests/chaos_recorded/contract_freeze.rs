@@ -30,7 +30,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
-use crate::pre_push_checks::push::fresh;
+use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
 use crate::scratch_support::scratch_root;
 
@@ -107,28 +107,65 @@ fn name(value: &Value) -> OsString {
     OsString::from_vec(unhex(text(value)))
 }
 
-/// The scratch directory of one row. The drop removes it.
-struct Scratch(PathBuf);
+/// The scratch directory of one row, or of one case that builds a tree by hand. The checked
+/// helper makes it and gives its path up, so the drop is its one removal.
+struct Tree(PathBuf);
 
-impl Scratch {
-    /// `cwd` returns the row's working directory. It panics if any path component is a symbolic
-    /// link.
+impl Tree {
+    /// `made` takes the path of a directory the checked helper makes under the scratch root.
+    fn made(label: &str) -> Self {
+        Self(Scratch::within(scratch_root(), label).released())
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// `cwd` returns the row's working directory. The name holds ordinary components alone, is
+    /// empty or is `.`, the tree's root, so a row names no directory outside the tree. `cwd`
+    /// walks the name's components from the tree's root and reads each one's own status, with no
+    /// link followed. It panics on any other name, at a component that is a symbolic link, and
+    /// at one whose status does not read or that is no directory: a failed read refuses the row
+    /// and is not taken for the absence of a link. It judges the recorded name as the tree
+    /// stands at the call and confines no child behind it.
     fn cwd(&self, row: &Object) -> PathBuf {
         let below = name(member(row, "cwd"));
-        self.unlinked(Path::new(&below), true);
-        self.0.join(below)
+        let plain = Path::new(&below)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        assert!(
+            plain || below == ".",
+            "{below:?} is no name of ordinary components alone, by which a working directory is \
+             named below the tree"
+        );
+        let mut at = self.path().to_path_buf();
+        for part in Path::new(&below).components().filter(|_| plain) {
+            at.push(part);
+            let status = fs::symlink_metadata(&at);
+            let linked = status.as_ref().is_ok_and(fs::Metadata::is_symlink);
+            assert!(!linked, "{below:?} passes through a link below the tree");
+            let stands = status.is_ok_and(|status| status.is_dir());
+            assert!(stands, "{below:?} is no directory that stands in the tree");
+        }
+        at
     }
     /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
-    /// tree stands at the call, and under `whole` where its last component is one.
+    /// tree stands at the call, and under `whole` where its last component is one. A component
+    /// that is absent is no link: the paths it reads are yet to be made. A status that fails to
+    /// read for any other reason refuses the entry, and is not taken for the absence of a link.
     fn unlinked(&self, below: &Path, whole: bool) {
-        let mut at = self.0.clone();
+        let mut at = self.path().to_path_buf();
         let mut parts = below.components().peekable();
         while let Some(part) = parts.next() {
             at.push(part);
             if parts.peek().is_none() && !whole {
                 break;
             }
-            let linked = fs::symlink_metadata(&at).is_ok_and(|status| status.is_symlink());
+            let linked = match fs::symlink_metadata(&at) {
+                Ok(status) => status.is_symlink(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("{below:?}: a status below the tree does not read: {error}"),
+            };
             assert!(!linked, "{below:?} passes through a link below the tree");
         }
     }
@@ -145,10 +182,10 @@ impl Scratch {
             "{below:?} names an entry below the tree"
         );
         self.unlinked(Path::new(&below), false);
-        self.0.join(below)
+        self.path().join(below)
     }
 
-    /// `folder` uses [`Scratch::at`] for a write directory and also panics if it finds a
+    /// `folder` uses [`Tree::at`] for a write directory and also panics if it finds a
     /// symbolic link at the final component.
     fn folder(&self, entry: &Object, key: &str) -> PathBuf {
         let path = self.at(entry, key);
@@ -170,9 +207,9 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -194,7 +231,7 @@ fn replaced(fixture: &str, pairs: &Value) -> String {
 /// `library` copies each file of the judges' library from the checkout to its path below the
 /// directory the entry's `library` names, with the directories above it. It panics where a copy's
 /// path holds a symbolic link or an entry stands at the copy's name.
-fn library(scratch: &Scratch, entry: &Object) {
+fn library(scratch: &Tree, entry: &Object) {
     let folder = scratch.folder(entry, "library");
     let under = name(member(entry, "library"));
     let files = judges::files("chaos_judges").expect("the build lists the judges' library");
@@ -212,8 +249,8 @@ fn library(scratch: &Scratch, entry: &Object) {
 
 /// `built` makes the row's tree in a new scratch directory and gives it with the id of the commit
 /// its `git` entry made.
-fn built(row: &Object) -> (Scratch, Option<String>) {
-    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-freeze-"));
+fn built(row: &Object) -> (Tree, Option<String>) {
+    let scratch = Tree::made("chaos-contract-freeze");
     let mut commit = None;
     for entry in list(member(row, "tree")) {
         let Value::Object(entry) = entry else {
@@ -316,15 +353,15 @@ fn finished(mut child: Child, label: &str) -> (Vec<u8>, Vec<u8>, Option<i32>) {
 type Gave = (Vec<u8>, Vec<u8>, Option<i32>);
 
 /// The replay calls an `Arm` with a row, the row's scratch directory and its commit.
-type Arm = fn(&Object, &Scratch, Option<&str>) -> Gave;
+type Arm = fn(&Object, &Tree, Option<&str>) -> Gave;
 
 /// `tool` starts the built validator in the row's directory under the row's locale, with a pipe
 /// for each output stream. Each stream must fit in its pipe because `finished` waits for the
 /// child to exit before reading either stream.
-fn tool(row: &Object, scratch: &Scratch, commit: Option<&str>) -> Gave {
+fn tool(row: &Object, scratch: &Tree, commit: Option<&str>) -> Gave {
     let mut command = Command::new(BINARY);
     command
-        .arg(&scratch.0)
+        .arg(scratch.path())
         .arg(NAME)
         .args(words(row, commit))
         .current_dir(scratch.cwd(row))
@@ -405,7 +442,7 @@ fn terminated(words: &[OsString]) -> Vec<u8> {
 /// process reads the arguments and the stack's size from the token's directory and writes both
 /// streams and the exit status there. A started process that a signal ends, or that leaves no
 /// exit status, gives `None` as its status.
-fn threaded(row: &Object, scratch: &Scratch, commit: Option<&str>) -> Gave {
+fn threaded(row: &Object, scratch: &Tree, commit: Option<&str>) -> Gave {
     let own = std::env::current_exe().expect("the test executable");
     let mut command = Command::new(own);
     command
@@ -583,11 +620,11 @@ fn a_changed_stream_and_a_changed_exit_make_each_arm_of_the_replay_differ() {
 
 #[test]
 fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
-    let outside = Scratch(fresh(scratch_root(), "chaos-contract-freeze-outside-"));
-    let sentinel = outside.0.join("sentinel");
+    let outside = Tree::made("chaos-contract-freeze-outside");
+    let sentinel = outside.path().join("sentinel");
     fs::write(&sentinel, "kept").expect("the sentinel is written");
     let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
-    let to = hex(outside.0.to_str().expect("the scratch path is UTF-8"));
+    let to = hex(outside.path().to_str().expect("the scratch path is UTF-8"));
     let link = format!(r#"{{"link": "{}", "to": "{to}"}}"#, hex("leak"));
     let edits = [
         format!(r#"{{"file": "{}", "hex": ""}}"#, hex("leak/new")),
@@ -621,9 +658,86 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
         );
         let kept = fs::read_to_string(&sentinel).expect("the sentinel reads");
         assert_eq!(kept, "kept", "{edit}");
-        let held = fs::read_dir(&outside.0)
+        let held = fs::read_dir(outside.path())
             .expect("the directory lists")
             .count();
         assert_eq!(held, 1, "{edit}");
     }
+}
+
+/// An entry below a regular file is refused where a component's status does not read. The walk
+/// of the paths that are yet to be made takes an absent name for no link, and a status that
+/// fails for another reason, here a name beneath a file, refuses the entry ahead of its making.
+#[test]
+fn an_entry_whose_status_does_not_read_is_refused() {
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let file = |name: &str| format!(r#"{{"file": "{}", "hex": ""}}"#, hex(name));
+    let tree = format!(
+        r#"{{"tree": [{}, {}]}}"#,
+        file("plain"),
+        file("plain/below/new")
+    );
+    let row = match json::parse(&tree) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    };
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| built(&row).1));
+    let payload = made.expect_err("the entry is refused");
+    let said = payload
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        said.contains("a status below the tree does not read"),
+        "{said}"
+    );
+}
+
+/// A row's working directory lies below its tree and stands there. A recorded name that is
+/// absolute, here an existing directory outside the tree, or that holds `..` is refused where the
+/// row's working directory is read, which is ahead of each child's start, and so is a name that
+/// is absent or a file, and one that is a link to a directory outside the tree or leads through
+/// such a link to a directory that stands there; the empty name, `.` and a nested one give the
+/// tree's root and a directory below it.
+#[test]
+fn a_working_directory_outside_the_tree_is_refused() {
+    let tree = Tree::made("chaos-contract-freeze-cwd");
+    let outside = Tree::made("chaos-contract-freeze-beside");
+    fs::create_dir_all(tree.path().join("tree/two")).expect("the directories are made");
+    fs::write(tree.path().join("tree/file"), "").expect("the file is written");
+    fs::create_dir(outside.path().join("inner")).expect("the directory is made");
+    symlink(outside.path(), tree.path().join("out")).expect("the link is made");
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let row = |cwd: &str| match json::parse(&format!(r#"{{"cwd": "{}"}}"#, hex(cwd))) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    };
+    let beside = outside.path().to_str().expect("the scratch path is UTF-8");
+    let above = format!(
+        "../{}",
+        outside.path().file_name().unwrap().to_str().unwrap()
+    );
+    let outer = "is no name of ordinary components alone";
+    let absent = "is no directory that stands in the tree";
+    let linked = "passes through a link below the tree";
+    for (cwd, refusal) in [
+        (beside, outer),
+        (above.as_str(), outer),
+        ("tree/../..", outer),
+        ("tree/absent", absent),
+        ("tree/absent/below", absent),
+        ("tree/file", absent),
+        ("out", linked),
+        ("out/inner", linked),
+    ] {
+        let row = row(cwd);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.cwd(&row)));
+        let payload = read.expect_err("the working directory is refused");
+        let said = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(said.contains(refusal), "{cwd}: {said}");
+    }
+    assert_eq!(tree.cwd(&row("")), tree.path());
+    assert_eq!(tree.cwd(&row(".")), tree.path());
+    assert_eq!(tree.cwd(&row("tree/two")), tree.path().join("tree/two"));
 }

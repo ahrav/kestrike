@@ -263,7 +263,7 @@ fn judged(
 }
 
 /// `is_child` holds where the first of `words` is [`READ`] or [`JUDGE`], the words of the
-/// aggregate's children, which stand outside the tool's five commands and their options.
+/// aggregate's children, which stand outside the tool's six commands and their options.
 pub fn is_child(words: &[OsString]) -> bool {
     words
         .first()

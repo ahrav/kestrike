@@ -234,7 +234,7 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {
-        rig.unstopped || rig.registration.is_some()
+        !rig.idle()
     }
 
     fn wrap(&mut self, capped: Capped<SpdkDisk<'l>>, _: Pair) -> Capped<SpdkDisk<'l>> {

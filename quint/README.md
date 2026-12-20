@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 45 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 46 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,722 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -151,8 +151,8 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
-`register_fixtures`, `settle_fixtures`, `visit_fixtures` and
-`watchdog_fixtures` share the
+`register_fixtures`, `settle_fixtures`, `starting_fixtures`,
+`visit_fixtures` and `watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -208,7 +208,11 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. The rows that the member
+for that control when the rows were recorded. A control of a family that
+`crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists is left
+out of that comparison: no row was recorded for such a family, and its own
+`tests/quint_<family>_cli.rs` of the tools crate holds its registry entries
+to the tool's listing. The rows that the member
 `written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
 lists were written by hand: for each of them the cases require the row's
 `control_text` to equal the committed entry and what `outcome` of
@@ -2015,7 +2019,9 @@ belongs to, are the ones the steps so far name; the attempts whose fencer
 connected are `deviceActs`; the attempts that issued a Register, an Acquire
 or a preempt are the ones `fencing` holds; a restart on the lineage arm
 stands, after its bump's reply, at its Register where the model's process
-holds `registered` false and at its volume reread where it holds it true; a
+holds `registered` false and at its volume reread where it holds it true,
+and the read it waits at there and behind its Register names the volume the
+stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
@@ -2113,6 +2119,14 @@ leaves out:
   `freshWrite` stands for no production `admit` call;
 - the table the device keeps: each Report shows the model's, and the table
   the code's commands leave is compared with the model's at no step;
+- the keys of an arm's reads behind the one it waits at: `restartReread`
+  answers them by the key each names and requires none, so an arm that issues
+  no shard reread replays as conforming; the model's `restartReread` is one
+  step with no store key, so the order of the arm's two rereads is
+  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
+  the traces and the control show which record the arm reads first and
+  nothing of a reread that refuses; and the hosts of the replay share one
+  volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields.
 
@@ -2122,9 +2136,12 @@ part of a trace altered alone, the action and each kind of argument a recipe
 names for a step and the recipe's length among them, an arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
-trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
+trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
-(`Plant::StartBeforeRecords`), a lineage arm that registers before its bump
+(`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
+before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
+the read the arm first waits at, on the trace whose restart issues no
+Register and on one whose restart issues it), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which
@@ -6477,9 +6494,11 @@ abstractions name the Rust requests the model abstracts.
   held receipt that records its volume, and names the volume spare; a volume
   already named spare skips to the flip, whatever its record names. The flip
   rereads the shard record, reads the spare's record and then the record of
-  the first volume it displaces, and refuses when either names another
-  shard. It raises the spare's record version by the write that names its
-  shard on it (ACTIVATION-FENCE), names its shard on the displaced volume's
+  the first volume it displaces, and refuses when the spare's record names
+  another shard or none, or the displaced volume's names another shard. It
+  raises the spare's record version by a write that changes no field of the
+  record (ACTIVATION-FENCE), so the flip names its shard on no spare, names
+  its shard on the displaced volume's
   record when that record names none, in a write that leaves the record
   active, rereads the receipt, refuses a held
   receipt that records its volume, and flips the shard to generation 2, the
@@ -6534,7 +6553,10 @@ Abstractions:
   either. The abandon step's is one: its volume is the one its shard's
   receipt records, whose record the create under that receipt named. The
   flip's refusal of a spare whose record names another shard decides only in
-  the guarded case below, with the spare naming's judgment taken out. The
+  the guarded case below, with the spare naming's judgment taken out, and so
+  does its refusal of a spare whose record names no shard: the spare naming
+  alone writes a spare slot, and it refuses both records, so no flip of the
+  unchanged model reads either. The
   flip's refusal of a displaced volume whose record names another shard
   decides nowhere: a shard's first volume is named by flips of that shard
   alone. And the create's comparison of the shard on a stored record decides
@@ -6545,7 +6567,10 @@ Abstractions:
   `a_step_judges_a_volume_record_by_the_shard_it_names` of
   `failover/loss_kani.rs` covers both judgments, `belongs` and `nameable`,
   for every named and given shard, and the tests of `failover/reconcile_tests`
-  cover each call. The decision's rule that loss evidence about another volume
+  cover each call. The Rust flip judges its spare by `belongs`; the model
+  writes that judgment as `activates`, a record that names a shard which
+  `nameable` admits, so each change of `nameable` below reaches both of the
+  flip's judgments. The decision's rule that loss evidence about another volume
   than the active one retains is not exercised either, since a shard's
   replacement volume is lost only after its first volume.
 - A step observes every volume at once when it starts. The model has no
@@ -6806,8 +6831,8 @@ flip, and `token-omits-shard`, in which the second shard's create under a
 token without the shard returns the first shard's volume and, with its read
 of the stored record comparing no shard, records it.
 The mutations change one guard or one write each, except
-`token-omits-shard` and `flip-renames-foreign-spare`, which change two, as
-the guarded cases below state. `decide-reads-host-loss`
+`token-omits-shard`, which changes two, and `flip-renames-foreign-spare`,
+which changes three, as the guarded cases below state. `decide-reads-host-loss`
 and `decide-reads-impairment` change the decision's evidence.
 `others-forced-to-zero` passes every step a count of 0 while the control
 plane shows an impaired volume, which is the control "`others` forced to 0
@@ -6842,22 +6867,37 @@ first volume, which that shard names active: the write that
 RETIRE-UNDER-NAMED-SHARD refuses.
 `spare-ignores-shard` takes it out of the spare naming, and a typed flip
 names the other shard's replacement spare. `spare-admits-unnamed` puts the
-flip's judgment in place of the spare naming's, which still refuses that
-replacement, and a typed flip names the other shard's first volume spare
+flip's judgment of the volume it displaces in place of the spare naming's,
+which still refuses that replacement, and a typed flip names the other
+shard's first volume spare
 while its record reads provisioned and names none: the arm of
 `Reconciler::add_spare`'s `belongs` call that refuses a record with no
 shard. `displace-keeps-state` names the shard on the displaced volume and
 leaves its state, so shard 1's flip leaves its first volume reading
 provisioned, an unused record, behind the generation it moved.
 
-Six more cases run under mutations. Four must complete with no violation and
-pin their distinct-state counts as passing cases do; the other two must
-reach the refusal or the ending that keeps the statement.
+Seven more cases run under mutations. Four must complete with no violation
+and pin their distinct-state counts as passing cases do; the other three
+must reach the refusal or the ending that keeps the statement.
 `loss-guard-flip-refuses-foreign-spare` searches the `created` root with the
-spare naming's judgment taken out and keeps `madeKeepsShard`: the flip
-refuses the foreign spare at its read of the spare's record, which
-`loss-guard-flip-refuses-foreign-spare-reached` reaches. With the flip's
-judgment of the spare taken out as well, `flip-renames-foreign-spare`, the
+spare naming's judgment taken out and keeps `madeKeepsShard`. At its read of
+the spare's record the flip there refuses two records, and each refusal has
+a case that reaches it: `loss-guard-flip-refuses-foreign-spare-reached` the
+refusal of a spare whose record names the other shard, that shard's
+replacement, and `loss-guard-flip-refuses-unnamed-spare-reached` the refusal
+of a spare whose record names none, the other shard's first volume. The
+second case holds the clause of `activates` that a record names a shard:
+with `activates` put back to `nameable`, its search of the root completes
+with the refusal unreached and the case fails, while the first case and the
+statement of the guarded search hold, since the fence write names no shard.
+The first case holds the clause that the record names another shard than
+the flip's: with an `activates` that refuses its own shard's name and none
+and admits the other shard's, its search of the root completes with the
+refusal unreached and the case fails, while the second case still reaches
+its refusal.
+With the
+flip's judgment of the spare taken out as well and its fence write naming
+the flip's shard, `flip-renames-foreign-spare`, the
 flip writes its shard over the name of the other shard. The flip's judgment
 therefore decides only behind the spare naming's.
 `loss-guard-record-name-refuses-colliding-token` takes the recipe of
@@ -6868,12 +6908,18 @@ the receipt still issued, which its `-reached` case reaches. With the
 comparison of the shard on the stored record taken out as well, the create
 records that volume, and `token-omits-shard` breaks `createdIsMade`.
 `loss-block-nameable-refuses-own-shard` and
-`loss-block-nameable-refuses-unnamed` each make the flip's judgment refuse
+`loss-block-nameable-refuses-unnamed` each make `nameable` refuse
 one of the two records it admits and must complete the search of the
 `spared` root with a witness unreached, `witnessFlipped` and
 `witnessDisplacedNamed`, which the unchanged model reaches from that root.
+With the record that names the flip's shard refused, `activates` admits no
+spare and no flip passes its read of the spare; with the record that names
+no shard refused, no flip passes its read of a displaced volume that no
+flip named.
 
-The 157 cases took 5,240 case-seconds in one run at eight workers on an
+The 157 cases of the model before the flip judged its spare by `activates`
+took 5,240 case-seconds, the sum of the cases' own times, in one run at
+eight workers on an
 8-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1,
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
@@ -7232,21 +7278,22 @@ rejects ten, each at the first step where the code leaves the model:
 | `add_spare` without its `belongs` call | `run_typed_shard: read at 18: the operation continues, modeled foreign` |
 | `add_spare` calls `nameable` in place of `belongs`, and so admits a record that names no shard | `run_unused_first_volume: read at 3: the operation continues, modeled foreign` |
 | `add_spare` admits a shard record that names another spare | `replay_typedFlipOverOtherSpare: read at 19: the operation continues, modeled conflict` |
-| `nameable` refuses the flip's own shard and admits another | `replay_abandonNamedSpare: read at 20: the operation ended foreign` |
+| `nameable` refuses the flip's own shard and admits another | `replay_crashedFlips: read at 70: the operation ended foreign` |
 | `create_at` names no shard on the record it stores | `replay_abandonHeld: write at 11`, through the comparison of the stored records: the record of volume 3 names no shard, modeled shard 1 |
 | `flip_read` names no shard on the displaced volume | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 names no shard, modeled shard 1 |
 | `flip_read` leaves the displaced volume's state | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 reads provisioned, modeled active |
 
 Three pass every trace, as the abstractions above say they must: `flip_read`
-without its `nameable` call on the spare's record, `flip_read` without that
-call on the displaced volume's record, and a `flip_read` that writes the
-spare's record with the shard the record already names. No step of the
+without its `belongs` call on the spare's record, `flip_read` without its
+`nameable` call on the displaced volume's record, and a `flip_read` that
+judges the spare by `nameable` and names its shard in its write of the
+spare's record. No step of the
 model leaves a spare slot or an active slot naming a volume whose record
 names another shard, and every spare of the model is named by its create.
 The tests of `failover/reconcile_tests` and `failover/flip_for_tests`
 reject each: `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`,
 `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write`
-and `a_flip_names_its_shard_on_the_spare_it_activates_and_the_volume_it_displaces`
+and `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`
 among them. The Kani proof of the two judgments rejects the three changes
 to `belongs` and `nameable` at its comparison with the rule.
 
@@ -9848,3 +9895,150 @@ JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
 kernel lock, since the incarnations overlap. Conformance to the code, a
 replay against the sequences and a run on a real device are outside this
 check.
+
+## Starting order model
+
+[starting.qnt](starting.qnt) models the Starting order of one volume's owner
+incarnations, STARTING-ORDER of `crates/kestrike/src/host/mod.rs`: one
+supervisor, the incarnations it starts, the volume's one status cell and the
+host agent that takes from it. The supervisor steps as the core of
+`crates/kestrike/src/host/supervise.rs` does under a policy of two publish
+tries and a backoff of one tick at every end. It restates the clause that a
+hand-over is finished or abandoned before the next `Starting` status, so a
+final status never replaces a successor's untaken one in the cell, and
+claims nothing of the backoff's length or of the restart grace.
+
+The finite instance has one volume and clock advances of 0 or 1 tick.
+`tick` advances the clock and gives the supervisor its reading: an idle
+supervisor and one whose backoff has ended start the next incarnation,
+numbered by the reading, and a reading of zero numbers nothing. `announce`
+and `serve` are the running incarnation's `Starting` and `Serving`
+publications, each of which replaces an untaken status in the cell. `take`
+is the agent's take of the cell's status, which it keeps as the volume's row
+unless the row holds a later incarnation's. `kill` ends the running
+incarnation by a signal, with no final status. `leave` ends it by its own
+exit, with its final status published by itself or returned unpublished.
+`handOver` is one publish try of an unpublished final status, which the cell
+takes or refuses; the try the cell takes and the second refused try close
+the hand-over into the backoff. `stop` is a stop request: forwarded to a
+running incarnation, whose end then exits the supervisor, and an exit at
+once where none runs.
+
+Abstractions:
+
+- An incarnation's end and the supervisor's read of it are one step, and so
+  are a publication and the supervisor's note of it. The model holds no end
+  that arrives late or twice and no status of another incarnation.
+- Every backoff is one tick, so a start's number is the tick's reading. The
+  doubling of the backoff, its cap and the streak are outside the model.
+- A status is its incarnation and its phase. The `Starting` publication
+  always succeeds; an incarnation whose `Starting` status the cell refuses
+  ends with nothing published, which `kill` covers.
+- The agent is its row of the volume. Its latch, its health bit and its
+  reports are outside the model.
+- `replaced`, `early` and `late` are history the invariants read, `handed`
+  and `covered` are history two witnesses read, and `ev` records the last
+  action with its outcome; production keeps none of them.
+
+| Property | Guarantee |
+|---|---|
+| `finalNeverReplacesSuccessor` | No publish try the cell takes stores a final status over an untaken status of a later incarnation. |
+| `oneAtATime` | At most one incarnation runs. |
+| `startingFirst` | No incarnation publishes a `Serving` status, or leaves with a final status, ahead of its `Starting` one. |
+| `takenInOrder` | The agent takes no status of an incarnation below the one its row holds, so its order rule has nothing to drop. |
+
+The starting cases, which
+[the starting family](../crates/kestrike-tools/src/quint_check/starting.rs)
+declares, check `safety`, the conjunction of the four, with the free
+scheduler at `BOUND = 16` steps: 1,552,604 distinct states. Twenty-one
+witnesses, each checked as the inverted invariant `not(witness)`, reach
+every outcome of every action but the agent's drop, which `takenInOrder`
+excludes, and four further states: a restart behind a kill whose `Starting`
+status the agent took (`witnessRestartBehindKill`); the `Starting` status of
+the direct successor of an incarnation whose final status an accepted
+publish try stored, published while the agent's row holds that final status
+(`witnessStartingBehindHandOver`, which reads `handed`, the incarnation of
+the last accepted publish try); a `Starting` status that replaces an earlier
+incarnation's untaken status in the cell (`witnessUntakenReplaced`, which
+reads `covered`, the incarnation of the untaken status the last `announce`
+replaced); and a tick that keeps during a hand-over.
+Three directed runs are checked with `BOUND` set to the recipe's length,
+each with its reachability case: `starting-run-kill-restart`,
+`starting-run-hand-over-then-start` and `starting-run-abandoned-hand-over`.
+Five mutations each break one property. A supervisor that starts on a due
+tick while a publish try is with its caller breaks
+`finalNeverReplacesSuccessor` (`starting-mutant-hand-over-after-start`) and,
+on a longer recipe, `takenInOrder`
+(`starting-mutant-final-status-taken-late`); one that starts over a running
+incarnation breaks `oneAtATime`; an incarnation that serves ahead of its
+`Starting` status breaks `startingFirst`
+(`starting-mutant-serve-before-starting`), and so does one that leaves with
+a published final status ahead of it
+(`starting-mutant-leave-before-starting`): `serve` and `leave` each record
+that history, so the property fails where either guard is gone. The family
+declares the depth of the safety search, 17, and holds each witness's trace
+to at most 17 states, so the judge refuses a completed log of another depth
+and a longer trace. These are finite checks at the stated bounds.
+
+### Replay against the supervisor core
+
+`bash scripts/tool.sh starting_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes
+fourteen traces with `quint run --mbt`: eight directed recipes
+(`kill_restart`, `hand_over_then_start`, `abandoned_hand_over`,
+`stop_forwarded`, `stop_in_hand_over`, `published_leave`, `stop_at_once`,
+`stop_published_leave`) and six traces of sixteen steps of
+the model's own `step` under pinned seeds, each of which starts an
+incarnation ahead of its first stop request. `stop_at_once` stops an idle
+supervisor, `stop_published_leave` ends an incarnation behind a forwarded
+stop request with its final status published, and `stop_in_hand_over` takes
+the cell's status while a hand-over is pending. They are committed under
+`crates/kestrike/src/host/starting_replay_fixtures`, each naming the model's
+sha256, its recipe, its seed and its step count, and
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` holds them to the tool's
+tables. No case of the family regenerates them.
+
+`host::starting_replay_tests` of `crates/kestrike` replays them against
+`supervise::Core`, the keeper `supervise::Unpublished`, `link::StatusCell`
+and `Agent::turn`, under a policy of the model's two tries and a backoff of
+one microsecond. A `tick` is `Event::Tick` at the model's clock. A
+publication is `StatusCell::publish` with `Event::status`. A `take` is
+`StatusCell::take` and one agent turn over the taken status. An end goes to
+the core through `Unpublished::end` with the incarnation of the stand-in
+that ended. A publish try publishes the status the keeper hands out for the
+incarnation the core's `Publish` named, and answers with `Event::Published`.
+Where the model's try is refused, the replay holds the cell's lock across
+the try: an injected refusal that stands for no take of the agent. The
+model refuses a try wherever its scheduler chooses to, so in
+`abandoned_hand_over` both tries are refused while the predecessor's
+`Starting` status stays untaken, which a take in progress would not leave.
+After every step the replay compares the core's answer with the model's
+outcome, and the answer's payload with the model's state: a start's
+incarnation and exit label, a publish try's incarnation and a wake's time.
+It compares the core's state with the fields the model holds for it, its
+last incarnation, its exit label, the clock, the count of incarnations that
+run, the running incarnation's number and whether it published `Starting`,
+the publish try with the caller, the cell's untaken status, the agent's
+row, the three history flags and the two history incarnations with the
+model's state. It reads no `turn`, tells no `kill` from `none` in `behind`,
+and reads `served`, `triesLeft` and `until` only in the states that hold
+them; `early` and `late` are its own bookkeeping of what the stand-ins
+published and of what the agent's turn kept. Together the traces reach
+every action of `step` and every outcome the model reaches.
+
+The first control plants a driver that answers a due tick during a
+hand-over with a start and steps no core: the replay of
+`abandoned_hand_over` fails at that tick, its fourth step, with
+`tick at 4: Start, recorded None`, ahead of the state comparison. A second
+planted driver steps the core and changes one payload on its way to the
+caller, and the replay fails at the step that gives it, a wake one
+microsecond late with `wake at 3 at 5`. A third control drives the recipes
+of the model's two early-start mutants on the planted start with no trace
+beside them: the cell takes the predecessor's accepted final status over the
+successor's untaken `Starting` status, and the agent, whose row holds the
+successor, drops a final status taken later. A trace with a changed
+compared field, a trace that lacks or mistypes a field the replay reads, a
+trace off its recipe and a trace of another model text fail at that place.
+The replay covers these traces with stand-in incarnations on one thread; it
+is evidence for them and for no other schedule, and it runs no process and
+no device.

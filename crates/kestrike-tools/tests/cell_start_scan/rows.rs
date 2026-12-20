@@ -907,7 +907,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 18] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 21] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -932,7 +932,22 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 18] = [
     (
         "macro_rules! head_form {\n",
         "#[cfg(any())]\nmacro_rules! head_form {\n",
-        Err("head_form is defined under an attribute other than a doc comment"),
+        Err("head_form is defined under an attribute other than a doc comment or cfg(test)"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#[cfg(test)]\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#[cfg(not(test))]\nmacro_rules! head_form {\n",
+        Err("head_form is defined under an attribute other than a doc comment or cfg(test)"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#[cfg(test)]\n#[cfg(feature = \"measure\")]\nmacro_rules! head_form {\n",
+        Err("head_form is defined under an attribute other than a doc comment or cfg(test)"),
     ),
     (
         "pub(crate) use head_form;\n",
