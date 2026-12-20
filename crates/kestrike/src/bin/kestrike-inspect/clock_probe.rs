@@ -14,12 +14,14 @@
 //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
 //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
 //! - `read=3` with the reading's `trust`, its `cause` (the reader's `Untrusted` variant, or `none`), its
-//!   `earliest` and `latest` bounds, its `width` (`inside` for a trusted reading no wider than
-//!   `--max-uncertainty-ns`, `wider` for a trusted reading past it, `unjudged` for an untrusted reading, whose
-//!   bounds mean nothing), the count of `readings` and the whole milliseconds waited from the word's start.
+//!   `earliest` and `latest` bounds in nanoseconds since the Unix epoch on the scale `--scale` names, its `width`
+//!   (`inside` for a trusted reading no wider than `--max-uncertainty-ns`, `wider` for a trusted reading past
+//!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), the count of
+//!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock.
 //!
 //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
-//! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. On AArch64,
+//! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait, and a
+//! reading that ends past `--wait-ms` is counted and is no verdict inside the wait. On AArch64,
 //! where the reader trusts no reading, and where the segment or the marker device did not open at the reader's
 //! construction, it takes one reading and waits for none.
 //!
@@ -33,7 +35,9 @@
 //! owner's open of that path does, and the word's wait bounds no open.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -129,7 +133,7 @@ pub(super) fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, S
 enum Width {
     /// A trusted reading no wider than the given width.
     Inside,
-    /// A trusted reading wider than the given width.
+    /// A trusted reading wider than the given width, or one whose bounds stand out of order.
     Wider,
     /// An untrusted reading, whose bounds mean nothing.
     Unjudged,
@@ -148,7 +152,9 @@ fn width(reading: &Reading, max_uncertainty_ns: u64) -> Width {
     }
 }
 
-/// The last reading a run took, the count of readings, and the time from the run's start to that reading.
+/// The reading a run stands on, the count of readings it took, and the time from the run's start to the end of
+/// the last of them. The reading is the last that ended at or inside the wait's bound; the first reading stands
+/// whatever the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Taken {
     pub(super) reading: Reading,
@@ -180,34 +186,37 @@ pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
     }
 }
 
-/// Takes readings until the wait's rule ends and returns the last.
+/// Takes readings until the wait's rule ends and returns the one the run stands on.
 ///
 /// A wait applies on an ordered target whose two inputs opened: the function then reads again, [`PAUSE`] apart, until
 /// a trusted reading no wider than the given width stands or `elapsed` reaches the bound, and a wider trusted reading
-/// does not end it. Where no wait applies the function takes one reading. `read` takes one reading, `elapsed` gives
-/// the time since the run's start and `pause` waits the time it is given: the function reads no clock and no file of
-/// its own.
+/// does not end it. A reading that ends past the bound, as behind a pause that overslept, is counted and is no
+/// verdict inside the wait: the run stands on the reading before it. Where no wait applies the function takes one
+/// reading, and the first reading stands whatever the bound. `read` takes one reading, `elapsed` gives the time
+/// since the run's start and `pause` waits the time it is given: the function reads no clock and no file of its own.
 pub(super) fn take(
     wait: &Wait,
     mut read: impl FnMut() -> Reading,
     mut elapsed: impl FnMut() -> Duration,
     mut pause: impl FnMut(Duration),
 ) -> Taken {
-    let mut readings = 0;
-    loop {
+    let mut taken = Taken {
+        reading: read(),
+        readings: 1,
+        waited: elapsed(),
+    };
+    let stands = |reading: &Reading| width(reading, wait.max_uncertainty_ns) == Width::Inside;
+    while wait.ordered && wait.opened && !stands(&taken.reading) && taken.waited < wait.bound {
+        pause(PAUSE.min(wait.bound - taken.waited));
         let reading = read();
-        readings += 1;
-        let waited = elapsed();
-        let stands = width(&reading, wait.max_uncertainty_ns) == Width::Inside;
-        if !(wait.ordered && wait.opened) || stands || waited >= wait.bound {
-            return Taken {
-                reading,
-                readings,
-                waited,
-            };
+        taken.readings += 1;
+        taken.waited = elapsed();
+        if taken.waited > wait.bound {
+            break;
         }
-        pause(PAUSE.min(wait.bound - waited));
+        taken.reading = reading;
     }
+    taken
 }
 
 /// The report's three lines, each with its line feed, and the exit status they stand for: 0 where the segment gave
@@ -258,6 +267,11 @@ pub(super) fn report(
 )]
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let start = Instant::now();
+    // A write at the process's file size limit comes back as that write's error, so a report or a diagnostic
+    // that cannot be written there ends 2 and not by the limit's signal. Set ahead of every write.
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
     // A diagnostic that cannot be written changes no exit status.
     let refused = |sentence: String| {
         let _ = writeln!(io::stderr(), "kestrike-inspect: clock-probe: {sentence}");
@@ -279,7 +293,13 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return refused(format!("the reader refuses its construction: {error:?}"));
         }
     };
-    let mut out = io::stdout().lock();
+    // The report goes out through a duplicate of standard output. The process's own handle reports a write that
+    // fails with a bad descriptor as done, as on a descriptor open for reading alone; a write through the
+    // duplicate returns its error.
+    let mut out = match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(out) => File::from(out),
+        Err(error) => return refused(format!("standard output: {error}")),
+    };
     let arch = std::env::consts::ARCH;
     match reported(
         &words,
@@ -306,10 +326,10 @@ pub(super) fn reported(
     elapsed: impl FnMut() -> Duration,
     pause: impl FnMut(Duration),
 ) -> io::Result<u8> {
-    // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly.
-    writeln!(
-        out,
-        "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch}",
+    // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly. The line
+    // goes out in one write.
+    let first = format!(
+        "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch}\n",
         words.segment,
         words.marker,
         words.scale.0,
@@ -317,7 +337,8 @@ pub(super) fn reported(
         words.bracket_limit_ns,
         words.max_uncertainty_ns,
         words.wait_ms,
-    )?;
+    );
+    out.write_all(first.as_bytes())?;
     out.flush()?;
     let wait = wait(words, reader.inputs().opened, arch);
     let taken = take(&wait, || reader.read(), elapsed, pause);

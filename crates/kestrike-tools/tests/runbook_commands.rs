@@ -1,12 +1,17 @@
 //! Each command that a failover runbook names stands in its program's source.
 //!
 //! A runbook under `docs/runbooks/failover/` names a command where a code span, or a line of a fenced block,
-//! starts with the name of a program of this repository and a command word: a word of lower-case letters,
-//! digits and hyphens that opens with a letter, so an option, a path and a parameter in braces are none.
+//! starts with the name of a program of this repository and a text in a command word's place: any second
+//! text that is no option, no parameter in braces or angle brackets, no variable and no path with a slash or
+//! a dot. A command word is a word of lower-case letters, digits and hyphens that opens with a letter, so a
+//! misspelled word is a command no program lists. The rule reads the text alone: a first argument that is a
+//! bare name, as a relative path of one such component, reads as a command word, so a runbook writes such a
+//! path with `./`.
 //! A program is a binary root of a crate under `crates/`: `src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or
 //! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the texts
 //! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
-//! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not. A
+//! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not, in any
+//! match of the file, one nested in an arm's body among them. A
 //! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
 //! the root lists it; the refusal names the root it read.
 //!
@@ -18,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -30,11 +36,17 @@ fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The names of the entries of `dir`, in order; none where `dir` is no directory.
+/// The names of the entries of `dir`, in order; none where no directory stands at `dir`. A directory that
+/// stands and cannot be listed fails the case by its path, so no program of it goes unread.
 fn entries(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+    let listed = match fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Vec::new();
+        }
+        Err(error) => panic!("{} is listed: {error}", dir.display()),
+    };
+    let mut names: Vec<String> = listed
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
@@ -49,26 +61,50 @@ fn is_word(text: &str) -> bool {
 }
 
 /// The names under which Cargo builds the `src/main.rs` of the crate with `manifest`: the `name` of each
-/// `[[bin]]` table that gives no `path` or gives `src/main.rs`, and the package's name where the manifest
-/// holds no `[[bin]]` table.
+/// `[[bin]]` table whose `path` is `src/main.rs`, or that gives no `path` and bears the package's name; and
+/// the package's name, unless the package sets `autobins` false or a `[[bin]]` table takes that name or that
+/// path. A `[[bin]]` table of another name with no `path` names a root under `src/bin/`.
 fn main_names(manifest: &str) -> Vec<String> {
-    let document = DeTable::parse(manifest).expect("the manifest parses");
-    let text = |table: &DeValue, key: &str| match table {
-        DeValue::Table(table) => match table.get(key).map(|value| value.get_ref()) {
+    fn member<'a>(table: &DeValue<'a>, key: &str) -> Option<DeValue<'a>> {
+        match table {
+            DeValue::Table(table) => table.get(key).map(|value| value.get_ref().clone()),
+            _ => None,
+        }
+    }
+    fn text(table: &DeValue, key: &str) -> Option<String> {
+        match member(table, key) {
             Some(DeValue::String(text)) => Some(text.to_string()),
             _ => None,
-        },
-        _ => None,
-    };
-    let named = |table: &DeValue| {
-        let path = text(table, "path");
-        text(table, "name").filter(|_| path.is_none_or(|path| path == "src/main.rs"))
-    };
-    let member = |key: &str| document.get_ref().get(key).map(|value| value.get_ref());
-    match member("bin") {
-        Some(DeValue::Array(bins)) => bins.iter().filter_map(|bin| named(bin.get_ref())).collect(),
-        _ => member("package").and_then(named).into_iter().collect(),
+        }
     }
+    let document = DeTable::parse(manifest).expect("the manifest parses");
+    let top = DeValue::Table(document.get_ref().clone());
+    let package = member(&top, "package");
+    let name = package.as_ref().and_then(|package| text(package, "name"));
+    let bins: Vec<(Option<String>, Option<String>)> = match member(&top, "bin") {
+        Some(DeValue::Array(bins)) => bins
+            .iter()
+            .map(|bin| (text(bin.get_ref(), "name"), text(bin.get_ref(), "path")))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let main = |path: &Option<String>| path.as_deref() == Some("src/main.rs");
+    let named = |(bin, path): &(Option<String>, Option<String>)| {
+        bin.clone()
+            .filter(|bin| main(path) || (path.is_none() && Some(bin) == name.as_ref()))
+    };
+    let mut names: Vec<String> = bins.iter().filter_map(named).collect();
+    let automatic = !matches!(
+        package
+            .as_ref()
+            .and_then(|package| member(package, "autobins")),
+        Some(DeValue::Boolean(false))
+    );
+    let taken = bins.iter().any(|(bin, path)| *bin == name || main(path));
+    if automatic && !taken {
+        names.extend(name);
+    }
+    names
 }
 
 /// A program of the tree: the path of its root source from the top, and the command words that source lists.
@@ -170,8 +206,16 @@ struct Read {
     unlisted: Vec<String>,
 }
 
+/// Whether `word`, the text behind a program's name, stands in a command word's place: it is no option, no
+/// parameter in braces or in angle brackets, no variable and no path with a slash or a dot.
+fn in_a_word_s_place(word: &str) -> bool {
+    !word.starts_with(['-', '{', '<', '$']) && !word.contains(['/', '.'])
+}
+
 /// Reads the runbook `name`, whose text is `text`, against `programs`. A command stands in a code span of a
-/// line outside every block, or is a line of a fenced block; its step is the last `### Step` heading above it.
+/// line outside every block, or is a line of a fenced block; its step is the last `### Step` heading above it,
+/// which a heading of that level or above ends and a deeper one keeps. A text in a command word's place that
+/// is no command word, as a misspelled one, is a command whose word no program lists.
 fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
     let mut found = Read::default();
     let mut step = None;
@@ -180,7 +224,7 @@ fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
             Some(Block::Comment) => continue,
             Some(Block::Fence) => vec![line],
             None => {
-                if line.starts_with('#') {
+                if line.starts_with('#') && !line.starts_with("####") {
                     let heading = line.strip_prefix("### Step ");
                     step = heading.and_then(|rest| Some(rest.split_once(':')?.0.to_owned()));
                 }
@@ -193,7 +237,7 @@ fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
             let (Some(name_of), Some(word)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let Some(program) = programs.get(name_of).filter(|_| is_word(word)) else {
+            let Some(program) = programs.get(name_of).filter(|_| in_a_word_s_place(word)) else {
                 continue;
             };
             found.commands.push((name_of.to_owned(), word.to_owned()));
@@ -270,29 +314,54 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
 }
 
 /// A runbook of two steps. Step 1 names the listed word, and the image scan, which has no command word.
-/// Step 2 names an absent word in a code span and another in a fenced block, beside a command of a program
-/// that is none of this repository's.
-const FIXTURE: &str = "# RB-fixture\n\n### Step 1: Read\n\n- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`.\n\n### Step 2: Read again\n\n- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, or `journalctl -u kestrike-inspect status`:\n\n```sh\nkestrike-inspect image-scan {image}\n```\n";
+/// Step 2 names an absent word and two misspelled ones in code spans and an absent word in a fenced block
+/// under a subheading of the step, beside a command of a program that is none of this repository's.
+const FIXTURE: &str = r"# RB-fixture
 
-/// Control: a fixture runbook that names two absent words is refused by the step and the line of each, and
-/// the same runbook passes once the program lists both words.
+### Step 1: Read
+
+- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`.
+
+### Step 2: Read again
+
+- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, `kestrike-inspect clock_probe` or `kestrike-inspect Clock-probe`, or `journalctl -u kestrike-inspect status`:
+
+#### In a shell
+
+```sh
+kestrike-inspect image-scan {image}
+```
+";
+
+/// Control: a fixture runbook that names absent words is refused by the step and the line of each, a
+/// misspelled word among them and a word under a subheading of its step, and the same runbook passes once the
+/// program lists each word.
 #[test]
 fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     let found = read("RB-fixture.md", FIXTURE, &inspector(&["clock-probe"]));
     let names = [
         ("kestrike-inspect", "clock-probe"),
         ("kestrike-inspect", "clock-prob"),
+        ("kestrike-inspect", "clock_probe"),
+        ("kestrike-inspect", "Clock-probe"),
         ("kestrike-inspect", "image-scan"),
     ];
     assert_eq!(found.commands, owned(&names));
+    let refusal = |line: usize, word: &str| {
+        format!(
+            "RB-fixture.md step 2, line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
+        )
+    };
     assert_eq!(
         found.unlisted,
         [
-            "RB-fixture.md step 2, line 9: `kestrike-inspect clock-prob` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"clock-prob\"",
-            "RB-fixture.md step 2, line 12: `kestrike-inspect image-scan` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"image-scan\"",
+            refusal(9, "clock-prob"),
+            refusal(9, "clock_probe"),
+            refusal(9, "Clock-probe"),
+            refusal(14, "image-scan"),
         ]
     );
-    let all = inspector(&["clock-probe", "clock-prob", "image-scan"]);
+    let all = inspector(&names.map(|(_, word)| word));
     assert_eq!(
         read("RB-fixture.md", FIXTURE, &all),
         Read {
@@ -325,6 +394,10 @@ const SOURCE: &str = r#"fn main() {
         ),
         None => {
             let serial = Some("serial"); // Some("comment") => 7,
+            let depth = match serial {
+                Some("deep") => 1,
+                _ => 0,
+            };
             matches!(serial, Some("macro"))
         }
     }
@@ -332,16 +405,19 @@ const SOURCE: &str = r#"fn main() {
 "#;
 
 /// A source lists a word by an arm on `Some(..)` alone: of one text, of several joined by `|` inside the
-/// parentheses and bound to a name, of several `Some` joined by `|`, and with a guard. A text that is no
+/// parentheses and bound to a name, of several `Some` joined by `|`, with a guard, and in a match nested in
+/// another arm's body. A text that is no
 /// command word, a text inside a further pattern, an arm on another name than `Some`, a `Some` of an
 /// expression, a comment and a macro's tokens list none, and a text that is no Rust source file is the
-/// parser's error. A crate's `src/main.rs` is built under each `[[bin]]` name that gives no other path, or
-/// under the package's name.
+/// parser's error. A crate's `src/main.rs` is built under the name of a `[[bin]]` table that names that path, or
+/// that bears the package's name and no path, and under the package's name unless the package turns its
+/// automatic binaries off or a `[[bin]]` table takes that name or that path.
 #[test]
 fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
     let expected: BTreeSet<String> = [
         "admit",
         "clock-probe",
+        "deep",
         "guarded",
         "replay",
         "show",
@@ -363,8 +439,13 @@ fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
         ),
         (
             "[package]\nname = \"kestrike\"\n\n[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\n",
-            &[][..],
+            &["kestrike"][..],
         ),
+        (
+            "[package]\nname = \"tools\"\n\n[[bin]]\nname = \"other\"\n\n[[bin]]\nname = \"tools\"\n",
+            &["tools"][..],
+        ),
+        ("[package]\nname = \"library\"\nautobins = false\n", &[][..]),
     ] {
         assert_eq!(main_names(manifest), names, "{manifest}");
     }

@@ -649,7 +649,7 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o777);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o700);
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -694,7 +694,7 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o777);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o700);
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),
@@ -1105,6 +1105,7 @@ fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_suppor
         for (device, answer) in [
             (Some(MARKER), MarkerRead::Equal),
             (Some(MARKER + 1), MarkerRead::Mismatch),
+            (Some(MARKER ^ (1 << 63)), MarkerRead::Mismatch),
             (None, MarkerRead::Unreadable),
         ] {
             let mut reader = reader(fields);
@@ -1121,6 +1122,13 @@ fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_suppor
             );
         }
     }
+    // One reader over one snapshot answers by the device as it stands at each call, over the marker's whole width.
+    let mut reader = reader(SYNCED);
+    reader.host_mut().marker = Some(MARKER);
+    reader.read();
+    assert_eq!(reader.inputs(), (true, MarkerRead::Equal));
+    reader.host_mut().marker = Some(MARKER ^ (1 << 63));
+    assert_eq!(reader.inputs(), (true, MarkerRead::Mismatch));
 }
 
 /// With no snapshot a marker the device gives has nothing to be compared with and reads unjudged, and a device that gives none reads unreadable. No snapshot stands before the first reading, over an absent segment, and behind a consistent body the reader refused.
@@ -1259,13 +1267,13 @@ fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
     }
 }
 
-/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, and the snapshot's marker reads equal behind a reading whose marker check passed. With the marker device alone the pair did not open, and its marker reads unjudged.
+/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, in its lowest bit and in its highest alike, and the snapshot's marker reads equal behind a reading whose marker check passed. With the marker device alone the pair did not open, and its marker reads unjudged.
 #[test]
 fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_gave() {
     use super::clock::PhysicalClock;
     use super::segment_v2::{SegmentV2, SegmentV2Inputs};
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-inputs", 0o777);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-inputs", 0o700);
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let read = || {
         let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
@@ -1278,10 +1286,10 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
         marker,
     };
     let mut found = vec![read()];
-    // A snapshot one second after the monotonic clock's origin and void a thousand million seconds after it: written before every reader's construction, and neither ahead of a host's clock nor stale on it.
+    // A snapshot stamped at the monotonic clock's origin and void at the last instant the reader decodes: written before every reader's construction, and neither ahead of a host's clock nor stale on it, whatever the host's uptime.
     let whole = Fields {
-        as_of: NANOS_PER_SECOND,
-        void_after: 1_000_000_000 * NANOS_PER_SECOND,
+        as_of: 0,
+        void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
         ..SYNCED
     };
     std::fs::write(&segment, image(whole)).unwrap();
@@ -1297,6 +1305,7 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
         &device(magic, MARKER)[..MARKER_LEN - 1],
         &device(magic + 1, MARKER),
         &device(magic, MARKER + 1),
+        &device(magic, MARKER ^ (1 << 63)),
         &device(magic, MARKER),
     ] {
         std::fs::write(&marker, bytes).unwrap();
@@ -1316,6 +1325,10 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
             (unavailable, gave(false, true, MarkerRead::Unreadable)),
             (unavailable, gave(true, true, MarkerRead::Unreadable)),
             (unavailable, gave(true, true, MarkerRead::Unreadable)),
+            (
+                Some(Untrusted::MarkerMismatch),
+                gave(true, true, MarkerRead::Mismatch)
+            ),
             (
                 Some(Untrusted::MarkerMismatch),
                 gave(true, true, MarkerRead::Mismatch)

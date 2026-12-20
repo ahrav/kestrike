@@ -910,7 +910,12 @@ default build opens the gate, and step 13 decides it.
   uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names; the last five have no
   default. The word runs as the user the owner's process runs under: it opens the segment and the marker device
   for reading and opens nothing else, constructs its own reader by `SegmentV2::open`, takes its `read` and writes
-  no file; the access under which an operator starts it as that user is the Required access row's. It prints a
+  no file; the access under which an operator starts it as that user is the Required access row's. It runs in
+  the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
+  monotonic stamps with its own clock: the operator reads the link `ns/time` under `/proc/self` in the shell
+  that starts the probe and under the process directory of the clock daemon and, where it runs, of the owner's
+  process, each by `readlink`, and a run whose link is not shown equal to theirs reads each of its three reads
+  blocked and not passed. It prints a
   first line with the words it took and its target architecture, which records the paths and the settings of the
   run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
   device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with

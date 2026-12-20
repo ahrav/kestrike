@@ -60,6 +60,10 @@ fn a_trusted_reading_inside_the_width_behind_two_passing_reads_ends_0() {
         "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
     );
     assert_eq!(status, 0);
+    // A narrower reading lies inside the width as well.
+    let (lines, status) = report(PASSING, &once(trusted(WIDTH - 1)), WIDTH);
+    assert!(lines.contains(" width=inside "), "{lines}");
+    assert_eq!(status, 0);
 }
 
 /// A trusted reading one nanosecond wider than the given width ends 1 and prints its bounds as trusted. So does
@@ -133,6 +137,11 @@ fn the_report_prints_the_count_of_readings_and_the_whole_milliseconds_waited() {
 /// Runs `take` over `script`, one reading a call with the last one repeated, and a clock that only the pauses
 /// move. Returns what `take` returned and each pause it asked for.
 fn taken(wait: Wait, script: &[Reading]) -> (Taken, Vec<Duration>) {
+    oversleeping(wait, script, Duration::ZERO)
+}
+
+/// [`taken`] with pauses that each last `late` longer than the time they are asked for.
+fn oversleeping(wait: Wait, script: &[Reading], late: Duration) -> (Taken, Vec<Duration>) {
     let clock = Cell::new(Duration::ZERO);
     let pauses = RefCell::new(Vec::new());
     let mut at = 0;
@@ -145,10 +154,11 @@ fn taken(wait: Wait, script: &[Reading]) -> (Taken, Vec<Duration>) {
         },
         || clock.get(),
         |pause| {
-            clock.set(clock.get() + pause);
+            clock.set(clock.get() + pause + late);
             pauses.borrow_mut().push(pause);
         },
     );
+    assert_eq!(taken.readings, at as u64, "each reading taken is counted");
     (taken, pauses.into_inner())
 }
 
@@ -183,22 +193,59 @@ fn a_wider_trusted_reading_does_not_end_the_wait_and_one_inside_the_width_does()
     assert_eq!(pauses, [PAUSE, PAUSE]);
 }
 
-/// A wait with no such reading ends with the reading taken at its bound: the last pause is cut to the time left,
-/// and no reading follows the bound.
+/// A wait with no such reading ends with the reading taken at its bound, the last of the run's readings: the
+/// last pause is cut to the time left, and no reading follows the bound.
 #[test]
 fn a_wait_with_no_passing_reading_ends_with_the_reading_taken_at_its_bound() {
     let bound = 2 * PAUSE + PAUSE / 2;
-    let script = [Reading::untrusted(Untrusted::NoWriterUpdate)];
+    let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
+    let script = [floor, floor, floor, trusted(WIDTH + 1)];
     let (taken, pauses) = taken(waiting(bound), &script);
     assert_eq!(
         taken,
         Taken {
-            reading: script[0],
+            reading: script[3],
             readings: 4,
             waited: bound,
         }
     );
     assert_eq!(pauses, [PAUSE, PAUSE, PAUSE / 2]);
+}
+
+/// A reading that ends past the bound earns nothing: behind a pause that oversleeps, a trusted reading inside
+/// the width is counted, the run stands on the reading before it, and the report ends 1. The same reading
+/// taken first stands whatever the bound, as a run with a bound of zero needs.
+#[test]
+fn a_reading_that_ends_past_the_bound_is_no_verdict_inside_the_wait() {
+    let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
+    let script = [floor, trusted(WIDTH)];
+    let (late, pauses) = oversleeping(waiting(2 * PAUSE), &script, 3 * PAUSE);
+    assert_eq!(
+        late,
+        Taken {
+            reading: floor,
+            readings: 2,
+            waited: 4 * PAUSE,
+        }
+    );
+    assert_eq!(pauses, [PAUSE]);
+    assert_eq!(report(PASSING, &late, WIDTH).1, 1);
+    let clock = Cell::new(3 * PAUSE);
+    let first = take(
+        &waiting(2 * PAUSE),
+        || trusted(WIDTH),
+        || clock.get(),
+        |_| panic!("a first reading that stands is followed by no pause"),
+    );
+    assert_eq!(
+        first,
+        Taken {
+            reading: trusted(WIDTH),
+            readings: 1,
+            waited: 3 * PAUSE,
+        }
+    );
+    assert_eq!(report(PASSING, &first, WIDTH).1, 0);
 }
 
 /// No wait applies on a target whose reader trusts no reading, or where an input did not open: one reading is
@@ -286,37 +333,28 @@ fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
 }
 
 /// A run over two inputs that opened and give nothing waits to its bound on x86-64 and takes one reading on
-/// AArch64. `/dev/null` opens as both paths and gives no byte, so every reading is `Missing`; the clock is the
-/// case's own and only the pauses move it. The report holds the first line with the target's name, each read as
-/// the reader gave it, and the count of readings behind the pauses the run asked for.
+/// AArch64; over an input that did not open it takes one reading on x86-64 as well. `/dev/null` opens and gives
+/// no byte, so every reading is `Missing`, and no path under it opens; the clock is the case's own and only the
+/// pauses move it. The report holds the first line with the paths and the target's name, each read as the
+/// reader gave it, and the count of readings behind the pauses the run asked for.
 #[test]
 fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
-    let settings = [
-        "--segment",
-        "/dev/null",
-        "--marker",
-        "/dev/null",
-        "--scale",
-        "utc-smeared",
-        "--read-attempts",
-        "4",
-        "--bracket-limit-ns",
-        "1000000",
-        "--max-uncertainty-ns",
-        "6",
-        "--wait-ms",
-        "25",
-    ];
-    let words = words(settings.into_iter().map(OsString::from))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    for (arch, expected, counts) in [
+    let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
+    for (arch, marker, expected, counts) in [
+        ("x86_64", "/dev/null", waited, "readings=4 waited-ms=25"),
+        ("aarch64", "/dev/null", &[][..], "readings=1 waited-ms=0"),
         (
             "x86_64",
-            &[PAUSE, PAUSE, PAUSE / 2][..],
-            "readings=4 waited-ms=25",
+            "/dev/null/absent",
+            &[][..],
+            "readings=1 waited-ms=0",
         ),
-        ("aarch64", &[][..], "readings=1 waited-ms=0"),
     ] {
+        let settings = format!(
+            "--segment /dev/null --marker {marker} --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 25"
+        );
+        let words = words(settings.split(' ').map(OsString::from))
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
         let reader = SegmentV2::open(
             &words.segment,
             &words.marker,
@@ -340,12 +378,12 @@ fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
             },
         )
         .unwrap();
-        assert_eq!(status, 1, "{arch}");
-        assert_eq!(pauses.into_inner(), expected, "{arch}");
+        assert_eq!(status, 1, "{arch} {marker}");
+        assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!(
-                "clock-probe segment=\"/dev/null\" marker=\"/dev/null\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\nread=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
+                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\nread=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
             )
         );
     }

@@ -239,9 +239,11 @@ fn a_writerless_fifo_is_refused_without_blocking() {
 
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch
 /// directory before it starts the program. No case is ordered by a clock: the files stand whole before the run,
-/// the segment's instants are fixed values that every host's monotonic clock lies between, a run takes one
-/// reading, and the bracket limit is wider than any pause of the host. Each run is held to writing nothing: the
-/// directory's listing and each entry's bytes, mode and modification time are equal before and after it.
+/// the segment's instants are the first and the last the reader decodes, so every host's monotonic clock lies
+/// between them, a run takes one reading, and the bracket limit is wider than any pause of the host. Each run
+/// that [`probe`] or [`launched`] starts has the scratch directory as its working directory and is held to
+/// writing nothing: the directory's listing and each entry's bytes, mode and modification time are equal
+/// before and after it.
 ///
 /// The reader trusts a snapshot only where the writer's update falls between the reader's construction and its
 /// reading, which no file written before the program's start can show. So no case here reads `trusted` or
@@ -251,7 +253,8 @@ mod clock_probe {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -273,18 +276,18 @@ mod clock_probe {
         "0",
     ];
 
-    /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of` one
-    /// second after the monotonic clock's origin, void a thousand million seconds after it, a bound of 500 µs, the
-    /// marker `MARKER`, a drift rate of 50,000 ppb, the status synchronized and disruption support on. A reader
-    /// constructed later than one second after boot reads the snapshot as written before its construction and not
-    /// yet void.
+    /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of`
+    /// at the monotonic clock's origin, void at the last second the reader decodes, a bound of 500 µs, the
+    /// marker `MARKER`, a drift rate of 50,000 ppb, the status synchronized and disruption support on. Every
+    /// reader reads the snapshot as written before its construction and not yet void, whatever the host's
+    /// uptime.
     fn segment() -> Vec<u8> {
         let mut bytes = vec![0; 80];
         bytes[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
         bytes[8..12].copy_from_slice(&80u32.to_le_bytes());
         bytes[12..14].copy_from_slice(&2u16.to_le_bytes());
         bytes[14..16].copy_from_slice(&4u16.to_le_bytes());
-        for (at, seconds) in [(16, 1i64), (32, 1_000_000_000)] {
+        for (at, seconds) in [(16, 0i64), (32, 18_446_744_073)] {
             bytes[at..at + 8].copy_from_slice(&seconds.to_le_bytes());
         }
         bytes[48..56].copy_from_slice(&500_000i64.to_le_bytes());
@@ -350,6 +353,22 @@ mod clock_probe {
         (meta.mtime(), meta.mtime_nsec(), entries)
     }
 
+    /// Starts the program in the fixture's directory, as `configure` completes its command, and holds the run
+    /// to leaving the directory as it stood: a file the run made under a relative name stands in the listing.
+    fn launched(fixture: &Fixture, configure: impl FnOnce(&mut Command)) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command.env_clear().current_dir(&fixture.0);
+        configure(&mut command);
+        let before = listing(&fixture.0);
+        let output = command.output().unwrap();
+        assert_eq!(
+            listing(&fixture.0),
+            before,
+            "the run changed the directory: {command:?}"
+        );
+        output
+    }
+
     /// Runs `clock-probe` on the fixture's two paths with `words` behind them, and holds the run to leaving the
     /// directory as it stood.
     fn probe(fixture: &Fixture, words: &[&OsStr]) -> Output {
@@ -362,14 +381,9 @@ mod clock_probe {
             marker.as_os_str(),
         ];
         args.extend(words);
-        let before = listing(&fixture.0);
-        let output = inspect(&args);
-        assert_eq!(
-            listing(&fixture.0),
-            before,
-            "the run changed the directory: {words:?}"
-        );
-        output
+        launched(fixture, |command| {
+            command.args(&args);
+        })
     }
 
     fn settings() -> Vec<&'static OsStr> {
@@ -563,7 +577,6 @@ mod clock_probe {
                 output.stdout, b"",
                 "{words:?}: a refused run reports nothing"
             );
-            stderr.into_owned()
         };
         for word in 0..SETTINGS.len() / 2 {
             let mut words = settings();
@@ -643,42 +656,130 @@ mod clock_probe {
     }
 
     /// A report that cannot be written ends 2 and says so on standard error, so the run does not end 1 as an
-    /// untrusted reading does. A diagnostic that cannot be written changes no exit status: a refused command
-    /// line ends 2 with standard error on a full device as well.
+    /// untrusted reading does: on a full device, and on a standard output opened for reading alone, whose
+    /// failed write the process's own handle would report as done. A diagnostic that cannot be written
+    /// changes no exit status: a refused command line ends 2 with standard error on a full device as well.
+    /// Each run stands over a whole segment and its marker and leaves the directory as it stood.
     #[test]
     fn a_report_that_cannot_be_written_ends_2() {
         let fixture = Fixture::new("full");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
         let full = || {
             fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
                 .unwrap()
         };
-        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-            .env_clear()
-            .arg("clock-probe")
-            .arg("--segment")
-            .arg(fixture.segment())
-            .arg("--marker")
-            .arg(fixture.marker())
-            .args(SETTINGS)
-            .stdout(full())
-            .output()
-            .unwrap();
+        for unwritable in [full(), fs::File::open(fixture.segment()).unwrap()] {
+            let output = launched(&fixture, |command| {
+                command
+                    .arg("clock-probe")
+                    .arg("--segment")
+                    .arg(fixture.segment())
+                    .arg("--marker")
+                    .arg(fixture.marker())
+                    .args(SETTINGS)
+                    .stdout(unwritable);
+            });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(status(&output), Some(2), "{stderr}");
+            assert!(
+                stderr.starts_with("kestrike-inspect: clock-probe: writing the report: "),
+                "{stderr}"
+            );
+        }
+        let refused = launched(&fixture, |command| {
+            command.arg("clock-probe").stderr(full());
+        });
+        assert_eq!(status(&refused), Some(2));
+        assert_eq!(refused.stdout, b"");
+    }
+
+    /// A report directed to a regular file at the process's file size limit ends 2, as every report that
+    /// cannot be written does, and not by the limit's signal: the word takes that signal as the write's error.
+    /// A shell sets the limit to zero and becomes the program. The premise shows that under the same limit a
+    /// write ends a process that keeps the signal's default disposition, as the shell itself does.
+    #[test]
+    fn a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal() {
+        let fixture = Fixture::new("limit");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let report = fixture.0.join("report");
+        let limited = |script: &str, words: &[&OsStr], out: fs::File| {
+            Command::new("/bin/sh")
+                .env_clear()
+                .current_dir(&fixture.0)
+                .args(["-c", script, "sh"])
+                .args(words)
+                .stdout(out)
+                .output()
+                .unwrap()
+        };
+        let created = fs::File::create(&report).unwrap();
+        let premise = limited("ulimit -f 0; echo report", &[], created);
+        assert_eq!(
+            premise.status.signal(),
+            Some(libc::SIGXFSZ),
+            "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+        );
+        let (segment, marker) = (fixture.segment(), fixture.marker());
+        let mut words: Vec<&OsStr> = vec![
+            OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect")),
+            "clock-probe".as_ref(),
+            "--segment".as_ref(),
+            segment.as_os_str(),
+            "--marker".as_ref(),
+            marker.as_os_str(),
+        ];
+        words.extend(settings());
+        let opened = fs::OpenOptions::new().write(true).open(&report).unwrap();
+        let before = listing(&fixture.0);
+        let output = limited("ulimit -f 0; exec \"$@\"", &words, opened);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(status(&output), Some(2), "{stderr}");
+        assert_eq!(status(&output), Some(2), "{output:?}");
         assert!(
             stderr.starts_with("kestrike-inspect: clock-probe: writing the report: "),
             "{stderr}"
         );
-        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-            .env_clear()
-            .arg("clock-probe")
-            .stderr(full())
-            .output()
-            .unwrap();
-        assert_eq!(status(&refused), Some(2));
-        assert_eq!(refused.stdout, b"");
+        assert_eq!(listing(&fixture.0), before, "the run wrote nothing");
+        assert_eq!(fs::read(&report).unwrap(), b"");
+    }
+
+    /// Read access to the two files is all a run needs: over a segment and a marker device that their owner
+    /// can only read, in a directory that takes no new entry, the run reads both and reports as it does over
+    /// writable ones. The premise shows that the user of the case cannot open the marker device for writing,
+    /// which a user that passes every permission check can; the case holds nothing for such a user.
+    #[test]
+    fn a_run_needs_read_access_to_its_two_files_alone() {
+        let fixture = Fixture::new("read-only");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let mode = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&fixture.segment(), 0o400);
+        mode(&fixture.marker(), 0o400);
+        mode(&fixture.0, 0o500);
+        let writable = fs::OpenOptions::new()
+            .write(true)
+            .open(fixture.marker())
+            .is_ok();
+        let reads = (!writable).then(|| reads(&fixture, &probe(&fixture, &settings()), 1));
+        mode(&fixture.0, 0o700);
+        match reads {
+            Some(reads) => assert_eq!(
+                reads,
+                [
+                    "read=1 readable".to_owned(),
+                    "read=2 equal".to_owned(),
+                    untrusted("NoWriterUpdate"),
+                ]
+            ),
+            None => {
+                eprintln!("the case's user opens a read-only file for writing: nothing is held")
+            }
+        }
     }
 
     /// `clock-probe` is a command word as the first argument alone. Behind another argument it is the image
