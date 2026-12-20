@@ -6515,6 +6515,11 @@ fn taken_behind_bump(
             && stall.contains(&(read + 1))
             && stall.contains(&(at + 1))
     });
+    // From the record the bump wrote through the version the takeover read, the shard names one active volume:
+    // a version at the bumped count that names another is no part of the held restart's record.
+    let kept = raised.is_some_and(|(read, edge)| {
+        (versions[read + 1..=at].iter()).all(|version| version.active == edge[1].active)
+    });
     // The takeover's write is the whole record `flip::taken_over` gives for the version ahead of it: the named
     // standby as owner, one attempt above, no standby, and every other member kept.
     let current = flip::taken_over(bump, Target::of(bump), taken.owner).ok() == Some(*taken);
@@ -6539,10 +6544,10 @@ fn taken_behind_bump(
         (recovery.tenure, recovery.host) == (served, taken.owner)
             && (recovery.sweep).is_some_and(|(of, received)| of > 0 && of == received)
     };
-    let swept = taken.active == bump.active && shard.recoveries.iter().any(whole);
+    let swept = kept && taken.active == bump.active && shard.recoveries.iter().any(whole);
     let warm = (shard.recoveries.iter()).any(|recovery| whole(recovery) && recovery.after_crash);
     (
-        bumped && current && named && committed,
+        bumped && kept && current && named && committed,
         ahead && unserved && swept,
         warm,
     )

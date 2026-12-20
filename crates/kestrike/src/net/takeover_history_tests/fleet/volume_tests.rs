@@ -314,6 +314,29 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         reached.contains(&(false, hosts::SUPERSEDED_UNSERVED)),
         "{reached:?}"
     );
+    // The shard names one active volume from the record the bump wrote through the version the takeover read: a
+    // version at the bumped count between the two that names another volume, which the takeover's write then
+    // keeps, misses both witnesses.
+    let mut switched = taken.clone();
+    let other = switched.shards[FAULTED + 1].placement.volume;
+    let mut histories = switched.evidence.histories.iter_mut();
+    let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+    let at = takeover_of(versions);
+    let between = ShardRecord {
+        active: other,
+        ..versions[at - 1]
+    };
+    versions.insert(at, between);
+    for version in &mut versions[at + 1..] {
+        version.active = other;
+    }
+    let reached = hosts::situations(&switched);
+    for witness in [hosts::CURRENT_TAKEOVER, hosts::SUPERSEDED_UNSERVED] {
+        assert!(
+            reached.contains(&(false, witness)),
+            "{witness}: {reached:?}"
+        );
+    }
     // The taker's whole sweep read as a first recovery, not one behind a crash, keeps the takeover's witnesses and
     // misses the warm restart's.
     let cold = altered(&taken, |r| {
