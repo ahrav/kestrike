@@ -2238,8 +2238,9 @@ thread_local! {
 ///   refuses is told and none is published.
 ///
 /// A publication replaces a regular file that stands at the name, and fails on an entry of another kind that
-/// its lookup ahead of the write finds there; an entry of another kind that takes the name behind that lookup
-/// is replaced by the rename.
+/// its lookup ahead of the write finds there. An entry of another kind that takes the name behind that lookup
+/// is not refused by it: the rename replaces it where a regular file can replace it, a FIFO or a link among
+/// them, and fails on a directory.
 /// One that fails is told, exits 1 with no `RESULT`,
 /// and is followed by no second publication under that name, which would begin by unlinking an entry at the
 /// staging name that can be another writer's; the report's bytes can stand at the name then, since
