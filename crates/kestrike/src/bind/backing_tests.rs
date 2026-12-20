@@ -878,3 +878,134 @@ fn both_gates_decode_the_escapes_of_a_mount_point_and_a_root_that_hold_a_space()
          second and the fourth row are the controls, which both gates admit"
     );
 }
+const KERNEL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+const BOUND_ADMITTED: i32 = 40;
+const BESIDE_REFUSED: i32 = 41;
+const ELSEWHERE_REFUSED: i32 = 42;
+const NO_LOCK: i32 = 43;
+const HELD_REFUSED: i32 = 44;
+const SHOWN_ADMITTED: i32 = 45;
+const NO_DIRECTORY: i32 = 46;
+
+/// Runs in a forked copy. In a user and a mount namespace the copy binds `root` over itself, binds `/proc` at
+/// `proc`, mounts a tmpfs at `run` and at `srv/memory`, binds `run/kestrike` at `var/lib/kestrike` and enters
+/// `root` by `chroot`. It then reads both gates with no stand-in root and no stand-in table, so the gates read
+/// `/run` and the copy's own mount table, and it reads the lock's gate a second time once a bind shows `/srv` at
+/// `/run/media`.
+fn gates_on_real_mounts(root: &Path) -> i32 {
+    use super::configfs_pin_tests::{NO_CHROOT, mount_code, own_user_namespace};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let refused = Err(AdmissionError::StateDirectory);
+    let binds = libc::MS_BIND | libc::MS_REC;
+    let tmpfs = |at: &str| -> Result<(), i32> {
+        mount_code(Path::new("none"), &root.join(at), c"tmpfs", 0)?;
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(root.join(at), mode).map_err(|_| NO_DIRECTORY)
+    };
+    let private = |at: &str| {
+        let made = fs::DirBuilder::new().mode(0o700).create(root.join(at));
+        made.map_err(|_| NO_DIRECTORY)
+    };
+    let placed = (|| {
+        own_user_namespace(libc::CLONE_NEWNS)?;
+        mount_code(root, root, c"", libc::MS_BIND)?;
+        mount_code(Path::new("/proc"), &root.join("proc"), c"", binds)?;
+        tmpfs("run")?;
+        tmpfs("srv/memory")?;
+        private("run/kestrike")?;
+        private("srv/memory/state")?;
+        let (bound, state) = (root.join("run/kestrike"), root.join("var/lib/kestrike"));
+        mount_code(&bound, &state, c"", libc::MS_BIND)
+    })();
+    if let Err(code) = placed {
+        return code;
+    }
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    if super::authority_directory(Path::new("/var/lib/kestrike")) != refused {
+        return BOUND_ADMITTED;
+    }
+    if super::authority_directory(Path::new("/srv/state")).is_err() {
+        return BESIDE_REFUSED;
+    }
+    if super::authority_directory(Path::new("/srv/memory/state")).is_err() {
+        return ELSEWHERE_REFUSED;
+    }
+    let Ok(lock) = OwnerLock::acquire(Path::new("/srv/state")) else {
+        return NO_LOCK;
+    };
+    if lock.check_authority_directory().is_err() {
+        return HELD_REFUSED;
+    }
+    let shown = fs::create_dir("/run/media").map_err(|_| NO_DIRECTORY);
+    let shown = shown.and_then(|()| {
+        mount_code(
+            Path::new("/srv"),
+            Path::new("/run/media"),
+            c"",
+            libc::MS_BIND,
+        )
+    });
+    if let Err(code) = shown {
+        return code;
+    }
+    if lock.check_authority_directory() != refused {
+        return SHOWN_ADMITTED;
+    }
+    0
+}
+
+#[test]
+fn both_gates_read_real_mounts_under_the_names_of_run() {
+    use super::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
+    use super::fixture::{not_run, run_body};
+    use std::os::unix::fs::DirBuilderExt;
+    run_body(
+        "bind::backing_tests::both_gates_read_real_mounts_under_the_names_of_run",
+        KERNEL_DEADLINE,
+        || {
+            let owner = fs::metadata("/proc/self").unwrap().uid();
+            let states = super::authority_tests::states(owner);
+            let root = crate::scratch::own_dir(&states, "kernel-table", 0o755);
+            let root = fs::canonicalize(root).unwrap();
+            let made = [
+                ("proc", 0o755),
+                ("run", 0o755),
+                ("var/lib/kestrike", 0o700),
+                ("srv/state", 0o700),
+                ("srv/memory", 0o755),
+            ];
+            for (at, mode) in made {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(mode).recursive(true);
+                builder.create(root.join(at)).unwrap();
+            }
+            let outcome = in_a_copy(|| gates_on_real_mounts(&root));
+            fs::remove_dir_all(&root).unwrap();
+            match outcome {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => panic!("premise: a mount fails with an error other than a refusal"),
+                NO_DIRECTORY => panic!("premise: a directory of the layout is made"),
+                BOUND_ADMITTED => {
+                    panic!("a bind of `/run/kestrike` at `/var/lib/kestrike` is admitted")
+                }
+                BESIDE_REFUSED => panic!("a directory of the disk beside the bind is refused"),
+                ELSEWHERE_REFUSED => {
+                    panic!("a tmpfs that no mount shows at or below `/run` is refused")
+                }
+                NO_LOCK => panic!("premise: the owner lock of `/srv/state` is taken"),
+                HELD_REFUSED => panic!("the lock's gate refuses the directory beside the bind"),
+                SHOWN_ADMITTED => {
+                    panic!(
+                        "the lock's gate admits its directory behind a bind of `/srv` at `/run/media`"
+                    )
+                }
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
