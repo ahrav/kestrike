@@ -3976,6 +3976,36 @@ fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_prin
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The entry guard calls the builtin `unset`, which bypasses a startup file's function named
+/// `unset`.
+#[test]
+fn a_function_named_unset_leaves_the_entry_guard_s_unset_of_the_script_s_names() {
+    let function = "unset() { :; }";
+    let mut wrong = Vec::new();
+
+    let (leaves, next) = NEXT[0];
+    let mut host = Host::new("unset-function-integer");
+    unanswered(&host, Some((HOLDS[0].1, leaves)));
+    let mut command = host.measure_behind(&format!("{function}\ndeclare -i status"));
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let said = stderr.contains("measure.sh: reach-measure hold gave no status");
+    let went_on = host.root.join(next).exists();
+    if code != Some(125) || !said || went_on {
+        wrong.push(format!(
+            "an integer `status` and a missing answer: exit {code:?}, {next} stands {went_on}: {stderr}"
+        ));
+    }
+
+    let mut host = Host::new("unset-function-readonly");
+    let mut command = host.measure_behind(&format!("{function}\nreadonly status"));
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let said = stderr.contains("is a name reference or a read-only variable");
+    if code != Some(2) || !said || host.root.join("state").exists() {
+        wrong.push(format!("a read-only `status`: exit {code:?}: {stderr}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_function_named_mapfile_or_rm_leaves_the_answer_s_read_and_its_directory_s_removal() {
     let mut wrong = Vec::new();
