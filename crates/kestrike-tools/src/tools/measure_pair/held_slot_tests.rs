@@ -1,7 +1,7 @@
-//! The command against a run of the measuring driver whose client held one request of the
-//! saturation and then failed it. The driver writes each file here, on its stand-in with one
-//! GET kept back, so the files are a run's own: the closed loop holds its two requests in
-//! flight through the whole phase, and one request among thousands ends in an error.
+//! The command against a run of the measuring driver whose client held one request of a closed
+//! loop and then failed it. The driver writes each file here, on its stand-in with one call
+//! kept back, so the files are a run's own: the closed loop holds its two requests in flight
+//! through the whole phase, and one request among a thousand or more ends in an error.
 
 use std::collections::BTreeMap;
 
@@ -30,15 +30,23 @@ const WORKLOAD: &str = r#"{
 /// and the load's 8 fills and the steady phase's 30 GETs, which all hit, stand ahead of it.
 const FIRST_SATURATION_GET: u64 = 8 + 30;
 
-/// The driver's stand-in with one GET kept back: the GET of the token `kept` is admitted, held
-/// for `hold_us` microseconds of the stand-in's clock and then handed over as failed, by no
-/// owner. Every other call is the stand-in's.
+/// The driver's stand-in with one call kept back: the GET or the PUT of the token `kept` is
+/// admitted, held for `hold_us` microseconds of the stand-in's clock and then handed over as
+/// failed, by no owner. Every other call is the stand-in's.
 struct Holding {
     stand_in: StandIn,
     kept: u64,
     hold_us: u64,
-    /// The kept GET's token and the clock at which it is handed over, while the client holds it.
+    /// The kept call's token and the clock at which it is handed over, while the client holds it.
     due: Option<(u64, u64)>,
+}
+
+impl Holding {
+    /// Admits the kept call of `token` and notes the clock at which it is handed over.
+    fn keep(&mut self, token: u64) -> Admission {
+        self.due = Some((token, self.stand_in.now_us() + self.hold_us));
+        Admission::Admitted
+    }
 }
 
 impl Client for Holding {
@@ -46,12 +54,14 @@ impl Client for Holding {
         if token != self.kept {
             return self.stand_in.get(token, key);
         }
-        self.due = Some((token, self.stand_in.now_us() + self.hold_us));
-        Admission::Admitted
+        self.keep(token)
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
-        self.stand_in.put(token, key, metadata, body)
+        if token != self.kept {
+            return self.stand_in.put(token, key, metadata, body);
+        }
+        self.keep(token)
     }
 
     fn poll(&mut self, decided: &mut Vec<Decided>) {
@@ -80,10 +90,11 @@ impl Client for Holding {
     }
 }
 
-/// The lines of the file the driver writes on a stand-in that holds the saturation's first GET
-/// for `hold_us` microseconds, and on the stand-in alone where `hold_us` is `None`.
-fn driven(hold_us: Option<u64>) -> Vec<String> {
-    let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
+/// The lines of the file the driver writes for `workload` on a stand-in that holds the call of
+/// the token `kept.0` for `kept.1` microseconds, and on the stand-in alone where `kept` is
+/// `None`.
+fn driven(workload: &str, kept: Option<(u64, u64)>) -> Vec<String> {
+    let workload = Workload::read(workload.as_bytes()).expect("the workload reads");
     let mut taped = Vec::new();
     tape::write(&workload, 1, &mut taped).expect("the tape is written");
     let taped = String::from_utf8(taped).expect("the tape is UTF-8");
@@ -98,11 +109,12 @@ fn driven(hold_us: Option<u64>) -> Vec<String> {
     );
     let plan = plan.expect("the plan holds the workload's values");
     let tape = Tape::read(&taped, plan).expect("the driver's reader takes the tape");
+    // A token no call of the run spends keeps no call back.
+    let (kept, hold_us) = kept.unwrap_or((u64::MAX, 0));
     let mut client = Holding {
         stand_in: StandIn::default(),
-        // A token no call of the run spends keeps no GET back.
-        kept: hold_us.map_or(u64::MAX, |_| FIRST_SATURATION_GET),
-        hold_us: hold_us.unwrap_or(0),
+        kept,
+        hold_us,
         due: None,
     };
     let mut samples = Vec::new();
@@ -156,13 +168,14 @@ fn a_throughput_row_gives_a_note_where_other_outcomes_held_its_phase_s_slots() {
     };
     let printed = |out: &str, line: &str| out.lines().any(|found| found == line);
 
-    let (ended, record) = recorded(&desk, &driven(None), "alone.json");
+    let (ended, record) = recorded(&desk, &driven(WORKLOAD, None), "alone.json");
     let alone = line(128_000, 127_360, 128_640);
     assert!(printed(&ended.out, &alone), "{alone}\n{}", ended.out);
     assert_eq!(held(&record, &["in_flight_mean", "saturation"]), "2.0");
 
     for (hold_us, name) in [(1_900_000, "held.json"), (201_000, "over.json")] {
-        let (ended, record) = recorded(&desk, &driven(Some(hold_us)), name);
+        let kept = Some((FIRST_SATURATION_GET, hold_us));
+        let (ended, record) = recorded(&desk, &driven(WORKLOAD, kept), name);
         assert!(ended.err.contains(&note(hold_us)), "{:#?}", ended.err);
         assert!(!ended.out.contains("hit-throughput"), "{}", ended.out);
         assert!(ended.out.contains("fill-throughput"), "{}", ended.out);
@@ -171,8 +184,91 @@ fn a_throughput_row_gives_a_note_where_other_outcomes_held_its_phase_s_slots() {
         assert_eq!(held(&record, &["in_flight_mean", "saturation"]), "2.0");
     }
 
-    let (ended, record) = recorded(&desk, &driven(Some(200_000)), "bound.json");
+    let kept = Some((FIRST_SATURATION_GET, 200_000));
+    let (ended, record) = recorded(&desk, &driven(WORKLOAD, kept), "bound.json");
     let bound = line(121_600, 63_680, 128_640);
     assert!(printed(&ended.out, &bound), "{bound}\n{}", ended.out);
     assert_eq!(held(&record, &["outcomes", "error"]), "1");
+}
+
+/// The fills' throughput row is held to the same bound. The load of [`WORKLOAD`] over 1,000
+/// keys puts 1,000 fills of 64 bytes through two slots, one fill a slot in each turn of 1,000
+/// microseconds, and its first PUT is the run's first call, the token 0.
+///
+/// With that PUT held for 52,000 microseconds and then failed, the other slot ends one fill a
+/// turn through 52 turns, 473 turns end two and a last turn ends the one left: 999 fills over
+/// a span of 526,000 microseconds, a slot time of 1,052,000, of which a twentieth is 52,600.
+/// The held PUT's 52,000 stand under it and the line stands: 63,936 bytes over the span are
+/// 121,551 a second, the first tenth of the span ends 52 fills, 63,269 bytes a second, and a
+/// tenth of 53 turns ends 106, 128,973. Held one turn longer, 53,000 microseconds, the PUT
+/// fails as the 53rd turn ends, 473 turns end the 946 fills left, and the span is 526,000
+/// again: the 53,000 stand above the 52,600, and the row gives its note and no line. One of
+/// 1,000 fills ended otherwise and both runs hold two requests in flight but for the one
+/// empty slot of the first run's last turn, so the count and the width pass both.
+///
+/// The case rejects a reader that holds the saturation's row to the bound and not the load's.
+#[test]
+fn the_fills_throughput_row_gives_a_note_where_a_failed_put_held_the_load_s_slots() {
+    let desk = Desk::new();
+    let workload = WORKLOAD.replace("\"population_objects\": 8", "\"population_objects\": 1000");
+    assert_ne!(workload, WORKLOAD, "the load holds 1,000 fills");
+    desk.put("workload.json", &workload);
+
+    let under = driven(&workload, Some((0, 52_000)));
+    let (ended, record) = recorded(&desk, &under, "under.json");
+    let line = "MEASURE {\"target\": \"io2.fill-throughput\", \"value\": 121551, \"low\": 63269, \
+                \"high\": 128973}";
+    assert!(
+        ended.out.lines().any(|found| found == line),
+        "{}",
+        ended.out
+    );
+    assert_eq!(held(&record, &["held_share", "load"]), "0.05");
+
+    let (ended, record) = recorded(&desk, &driven(&workload, Some((0, 53_000))), "over.json");
+    let note = "measure-pair: fill-throughput: the requests of phase load that ended with \
+                another outcome held 53000 microseconds in flight, above the 52600 that a \
+                twentieth of the phase's slot time, its span times the workload file's \
+                concurrency of 2, allows";
+    assert!(
+        ended.err.iter().any(|found| found == note),
+        "{:#?}",
+        ended.err
+    );
+    assert!(!ended.out.contains("fill-throughput"), "{}", ended.out);
+    assert_eq!(held(&record, &["outcomes", "error"]), "1");
+    assert_eq!(held(&record, &["in_flight_mean", "load"]), "2.0");
+    assert_eq!(held(&record, &["held_share", "load"]), "0.051");
+}
+
+/// The record states, for each closed phase, the share of the phase's slot time that its
+/// requests of another outcome held, rounded up to a thousandth, whether or not the phase's
+/// throughput row gives its line. The saturation of [`WORKLOAD`] has a slot time of 4,000,000
+/// microseconds. On the stand-in alone no request ends otherwise, and both shares are 0. A
+/// GET held 200,000 microseconds holds a twentieth, 0.05, and the line stands; one held
+/// 201,000 holds 0.05025, which reads 0.051, above the bound as the withheld line is; and
+/// one held 1,900,000 holds 0.475.
+///
+/// The case rejects a record that rounds the share down, under which the run past the bound
+/// reads at it, and one that takes the share of the rows of every outcome.
+#[test]
+fn the_record_states_the_share_of_a_phase_s_slot_time_that_other_outcomes_held() {
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    let (_, record) = recorded(&desk, &driven(WORKLOAD, None), "alone.json");
+    let none = r#"{"load": 0.0, "saturation": 0.0}"#;
+    assert_eq!(held(&record, &["held_share"]), none);
+
+    for (hold_us, share, line) in [
+        (200_000, "0.05", true),
+        (201_000, "0.051", false),
+        (1_900_000, "0.475", false),
+    ] {
+        let kept = Some((FIRST_SATURATION_GET, hold_us));
+        let name = format!("{hold_us}.json");
+        let (ended, record) = recorded(&desk, &driven(WORKLOAD, kept), &name);
+        let shares = format!("{{\"load\": 0.0, \"saturation\": {share}}}");
+        assert_eq!(held(&record, &["held_share"]), shares, "held {hold_us}");
+        assert_eq!(ended.out.contains("hit-throughput"), line, "held {hold_us}");
+    }
 }

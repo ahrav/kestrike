@@ -187,7 +187,7 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     let Value::Object(members) = &mut kept else {
         panic!("{kept:?} is no object");
     };
-    assert_eq!(members.len(), 17, "the record's members");
+    assert_eq!(members.len(), 18, "the record's members");
     *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
     let digest = format!("\"{}\"", sha256(text(&debug)));
     *members.get_mut("samples_sha256").expect("the member") =
@@ -694,12 +694,17 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
             &["in_flight_mean"],
             r#"{"load": 4.0, "saturation": 3.88}"#.to_owned(),
         ),
+        (
+            &["held_share"],
+            r#"{"load": 0.0, "saturation": 0.0}"#.to_owned(),
+        ),
         (&["debug_assertions"], "false".to_owned()),
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
-    // The members stand in the order the record's module states: a driver's file's three last
-    // stand behind `in_flight`, the most in flight, the mean and the header's word on the build.
+    // The members stand in the order the record's module states: a driver's file's four last
+    // stand behind `in_flight`, the most in flight, the mean, the share that other outcomes
+    // held and the header's word on the build.
     let Value::Object(members) = &record else {
         panic!("{record:?} is no object");
     };
@@ -721,6 +726,7 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         "in_flight",
         "in_flight_most",
         "in_flight_mean",
+        "held_share",
         "debug_assertions",
     ];
     assert_eq!(keys, ordered, "the record's members in their order");

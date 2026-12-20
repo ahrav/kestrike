@@ -1,7 +1,8 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens; and six helpers, the least and the
+//! in the file's order, with the phases the file opens; and seven helpers, the least and the
 //! most count of requests in flight that a file's stamps leave open, the text of a quotient in
-//! thousandths, which a phase's mean count in flight is written as, the ends of two turns
+//! thousandths rounded down, which a phase's mean count in flight is written as, and rounded
+//! up, which the share of a phase's slot time is written as, the ends of two turns
 //! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
 
 use std::collections::BTreeSet;
@@ -117,6 +118,15 @@ impl Run {
         let rows = self.requests.iter().filter(|row| row.stage == stage);
         rows.map(|row| u128::from(row.end_us - row.start_us)).sum()
     }
+
+    /// The microseconds the requests of `stage` that ended otherwise than as `outcome` were
+    /// in flight, each row's end less its start: the part of [`Run::flown_us`] that the rows
+    /// of another outcome hold, and the slot time of the phase that they held.
+    pub(super) fn held_us(&self, stage: Stage, outcome: Outcome) -> u128 {
+        let rows = self.requests.iter();
+        let rows = rows.filter(|row| row.stage == stage && row.outcome != outcome);
+        rows.map(|row| u128::from(row.end_us - row.start_us)).sum()
+    }
 }
 
 /// `dividend` divided by `divisor`, rounded down to a thousandth, as a JSON number of at most
@@ -129,14 +139,23 @@ impl Run {
 /// `dividend` times 1,000 stands in 128 bits: both callers give the microseconds in flight of
 /// one phase, as [`Run::flown_us`] bounds them, or 19 times a concurrency.
 pub(super) fn thousandths(dividend: u128, divisor: u128) -> Option<String> {
-    let whole = (dividend * 1_000).checked_div(divisor)?;
-    let text = format!("{}.{:03}", whole / 1_000, whole % 1_000);
+    (dividend * 1_000).checked_div(divisor).map(decimal)
+}
+
+/// [`thousandths`] rounded up to a thousandth: the share of a phase's slot time that its
+/// requests of another outcome held, their microseconds in flight over that slot time. The
+/// most share a throughput line allows is a whole count of thousandths, so a share reads
+/// above that bound exactly where it stands above it.
+pub(super) fn thousandths_up(dividend: u128, divisor: u128) -> Option<String> {
+    (divisor != 0).then(|| decimal((dividend * 1_000).div_ceil(divisor)))
+}
+
+/// A whole count of thousandths as a JSON number of at most three decimals.
+fn decimal(thousandths: u128) -> String {
+    let text = format!("{}.{:03}", thousandths / 1_000, thousandths % 1_000);
     let text = text.trim_end_matches('0');
     // One decimal stays behind the point, so a whole number reads as `1.0`.
-    Some(format!(
-        "{text}{}",
-        if text.ends_with('.') { "0" } else { "" }
-    ))
+    format!("{text}{}", if text.ends_with('.') { "0" } else { "" })
 }
 
 /// What the order of a file's rows says of two requests that start at one stamp.

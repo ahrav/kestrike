@@ -54,14 +54,21 @@
 //! flight, the sum of each row's end less its start over the phase's span, as a number of at
 //! most three decimals rounded down, and `null` for a phase that spans no time: the mean a
 //! throughput row is held to, as `rows` states, which stands at or under the run's own count
-//! and so at or under `in_flight_most`; for a driver's file `debug_assertions`, the header's
+//! and so at or under `in_flight_most`; for a driver's file `held_share`, for each of its two
+//! closed-loop phases the share of the phase's slot time, the workload file's `concurrency`
+//! times the phase's span, that its requests held which ended otherwise than the phase's
+//! throughput row expects, each from its start to its end, as a number of at most three
+//! decimals rounded up, and `null` for a phase that spans no time: the share a throughput
+//! row is held to, as `rows` states, written also where the row gives no line, and rounded
+//! up so that a share above the twentieth a line allows never reads at it; for a driver's
+//! file `debug_assertions`, the header's
 //! word on the driver's build, which is `true` for a rehearsal that gives no line; and, for
 //! the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::rows::{ROWS, tallies};
+use super::rows::{ROWS, held_share, tallies};
 use super::run::{
     Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
 };
@@ -178,6 +185,10 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         let mean = thousandths(run.flown_us(stage), span);
         (stage.word().to_owned(), or_null(mean))
     });
+    let shares = closed().map(|(stage, span)| {
+        let share = held_share(workload, run, stage, span);
+        (stage.word().to_owned(), or_null(share))
+    });
     let form = match run.form {
         Form::Driven { .. } => "2",
         Form::Gate { .. } => "\"hit-gate\"",
@@ -231,6 +242,7 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
             members.push(("in_flight_mean".to_owned(), object(means)));
+            members.push(("held_share".to_owned(), object(shares)));
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
         }

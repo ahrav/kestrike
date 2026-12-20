@@ -116,7 +116,10 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
-count of requests in flight and the header's debug_assertions; an entry at FILE is refused. The
+count of requests in flight, under held_share the share of each such phase's slot time that its
+requests of another outcome held, a number of at most three decimals rounded up, written also
+where the phase's throughput row gives no line, and the header's debug_assertions; an entry at
+FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
 header's run and members. Where the write or its
