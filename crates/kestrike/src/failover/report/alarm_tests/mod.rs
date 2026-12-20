@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 pub(crate) mod controls;
 mod emitters;
 mod flat;
+mod owner_states;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -1599,7 +1600,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 65);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 70);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1757,11 +1758,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.recovery.store", &[]),
     ("report", "entries.recovery.outcome", &["completed"]),
-    (
-        "report",
-        "entries.recovery.next",
-        &["flip", "restart", "stop"],
-    ),
+    ("report", "entries.recovery.next", &["flip", "restart"]),
     ("report", "entries.load_refusal", &[]),
     ("report", "entries.load_cause", &["saved", "limit"]),
     ("report", "entries.retention.first_damage", &[]),
@@ -1772,15 +1769,42 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.withdrawal", &[]),
     ("status", "zones.store.alarm", &["clear"]),
-    (
-        "report",
-        "entries.recovery.kind",
-        &["restart", "takeover", "fresh"],
-    ),
+    ("report", "entries.recovery.kind", &["restart", "takeover"]),
     (
         "status",
         "zones.gate.state",
         &["absent", "idle", "admitting", "verifying", "held", "done"],
+    ),
+    (
+        "report",
+        "entries.ended",
+        &["stopped", "rerun", "held", "deposed", "refused", "retired"],
+    ),
+    (
+        "report",
+        "entries.phase",
+        &["starting", "held", "standby", "closing", "parked"],
+    ),
+    (
+        "report",
+        "entries.metadata",
+        &[
+            "bootstrapping",
+            "unformatted",
+            "open",
+            "slot-unreadable",
+            "format-mismatch",
+            "tied-roots",
+            "stale-session",
+            "unfenced",
+            "entropy-unavailable",
+            "metadata-failed",
+            "collided",
+            "unloadable",
+            "foreign-format",
+            "other-device",
+            "blank-device",
+        ],
     ),
 ];
 
@@ -1883,6 +1907,19 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         hold("host-silent"),
         hold("fresh-held-zone-host"),
         hold("fresh-held-operator"),
+        ("retirement-parked-fresh", "entries.role", "standby".into()),
+        (
+            "retirement-parked-fresh",
+            "entries.recovery.kind",
+            "restart".into(),
+        ),
+        ("retirement-parked-fresh", "entries.flip", true.into()),
+        ("fresh-refused", "entries.recovery.kind", "restart".into()),
+        ("fresh-refused", "entries.recovery.next", "restart".into()),
+        ("owner-stalled", "entries.role", "standby".into()),
+        ("owner-stalled", "entries.phase", "recovering".into()),
+        ("owner-ended-fault", "entries.role", "standby".into()),
+        ("metadata-unsupported", "entries.phase", "held".into()),
     ]
 }
 

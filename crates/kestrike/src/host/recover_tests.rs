@@ -2313,3 +2313,82 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
         }
     }
 }
+
+/// `retirement-parked-fresh` and `fresh-refused`: the fresh first acquisition gives each row's control pair. An
+/// acquisition whose Acquire another holder refuses ends with a request to retire, whose label reads `retire`, and
+/// its recovery part reads the first row's control; one that acquires its tenure reads the clean twin's. An
+/// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
+/// control, `next` `stop`; one whose coverage fencing refuses behind its acknowledged bump reads the clean twin's,
+/// `next` `restart`. Each row fires once on the entry the report contract carries for its state, built here from
+/// those values, since no production code seals that entry: the request's park publishes its label with no entry,
+/// and a refusal that reruns publishes nothing behind `Starting`. A refusal that stands for one report fewer than
+/// the second row's window raises nothing.
+#[test]
+fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows() {
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
+    use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
+    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
+    let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let clock = Ticking::default();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let held = fresh_driver(&shared_table(vec![registrant(foreign(), 9, true)]));
+    let (ending, retire) = marked(Role::Fresh, &plain(), held, &clock, &mut status);
+    let Ending::Exit(request @ Exit::Retire(_)) = ending else {
+        panic!("the refused Acquire requests no retirement: {ending:?}");
+    };
+    let acquires = |records: &Shared| {
+        let (disk, control) = fresh_driver(&shared_table(Vec::new()));
+        let driving = super::fencer_tests::Driving::new(&control, []);
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        marked(Role::Fresh, records, (disk, control), &driving, &mut status)
+    };
+    let (ending, acquired) = acquires(&plain());
+    assert!(matches!(ending, Ending::Tenure(_)), "{ending:?}");
+    let parked = controls::retirement_parked_fresh();
+    assert_eq!(
+        (labels(&retire), labels(&acquired)),
+        (labels(&parked.fault), labels(&parked.clean)),
+        "retirement-parked-fresh"
+    );
+    let outage = plain();
+    outage.schedule(Arm::Unavailable);
+    let (ending, stopped) = acquires(&outage);
+    let rerun = Exit::Rerun(Rerun::Records);
+    assert_eq!(ending, Ending::Exit(rerun.clone()));
+    let capped = ShardRecord {
+        page_cap: std::num::NonZeroU32::new(1).unwrap(),
+        ..fresh_tests::shard_record(0)
+    };
+    let (ending, behind) = acquires(&fresh_tests::store(capped, fresh_tests::volume_record()));
+    assert!(
+        matches!(&ending, Ending::Exit(exit) if !matches!(exit, Exit::Retire(_))),
+        "a refusal behind the bump with no request: {ending:?}"
+    );
+    let refused = controls::fresh_refused();
+    assert_eq!(
+        (labels(&stopped), labels(&behind)),
+        (labels(&refused.fault), labels(&refused.clean)),
+        "fresh-refused"
+    );
+    let entry = |recovery: Part, phase: Phase, exit: &Exit| VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery,
+        phase: Some(phase),
+        ended: Some(Ended::from(exit)),
+        ..VolumeEntry::unobserved(fresh_tests::holder().volume, shard())
+    };
+    let parked = entry(retire, Phase::Parked, &request);
+    assert_eq!(fired_on_entries("retirement-parked-fresh", &[parked]), 1);
+    assert_eq!(fired_on_entries("fresh-refused", &[parked]), 0);
+    let window = window_of("fresh-refused");
+    let reruns = vec![entry(stopped, Phase::Starting, &rerun); window];
+    assert_eq!(fired_on_entries("fresh-refused", &reruns), 1);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &reruns[..window - 1]),
+        0,
+        "one report short of the window"
+    );
+    assert_eq!(fired_on_entries("retirement-parked-fresh", &reruns), 0);
+    let bumped = vec![entry(behind, Phase::Starting, &rerun); window];
+    assert_eq!(fired_on_entries("fresh-refused", &bumped), 0);
+}

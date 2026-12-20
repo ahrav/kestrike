@@ -632,6 +632,10 @@
     }
    ],
    "alarms": [
+    "fresh-refused",
+    "metadata-unsupported",
+    "owner-ended-fault",
+    "owner-stalled",
     "recovery-stuck",
     "shard-blocked"
    ],
@@ -1771,6 +1775,7 @@
     }
    ],
    "alarms": [
+    "retirement-parked-fresh",
     "retirement-requested"
    ],
    "status": "DRAFT",

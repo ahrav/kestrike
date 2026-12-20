@@ -2,8 +2,8 @@
 //!
 //! A `flat` row reads a counter of its pinned contract and fires when the counter shows no rise across the row's
 //! window of consecutive records of one reset identity. The first record of an identity is the run's baseline, so
-//! a window of six reports spans six report periods. The cases plant the condition on a shipped counter row, so
-//! they hold whatever rows the catalog ships under it.
+//! a window of six reports spans six report periods. The validator's cases plant the condition on a shipped
+//! counter row, and the evaluator's cases read the shipped row under it, `owner-stalled`.
 
 use serde_json::{Value, json};
 
@@ -12,7 +12,7 @@ use super::{Deltas, Refusal, at, catalog, controls, evaluate, fired, report, row
 use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
-/// The shipped row the cases plant `flat` on: a report counter the contract resets at the tenure.
+/// The shipped row the validator's cases plant `flat` on: a report counter the contract resets at the tenure.
 const PLANTED: &str = "read-defect";
 
 /// The shipped catalog with [`PLANTED`] turned into a `flat` row: a window of six reports under an assumed basis,
@@ -101,16 +101,19 @@ const WINDOW: usize = 6;
 /// The time between two records the fixture seals: the report period of the reconciler's fixture configuration.
 const PERIOD_US: u64 = 10_000_000;
 
-/// The row the evaluator's cases read: `flat` on the count of a tenure's completed reads, over [`WINDOW`] reports
-/// of an owner entry in phase `serving`.
+/// The row the evaluator's cases read, the shipped `owner-stalled`: `flat` on the count of a tenure's completed
+/// reads, over [`WINDOW`] reports of an owner entry in phase `serving`. Its window is an assumed number, so the row
+/// ships at ticket severity, and it reads an unavailable count as quiet.
 fn stalled() -> Value {
-    let mut row = super::row(&planted(), PLANTED);
-    row["signal"] = "entries.served".into();
-    row["where"] = json!([
-        {"field": "entries.role", "in": ["owner"]},
-        {"field": "entries.phase", "in": ["serving"]}
-    ]);
-    assert_eq!(row["window"]["reports"], WINDOW);
+    let row = super::row(&catalog(), "owner-stalled");
+    assert_eq!(row["condition"], json!({"op": "flat"}));
+    assert_eq!(row["signal"], "entries.served");
+    assert_eq!(row["window"], json!({"reports": WINDOW}));
+    assert_eq!(row["basis"], json!({"window.reports": "assumed"}));
+    assert_eq!(
+        (row["severity"].as_str(), row["missing"].as_str()),
+        (Some("ticket"), Some("quiet"))
+    );
     row
 }
 
