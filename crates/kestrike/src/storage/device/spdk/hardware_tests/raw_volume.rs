@@ -72,6 +72,10 @@
 //!   runs for the read by its own completions and for a row's command by the rows' completions, so a read that
 //!   completes turn after turn does not cover a row's command that does not. No rate part holds the read. The
 //!   case holds the block the driver reports; how the volume serves that read is not the case's to state.
+//!   "In flight" is the host's custody from the submit, as a row's `start_us` is: the driver's queue pair
+//!   submits delayed, so the device takes a held read at the part's next pick, with that turn's rows. In an
+//!   open part with no row the first pick stands behind the part's end, so the held read can reach the device
+//!   behind the part's close, and the count of such a part says nothing of the device.
 //! - READS-ONLY: where `KESTRIKE_RAW_READS_ONLY` is `1`, the run writes nothing. It makes no prefill, runs of
 //!   the open section the rows of a key of the population alone, its reads, each at its tape row's offset, and
 //!   runs neither write part. Its reads lie in the plan's span as an earlier run left it: a default run of the
