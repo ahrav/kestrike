@@ -1014,18 +1014,19 @@ file under such a name, as a staging name.
   for reading and opens nothing else, constructs its own reader by `SegmentV2::open`, takes its `read` and writes
   no file; the access under which an operator starts it as that user is the Required access row's. It runs in
   the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
-  monotonic stamps with its own clock: the operator reads the link `ns/time` under `/proc/self` in the shell
-  that starts the probe, under the process directory of the clock daemon and under that of the process that
-  starts the owner, each by `readlink`; where the kernel gives no such link the host has one time namespace
-  and the links count as equal; and a run whose link is not shown equal to theirs reads each of its three reads
-  blocked and not passed. It prints a
+  monotonic stamps with its own clock: the operator reads, each by `readlink`, the link `ns/time` under
+  `/proc/self` in the shell that starts the probe and under the process directory of the clock daemon, and the
+  link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
+  that cannot be read reads the run blocked, and only a `/proc` that holds no `ns/time` entry for the
+  operator's own process counts as one time namespace; and a run whose link is not shown equal to theirs reads
+  each of its three reads blocked and not passed. It prints a
   first line with the words it took and its target architecture, which records the paths and the settings of the
   run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
   device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
   the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
   `unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
   Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
-  `width=inside`. It exits 0 where the three pass, 1 for every other reading, and 2 for a command line it refuses
+  `width=inside` and a waited time no greater than the bound, where the bound is above zero. It exits 0 where the three pass, 1 for every other reading, and 2 for a command line it refuses
   or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
   The module text of `crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs` states these lines and statuses.
   Where the owner reader's own fresh trusted reading behind its construction cannot be observed, read 3 reads
@@ -1034,7 +1035,8 @@ file under such a name, as a staging name.
   inside the wait the Timeout names, and where the owner reader's own reading is observed; a wait that ends with
   no such verdict fails the read. Where the probe's paths, settings or access cannot be shown to match the
   owner's, each read reads blocked. On a host whose owner processes pass different paths, settings or users, hold
-  different access or configure different contracts, the probe makes the three reads once for each distinct set.
+  different access, configure different contracts or run in different time namespaces, the probe makes the three
+  reads once for each distinct set.
   The owner reader's own fresh trusted reading behind its construction is an observation apart from the three
   reads, which the probe cannot supply before the cache's process starts. That observation is held to what the
   warm stage asks of its own reading (`Recovery::verdict`): the reading is trusted, it is no wider than the
@@ -1249,8 +1251,8 @@ file under such a name, as a staging name.
   contract and of each writing host's time source and leap-second policy, daemon executable with the error bound
   and the drift rate it declared, and owner executables; the three reads for each distinct set of reader inputs
   and contract, each with its result and its time against the daemon's start and against the start of the cache's
-  process; the `ns/time` link of each process the probe's time namespace was compared with, or the words that
-  the kernel gives none; each owner reader's own reading behind its construction, for the build that runs and for each build
+  process; the `ns/time` link of the shell that started the probe and the link of each process it was compared
+  with, or the words that `/proc` holds no such entry or that a link could not be read; each owner reader's own reading behind its construction, for the build that runs and for each build
   its supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its
   earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be
   observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine order whose
