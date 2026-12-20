@@ -29,12 +29,17 @@
 //! function the environment probed at the process's exit. A start whose
 //! caller's check unwinds runs no release and leaves the port unclosed,
 //! which the driver closes at the exit as well. Neither of those two
-//! processes stops a port ahead of its exit, so each of the two cases
-//! starts only on a host with an IOMMU; the view case alone keeps the
-//! no-IOMMU posture of the file's other cases, since its release stops
-//! the port. Each test process must then exit with status 0. The
-//! recovery test resets the device and runs only with
-//! `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! processes stops a port ahead of its exit, and the view case's release
+//! stops one only where the port attached: where the port's attach
+//! refuses there, against that case's design, the release holds no port
+//! and the process ends with the function probed and never stopped. In
+//! no-IOMMU mode a process's exit is no proof that a function's DMA
+//! stopped, so all three failed-start cases start only on a host whose
+//! kernel lists an IOMMU unit. On a host whose kernel lists none, or whose
+//! class cannot be read, each fails ahead of its record's read and of the
+//! environment's start, with no function probed. Each test process must
+//! then exit with status 0. The recovery test resets the device and runs
+//! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -799,15 +804,23 @@ fn started<C: CallerStage<TestPlatform>>(
 /// port's close as a stage that ran. The port's close hands on no status of
 /// the driver's own close, so the case shows that this close neither
 /// faulted nor held the release, and not what the driver returned.
+/// The release stops the port only where the port attached. Where the
+/// port's attach refuses, against this case's design, the release holds
+/// no port to stop: the function stays as the environment's probe left it
+/// until the driver closes it at the exit, and in no-IOMMU mode a
+/// process's exit is no proof that a function's DMA stopped. The case
+/// therefore starts through [`view_start`], and so only on a host with an
+/// IOMMU. On a host whose kernel lists none, or whose class cannot be
+/// read, it fails ahead of its record's read and of the environment's
+/// start, with nothing probed, and shows nothing of the release.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
-    let (mappings, lock) = mappings();
-    let refused = DataplaneConfig {
-        reserve: RECEIVE,
-        ..config(CLIENT_PORT, &[])
-    };
-    let Ended { body, release } = started(&refused, &mappings, lock, &mut ());
+    let listed = crate::bind::Host::system().guest_iommu();
+    let Ended { body, release } = view_start(listed, |refused| {
+        let (mappings, lock) = mappings();
+        started(refused, &mappings, lock, &mut ())
+    });
     let error = body.expect_err("the view refuses a reserve of every receive buffer");
     assert_eq!(error, StartError::View(PacketPoolError::Reserve));
     let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
@@ -985,20 +998,24 @@ impl CallerStage<TestPlatform> for Unwinds {
     }
 }
 
-/// The start of the two failed-start cases whose process stops no port:
-/// the case whose caller's check unwinds, which runs no release, and the
-/// case whose port's attach refuses, whose release holds no port to stop.
+/// The start of the three failed-start cases, none of whose processes is
+/// certain to stop a port ahead of its exit: the case whose caller's check
+/// unwinds runs no release, the release of the case whose port's attach
+/// refuses holds no port to stop, and the release of the case whose view
+/// refuses stops its port only where the port attached, so a port's
+/// attach that refuses there, against that case's design, leaves it none.
 /// `start` runs with every role's configuration under which a host with no
 /// IOMMU is refused, and only where `listed`, the host's reading of its
 /// kernel's IOMMU class, is a unit. The first case's process ends with its
-/// function configured and never stopped and the second's with its
-/// function probed and never stopped, and in no-IOMMU mode a process's
-/// exit is no proof that the function's DMA stopped. So where the class
-/// lists no unit or cannot be read, nothing starts: no environment, and so
-/// no probe of the function. The configuration holds the same rule at the
-/// arena's registration, which also reads the VFIO mode and stands ahead
-/// of the port's attach; the arena of the warm cycle's process-kill rig
-/// registers only under an IOMMU for the same reason.
+/// function configured and never stopped, and the second's, as the third's
+/// behind such an attach, with its function probed and never stopped, and
+/// in no-IOMMU mode a process's exit is no proof that the function's DMA
+/// stopped. So where the class lists no unit or cannot be read, nothing
+/// starts: no environment, and so no probe of the function. The
+/// configuration holds the same rule at the arena's registration, which
+/// also reads the VFIO mode and stands ahead of the port's attach; the
+/// arena of the warm cycle's process-kill rig registers only under an
+/// IOMMU for the same reason.
 fn under_an_iommu<R>(
     listed: Option<bool>,
     start: impl FnOnce(&DataplaneConfig<'_>) -> R,
@@ -1018,10 +1035,12 @@ fn under_an_iommu<R>(
 /// configuration that refuses a host with no IOMMU. A gate that ran its
 /// start on a refused host and dropped the result would return nothing
 /// there too, so each row counts the start's runs. The port-attach case
-/// starts through the same gate. Of the three failed-start cases the view
-/// case alone starts from every role's configuration, with its reserve
-/// raised, and so keeps the no-IOMMU posture of the file's other cases:
-/// its release stops the port ahead of the port's close.
+/// and the view case start through the same gate, so all three
+/// failed-start cases start only on a host whose kernel lists an IOMMU
+/// unit: none of their processes is certain to stop a port ahead of its
+/// exit, and in no-IOMMU mode an exit is no proof that a function's DMA
+/// stopped. The refusal is the gate's own: every role's configuration,
+/// which the file's other cases start from, admits a host with no IOMMU.
 #[test]
 fn the_unwind_case_starts_only_under_an_iommu() {
     for listed in [Some(false), None] {
@@ -1041,8 +1060,8 @@ fn the_unwind_case_starts_only_under_an_iommu() {
     );
     assert!(
         config(CLIENT_PORT, &[]).dma.allow_no_iommu,
-        "every role's configuration, which the view case alone of the three starts from, admits \
-         a host with no IOMMU"
+        "every role's configuration admits a host with no IOMMU, so the refusal is the gate's, \
+         which all three failed-start cases start through"
     );
 }
 
@@ -1077,6 +1096,51 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
         let mut runs = 0;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             port_attach_start(listed, |_| runs += 1);
+        }));
+        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+    }
+}
+
+/// The start of the case whose view refuses, on a host whose reading of
+/// its kernel's IOMMU class is `listed`: `start` runs through
+/// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
+/// of every receive buffer, which the view's stage refuses. Where that
+/// gate starts nothing the case fails here, with `start` not run.
+fn view_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
+    under_an_iommu(listed, |config| {
+        start(&DataplaneConfig {
+            reserve: RECEIVE,
+            ..*config
+        })
+    })
+    .expect("the view case starts only on a host whose kernel lists an IOMMU unit")
+}
+
+/// The view case's start runs once where the kernel lists an IOMMU unit,
+/// with a configuration that refuses a host with no IOMMU and reserves
+/// every receive buffer. Where the kernel lists none, or the class is
+/// unreadable, the case fails at its gate and its start does not run. A
+/// view case that started from every role's configuration with its
+/// reserve raised, which admits such a host, or that started on any host,
+/// fails here.
+#[test]
+fn the_view_case_starts_only_under_an_iommu() {
+    let mut runs = 0;
+    let configured = view_start(Some(true), |config| {
+        runs += 1;
+        (config.dma.allow_no_iommu, config.reserve)
+    });
+    assert_eq!(
+        (configured, runs),
+        ((false, RECEIVE), 1),
+        "the start runs once, under a configuration that refuses a host with no IOMMU and \
+         reserves every receive buffer"
+    );
+    for listed in [Some(false), None] {
+        let mut runs = 0;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            view_start(listed, |_| runs += 1);
         }));
         assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
         assert_eq!(runs, 0, "{listed:?}: nothing starts");
