@@ -5559,6 +5559,7 @@ fn second_tenure_of_the_marks_case(
             }
             let ends = (
                 failed_publication(exercise, key),
+                unsynced_publication(exercise, key),
                 overtaken_scan(exercise, (key, later)),
                 refused_record_scan(exercise, (key, later)),
                 superseded_scans(exercise, (twice, &first_bytes), later),
@@ -5644,7 +5645,7 @@ fn second_tenure_of_the_marks_case(
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
-    let ((unpublished, left, begun, stands), overtaken, unrecorded, stale) = ends;
+    let ((unpublished, left, begun, stands), unsynced, overtaken, unrecorded, stale) = ends;
     assert_eq!(
         unpublished,
         (1, Value::Null),
@@ -5657,6 +5658,18 @@ fn second_tenure_of_the_marks_case(
          that stood ahead of the check stands as it was: {left}, {stands}"
     );
     assert_eq!(begun, 0, "no publication begins behind the one that failed");
+    let (unsynced, completed, begun) = unsynced;
+    assert_eq!(
+        (unsynced, begun),
+        ((1, Value::Null), 0),
+        "a standing check whose report's publication fails behind its rename stays that check's exit of 1, \
+         with no RESULT and no further publication"
+    );
+    assert_eq!(
+        completed.get("scan"),
+        None,
+        "no report of a scan that did not finish replaced the report under the name: {completed}"
+    );
     assert_eq!(
         overtaken,
         ((1, Value::Null), true),
@@ -5868,6 +5881,44 @@ fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, boo
     let _ = std::fs::remove_file(&staging);
     let stands = state::read(dir, &name).unwrap() == stood;
     (checked, left, begun.get(), stands)
+}
+
+/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose standing check then
+/// fails the publication of its report behind the rename: the sync of the directory fails, so the completed
+/// report stands under its name and the standing check exits 1. It returns the check's exit and `RESULT`, the
+/// report that stands behind the check, and the count of publications begun behind the one that failed.
+fn unsynced_publication(exercise: &Exercise, key: u64) -> (Checked, Value, u32) {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = exercise.base.state.as_path();
+    let failed = Rc::new(Cell::new(false));
+    let begun = Rc::new(Cell::new(0));
+    let checked = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        let (failed, begun) = (Rc::clone(&failed), Rc::clone(&begun));
+        // The first directory sync behind the connection is the one of the standing report's publication.
+        let observe = move |step: RecordStep| match (step, failed.get()) {
+            (RecordStep::DirectorySync, false) => failed.set(true),
+            (RecordStep::Create, true) => begun.set(begun.get() + 1),
+            _ => {}
+        };
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        }));
+        Ok(super::crash_tests::Changing {
+            call,
+            miss: None,
+            other: Some(key),
+            sent: None,
+        })
+    });
+    drop(SCRIPT.take());
+    assert!(
+        failed.get(),
+        "premise: the standing publication reached its directory sync"
+    );
+    (checked, check_report(dir, 2), begun.get())
 }
 
 /// A check whose scan reads a hit of `key` with other bytes and ends at the bare error in answer to the read
