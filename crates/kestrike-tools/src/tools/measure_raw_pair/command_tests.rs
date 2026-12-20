@@ -859,8 +859,8 @@ mod on_files {
     /// other facts, and the sentence names the two members and what the file states of each. A header that
     /// states two digests that differ, in either member, and one that states `null` for the install's are
     /// refused with both values and their cause. A member of another form names no patch set: a digest in
-    /// capitals or of 63 digits, a number, and `null` for the commit's. The usage states the members and the
-    /// refusals.
+    /// capitals or of 63 digits, a number, `null` for the commit's, and one text in capitals in both
+    /// members, which are equal and no digest. The usage states the members and the refusals.
     #[test]
     fn lines_refuses_a_file_whose_writer_linked_another_patch_set_than_its_commit_s() {
         let (scratch, paths) = planted("raw-pair-patches");
@@ -885,7 +885,7 @@ mod on_files {
         ];
         // What stands in the header, what the row puts in its place, what the sentence says the file states
         // of the install's patch set and of the commit's, and the cause, where the facts are the form's.
-        let rows: [(&str, String, [&str; 2], Option<&str>); 12] = [
+        let rows: [(&str, String, [&str; 2], Option<&str>); 13] = [
             (&installed, String::new(), [absent_member, &held], None),
             (&committed, String::new(), [&held, absent_member], None),
             (&both, String::new(), [absent_member, absent_member], None),
@@ -931,6 +931,12 @@ mod on_files {
                 &both,
                 format!("{}{}", install("null"), commit("null")),
                 ["null", "null"],
+                Some(causes[2]),
+            ),
+            (
+                &both,
+                format!("{}{}", install(&capitals), commit(&capitals)),
+                [&capitals, &capitals],
                 Some(causes[2]),
             ),
         ];

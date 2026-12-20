@@ -1924,7 +1924,8 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 }
 
 /// The reader opens the headers the two raw cases' own fixtures hold for the small workload and its seed 1,
-/// literal for literal: the volume's at a transfer that takes the large object whole and at half of it, and
+/// literal for literal but for the two patch sets, which a raw case's fixture takes from its build and this
+/// case from [`PATCHED`]: the volume's at a transfer that takes the large object whole and at half of it, and
 /// the wire's. It refuses each of them where the digest is that of the small plan with its objects at a
 /// payload's edge, 16,336, 8,145, 241,011 and 8,192 bytes, which give the same datagrams and commands: the
 /// header a case writes where it ran by that plan under the small workload's tape.
