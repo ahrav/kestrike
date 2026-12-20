@@ -6,7 +6,15 @@
 //!
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, and
 //!   `kill` runs the standing stop's own parts, its lock, its wait, its release and its final scan, over units
-//!   that kill. No file of the cell changes.
+//!   that kill. `check` hands the standing check a publisher, so that check writes no report.
+//! - ONE-REPORT: `check` holds the standing check's report in memory and publishes at most one report under
+//!   the final name `cell-check.<ordinal>`, behind its own judgment: the standing bytes for a cycle it passes
+//!   through; the report as the crash's rules return it for a cycle they judge, with its `result` or with none;
+//!   the standing report with the refusal under `refused` where a standing failure stands ahead of a refusal;
+//!   the standing report with a null `result` for a cycle it refuses ahead of those rules; and none where the
+//!   standing check exits above 0 or the start that check judged is unknown. No entry of this `check` stands
+//!   under the final name between the standing check's return and that publication, so a `check` that ends
+//!   there leaves none, and a report under the final name is one its command judged whole.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
@@ -15,7 +23,8 @@
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
 //!   of those records and
 //!   each of them reads and none of them names a hit with other bytes, passes the standing check's lines through
-//!   and reads no standing report; a listing that fails is a refusal of the judgment there as it is behind an
+//!   and publishes the standing report as that check handed it; a listing that fails is a refusal of the
+//!   judgment there as it is behind an
 //!   interruption, and so is a record of them that cannot be read, or that is no record of its kind, where no
 //!   other record proves such a hit.
 //!   A reuse record names such a hit only where it is its start's own: behind an interrupted start as that
@@ -1221,6 +1230,20 @@ struct Tap<'n, C> {
     reads: &'n RefCell<Reads>,
 }
 
+/// The report of the standing check as that check handed it to the publisher [`checking`] holds: the record's
+/// name and the report's text. It stands under no name of the state directory.
+pub(super) struct Handed {
+    name: String,
+    text: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `STOOD` runs once in [`checking`], between the standing check's return and the first read of the crash's
+    /// rules.
+    pub(super) static STOOD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
 impl<C: Call> Call for Tap<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         let reply = self.call.call(request)?;
@@ -1529,31 +1552,56 @@ pub(super) fn owing(
     interrupted.iter().any(lacks).then_some(act.key)
 }
 
-/// `Ok` pairs the `RESULT` object with the `CLOCK` text to print. `Err` carries [`ruled`]'s reason or the
-/// report publication error.
+/// `Ok` pairs the `RESULT` object with the `CLOCK` text to print. `Err` carries [`ruled`]'s reason.
 type Verdict = Result<(Value, String), String>;
+
+/// `report_text` returns the text of the check report of start `ordinal` as `check` reads it: the text of
+/// `handed`, where the standing check handed that report under the start's name, and else the entry at that
+/// name in `dir`, or `None` where no entry stands there. A handed report stands under no name, so it is read in
+/// the place of an entry that an earlier `check` left at its name.
+///
+/// # Errors
+///
+/// `report_text` names the report in the error of a read that fails.
+fn report_text(
+    dir: &Path,
+    ordinal: u64,
+    handed: Option<&Handed>,
+) -> Result<Option<String>, String> {
+    let name = record_name("check", ordinal);
+    match handed {
+        Some(handed) if handed.name == name => Ok(Some(handed.text.clone())),
+        _ => state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind())),
+    }
+}
 
 /// `read_start` returns the ordinal judged by the standing check. `start` is the last start before the check.
 /// If `start` is still the last start, `read_start` returns `start`. Otherwise it returns the ordinal of the
 /// one open record, listed from `start` to the last start, that names `session`, the session of the check's
-/// first reply. The report at the highest listed `check` ordinal in that interval is an object whose `ordinal`
-/// equals that listed ordinal and the matching `open` ordinal.
+/// first reply. The report at the highest `check` ordinal in that interval is an object whose `ordinal`
+/// equals that ordinal and the matching `open` ordinal.
+///
+/// `handed` is the report the standing check handed its caller, where it handed one. It stands under no name, and
+/// it counts among the interval's reports as the entry at the name it was handed under, read as [`report_text`]
+/// reads it, where it states that name's ordinal and the ordinal lies in the interval. With no report handed,
+/// the reports are the entries that stand in the state directory.
 ///
 /// `adopted` states that the standing check connected behind a refused open, so that the owner it read is one
 /// it adopted. The session of an adopted owner's reply names the start that answered and not the start the
-/// check selected and published its report under, so behind a later start the two witnesses name no start.
+/// check selected and reported under, so behind a later start the two witnesses name no start.
 ///
 /// # Errors
 ///
 /// `read_start` returns an error if `last_start` fails. If a later start began, it returns an error if the
 /// check read behind a refused open, if the check read no reply, if an open record in the interval is refused
 /// or absent, or if the count of opens that name `session` is not one. It returns an error if the highest
-/// listed `check` ordinal differs from the matching `open` ordinal, or if the report cannot be read as a JSON
-/// object with a `u64` `ordinal` equal to that listed ordinal.
+/// `check` ordinal of the interval differs from the matching `open` ordinal, or if the report cannot be read
+/// as a JSON object with a `u64` `ordinal` equal to that ordinal.
 pub(super) fn read_start(
     exercise: &Exercise,
     start: u64,
     (session, adopted): (Option<u64>, bool),
+    handed: Option<&Handed>,
 ) -> Result<u64, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
@@ -1599,17 +1647,23 @@ pub(super) fn read_start(
             named.len()
         ));
     };
-    let Some(highest) = listed("check")?.pop() else {
+    let stated = |text: &str| {
+        let report = serde_json::from_str::<Value>(text.trim_end()).ok()?;
+        report.as_object()?.get("ordinal")?.as_u64()
+    };
+    let own = handed.and_then(|handed| {
+        let ordinal = stated(&handed.text)?;
+        let named = record_name("check", ordinal) == handed.name;
+        (named && (start..=last).contains(&ordinal)).then_some(ordinal)
+    });
+    let Some(highest) = listed("check")?.pop().max(own) else {
         return Err(format!(
             "no check report stands from start {start} to start {last}"
         ));
     };
     let name = record_name("check", highest);
-    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let report = text.and_then(|text| serde_json::from_str::<Value>(text.trim_end()).ok());
-    let stated = (report.as_ref().and_then(Value::as_object))
-        .and_then(|report| report.get("ordinal")?.as_u64());
-    match stated == Some(highest) && highest == judged {
+    let text = report_text(dir, highest, handed)?;
+    match text.as_deref().and_then(stated) == Some(highest) && highest == judged {
         true => Ok(judged),
         false => Err(format!(
             "{name} is no report of start {judged}, the one start from start {start} to start {last} that \
@@ -1738,15 +1792,16 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 }
 
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
-/// it, for `read`, the start that check judged, with `reads`: the keys whose first read by that check missed
-/// and the session of its first reply.
+/// it and `handed` as that check handed its report, for `read`, the start that check judged, with `reads`: the
+/// keys whose first read by that check missed and the session of its first reply. It publishes nothing:
+/// [`checking`] publishes the report it returns.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records
 /// and each record of them reads and none of them names a hit
 /// with other bytes. Else it reads the records of every interrupted start of the cycle, the reuse record of
-/// every recovery of the cycle, the ledger and the standing check's report, rewrites the report
-/// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to
+/// every recovery of the cycle, the ledger and the standing check's report, and returns the report
+/// `cell-check.<ordinal>` as [`ruled`] returns it, with the `RESULT` object and the `CLOCK` text to
 /// print.
 ///
 /// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
@@ -1776,15 +1831,11 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
 ///
-/// A failed [`Verdict`] carries [`ruled`]'s reason if publication succeeds or the publication error if it fails.
-/// `judged` returns that error inside `Ok`: [`checking`] calls [`void`] for an `Err` of `judged`, and a
-/// second publication under the report's name would begin by unlinking the staging entry, which can be another
-/// writer's.
-/// A publication error leaves the report's bytes unconfirmed because [`state::publish`] can fail after the rename.
+/// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
 /// # Errors
 ///
-/// `judged` returns an outer `Err` before publication in the following cases: that the cycle's last start is
+/// `judged` returns an outer `Err`, with no report, in the following cases: that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
 /// the standing check adopts an owner, whose session is not compared); that the standing report cannot be read
 /// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
@@ -1796,8 +1847,8 @@ fn judged(
     exercise: &Exercise,
     read: u64,
     reads: &Reads,
-    printed: &str,
-) -> Result<Option<Verdict>, String> {
+    (handed, printed): (&Handed, &str),
+) -> Result<Option<(Value, Verdict)>, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
@@ -1848,7 +1899,7 @@ fn judged(
         if met == Ok(true) {
             (result["ok"], result["reason_code"]) = (false.into(), "check:1".into());
         }
-        Ok((result, clock, reported(exercise, last)?))
+        Ok((result, clock, reported(exercise, last, handed)?))
     };
     let ruling = history.and_then(|interrupted| {
         let (result, clock, report) = standing()?;
@@ -1894,10 +1945,7 @@ fn judged(
             (report, Ok(result), clock)
         }
     };
-    if let Err(error) = state::publish(dir, &name, format!("{report}\n").as_bytes()) {
-        return Ok(Some(Err(format!("{name}: {:?}", error.kind()))));
-    }
-    Ok(Some(verdict.map(|result| (result, clock))))
+    Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
 /// `stood` names the standing failure that stands ahead of every rule and every refusal that withholds a
@@ -2118,7 +2166,8 @@ pub(super) fn ruled(
     (report, cut.map_or(Ok(result), Err))
 }
 
-/// `reported` returns `cell-check.<ordinal>` when the report is a JSON object whose `form`, `run`, `cycle`,
+/// `reported` returns the standing report of start `ordinal`, read as [`report_text`] reads it beside `handed`,
+/// when the report is a JSON object whose `form`, `run`, `cycle`,
 /// `ordinal`, `arm` and `replacement` match the values [`commands::check_report`] produces for `exercise` and
 /// `ordinal`: every member that the standing check's writer fixes for the exercise and the start, so a report
 /// of the other arm, or of another event's replacement member, is no report of this check. It leaves `result`
@@ -2128,12 +2177,12 @@ pub(super) fn ruled(
 ///
 /// `reported` names the report in errors for missing or unreadable entries, invalid JSON, non-object JSON
 /// values, and a report of another form, run, cycle, ordinal, arm or replacement member.
-fn reported(exercise: &Exercise, ordinal: u64) -> Result<Value, String> {
+fn reported(exercise: &Exercise, ordinal: u64, handed: &Handed) -> Result<Value, String> {
     let (name, dir) = (record_name("check", ordinal), exercise.base.state.as_path());
     let parsed = |text: &str| {
         serde_json::from_str::<Value>(text.trim_end()).map_err(|error| format!("{name}: {error}"))
     };
-    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let text = report_text(dir, ordinal, Some(handed))?;
     let report = parsed(&text.ok_or_else(|| format!("{name} is absent"))?)?;
     if !report.is_object() {
         return Err(format!("{name} is no object"));
@@ -2149,24 +2198,17 @@ fn reported(exercise: &Exercise, ordinal: u64) -> Result<Value, String> {
     }
 }
 
-/// `void` rewrites the standing check's report of start `start` for a cycle that [`judged`] refused with an
-/// outer error: its `result` reads null and its `no_result` names `why`. A report that [`reported`] refuses is
-/// told and stays. A publication that fails is told once, and the null result can stand at the report's name
-/// then, since [`state::publish`] can fail behind its rename.
-fn void(exercise: &Exercise, start: u64, why: &str) {
-    let voided = reported(exercise, start).and_then(|mut report| {
-        let name = record_name("check", start);
-        (report["result"], report["no_result"]) = (Value::Null, why.into());
-        state::publish(
-            &exercise.base.state,
-            &name,
-            format!("{report}\n").as_bytes(),
-        )
-        .map_err(|error| format!("{name}: {:?}", error.kind()))
-    });
-    if let Err(unwritten) = voided {
-        told(format_args!("the check report: {unwritten}"));
-    }
+/// `voided` is the report of start `start` for a cycle that [`judged`] refused with an outer error: the standing
+/// report of that start, as [`reported`] reads it beside `handed`, with a null `result` and `why` under
+/// `no_result`.
+///
+/// # Errors
+///
+/// The refusal of [`reported`], behind which [`checking`] publishes no report.
+fn voided(exercise: &Exercise, start: u64, handed: &Handed, why: &str) -> Result<Value, String> {
+    let mut report = reported(exercise, start, handed)?;
+    (report["result"], report["no_result"]) = (Value::Null, why.into());
+    Ok(report)
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
@@ -2185,20 +2227,37 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 }
 
 /// `checking` runs the standing check under its own hold of the state directory, with its connection inside a
-/// [`Tap`] and its lines held back, and then judges the cycle as [`judged`] does, in the directory that hold pins
-/// and for the start that [`read_start`] names: the one the standing check judged. Where [`judged`] refuses the
-/// cycle with an outer error, `checking` voids the report of that start and of no other; where the start that
-/// the standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
+/// [`Tap`], its lines held back and its report handed to a publisher that keeps the record's name and the
+/// report's text in memory and writes no entry. It then judges the cycle as [`judged`] does, in the directory
+/// that hold pins and for the start that [`read_start`] names: the one the standing check judged.
+///
+/// Behind the standing check's return it publishes at most one report under the final name
+/// `cell-check.<ordinal>`, so no entry of this command stands there while its judgment runs:
+///
+/// - none, where the standing check exits above 0, which hands no report;
+/// - none, where the start that the standing check judged is unknown: a report names the start it judges;
+/// - the standing report as that check handed it, ahead of the lines it passes through, where [`judged`]
+///   returns `None`;
+/// - the report as [`judged`] returns it, where the crash's rules judged the cycle or a standing failure was
+///   kept ahead of a refusal;
+/// - the standing report of the judged start with a null `result` and the reason under `no_result`, as
+///   [`voided`] builds it, where [`judged`] refuses the cycle with an outer error; a report that [`reported`]
+///   refuses is told and none is published.
+///
+/// A publication replaces the entry that stands at the name. One that fails is told, exits 1 with no `RESULT`,
+/// and is followed by no second publication under that name, which would begin by unlinking an entry at the
+/// staging name that can be another writer's; the report's bytes can stand at the name then, since
+/// [`state::publish`] can fail behind its rename.
+///
+/// It exits 2 for a state directory it cannot hold, for an
 /// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits as
 /// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
 /// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
 /// in a reuse record of the cycle, that [`judged`] kept ahead of a refusal. The `Err` of [`judged`]'s
-/// [`Verdict`] carries [`ruled`]'s reason, which the rewritten
-/// report holds, or the report publication error. `checking` returns `failed(&why)` for either cause and
-/// publishes no more under the report's name. It calls [`void`], which publishes the report, only for an outer
-/// `Err` of [`judged`].
+/// [`Verdict`] carries [`ruled`]'s reason, which the published report holds, and `checking` returns
+/// `failed(&why)` for it.
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
     owner: u32,
@@ -2236,41 +2295,102 @@ pub(crate) fn checking<C: Call>(
             reads: &reads,
         })
     };
+    let handed = Cell::new(None);
+    let mut hold = |name: &str, report: &[u8]| -> std::io::Result<()> {
+        let text = String::from_utf8(report.to_vec())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let name = name.to_owned();
+        handed.set(Some(Handed { name, text }));
+        Ok(())
+    };
     let mut printed = Vec::new();
     let seams = (listening, tapped);
-    let standing = commands::checked(&exercise, seen, seams, clock, &mut printed);
+    let publisher = Some(&mut hold as commands::Publisher<'_>);
+    let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, publisher);
+    #[cfg(test)]
+    if let Some(between) = STOOD.take() {
+        between();
+    }
     let printed = String::from_utf8_lossy(&printed);
-    let verdict = match standing {
-        0 => {
-            let reads = reads.borrow();
-            match read_start(&exercise, start, (reads.session, reads.adopted)) {
-                Ok(read) => {
-                    judged(&exercise, read, &reads, &printed).map_err(|why| (Some(read), why))
-                }
-                Err(why) => Err((None, why)),
+    let exit = match (standing, handed.take()) {
+        (0, Some(handed)) => {
+            let standing = (&reads.into_inner(), &handed, &*printed);
+            concluded(&exercise, start, standing, out)
+        }
+        // The standing check exits 0 only behind its publisher's answer, so this arm judges no cycle.
+        (0, None) => failed("the standing check exited 0 and handed no report"),
+        _ => {
+            let lines = out.write_all(printed.as_bytes()).and_then(|()| out.flush());
+            exited(lines, standing)
+        }
+    };
+    drop(held);
+    exit
+}
+
+/// `exited` returns `exit` behind lines that were written, or tells the failure of their write and returns 1.
+fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
+    match lines {
+        Ok(()) => exit,
+        Err(error) => failed(&format!("standard output: {:?}", error.kind())),
+    }
+}
+
+/// `concluded` ends a `check` whose standing check exited 0: it judges the cycle from what that check left,
+/// `reads`, the report it `handed` and the lines it `printed`, publishes the one report of the command as
+/// [`checking`] states it, prints the lines and returns the exit status. `start` is the last start that stood
+/// ahead of the standing check.
+fn concluded(
+    exercise: &Exercise,
+    start: u64,
+    (reads, handed, printed): (&Reads, &Handed, &str),
+    out: &mut impl Write,
+) -> i32 {
+    let witnesses = (reads.session, reads.adopted);
+    let judgment = read_start(exercise, start, witnesses, Some(handed))
+        .map_err(|why| (None, why))
+        .and_then(|read| {
+            let judged = judged(exercise, read, reads, (handed, printed));
+            judged
+                .map(|judged| (read, judged))
+                .map_err(|why| (Some(read), why))
+        });
+    let publish =
+        |name: &str, report: &str| state::publish(&exercise.base.state, name, report.as_bytes());
+    let lines = match judgment {
+        Ok((_, None)) => {
+            if let Err(error) = publish(&handed.name, &handed.text) {
+                return failed(&format!("the check report: {:?}", error.kind()));
+            }
+            out.write_all(printed.as_bytes()).and_then(|()| out.flush())
+        }
+        Ok((read, Some((report, verdict)))) => {
+            let name = record_name("check", read);
+            if let Err(error) = publish(&name, &format!("{report}\n")) {
+                return failed(&format!("{name}: {:?}", error.kind()));
+            }
+            match verdict {
+                Ok((result, clock)) => tagged(out, "RESULT", &result.to_string())
+                    .and_then(|()| tagged(out, "CLOCK", &clock)),
+                Err(why) => return failed(&why),
             }
         }
-        _ => Ok(None),
-    };
-    let lines = match verdict {
-        Ok(None) => out.write_all(printed.as_bytes()).and_then(|()| out.flush()),
-        Ok(Some(Ok((result, clock)))) => {
-            tagged(out, "RESULT", &result.to_string()).and_then(|()| tagged(out, "CLOCK", &clock))
-        }
-        // `judged` has already attempted to publish the report.
-        Ok(Some(Err(why))) => return failed(&why),
         Err((read, why)) => {
+            // A report names the start it judges, so a cycle whose judged start is unknown gets none.
             if let Some(read) = read {
-                void(&exercise, read, &why);
+                let name = record_name("check", read);
+                let voided = voided(exercise, read, handed, &why).and_then(|report| {
+                    publish(&name, &format!("{report}\n"))
+                        .map_err(|error| format!("{name}: {:?}", error.kind()))
+                });
+                if let Err(unwritten) = voided {
+                    told(format_args!("the check report: {unwritten}"));
+                }
             }
             return failed(&why);
         }
     };
-    drop(held);
-    match lines {
-        Ok(()) => standing,
-        Err(error) => failed(&format!("standard output: {:?}", error.kind())),
-    }
+    exited(lines, 0)
 }
 
 /// `Signals` are the cycle's units with the act of `kill`: SIGKILL to every process of a unit.

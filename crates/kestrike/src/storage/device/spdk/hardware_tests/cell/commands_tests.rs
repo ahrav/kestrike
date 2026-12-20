@@ -9398,6 +9398,16 @@ impl Cell {
 
     /// `checked` may probe the socket only when `opened()` returns `Opened::Refused`.
     fn check(&self, seen: &Seen, mem: Option<&mut Mem>) -> (i32, String) {
+        self.check_through(seen, mem, None)
+    }
+
+    /// `check_through` is [`Cell::check`] with the report handed to `publisher`, where a case hands one.
+    fn check_through(
+        &self,
+        seen: &Seen,
+        mem: Option<&mut Mem>,
+        publisher: Option<super::commands::Publisher<'_>>,
+    ) -> (i32, String) {
         let (warm, answers) = (self.opened() != Opened::Refused, mem.is_some());
         let listening = |_: &Path| -> Result<bool, String> {
             assert!(!warm, "check probed the socket behind a warm or cold open");
@@ -9414,6 +9424,7 @@ impl Cell {
             (listening, connect),
             &mut clock,
             &mut out,
+            publisher,
         );
         (exit, String::from_utf8(out).unwrap())
     }
@@ -9571,7 +9582,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             };
             let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
             let seen = seen("b1", true);
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             let what = format!("{open:?}, a ledger {ledger}");
             assert_eq!(
                 (exit, out.as_slice(), dialled.get()),
@@ -9586,7 +9604,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             ] {
                 state::publish(&cell.held(), &record_name("end", 1), end.as_bytes()).unwrap();
                 let ended = tree(cell.dir());
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!(
                     (exit, out.as_slice(), dialled.get()),
                     (2, &b""[..], 0),
@@ -9596,7 +9621,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             }
             state::remove(cell.dir(), &record_name("end", 1)).unwrap();
             cell.pattern_published();
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             assert_eq!(
                 (exit, dialled.get()),
                 (1, 1),
@@ -9666,6 +9698,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 );
                 assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
@@ -9689,6 +9722,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
         assert_eq!(filled(&cell.exercise, refused), 2, "{what}");
@@ -9756,6 +9790,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}: check");
         assert_eq!(tree(dir), before, "{what}: check");
@@ -9821,7 +9856,14 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
     assert_eq!(filled(&cell.exercise, dial), 2, "fill");
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
 }
 
@@ -9876,6 +9918,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, unanswered),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
                 false => checked(
                     &cell.exercise,
@@ -9883,6 +9926,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
             };
             assert!(out.is_empty(), "{command}");
@@ -10123,7 +10167,14 @@ fn fill_and_check_behind_a_refused_open_exit_1_and_leave_a_torn_ledger_as_it_sto
     let before = tree(cell.dir());
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (1, &b""[..]));
     assert_eq!(tree(cell.dir()), before, "check");
 }
@@ -10178,6 +10229,7 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
             (listening, refused),
             &mut clock,
             &mut out,
+            None,
         );
         let out = String::from_utf8(out).unwrap();
         assert_eq!((exit, probed.get()), (exits.1, probes), "{digest}: {out}");
@@ -10245,6 +10297,7 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
         (answering, remote),
         &mut clock,
         &mut out,
+        None,
     );
     done.store(true, Ordering::Relaxed);
     owner.join().unwrap();
@@ -10315,7 +10368,14 @@ fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
                 assert_eq!(tree(cell.dir()), before, "{what}: fill");
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
             }
@@ -10462,6 +10522,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0));
     }
@@ -10481,6 +10542,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0), "a clean end record");
 }
@@ -10508,6 +10570,7 @@ fn check_over_a_refused_open_beside_a_clean_end_record_exits_1_and_creates_no_le
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0), "{ledger:?}");
         assert_eq!(cell.dir().join(LEDGER).exists(), ledger.is_some());
@@ -10532,6 +10595,7 @@ fn check_over_a_refused_open_beside_a_pending_clean_end_record_exits_1_and_creat
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0));
     assert!(!cell.dir().join(LEDGER).exists());
@@ -17868,6 +17932,7 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
             (unprobed, connect),
             &mut clock,
             &mut out,
+            None,
         )
     };
 
@@ -20193,6 +20258,72 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
     assert_eq!(lines_of(&out, "RESULT").len(), 1, "{out}");
 }
 
+/// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
+/// arm: the entry holds the bytes that `check_report` builds for the judged start, the printed `RESULT` and the
+/// count of missed fills.
+#[test]
+fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
+    for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        cell.exercise.arm = arm;
+        let arm = arm.word();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{arm}: {out}");
+        let result = tagged(&out, "RESULT").expect("a RESULT line");
+        let built = super::commands::check_report(&cell.exercise, 1, &result, 0);
+        let entry = state::read(cell.dir(), &record_name("check", 1)).unwrap();
+        assert_eq!(entry.as_deref(), Some(built.as_str()), "{arm}");
+        assert!(built.contains(&format!("\"arm\":\"{arm}\"")), "{built}");
+    }
+}
+
+/// A caller's publisher takes the place of the check's own publication. The check hands it the record's name
+/// and the bytes it would have written, writes no entry under the final name, and prints and exits as a check
+/// with no publisher does. The publisher's error is the publication's: exit 1 and no `RESULT`. A publisher
+/// serves the one call it is handed to, so the next check with none writes its entry itself.
+#[test]
+fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
+ {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let name = record_name("check", 1);
+    let entry = || state::read(cell.dir(), &name).unwrap();
+    let mut handed = Vec::new();
+    let mut hold = |name: &str, report: &[u8]| -> std::io::Result<()> {
+        handed.push((name.to_owned(), report.to_vec()));
+        Ok(())
+    };
+    let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+    assert_eq!(entry(), None, "no entry stands under the final name");
+    let mut refuse = |_: &str, _: &[u8]| -> std::io::Result<()> {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    };
+    let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
+    assert_eq!(exit, 1, "a publisher's error is the publication's: {out}");
+    assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{out}");
+    assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{out}");
+    assert_eq!(
+        entry(),
+        None,
+        "a refused publication writes no entry either"
+    );
+    let own = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(own.0, 0, "{}", own.1);
+    assert_eq!(
+        held, own,
+        "the exit, RESULT and CLOCK are those of a check with no publisher"
+    );
+    let written = entry().expect("the next check, with no publisher, writes its entry itself");
+    assert_eq!(
+        handed,
+        [(name.clone(), written.into_bytes())],
+        "the publisher holds the name and the bytes that the check writes under it"
+    );
+}
+
 #[test]
 fn check_counts_missed_fills_at_each_key_s_first_read_ahead_of_its_refill() {
     let cell = Cell::new(Opened::Cold);
@@ -20497,7 +20628,14 @@ fn fill_and_check_name_the_owner_of_the_gated_start_s_record_where_the_last_star
     };
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]));
     assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
     let whole = format!("{record}\n");
@@ -21560,7 +21698,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
                 let seams = (listening, connect);
-                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out);
+                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, None);
                 assert_eq!(
                     (exit, out.as_slice(), probes.get(), connects.get()),
                     (2, &b""[..], 0, 0),
