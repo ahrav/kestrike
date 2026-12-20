@@ -544,15 +544,20 @@ const MARKER: u64 = 0xD15C;
 /// AArch64 the reader withholds trust by the writer's order, and the run ends 1 behind two passing reads.
 #[test]
 fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64() {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::fd::{AsRawFd, FromRawFd};
 
-    let dir = std::env::temp_dir().join(format!(
-        "kestrike-clock-probe-fresh-{}-{}",
-        std::process::id(),
-        monotonic_ns()
-    ));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    let anonymous = |name: &std::ffi::CStr| {
+        // SAFETY: `name` ends in a NUL byte, and the descriptor the call returns belongs to the file made of it alone.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: `fd` is an open descriptor that nothing else owns.
+        unsafe { std::fs::File::from_raw_fd(fd) }
+    };
+    let held = (anonymous(c"shm0"), anonymous(c"vmclock0"));
+    let link = |file: &std::fs::File| {
+        std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    };
+    let (segment, marker) = (link(&held.0), link(&held.1));
     let mut device = [0; 24];
     device[..4].copy_from_slice(&0x4B4C_4356u32.to_le_bytes());
     device[16..].copy_from_slice(&MARKER.to_le_bytes());
@@ -623,5 +628,4 @@ fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_o
             assert_eq!(status, 1);
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
