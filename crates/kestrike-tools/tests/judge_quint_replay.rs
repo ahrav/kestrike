@@ -161,7 +161,7 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "a3e7c984446ab385b5a159cf2774a1b8c161417423680f0e97f090e400d0a15f";
+const REGISTRY_SHA256: &str = "c5fad8f865ae1bf6fff74021915b21d2a62ea33e176dec111d3446ca9ca669fd";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
         "quint/tenure_check.py",
@@ -181,7 +181,7 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "b30974d0008761135bb06b9846a52cfd06d1fbcc",
+    "3b6f8af00d66ec2405c75cf30cc39e636c949bf0",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
