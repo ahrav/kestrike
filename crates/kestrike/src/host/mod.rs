@@ -19,6 +19,8 @@
 //! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
+//! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
+//! ends the cycle of an owner whose store ties a value to no cycle.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -65,6 +67,7 @@
 pub mod agent;
 pub mod cause;
 pub mod config;
+pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
