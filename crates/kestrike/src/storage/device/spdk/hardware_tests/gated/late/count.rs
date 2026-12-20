@@ -140,7 +140,7 @@ pub(crate) struct Timed<D> {
     /// first is taken as the wrapper takes the driver, so the reports of the driver's start count in no tenure.
     seen: Option<u64>,
     counts: Rc<Counts>,
-    /// The commands the driver accepted and has not handed a terminal for.
+    /// `issued` holds timing samples for commands awaiting a terminal after acceptance or submit unwind.
     issued: Vec<(CommandToken, Kind, u64)>,
     picked: Vec<Completion>,
 }
@@ -183,12 +183,34 @@ impl<D: Disk> Timed<D> {
         contain(|| (self.clock)()).unwrap_or(None)
     }
 
-    /// `accepted` keeps the submit time of a command the driver accepted. A token names one outstanding command,
-    /// and each terminal the wrapper hands out takes its entry, so none stands under `token` here.
-    fn accepted(&mut self, token: CommandToken, kind: Kind, submitted: &Result<(), SubmitRefusal>) {
-        if submitted.is_err() {
-            return;
+    /// A submit that unwinds leaves its command possibly accepted, and a later pick may hand out its terminal.
+    /// When `now()` returns a sample, `submitted` records it for both accepted commands and commands whose submit
+    /// unwinds. `submitted` resumes the unwind with the original panic payload. A refusal preserves `issued`.
+    fn submitted(
+        &mut self,
+        token: CommandToken,
+        kind: Kind,
+        submit: impl FnOnce(&mut D) -> Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        let disk = &mut self.disk;
+        match catch_unwind(AssertUnwindSafe(|| submit(disk))) {
+            Ok(Err(refusal)) => Err(refusal),
+            Ok(Ok(())) => {
+                self.kept(token, kind);
+                Ok(())
+            }
+            Err(payload) => {
+                self.kept(token, kind);
+                resume_unwind(payload)
+            }
         }
+    }
+
+    /// Reusing `token` can expose a stale timing sample from an earlier submit that unwound before acceptance.
+    /// `kept` removes that sample first, so the next terminal of `token` is timed from this submit, and stays
+    /// uncounted where this submit finds the clock unreadable.
+    fn kept(&mut self, token: CommandToken, kind: Kind) {
+        self.issued.retain(|(held, ..)| *held != token);
         if let Some(now_us) = self.now() {
             self.issued.push((token, kind, now_us));
         }
@@ -243,10 +265,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        let submitted = unsafe { self.disk.submit_read(token, device, memory) };
-        self.accepted(token, Kind::Read, &submitted);
-        submitted
+        self.submitted(token, Kind::Read, |disk| {
+            // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
+            unsafe { disk.submit_read(token, device, memory) }
+        })
     }
 
     unsafe fn submit_write(
@@ -255,10 +277,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let submitted = unsafe { self.disk.submit_write(token, device, memory) };
-        self.accepted(token, Kind::Write, &submitted);
-        submitted
+        self.submitted(token, Kind::Write, |disk| {
+            // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
+            unsafe { disk.submit_write(token, device, memory) }
+        })
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -279,10 +301,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
-        self.accepted(token, Kind::Other, &submitted);
-        submitted
+        self.submitted(token, Kind::Other, |disk| {
+            // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
+            unsafe { disk.submit_reservation(token, command, memory) }
+        })
     }
 
     /// The driver picks into the wrapper's own vector under the sink's room, and the sink takes each completion

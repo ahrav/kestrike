@@ -634,6 +634,7 @@ fn the_late_start_answers_through_the_device_rig_s_adapter_on_the_cell_s_rig() {
 struct Script {
     refusing: bool,
     unwinding: bool,
+    quit: Option<Quit>,
     /// Has the reader of the driver's count unwind at each reading while it is set.
     unread: bool,
     posted: VecDeque<Completion>,
@@ -646,11 +647,25 @@ const FULL: crate::storage::SubmitRefusal = crate::storage::SubmitRefusal {
     code: Some(libc::ENOMEM),
 };
 
+/// A scripted submit unwinds either before the refusal check or after it posted the accepted command's
+/// completion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quit {
+    Ahead,
+    Behind,
+}
+
+const QUIT: &str = "the scripted submit unwinds";
+
 struct Scripted(Rc<RefCell<Script>>);
 
 impl Scripted {
     fn submitted(&mut self, token: CommandToken) -> Result<(), crate::storage::SubmitRefusal> {
         let mut script = self.0.borrow_mut();
+        if script.quit == Some(Quit::Ahead) {
+            drop(script);
+            std::panic::panic_any(QUIT);
+        }
         if script.refusing {
             return Err(FULL);
         }
@@ -658,6 +673,10 @@ impl Scripted {
             token,
             status: crate::storage::DeviceStatus::Nvme(0),
         });
+        if script.quit == Some(Quit::Behind) {
+            drop(script);
+            std::panic::panic_any(QUIT);
+        }
         Ok(())
     }
 }
@@ -1075,6 +1094,112 @@ fn a_clock_that_unwinds_ends_no_submit_and_no_pick_and_its_commands_count_in_non
         (bench.pick(4), bench.late()),
         (vec![1, 2], (0, 0, 0)),
         "each terminal took its command's entry, so a token taken again is timed from its own submit"
+    );
+}
+
+fn unwound(bench: &mut Bench, kind: Op, raw: u64) -> Option<&'static str> {
+    let submit = std::panic::AssertUnwindSafe(|| bench.submitted(kind, raw));
+    let payload = std::panic::catch_unwind(submit).expect_err("the submit unwinds");
+    payload.downcast_ref::<&str>().copied()
+}
+
+#[test]
+fn a_submit_that_unwinds_behind_the_driver_s_acceptance_counts_once_at_its_late_terminal_in_its_kind()
+ {
+    let kinds = [
+        (Op::Fill, (1, 0, 0)),
+        (Op::Get, (0, 1, 0)),
+        (Op::Invalidate, (0, 0, 1)),
+    ];
+    for (kind, late) in kinds {
+        let mut bench = Bench::new();
+        bench.script.borrow_mut().quit = Some(Quit::Behind);
+        assert_eq!(
+            unwound(&mut bench, kind, 1),
+            Some(QUIT),
+            "the unwind that goes on past the wrapper carries the driver's payload"
+        );
+        bench.later(TIMEOUT_US);
+        assert_eq!(
+            (bench.pick(4), bench.late()),
+            (vec![1], (0, 0, 0)),
+            "the terminal is handed out, and at the timeout to the microsecond behind the unwind it is not late"
+        );
+        assert_eq!(unwound(&mut bench, kind, 2), Some(QUIT));
+        bench.later(TIMEOUT_US + 1);
+        assert_eq!(
+            (bench.pick(4), bench.late()),
+            (vec![2], late),
+            "one microsecond later than the timeout the command counts once, in its own kind"
+        );
+        assert_eq!(
+            (bench.pick(4), bench.late()),
+            (vec![], late),
+            "and at no later pick"
+        );
+    }
+}
+
+#[test]
+fn a_submit_that_unwinds_ahead_of_the_driver_s_acceptance_raises_no_count_and_times_no_later_command_of_its_token()
+ {
+    let mut bench = Bench::new();
+    bench.script.borrow_mut().quit = Some(Quit::Ahead);
+    assert_eq!(unwound(&mut bench, Op::Fill, 1), Some(QUIT));
+    bench.script.borrow_mut().quit = None;
+    bench.later(TIMEOUT_US + 1);
+    assert_eq!(
+        (bench.pick(4), bench.late()),
+        (vec![], (0, 0, 0)),
+        "the driver queued no command, so no terminal comes and no count rises"
+    );
+    assert!(bench.submit(Op::Fill, 1), "the token names a new command");
+    bench.later(TIMEOUT_US);
+    assert_eq!(
+        (bench.pick(4), bench.late()),
+        (vec![1], (0, 0, 0)),
+        "the new command is timed from its own submit, 200,000 microseconds ahead of its terminal, and \
+         the unwound submit of its token stands 400,001 ahead"
+    );
+    bench.script.borrow_mut().quit = Some(Quit::Ahead);
+    assert_eq!(unwound(&mut bench, Op::Get, 2), Some(QUIT));
+    bench.script.borrow_mut().quit = None;
+    let readable = bench.now.replace(None);
+    assert!(
+        bench.submit(Op::Get, 2),
+        "submitted under an unreadable clock"
+    );
+    bench.now.set(readable);
+    bench.later(TIMEOUT_US + 1);
+    assert_eq!(
+        (bench.pick(4), bench.late()),
+        (vec![2], (0, 0, 0)),
+        "a command whose submit finds the clock unreadable counts in none, also behind an unwound \
+         submit of its token"
+    );
+}
+
+#[test]
+fn a_clock_that_unwinds_or_is_unreadable_behind_a_submit_that_unwinds_keeps_the_driver_s_payload_and_counts_none()
+ {
+    let mut bench = Bench::new();
+    bench.script.borrow_mut().quit = Some(Quit::Behind);
+    bench.broken.set(true);
+    assert_eq!(
+        unwound(&mut bench, Op::Fill, 1),
+        Some(QUIT),
+        "the unwind that goes on is the driver's where the clock unwinds behind it"
+    );
+    bench.broken.set(false);
+    let readable = bench.now.replace(None);
+    assert_eq!(unwound(&mut bench, Op::Fill, 2), Some(QUIT));
+    bench.now.set(readable);
+    bench.later(TIMEOUT_US + 1);
+    assert_eq!(
+        (bench.pick(4), bench.late()),
+        (vec![1, 2], (0, 0, 0)),
+        "each terminal is handed out, and a command whose unwound submit found the clock unwinding or \
+         unreadable counts in none"
     );
 }
 
