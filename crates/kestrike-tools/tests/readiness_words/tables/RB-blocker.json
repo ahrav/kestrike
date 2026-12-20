@@ -505,7 +505,7 @@
   {"case": "the_committed_blocker_runbook_s_step_q2_counts_the_partitions_without_the_standby",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "count": {"let prober = host != record.owner\n                && host != standby\n                && (!silent || counted)\n                && partition != owner_partition;": 1}},
+   "count": {"let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;\n            let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);\n            let prober = host != record.owner\n                && host != standby\n                && (!silent || counted)\n                && partition != owner_partition;": 1}},
   {"case": "a_committed_format_refusal_names_where_each_attach_of_a_single_reach_kind_ends_ahead_of_a_root_read",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A volume whose stored format this build refuses"},
