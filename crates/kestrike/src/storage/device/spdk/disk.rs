@@ -1978,17 +1978,23 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
-    /// list, its Identify capture, compared in place, its sector size and capacity, and its largest transfer and boundary. An admin
+    /// list, its Identify capture, compared in place, and every member of the facts SPDK reports for it: that it
+    /// is active, with no metadata and no protection information, as every accepted namespace is, its sector size
+    /// and capacity, its largest transfer and boundary, and the controller's queue size the driver's limits were
+    /// formed from. An admin
     /// poll can serve a Namespace Attribute Changed notice, behind which SPDK reads the namespace again in
-    /// place; the driver's commands are sized from the geometry the attach accepted, so a driver whose
-    /// namespace changed must submit nothing more. Every read is of SPDK's cache and issues no device command,
-    /// and the driver's limits and advertised geometry stay as the attach formed them.
-    fn namespace_accepted(&self) -> bool {
+    /// place; the driver's commands are sized from the geometry the attach accepted, and the attach refuses a
+    /// namespace that carries metadata or protection information, so a driver whose
+    /// namespace changed in any of them must submit nothing more. Every read is of SPDK's cache and issues no device command,
+    /// and the driver's limits and advertised geometry stay as the attach formed them. Where the namespace is
+    /// still the accepted one, the driver keeps the handle this read looked up and validated, and its next
+    /// command goes through that handle.
+    fn namespace_accepted(&mut self) -> bool {
         let (ctrlr, nsid) = (self.ctrlr, self.nsid);
         // SAFETY: the running driver's controller is attached and polled only on this thread, and no native call
         // in this block polls a queue, so its Identify data and its namespace stay live and unwritten for these
         // reads. Walks and lookups of the controller run on this thread alone.
-        let read = unsafe {
+        let (ns, read) = unsafe {
             let Some(identity) = N::controller_data(ctrlr.as_ptr()).as_ref() else {
                 return false;
             };
@@ -2000,12 +2006,20 @@ impl<N: Native> SpdkDisk<'_, N> {
                 return false;
             }
             let mut opts = sys::spdk_nvme_io_qpair_opts::default();
-            N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts)
+            let read = N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts);
+            (ns, read)
         };
         let (accepted, kept) = (&self.facts.identity, self.facts.identify.transfer());
-        read.sector_size == accepted.sector_size
+        let unchanged = read.active
+            && (read.metadata_size, read.protection_type) == (0, 0)
+            && read.max_queue_size == self.limits.io_queue_size
+            && read.sector_size == accepted.sector_size
             && read.sectors.checked_mul(u64::from(read.sector_size)) == Some(accepted.capacity)
-            && (read.max_transfer, read.boundary) == (kept.namespace_max, kept.boundary)
+            && (read.max_transfer, read.boundary) == (kept.namespace_max, kept.boundary);
+        if unchanged {
+            self.ns = ns;
+        }
+        unchanged
     }
 
     /// Runs one native call that may invoke callbacks outside a completion

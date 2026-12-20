@@ -703,6 +703,113 @@ fn a_namespace_notice_at_a_statistics_poll_turns_an_installed_driver_gone_ahead_
     released(Handed::Driver(disk), registration);
 }
 
+/// Behind a statistics poll the running driver holds every member of the namespace facts its attach accepted,
+/// and keeps the handle that read validated. A notice that the poll serves, behind which SPDK reports a metadata
+/// size, a protection type, an inactive namespace or another queue size while the sector size, the capacity, the
+/// largest transfer, the boundary and the Identify pages read as they were, turns the driver gone: the attach
+/// refuses a namespace that carries metadata or protection information, so a driver that went on would submit
+/// under a format no attach takes. The next read and the next write are refused ahead of the native layer.
+/// Behind a poll whose notice changes nothing the driver runs on, and its next read goes through the handle the
+/// poll's lookup returned: the scripted layer answers each lookup with a handle of its own, so a driver that kept
+/// the install's handle would submit through an older one.
+#[test]
+fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it_validated() {
+    use super::disk_tests::{Script, namespace_handle};
+    use crate::storage::device::ControllerEvent;
+    type Change = fn(&mut Script);
+    let rows: [(&str, &str, Option<Change>); 5] = [
+        (
+            "0000:b8:11.0",
+            "a metadata size",
+            Some(|script| script.facts.as_mut().unwrap().metadata_size = 8),
+        ),
+        (
+            "0000:b8:12.0",
+            "a protection type",
+            Some(|script| script.facts.as_mut().unwrap().protection_type = 1),
+        ),
+        (
+            "0000:b8:13.0",
+            "an inactive namespace",
+            Some(|script| script.facts.as_mut().unwrap().active = false),
+        ),
+        (
+            "0000:b8:14.0",
+            "another queue size",
+            Some(|script| script.facts.as_mut().unwrap().max_queue_size /= 2),
+        ),
+        ("0000:b8:15.0", "no change", None),
+    ];
+    for (bdf, what, change) in rows {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
+        disk.admit_medium(&Fenced::assumed_for(own));
+        let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+        let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+        let handle = disk.statistics();
+        handle.request();
+        disk.service();
+        assert!(
+            calls().contains(&Call::LogPage) && !disk.lost(),
+            "{what}: premise: the statistics command is outstanding on a running driver"
+        );
+        let lookups = || SCRIPT.with_borrow(|script| script.lookups.clone());
+        let installed = lookups();
+        super::disk_tests::notice_at_next_admin_poll(change.unwrap_or(|_| {}));
+        disk.service();
+        assert!(
+            SCRIPT.with_borrow(|script| script.failed.is_empty()),
+            "{what}: premise: the failure flag read clear"
+        );
+        let polled = lookups();
+        let nsid = *polled.last().expect("the attach looked the namespace up");
+        assert!(
+            polled.len() > installed.len(),
+            "{what}: premise: the poll looked the namespace up again"
+        );
+        if change.is_none() {
+            assert!(!disk.lost(), "{what}: the driver runs on");
+            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
+            let last = polled.iter().filter(|looked| **looked == nsid).count() - 1;
+            assert_eq!(
+                SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.ns)),
+                Some(namespace_handle(nsid) + last),
+                "{what}: the read goes through the handle the poll validated"
+            );
+            released(Handed::Driver(disk), registration);
+            continue;
+        }
+        assert!(
+            disk.lost(),
+            "{what}: the changed namespace ends the incarnation"
+        );
+        assert_eq!(
+            disk.controller_event(),
+            Some(ControllerEvent::Reset),
+            "{what}"
+        );
+        let logged = calls().len();
+        assert_eq!(
+            (read(&mut disk, reading), write(&mut disk, writing)),
+            (
+                Err(RefusalReason::DeviceGone),
+                Err(RefusalReason::DeviceGone)
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            calls().len(),
+            logged,
+            "{what}: no refusal makes a native call"
+        );
+        released(Handed::Driver(disk), registration);
+    }
+}
+
 #[test]
 fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command() {
     let rig = rig("0000:b7:12.0");
