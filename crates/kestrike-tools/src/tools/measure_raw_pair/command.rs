@@ -167,13 +167,12 @@ reference's commit and digest. A writer's commit_patches is the digest of the pa
 two files of one checkout with an uncommitted patch agree with each other and not with the commit they
 name. The digest of a reference is taken from the commit's objects, ahead of the samples and never from the
 files of a build tree, by the rule the build and native-install patches share. On a host with a clone:
-git archive COMMIT crates/spdk-sys/native/patches | tar -x -C NEW, for a new directory NEW, then
-bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native, which prints the digest. The recipe
-gives the commit's digest only where each entry of the patch directory is a regular file of the commit,
-git ls-tree -r COMMIT crates/spdk-sys/native/patches showing mode 100644 for each, and the commit sets
-neither the attribute export-ignore nor export-subst on one: the archive leaves out or rewrites an entry
-under those attributes, and an entry stored as a link is extracted as a link, which the word can follow out
-of NEW. A commit that breaks the premise has no reference by this recipe. The tool
+git --no-replace-objects ls-tree COMMIT crates/spdk-sys/native/patches/ lists the commit's patches, each
+line as 100644 blob, an object's id and the path; git --no-replace-objects cat-file blob ID writes each
+object's bytes into a file of its name under NEW/crates/spdk-sys/native/patches, for a new directory NEW;
+bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native then prints the digest. An entry
+that is listed otherwise, a link or a directory among them, has no reference by this recipe, which reads
+no attribute, no replacement object and no file of a work tree. The tool
 checks no signature: a reference is as good as the party that wrote it, and the order that issues a run
 names the commit, the digest and the SHA-256 of the reference file ahead of the run. A run that derives
 lines states the reference in one sentence on standard error, behind the sentences of its files, and with
