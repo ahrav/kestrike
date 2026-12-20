@@ -21,11 +21,12 @@
 //! directory first there.
 //!
 //! A case runs each launcher call through [`finish`], which at a limit signals the call's process
-//! group, kills the leader it holds and panics. Four cases start stand-ins of their own through
+//! group, kills the leader it holds and panics. Five cases start stand-ins of their own through
 //! [`finish_within`], the loop of [`finish`]: one holds that the limit's group signal finds an ended
 //! leader unreaped, one that a call that hangs still ends in the limit's kill and panic, one that a
-//! leader that no group signal reaches ends in the helper's own kill of it, and one that a call whose
-//! leader ends ahead of a late writer returns the leader's status and every byte.
+//! leader that no group signal reaches ends in the helper's own kill of it, one that a member of the
+//! call's group that the signal function spares outlives the call, and one that a call whose leader
+//! ends ahead of a late writer returns the leader's status and every byte.
 //!
 //! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
 //! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
@@ -357,9 +358,10 @@ fn finish_within(
     }
 }
 
-/// The limit that two cases give [`finish_within`]: the case of an ended leader and the case of a
-/// call that hangs. Each row of either waits for it once, and a stand-in's own steps, a shell's
-/// start and one write, end well inside it.
+/// The limit that three cases give [`finish_within`]: the case of an ended leader, the case of a
+/// call that hangs and the case of a member that the signal function spares. Each row of theirs
+/// that runs to it waits for it once, and a stand-in's own steps, a shell's start and one write,
+/// end well inside it.
 const SHORT: Duration = Duration::from_secs(3);
 
 /// The budget of [`waited`]'s poll, within which [`settled`] reads a leader that is about to end: a
@@ -385,6 +387,11 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// name resolves to a regular file or is a link to no entry. A sleeper that no case ends runs for a
 /// minute.
 const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
+
+/// [`LEAVER`] with job control off, so that the sleeper stays in the leader's group, with
+/// `/dev/null` on its standard input. The leader also writes its own id, which is its group's
+/// number, to its standard output before it ends.
+const STAYER: &str = r#"sleep 60 @REST@ & set -C; echo "$!" > "$1"; echo "$$""#;
 
 /// What one `waitid` call reads of a child that the calling thread started. The call neither blocks
 /// nor takes the child's status, so a later wait reads what it would have read without the call.
@@ -729,6 +736,83 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
         assert!(
             took < Duration::from_secs(30),
             "{row}: the panic comes {took:?} behind the call's start, inside the leader's minute"
+        );
+    }
+}
+
+/// [`finish_within`] signals a group by its number through the signal function alone: a member of
+/// the call's group that the function spares outlives the call. The sleeper of [`STAYER`] stays in
+/// the group of a leader that ends at once. In the first row the sleeper holds the call's standard
+/// error open, so the call runs to its limit, where the signal function sends nothing: the helper's
+/// kill and its wait take the ended leader, and behind the panic the sleeper runs on in the group of
+/// the leader's number. In the second row the sleeper holds no stream, so the call returns the
+/// leader's status and its output, and the sleeper runs on behind the return. A helper that sends a
+/// group signal of its own, at the limit or behind a return, ends the sleeper, and the row fails
+/// where it pins the sleeper: the pin takes a process that runs.
+#[test]
+fn a_member_that_the_signal_function_spares_outlives_the_call() {
+    let rows = [
+        ("the limit", ">/dev/null", true),
+        ("a return", ">/dev/null 2>&1", false),
+    ];
+    for (row, rest, held) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes());
+        let mut command = Command::new(bash());
+        command
+            .args(["-c", &STAYER.replace("@REST@", rest), "bash"])
+            .arg(tree.at("sleeper"))
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", PATH_TAIL)
+            .env(TOKEN, &tree.root);
+        let mut spared = None;
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            finish_within(command, b"", SHORT, |group| spared = Some(group))
+        }));
+        // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
+        let sleeper = published(&tree, "sleeper");
+        let group: u32 = match ended {
+            Err(payload) if held => {
+                assert_eq!(
+                    payload.downcast_ref::<String>().map(String::as_str),
+                    Some(format!("the call ran past {SHORT:?}").as_str()),
+                    "{row}"
+                );
+                spared.unwrap_or_else(|| panic!("{row}: the limit calls the signal function"))
+            }
+            Ok(output) if !held => {
+                assert_eq!(
+                    (output.status.code(), text(&output.stderr)),
+                    (Some(0), ""),
+                    "{row}"
+                );
+                let id = text(&output.stdout).trim_end();
+                id.parse()
+                    .unwrap_or_else(|_| panic!("{row}: the leader writes its id: {id:?}"))
+            }
+            ended => {
+                let ended = ended.map_err(|payload| payload.downcast_ref::<String>().cloned());
+                panic!("{row}: the call ended otherwise: {ended:?}; the sleeper: {sleeper:?}")
+            }
+        };
+        let sleeper = sleeper.unwrap_or_else(|error| {
+            panic!("{row}: the sleeper does not outlive the call of the group {group}: {error}")
+        });
+        let stat = Stat::read(sleeper.pid)
+            .unwrap_or_else(|error| panic!("{row}: the sleeper's record: {error}"))
+            .unwrap_or_else(|| panic!("{row}: the sleeper has no record"));
+        assert_eq!(
+            i64::from(stat.group),
+            i64::from(group),
+            "{row}: the sleeper stays in the leader's group"
+        );
+        assert!(
+            !sleeper.ended(),
+            "{row}: the sleeper runs on behind the call of the group {group}"
+        );
+        killed(
+            &sleeper,
+            i64::from(stat.parent) == i64::from(std::process::id()),
         );
     }
 }
