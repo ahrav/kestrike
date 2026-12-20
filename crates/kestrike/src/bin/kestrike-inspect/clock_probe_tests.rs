@@ -563,6 +563,11 @@ fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_o
     device[16..].copy_from_slice(&MARKER.to_le_bytes());
     std::fs::write(&marker, device).unwrap();
     std::fs::write(&segment, fresh_segment(0)).unwrap();
+    // Neither file has a name in any directory, so no other account can lead a write by its path elsewhere.
+    for path in [&segment, &marker] {
+        let names = std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(path).unwrap());
+        assert_eq!(names, 0, "{}", path.display());
+    }
     let arch = std::env::consts::ARCH;
     for (width, inside) in [(2 * BOUND, true), (2 * BOUND - 1, false)] {
         let settings = format!(

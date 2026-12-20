@@ -644,12 +644,33 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
 }
 
+/// A scratch directory of one case's own, for this user alone: mode 0o700 under the suite's checked base.
+fn scratch_dir(prefix: &str) -> std::path::PathBuf {
+    crate::scratch::own_dir(&crate::bind::fixture::temp_base(), prefix, 0o700)
+}
+
+/// The directory a case of this file writes in by name admits this user alone, and each directory from the root down to it is one that the suite's check of a scratch base admits, so no other account can lead such a write elsewhere.
+#[test]
+fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = scratch_dir("segment-v2-own");
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(mode, 0o700, "{}", dir.display());
+    let base = dir.parent().unwrap();
+    assert_eq!(
+        crate::scratch::checked(base, crate::bind::fixture::euid()).as_deref(),
+        Ok(base)
+    );
+}
+
 fn production_reading_of_a_fresh_segment() -> Reading {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "segment-v2", 0o700);
+    let dir = scratch_dir("segment-v2");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -694,11 +715,7 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(
-        &crate::bind::fixture::temp_base(),
-        "segment-v2-absent",
-        0o700,
-    );
+    let dir = scratch_dir("segment-v2-absent");
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),
@@ -1277,11 +1294,7 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
     use super::clock::PhysicalClock;
     use super::segment_v2::{SegmentV2, SegmentV2Inputs};
 
-    let dir = crate::scratch::own_dir(
-        &crate::bind::fixture::temp_base(),
-        "segment-v2-inputs",
-        0o700,
-    );
+    let dir = scratch_dir("segment-v2-inputs");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let read = || {
         let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
