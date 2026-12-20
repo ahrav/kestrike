@@ -6,7 +6,7 @@
 //! - FILED BY PEER: a datagram reaches the [`Port`] of the endpoint whose index the transport attributed it to, and no other port. A datagram the transport attributed to no peer, or to a peer index at or above the endpoint count, is dropped at the receive and counted in the strangers.
 //! - EACH CLIENT SEES ITS ENDPOINT AS PEER 0: a port hands its client each datagram as from peer 0 and sends each of the client's datagrams to its own endpoint, so the engine client runs unchanged, one for each endpoint.
 //! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll.
-//! - The transport's device returns are taken once a turn, in [`Hub::finish`], behind the turn's sends; a port's own reclaim does nothing.
+//! - Each client's poll takes the transport's device returns as it did over its own transport: a port's reclaim is the transport's, so the returns keep pace with the clients' sends.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use crate::net::driver_tests::{Plant, planted};
 /// The peer every engine client names its owner by.
 const OWNER: PeerId = PeerId(0);
 
-/// Datagrams one send call of a port carries to the transport under its endpoint's index.
+/// Datagrams one send call of a port carries to the transport under its endpoint's index: as many as the engine client hands one call.
 const SEND_CHUNK: usize = 8;
 
 /// One receive batch, each item under what the transport reported of its datagram.
@@ -121,9 +121,9 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         }))
     }
 
-    /// The bytes a hub of `batch` receive slots holds beside its transport.
+    /// The bytes a hub of `batch` receive slots holds on the heap, its transport among them.
     pub(super) fn bytes(batch: u32) -> usize {
-        Filing::<PacketLease<'m>>::bytes(batch as usize)
+        size_of::<RefCell<Self>>().saturating_add(Filing::<PacketLease<'m>>::bytes(batch as usize))
     }
 
     /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.
@@ -142,7 +142,7 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         }
     }
 
-    /// Ends the turn: drops every lease no port took and takes the transport's device returns.
+    /// Ends the turn: drops every lease no port took.
     pub(in crate::net) fn finish(&mut self) {
         #[cfg(test)]
         let kept = planted(Plant::LeasesKept);
@@ -151,7 +151,6 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         if !kept {
             self.filing.clear();
         }
-        self.transport.reclaim();
     }
 
     /// Datagrams dropped at the receive as of no configured endpoint.
@@ -210,45 +209,36 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
         self.hub.borrow().transport.rx_ring()
     }
 
-    /// Nothing: the hub takes the transport's device returns once a turn.
-    fn reclaim(&mut self) {}
+    fn reclaim(&mut self) {
+        self.hub.borrow_mut().transport.reclaim();
+    }
 
-    /// Sends `batch` to this endpoint: the client names its owner peer 0, and the transport is handed each datagram under the endpoint's own index.
+    /// Sends `batch` to this endpoint: the client names its owner peer 0, and the transport is handed each datagram under the endpoint's own index. For an endpoint behind the first, one call takes at most [`SEND_CHUNK`] datagrams, the prefix the send contract lets a transport take, which is every datagram the engine client hands one call.
     fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
         let mut hub = self.hub.borrow_mut();
-        if self.endpoint == OWNER {
+        // The first endpoint is the transport's peer 0 as it is its client's.
+        if self.endpoint == OWNER || batch.is_empty() {
             return hub.transport.send(batch);
         }
-        let mut sent = 0;
-        for chunk in batch.chunks(SEND_CHUNK) {
-            let mut named = [chunk[0]; SEND_CHUNK];
-            for (named, datagram) in named.iter_mut().zip(chunk) {
-                *named = Outgoing {
-                    peer: self.endpoint,
-                    ..*datagram
-                };
-            }
-            let taken = match hub.transport.send(&named[..chunk.len()]) {
-                Ok(taken) => taken,
-                // As the send contract has it, a call fails only before its first datagram: a later chunk's failure ends the accepted prefix.
-                Err(error) if sent == 0 => return Err(error),
-                Err(_) => break,
+        let chunk = &batch[..batch.len().min(SEND_CHUNK)];
+        let mut named = [chunk[0]; SEND_CHUNK];
+        for (named, datagram) in named.iter_mut().zip(chunk) {
+            *named = Outgoing {
+                peer: self.endpoint,
+                ..*datagram
             };
-            sent += taken;
-            if taken < chunk.len() {
-                break;
-            }
         }
-        Ok(sent)
+        hub.transport.send(&named[..chunk.len()])
     }
 }
 
 /// Kani proofs of the hub's filing: one receive batch, filed and then taken by every endpoint.
 ///
-/// Bounds: eight endpoints and a batch of four slots, of which the receive filled any prefix. Each datagram is attributed to any peer index of the 65,536 or to no peer, and truncated or not. An item is its slot's number, so a proof tells which datagram a port was handed. The proofs cover the filing alone: the transport's receive, the leases' return to their pool and the clients' polls are the cases' of `net::driver_tests::owners` to show.
+/// Bounds: eight endpoints and a batch of four slots, of which the receive filled any prefix, each endpoint's take with room for the whole batch, as a client's poll has. Each datagram is attributed to any peer index of the 65,536 or to no peer, and truncated or not. An item is its slot's number, so a proof tells which datagram a port was handed. The proofs cover the filing alone: the transport's receive, the leases' return to their pool and the clients' polls are the cases' of `net::driver_tests::owners` to show.
 #[cfg(kani)]
 mod verification {
-    use super::{Filing, PeerId, Received};
+    use super::Filing;
+    use crate::net::datagram::{PeerId, Received};
 
     const ENDPOINTS: u16 = 8;
     const BATCH: usize = 4;

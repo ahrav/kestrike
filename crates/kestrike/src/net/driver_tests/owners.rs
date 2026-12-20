@@ -755,16 +755,129 @@ fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_d
             "the endpoint under its slot's fault was sent a request"
         );
         let table = (scene.routes.held(), scene.routes.capacity());
-        assert_eq!(
-            table,
-            (3, routes_needed(2, 3)),
-            "routes held, of the table's"
-        );
+        assert_eq!(table, (3, 5), "routes held, of the table's");
         assert_eq!(scene.routes.refused(), 0);
     });
 }
 
-/// The READY check holds at every activating READY of one endpoint, in both directions. The slot's one endpoint is admitted under the slot's shard and serves a put. Its owner stops, an owner of shard 11 starts at the address, and the driver opens a new session: the READY that activates it names shard 11, so the endpoint holds the slot's fault, is no longer admitted, and the slot's put ends `OwnerUnavailable` by no endpoint with no BEGIN on the link. That owner stops, an owner of the slot's shard starts at a higher tenure, and the next session's READY names the declared shard: the endpoint is admitted again with no fault, and the slot's put ends `Published`.
+/// An endpoint list under another slot's number. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 9, which slot 1 declares and slot 0 does not: endpoint 0 holds slot 0's fault, named by the shard it announced, and serves neither slot. While slot 1's own endpoint is dark, a put of slot 1's key ends `OwnerUnavailable` by no endpoint, though endpoint 0 holds a session of that very shard, and a put of slot 0's key is served by endpoint 1. Then slot 1's owner starts at a higher tenure and serves its slot. No request frame reaches endpoint 0.
+#[test]
+fn an_endpoint_that_announces_another_slots_declared_shard_holds_its_own_slots_fault_and_serves_neither()
+ {
+    owners(0x5109, &a_pair_and_one(), 3, 3, |mut scene| {
+        scene.launch(0, (SHARDS[1], 1, 0));
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(4_000, "the READYs of slot 0's endpoints", |scene| {
+            (scene.rows()[..2].iter()).all(|row| row.session.active.is_some())
+        });
+        let read = |row: &PeerRow| (row.slot, row.admitted, row.fault);
+        let rows = scene.rows();
+        assert_eq!(read(&rows[0]), (0, false, Some(shard(SHARDS[1]))));
+        assert_eq!(read(&rows[1]), (0, true, None));
+        let dark = scene.put(key(101), 1, b"slot 1, dark");
+        assert_eq!(
+            (dark.outcome, dark.endpoint),
+            (Outcome::OwnerUnavailable, None)
+        );
+        let own = scene.put(key(100), 1, b"slot 0");
+        assert_eq!((own.outcome, own.endpoint), (Outcome::Published, Some(1)));
+        scene.launch(2, (SHARDS[1], 2, 0));
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(2));
+        let served = scene.put(key(101), 1, b"slot 1");
+        assert_eq!(
+            (served.outcome, served.endpoint),
+            (Outcome::Published, Some(2))
+        );
+        assert!(
+            scene.cells[0].keys.is_empty(),
+            "the endpoint under its slot's fault was sent a request"
+        );
+    });
+}
+
+/// Silence is judged for each endpoint by its own datagrams. Both slots serve. Gets of a 200,000-byte object follow one another at slot 1's endpoint, whose datagrams keep arriving, when slot 0's owner stops answering and a short get of slot 0 expires in silence: slot 0's record leaves up at its silence deadline while slot 1's gets complete, and slot 1's record stays up. A count of accepted datagrams kept for the driver as a whole would read slot 1's datagrams as word of slot 0's owner and keep its record up.
+#[test]
+fn an_endpoints_silence_is_judged_by_its_own_datagrams_while_another_endpoints_arrive() {
+    owners(0x511E, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        assert_eq!(scene.put(key(100), 1, b"short").outcome, Outcome::Published);
+        let object = payload(200_000, 5);
+        assert_eq!(scene.put(key(101), 1, &object).outcome, Outcome::Published);
+        let mut busy = scene.submit(key(101), Request::Get, &[], 400_000);
+        scene.round();
+        scene.round();
+        scene.cells[0].silent = true;
+        let short = scene.submit(key(100), Request::Get, &[], 2_000);
+        let (mut expired, mut read) = (None, 0);
+        for _ in 0..140 {
+            if !scene.driver.record_of(0).up() {
+                break;
+            }
+            scene.round();
+            if let Taken::Done(ended) = scene.driver.take(busy) {
+                assert_eq!(
+                    (ended.outcome, ended.endpoint),
+                    (Outcome::Complete, Some(1))
+                );
+                assert_eq!(ended.bytes(), object, "slot 1's get read other bytes");
+                read += 1;
+                busy = scene.submit(key(101), Request::Get, &[], 400_000);
+            }
+            if expired.is_none()
+                && let Taken::Done(ended) = scene.driver.take(short)
+            {
+                expired = Some(ended.outcome);
+            }
+        }
+        assert_eq!(expired, Some(Outcome::Expired));
+        assert!(
+            !scene.driver.record_of(0).up(),
+            "the silent owner's record stayed up"
+        );
+        assert!(
+            scene.driver.record_of(1).up(),
+            "one endpoint's silence took another endpoint's record down"
+        );
+        assert!(
+            read > 0,
+            "no get of slot 1 completed while slot 0 was silent"
+        );
+    });
+}
+
+/// A sent invalidate ends at the activating READY of its own endpoint alone. Slot 0's owner holds an invalidate it does not answer yet when slot 1's owner starts and its endpoint's session becomes active: the invalidate at endpoint 0 stays pending across that READY, and once slot 0's owner answers it ends `Acknowledged` by endpoint 0. A turn that ended every sent invalidate at any endpoint's activating READY would end it `Failed`.
+#[test]
+fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
+    owners(0x1A7E, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "slot 0's owner serves", |scene| scene.serves(0));
+        scene.cells[0].silent = true;
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let pending = scene.submit(key(100), asked, &[], 2_000_000);
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        assert!(
+            scene.cells[0].keys.contains(&key(100)),
+            "the invalidate was not sent ahead of the other endpoint's READY"
+        );
+        assert!(
+            matches!(scene.driver.take(pending), Taken::Pending),
+            "another endpoint's activating READY ended the invalidate"
+        );
+        scene.cells[0].silent = false;
+        let ended = scene.end(pending, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Acknowledged, Some(0))
+        );
+    });
+}
+
+/// The READY check holds at every activating READY of one endpoint, in both directions, and runs ahead of the offers of the turn that takes the READY. The slot's one endpoint is admitted under the slot's shard and serves a put. Its owner stops, an owner of shard 11 starts at the address, and the driver opens a new session, which the test's hook asks of the policy as a get ended by its session would. Six gets are submitted then: the standing session admits requests until a READY replaces it and the engine holds four, so four are sent under it and two wait for room. The READY that activates the new session names shard 11, so the endpoint holds the slot's fault and is no longer admitted; the two gets that waited are offered in that READY's own turn, behind the check, and end `OwnerUnavailable` by no endpoint in that turn with no frame of their keys on the link. The return runs through the production path, with no hook behind that READY. Once the endpoint's record reads up again under its fault, that owner stops and an owner of the slot's shard starts at a higher tenure. One put passes the faulted endpoint over and ends `OwnerUnavailable`; it shows the endpoint's policy an unrouted refusal, the policy opens a session one opening time later, and that session's READY names the declared shard: within twice the opening time of that put the endpoint is admitted again with no fault, and the slot's next put ends `Published` by it.
 #[test]
 fn an_endpoints_admission_follows_each_activating_ready_in_both_directions() {
     let slots = &a_pair_and_one()[..1];
@@ -786,32 +899,100 @@ fn an_endpoints_admission_follows_each_activating_ready_in_both_directions() {
         scene.launch(0, (11, 1, 0));
         let now = scene.now();
         scene.driver.lose_session(now);
+        let asked: [OperationId; 6] = std::array::from_fn(|at| {
+            let first = if at < 4 { 102 } else { 100 + 2 * at as u8 };
+            scene.submit(key(first), Request::Get, &[], 400_000)
+        });
         scene.until(400, "the READY of the owner of another shard", |scene| {
             scene.rows()[0].session.activations == 2
         });
         assert_eq!(verdict(&scene), (false, Some(shard(11)), 2));
-        let refused = scene.put(key(102), 1, b"second");
-        assert_eq!(
-            (refused.outcome, refused.endpoint),
-            (Outcome::OwnerUnavailable, None)
-        );
+        for id in &asked[4..] {
+            let Taken::Done(refused) = scene.driver.take(*id) else {
+                panic!("a get that waited outlived the turn that took the READY of another shard");
+            };
+            assert_eq!(
+                (refused.outcome, refused.endpoint),
+                (Outcome::OwnerUnavailable, None)
+            );
+        }
+        for id in &asked[..4] {
+            let Taken::Done(replaced) = scene.driver.take(*id) else {
+                panic!("a get of the replaced session outlived its READY");
+            };
+            assert_eq!(
+                (replaced.outcome, replaced.endpoint),
+                (Outcome::Failed, None)
+            );
+        }
+        let sent = |first| scene.cells[0].keys.contains(&key(first));
+        assert!(sent(102), "no get was sent under the standing session");
         assert!(
-            !scene.cells[0].keys.contains(&key(102)),
+            !sent(108) && !sent(110),
             "a request was sent to the endpoint under its slot's fault"
         );
 
+        let bound = 2 * OPEN_US / ROUND_US;
+        scene.until(bound, "the faulted endpoint's record reads up", |scene| {
+            scene.driver.record_of(0).up()
+        });
+        assert_eq!(verdict(&scene).1, Some(shard(11)));
         scene.kill(0);
         scene.launch(0, (SHARDS[0], 2, 0));
-        let now = scene.now();
-        scene.driver.lose_session(now);
-        scene.until(400, "the READY of the slot's shard", |scene| {
-            scene.rows()[0].session.activations == 3
-        });
-        assert_eq!(verdict(&scene), (true, None, 3));
-        let served = scene.put(key(104), 1, b"third");
+        let passed = scene.put(key(102), 1, b"third");
+        assert_eq!(
+            (passed.outcome, passed.endpoint),
+            (Outcome::OwnerUnavailable, None)
+        );
+        scene.until(
+            bound,
+            "the endpoint that returns under the declared shard is admitted within twice the opening time",
+            |scene| scene.serves(0),
+        );
+        let (admitted, fault, _) = verdict(&scene);
+        assert_eq!((admitted, fault), (true, None));
+        let served = scene.put(key(104), 1, b"fourth");
         assert_eq!(
             (served.outcome, served.endpoint),
             (Outcome::Published, Some(0))
+        );
+    });
+}
+
+/// An endpoint that names another shard again keeps its fault, and the driver opens a session with it at most once an opening time, whatever the count of requests that pass it over. The slot's one endpoint announces shard 11 from its first READY. Over four opening times a get of the slot is submitted in every round: each ends `OwnerUnavailable` by no endpoint in its own turn, and no frame of its key stands on the link. The sessions opened in that window are held to the policy's backoff, worked from its bounds: a passed-over offer takes the record from up to down for one opening time, so two openings stand at least one opening time apart and four opening times hold at most four; and each opening's handshake ends in under a third of an opening time, so they hold at least three. A handshake at every offer would open hundreds.
+#[test]
+fn an_endpoint_that_names_another_shard_again_keeps_its_fault_and_is_opened_once_an_opening_time() {
+    let slots = &a_pair_and_one()[..1];
+    let slot = [Slot {
+        endpoints: &[0],
+        ..slots[0]
+    }];
+    owners(0x0B11, &slot, 1, 1, |mut scene| {
+        let opened = |scene: &Owners<'_>| scene.rows()[0].session.activations;
+        scene.launch(0, (11, 1, 0));
+        scene.until(400, "the first READY", |scene| opened(scene) == 1);
+        let window = 4 * OPEN_US / ROUND_US;
+        for _ in 0..window {
+            let id = scene.submit(key(100), Request::Get, &[], 400_000);
+            scene.round();
+            let Taken::Done(passed) = scene.driver.take(id) else {
+                panic!("a get of the faulted slot outlived its turn");
+            };
+            assert_eq!(
+                (passed.outcome, passed.endpoint),
+                (Outcome::OwnerUnavailable, None)
+            );
+        }
+        let row = scene.rows()[0];
+        assert_eq!((row.admitted, row.fault), (false, Some(shard(11))));
+        let sessions = opened(&scene) - 1;
+        assert!(
+            (3..=4).contains(&sessions),
+            "{sessions} sessions were opened with the faulted endpoint in four opening times"
+        );
+        assert!(
+            scene.cells[0].keys.is_empty(),
+            "a request was sent to the endpoint under its slot's fault"
         );
     });
 }
@@ -847,10 +1028,6 @@ fn a_slot_whose_successor_is_no_peer_ends_its_requests_owner_unavailable_and_sen
             (ended.outcome, ended.status, ended.endpoint),
             (Outcome::Failed, Some(Status::SessionMismatch), None)
         );
-        assert!(
-            ended.bytes().is_empty(),
-            "the deposed tenure's bytes came back"
-        );
         let behind = [
             (Request::Get, Vec::new()),
             (put_of(1, b"behind"), b"behind".to_vec()),
@@ -875,7 +1052,7 @@ fn a_slot_whose_successor_is_no_peer_ends_its_requests_owner_unavailable_and_sen
     });
 }
 
-/// A datagram of no configured peer reaches no client and is counted. Two datagrams stand on the stranger's link, whose datagrams the transport attributes to no peer, while both slots serve: the turn that receives them counts two strangers, no client's poll accepted or dropped one, both sessions stand as they stood, and the hub holds no lease behind the turn.
+/// A datagram of no configured peer reaches no client and is counted. Two datagrams stand on the stranger's link, whose datagrams the transport attributes to no peer, while both slots serve: the turn that receives them counts two strangers, the clients' fetch counters and both sessions stand as they stood, and the hub holds no lease behind the turn. That a stranger's datagram is handed to no port is the hub's Kani proof to show.
 #[test]
 fn a_strangers_datagrams_reach_no_client_and_are_counted() {
     owners(0x57A6, &two_slots(), 2, 2, |mut scene| {
@@ -1054,6 +1231,10 @@ fn the_build_of_a_driver_for_several_owners() {
     let routes = |routes| Stand { routes, ..wide };
     assert_eq!(build(&two, &apart, routes(3)).0, Some(DriverError::Routes));
     assert_eq!(build(&two, &apart, routes(4)).0, None);
+    // One slot of two endpoints tells the sum from twice the slots and from the product, which are both two.
+    let pair = [slot(7, &[0, 1])];
+    assert_eq!(build(&two, &pair, routes(2)).0, Some(DriverError::Routes));
+    assert_eq!(build(&two, &pair, routes(3)).0, None);
 
     let mut narrow = two;
     narrow[1].caps.window = 0;

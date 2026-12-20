@@ -1243,7 +1243,7 @@ impl<D> Client<'_, D> {
         self.fetch.report()
     }
 
-    /// The session as it stands: the state, the count of activating READYs, and the active session's owner boot nonce with the shard and the tenure its READY declared. Every value comes from what the READY handler stored at its one decode of that READY; the read changes nothing.
+    /// The session as it stands: the state, the count of activating READYs, and the active session's owner boot nonce with the shard and the tenure its READY declared. The count and the active session's values come from what the READY handler stored at its one decode of that READY, and `state` is the engine's state at this call; the read changes nothing.
     pub fn observe(&self) -> SessionObserved {
         let active = (self.sessions.nonces(OWNER))
             .zip(self.sessions.tenure(OWNER))

@@ -4,7 +4,8 @@
 //!
 //! - A KEY'S SLOT IS ITS ONLY SLOT: the key function gives an operation its slot at the submit, and [`Router::route`] walks that slot's endpoints alone, so no frame of a request reaches an endpoint of another slot, whatever those endpoints answer.
 //! - READY IS A CHECK, ON EVERY ACTIVATING READY: the configuration declares each slot's shard number. [`Router::check`] compares the shard an endpoint's activating READY named with its slot's declared number whenever the engine's count of activating READYs moved, the first READY included, and a reconnect on a new session and a takeover among them. The comparison is read from the engine client's observer behind each poll, ahead of the turn's offers, and the earlier verdict is discarded with the READY that replaced its session. An endpoint whose READY named another shard holds its slot's fault from that READY to its next activating one and is offered no request meanwhile. The declared number never places a key.
-//! - OFFERED ONCE A PEER: a waiting operation is offered to the endpoints of its slot in the configured order, to a further one only behind an endpoint that refused it unsent or holds a fault, and never again to one behind it. An operation the engine admitted stays with its endpoint: a sent put is never offered to another.
+//! - OFFERED ONCE A PEER: a waiting operation is offered to the endpoints of its slot in the configured order, to the next one only past an endpoint that refused it with nothing sent or that holds its slot's fault, and never again to an endpoint it has passed; one the engine has no room for is offered to the same endpoint in the next turn. An operation the engine admitted stays with its endpoint: a sent put is never offered to another.
+//! - A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: an endpoint under its slot's fault is offered no request, and each operation that passes it over shows its session policy what a refusal for a route that stands elsewhere shows. The policy then opens a session with it anew one opening time later, so the fault ends at the READY of an owner of the declared shard and stands at the READY of any other. The cost is one handshake each opening time while requests arrive for the slot; no request frame goes to the endpoint, and with no request for its slot nothing opens.
 //! - ONE RECORD A PEER: the session policy keeps one record for each endpoint and decides each by that endpoint's own signals. RESET BY THE SLOT: when an endpoint's record leaves up, each other endpoint of its slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, so a standby whose openings failed while the owner served is opened within one opening time of the owner's leaving.
 //!
 //! The READY check rests on the engine client's own merge: an activating READY has reached the shared shard routes under the shard it named before this module reads it, and a route keeps its place for the table's life. The driver's build therefore refuses a route table of fewer routes than slots plus endpoints, which holds a route for every declared shard while each endpoint announces at most one other shard over the table's life.
@@ -26,7 +27,7 @@ pub struct PeerRow {
     pub slot: u32,
     /// Whether the endpoint's last activating READY named its slot's declared shard: the router offers the slot's requests to such an endpoint. It says nothing of whether that session still stands, which `session.active` shows.
     pub admitted: bool,
-    /// The slot's fault at this endpoint: the shard its last activating READY named in place of the slot's declared one. The endpoint is offered no request while it stands, which is until its next activating READY.
+    /// The slot's fault at this endpoint: the shard its last activating READY named in place of the slot's declared one. The endpoint is offered no request while it stands, which is until its next activating READY; the driver opens that session one opening time behind a request of the slot that passed the endpoint over.
     pub fault: Option<Shard>,
     /// The engine client's session as its observer reads it at this call; its `active` is `None` while no session is active.
     pub session: SessionObserved,
@@ -119,8 +120,8 @@ impl Router {
         peer.fault = named.filter(|named| *named != declared);
     }
 
-    /// The endpoint a waiting operation of `slot` is offered to: the first at or behind place `from` of the slot's list that holds no fault, with its place. `None` for a slot the configuration does not hold and behind the slot's last endpoint.
-    pub(super) fn route(&self, slot: u32, from: u32) -> Option<(u32, usize)> {
+    /// The endpoint at `place` of `slot`'s list. `None` for a slot the configuration does not hold and past the slot's last endpoint.
+    pub(super) fn route(&self, slot: u32, place: u32) -> Option<usize> {
         let (_, endpoints) = self.slots.get(slot as usize)?;
         // A negative control's planted defect: behind the slot's own endpoints come the next slot's.
         #[cfg(test)]
@@ -131,10 +132,19 @@ impl Router {
         };
         #[cfg(not(test))]
         let strayed: &[u32] = &[];
-        (endpoints.iter().chain(strayed).enumerate())
-            .skip(from as usize)
-            .map(|(place, &endpoint)| (place as u32, endpoint as usize))
-            .find(|&(_, endpoint)| self.peers[endpoint].fault.is_none())
+        (endpoints.iter().chain(strayed).nth(place as usize)).map(|&endpoint| endpoint as usize)
+    }
+
+    /// Whether `endpoint` holds its slot's fault, so that an offer passes it over.
+    pub(super) fn faulted(&self, endpoint: usize) -> bool {
+        self.peers[endpoint].fault.is_some()
+    }
+
+    /// The bytes a router of `slots` slots over `endpoints` endpoints holds on the heap.
+    pub(super) fn bytes(slots: usize, endpoints: usize) -> usize {
+        slots
+            .saturating_mul(size_of::<(Shard, Box<[u32]>)>())
+            .saturating_add(endpoints.saturating_mul(size_of::<Peer>() + size_of::<u32>()))
     }
 
     /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record left up, the records of the slot's other endpoints are hastened. Returns whether the decision opened a session.
