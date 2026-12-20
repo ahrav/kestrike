@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use super::{NAME, USAGE};
 use crate::process::{self, Environment, Held, INTERRUPT};
 use crate::tools::lane_supervise::{
-    READS, UNREAD, by_signal, code, live, pinned, read as state, reporting,
+    READS, UNREAD, by_signal, code, live, pinned, read as state, reporting, said,
 };
 use crate::tools::pre_push_checks::statx;
 
@@ -1369,8 +1369,19 @@ fn refused(name: &str, reason: &str) -> u8 {
     UNREAD
 }
 
+/// `say` writes `line` to standard error from a worker thread and waits for that write as
+/// [`said`] bounds it. The worker blocks SIGXFSZ ahead of the write. For a write past the soft
+/// file size limit the kernel sends that signal to the writing thread, where it stays pending,
+/// and the write fails with `EFBIG`. The signal's disposition and the mask of every other
+/// thread stay as the tool inherited them, and the command starts with both. The worker writes
+/// nothing where the block fails.
 fn say(line: &str) {
-    crate::tools::lane_supervise::say(line.to_owned());
+    let line = format!("{line}\n");
+    said(move || {
+        if crate::stream::block_file_size_signal().is_ok() {
+            let _ = io::stderr().write_all(line.as_bytes());
+        }
+    });
 }
 
 #[cfg(test)]

@@ -1465,6 +1465,75 @@ fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
     assert_eq!(code, Some(125), "{log}");
 }
 
+/// `limited` adds to `command` a hook that sets the soft file size limit to `length` bytes and
+/// SIGXFSZ to its default action, unblocked.
+fn limited(command: &mut Command, length: libc::rlim_t) {
+    // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`,
+    // `setrlimit`, `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are
+    // async-signal-safe, on storage of its own.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = length;
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The tool's line on the failed SIGKILL of the group meets a standard error at its file size
+/// limit while SIGXFSZ has its default action, which ends a process whose writing thread
+/// leaves the signal unblocked. The tool's own record shows SIGXFSZ neither ignored nor blocked
+/// on its first thread, so the command starts with the signal as the tool inherited it.
+#[test]
+fn a_diagnostic_to_a_standard_error_at_its_file_size_limit_leaves_the_tool_s_125() {
+    own_proc();
+    let case = Case::new();
+    let log = case.path("err");
+    fs::write(&log, [b'x'; 4096]).expect("the file is written");
+    let err = fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("the file opens");
+    let (mut hold, lease, leader) = cut(&case, err.into(), |command| limited(command, 4096));
+    let tool = hold.tool.id();
+    hold.name(b"T");
+    let line = hold.line_within(PROMPT);
+    let handles = catches(tool, libc::SIGTERM);
+    let ignored = masked(tool, "SigIgn:", libc::SIGXFSZ);
+    let blocked = masked(tool, "SigBlk:", libc::SIGXFSZ);
+    drop(lease);
+    assert_eq!(line.as_deref(), Some("125\n"), "the leader {leader}");
+    assert!(handles, "premise: the record of the tool {tool} is read");
+    assert!(
+        !ignored && !blocked,
+        "the tool ignores SIGXFSZ ({ignored}) or blocks it on its first thread ({blocked})"
+    );
+    let held = fs::metadata(&log).expect("the file stands").len();
+    assert_eq!(held, 4096, "the file took a byte past its limit");
+    hold.stop();
+    let status = hold.exit_within(PROMPT);
+    let code = status.and_then(|status| status.code());
+    assert_eq!(code, Some(125), "{status:?}");
+}
+
 #[test]
 fn a_last_poll_of_the_grant_that_fails_starts_no_command_and_reads_125() {
     let case = Case::new();
