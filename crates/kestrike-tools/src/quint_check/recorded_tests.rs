@@ -108,6 +108,10 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
+pub(super) fn noticed(line: &str) {
+    eprintln!("{line}");
+}
+
 /// A directed reach twin runs a recipe of N actions and expects a violation of the invariant its `extra`
 /// defines as `not(turn == N and (outcome))`. Its witness holds N + 1 states: the initial state and the
 /// state after each action.
@@ -1472,7 +1476,9 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
-    let held = RUN_TABLE.iter().filter(|name| !OWN_CASES.contains(name));
+    let born = names_tests::born();
+    let own = |name: &&str| OWN_CASES.contains(name) || born.iter().any(|b| b.family == *name);
+    let held = RUN_TABLE.iter().filter(|name| !own(name));
     assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));

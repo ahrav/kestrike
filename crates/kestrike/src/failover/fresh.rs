@@ -74,7 +74,7 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
@@ -287,8 +287,10 @@ impl Refused {
     }
 }
 
-/// The activated session, its own Report's fencing boundary, the fully fenced inherited coverage, and the recorded
-/// pairs of the enrollment's volume record, which seed the serving authority's admitted set.
+/// The activated session, the fencing-boundary value its sequence minted, the fully fenced inherited coverage, the
+/// recorded pairs of the enrollment's volume record, which seed the serving authority's admitted set, and that
+/// record's layout, which the tenure's attach binds. A shared-reach activation mints the value from its own Report,
+/// and a single-reach activation from the attached driver's single-reach statement, behind its acknowledged bump.
 #[derive(Debug)]
 pub struct Activated {
     pub(super) session: Session,
@@ -299,6 +301,9 @@ pub struct Activated {
     pub(super) ended: Vec<Pair>,
     /// The number of the attach entry for which the enrollment's volume record enrolls the own pair.
     pub(super) attach: Option<u32>,
+    /// The layout of the enrollment's volume record, which the record checks judged by `Layout::check_floor`. A
+    /// checkpoint unit and a suffix block of the tenure take their address from it alone.
+    pub(super) layout: Layout,
 }
 
 impl Activated {
@@ -316,13 +321,21 @@ impl Activated {
         self.attach
     }
 
-    pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, Vec<Pair>, Vec<Pair>) {
+    /// The layout of the enrollment's volume record, which the tenure's attach binds.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The session, the fencing-boundary value, the fencing, the recorded pairs with those of ended attaches, and
+    /// the volume record's layout.
+    pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, (Vec<Pair>, Vec<Pair>), Layout) {
         (
             self.session,
             self.fenced,
             self.fencing,
-            self.recorded,
-            self.ended,
+            (self.recorded, self.ended),
+            self.layout,
         )
     }
 }
@@ -525,6 +538,7 @@ impl Fresh {
             recorded: enrolled.value().recorded_pairs(),
             ended: enrolled.value().ended_attach_pairs().copied().collect(),
             attach: enrolled.value().pinned_attach(self.holder.host, own),
+            layout: enrolled.value().layout,
         })
     }
 

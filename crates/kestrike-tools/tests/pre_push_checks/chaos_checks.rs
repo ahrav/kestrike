@@ -492,11 +492,17 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
 
-/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
-/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+/// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the
+/// number of built-in Git trace lines that contain `root` and the lines the stand-in
 /// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
 #[cfg(target_os = "linux")]
-fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
+fn root_reads(
+    fx: &mut Fixture,
+    root: &str,
+    tip: &str,
+    base: &str,
+    code: i32,
+) -> (usize, Vec<String>) {
     let trace = fx.temp.join("trace.log");
     let _ = fs::remove_file(&trace);
     fx.clear();
@@ -513,10 +519,7 @@ fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec
         !lookups.is_empty(),
         "the trace records the tool's other lookups"
     );
-    let reads = lookups
-        .iter()
-        .filter(|line| line.contains(TLA_CHECK_CASES))
-        .count();
+    let reads = lookups.iter().filter(|line| line.contains(root)).count();
     (reads, cargo_runs(fx))
 }
 
@@ -527,11 +530,14 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
     let script = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
     assert_eq!(
-        root_reads(&mut fx, &script, &held, 0),
+        root_reads(&mut fx, TLA_CHECK_CASES, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
     );
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
-    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
+    assert_eq!(
+        root_reads(&mut fx, TLA_CHECK_CASES, &unrelated, &script, 0),
+        (0, Vec::new())
+    );
     let both = fx.commit(&[
         ("tla/Lifecycle.cfg", "c\n"),
         (
@@ -540,8 +546,116 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
         ),
     ]);
     assert_eq!(
-        root_reads(&mut fx, &both, &unrelated, 1),
+        root_reads(&mut fx, TLA_CHECK_CASES, &both, &unrelated, 1),
         (0, vec![TLA_CHECK_RUN.to_owned()])
+    );
+}
+
+#[cfg(target_os = "linux")]
+const CELL_STARTS_CASES: &str = "crates/kestrike-tools/tests/cell_start_scan/mod.rs";
+
+#[cfg(target_os = "linux")]
+const CELL_STARTS_RUN: &str =
+    "cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cell_source_push_runs_the_cell_start_scan_s_cases_and_their_failure_blocks() {
+    let fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
+    let head = fx.commit(&[(input, "fn ran() {}\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    let held = fx.commit(&[(CELL_STARTS_CASES, "")]);
+    let tip = fx.commit(&[(input, "fn ran() {}\n\n")]);
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        assert!(
+            run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.git(&["rm", "-q", "--", CELL_STARTS_CASES]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
+    let run = fx.push(&[(&removed, &tip)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
+    assert_eq!(fx.targets(), [target.as_str()]);
+    assert!(
+        run.stderr
+            .contains("blocks case-removed:crates/kestrike-tools/tests/cell_start_scan"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+        "{}",
+        run.stderr
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_with_no_base_runs_no_cell_start_scan_at_a_tip_that_lacks_its_cases() {
+    let fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let head = fx.commit(&[(input, "fn ran() {}\n")]);
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("no comparison base"), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_asks_git_for_the_cell_start_scan_s_cases_only_where_a_source_they_read_changed_alone() {
+    let mut fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let held = fx.commit(&[(CELL_STARTS_CASES, ""), (input, "fn a() {}\n")]);
+    let source = fx.commit(&[(input, "fn b() {}\n")]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &source, &held, 0),
+        (1, vec![CELL_STARTS_RUN.to_owned()])
+    );
+    let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &unrelated, &source, 0),
+        (0, Vec::new())
+    );
+    let both = fx.commit(&[
+        (input, "fn c() {}\n"),
+        (
+            "crates/kestrike-tools/tests/cell_start_scan/notes.md",
+            "n\n",
+        ),
+    ]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &both, &unrelated, 0),
+        (0, vec![CELL_STARTS_RUN.to_owned()])
     );
 }
 

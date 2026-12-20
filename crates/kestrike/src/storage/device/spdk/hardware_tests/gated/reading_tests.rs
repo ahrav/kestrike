@@ -1473,7 +1473,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
 }
 
 /// A directory of the case's own under the temporary base that no user but root and the case's own can rename
-/// an entry of, removed with its entries at the drop.
+/// an entry of, removed with its entries at the drop. This `Scratch` stays apart from the tools crate's checked
+/// helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -7722,8 +7723,14 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
         let gated = include_str!("commands.rs");
         assert!(
-            gated.contains(" = commands::owned("),
+            gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
+        );
+        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &held[..held.find("\n}\n").unwrap()];
+        assert!(
+            held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
+            "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
         let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];

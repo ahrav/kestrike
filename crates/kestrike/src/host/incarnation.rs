@@ -44,10 +44,17 @@
 //!   [`begin`] builds for it. The other ends ahead of a tenure and of serving carry no value of their own, and
 //!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused, a
 //!   volume read that returned another volume's record, records the caller's vetting step refused, serving
-//!   periods that pass their window, a lane that failed to start or that started with a job outstanding, and a
-//!   capture policy that was refused; and a rerun, which holds no text, for a role read that failed and for an
-//!   unwind of the role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the
-//!   lane's start, of the reading behind it or of the duties' build.
+//!   periods that pass their window, a lane that started with a job outstanding and a capture policy that was
+//!   refused; a fault that holds the kind of the start's error alone, and none of its text, for a lane that
+//!   failed to start; and a rerun, which holds no text, for a role read that failed and for an unwind of the
+//!   role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start or
+//!   of its error's drop, of the reading behind it or of the duties' build.
+//! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
+//!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
+//!   `opened`, and no other code of the crate writes one. An incarnation that returns [`Incarnated::Waits`]
+//!   opened nothing, and its writer was offered no line. A role that waits returns that result, except where
+//!   its uncalled vetting step unwinds as the driver drops it: the incarnation then ends [`Incarnated::Ended`]
+//!   on a refused open and offers that open's line, as [`incarnate`] states.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
@@ -59,6 +66,7 @@
 //! caller on one thread passes a clock that advances with its readings, whatever else that clock drives.
 
 use std::cell::Cell;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -70,7 +78,7 @@ use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
-use super::link::{Link, Run, Status, StatusCell};
+use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Sources, Tenure, hand_over, held_status, recover, retried,
     survey,
@@ -83,7 +91,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
+use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -773,10 +781,78 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// storage from its `now_us` in those readings. Behind the call of `lane`, which marks the owner `Live`, the
     /// flag ends the tenure, and a withdrawal would withhold a serving owner's storage.
     pub stop: &'r AtomicBool,
-    /// Takes the tenure's recovery line, as [`serve`] writes it.
+    /// Takes the tenure's recovery line, as [`serve`] writes it, on the owner's thread. Whatever the writer
+    /// reaches, the caller passes one that never blocks, in its call, in the drop of what it answers or in
+    /// the drop of the payload of an unwind of either, as [`Composition::opens`] states for its own writer;
+    /// for a writer that reaches a descriptor of the process the caller owes the signals' dispositions that
+    /// field names as well.
     pub record: &'r mut dyn std::io::Write,
-    /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states.
+    /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states, on the owner's
+    /// thread. Whatever the writer reaches, the caller passes one that never blocks, in its call, in the drop
+    /// of what it answers or in the drop of the payload of an unwind of either, as [`Composition::opens`]
+    /// states for its own writer; for a writer that reaches a descriptor of the process the caller owes the
+    /// signals' dispositions that field names as well.
     pub sink: &'r mut dyn std::io::Write,
+    /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
+    /// directly ahead of the call of `opened`:
+    ///
+    /// ```text
+    /// open volume=<id> incarnation=<n> opened warm|cold|fresh tenure=<g>.<a>
+    /// open volume=<id> incarnation=<n> refused <cause>
+    /// ```
+    ///
+    /// `<n>` is the incarnation of [`Announce::run`]. `<g>.<a>` is the `(g, a)` the tenure serves at, the pair a
+    /// client's session carries: the shard's generation and the activated epoch of the tenure's attempt, twice
+    /// the attempt counter. `<cause>` is the [`Cause`] as it prints: its first word, the text ahead of the first
+    /// space, is the refusal's code (ONE-CODE of [`cause`](super::cause)). A wrapper that `OpenReason` codes
+    /// transparently prints its inner value's code there and adds none of its own; the fields and the text a
+    /// code carries follow behind a space. A line feed or a carriage return inside a cause's text is written as
+    /// a space, so an open is one line.
+    ///
+    /// The line is offered once and the driver calls no flush: a writer that answers an error or `Interrupted`,
+    /// that takes a part of the line or that unwinds is offered it no second time, the incarnation goes on,
+    /// `opened` is still told, and the result carries the open. What the writer answered stays with the writer:
+    /// the driver returns none of it and `Write` keeps no record of an answer, so a caller that must know
+    /// whether a line was taken passes a writer that records its own answers in state the caller shares with
+    /// it; a handoff that took a line has not delivered it. A part the writer took stands without its line
+    /// feed, and the next write to the same writer joins it, so the caller passes a writer that takes a line
+    /// whole or takes nothing; a fixed buffer that takes what fits, as a slice or a cursor over one does, is no
+    /// such writer, and neither is a regular file, which takes the bytes that fit below the file size limit.
+    /// The driver calls no flush and holds the writer for the whole call: a writer that keeps the line in a
+    /// buffer of its own shows it when that buffer is passed on, which nothing of the driver brings about, so
+    /// a line that is to show at its open needs a writer that passes each write on as it takes it.
+    ///
+    /// The write runs on the owner's thread: for an accepted open with the owner `Live`, ahead of its first
+    /// serving turn, and for a refused open ahead of the caller's stop of the custody. So the caller passes a
+    /// writer that never blocks, in its call and in the drop of what it answers: a bounded buffer that refuses
+    /// a line it cannot hold whole, or a handoff that takes or refuses the line without a wait and is drained
+    /// on another thread; [`serve`] asks a sink that never blocks of `record`. An unwind of the call or of that
+    /// drop is caught, and the boundary that catches it drops the unwind's payload on the owner's thread
+    /// before it returns: the payload's drop owes the same. A descriptor of the process, its standard output
+    /// among them, is no such writer on its own. In blocking mode a pipe, a terminal or a socket that is
+    /// full, as behind a reader that stalls, holds the write, and with it the first serving turn, the stop
+    /// read and the caller's stop, and a stop request whose signal handler restarts the call does not end
+    /// that write. In non-blocking mode a full one answers `WouldBlock` and takes nothing, and one with room
+    /// for a part of the line can take that part; a pipe takes a line of at most `PIPE_BUF` bytes whole or
+    /// answers `WouldBlock`. A
+    /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
+    /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
+    /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
+    /// the terminal's `TOSTOP` is set, is answered with `SIGTTOU`, or fails as a write where the job's process
+    /// group is orphaned. The signal's default action stops the whole process with its custody held until it
+    /// is continued: the owner's thread stops with the thread that
+    /// wrote, so a handoff drained on another thread keeps no such stop from the owner, and the caller's stop
+    /// does not run meanwhile. A caller whose writer reaches a descriptor sets those three signals ignored
+    /// for the process, or blocks them on each thread that writes to it, the thread that drains a handoff
+    /// among them, ahead of the incarnation: a write that `SIGXFSZ` or `SIGPIPE` would answer then fails as a
+    /// write, and one that `SIGTTOU` would answer goes to the terminal. A block stays on its thread for the
+    /// thread's life, since the kernel keeps the `SIGXFSZ` or `SIGPIPE` of a refused write pending there and
+    /// an unblock would deliver it. `record` and `sink` are written on the owner's thread too, each inside an
+    /// unwind boundary: whatever either reaches, the caller passes a writer that never blocks in its call, in
+    /// the drop of what it answers or in the drop of such a payload, and owes the signals' dispositions as
+    /// well for one that reaches a descriptor. The driver ends no wait of a writer's call or of one of these
+    /// drops: one that waits for what the caller's stop would send holds the owner for good.
+    pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
     pub patience_us: u64,
@@ -801,6 +877,57 @@ impl Opening {
             (false, Role::Fresh) => Self::Fresh(g, a),
             (false, _) => Self::Cold(g, a),
         }
+    }
+}
+
+/// The text every open line begins with. A reader that counts an incarnation's opens counts the lines that
+/// begin with it and end in their line feed, so a line of another tag on the same writer is no open, and
+/// neither is the part of a line that stands at the writer's end without its line feed. A part that a later
+/// write joined reads as a line, which is why [`Composition::opens`] takes a writer that takes a line whole or
+/// takes nothing.
+pub const OPEN: &str = "open ";
+
+/// One open's line without its line feed, in the form [`Composition::opens`] states, with each line feed and
+/// carriage return of a cause's text written as a space. The type is private to this module, so the driver
+/// alone formats an open's line with it. A caller's own text that begins with [`OPEN`], on the stream behind
+/// its writer, would count as a second open, and no type prevents that: ONE-LINE holds for a caller that
+/// formats nothing.
+#[derive(Debug, Clone, Copy)]
+struct OpenLine<'o> {
+    volume: VolumeId,
+    incarnation: Incarnation,
+    open: &'o Opening,
+}
+
+impl fmt::Display for OpenLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (volume, incarnation) = (self.volume.as_str(), self.incarnation.get());
+        write!(f, "{OPEN}volume={volume} incarnation={incarnation} ")?;
+        // An accepted open prints the code `OpenReason` holds for it, so the label has one spelling.
+        let (opened, g, a) = match self.open {
+            Opening::Warm(g, a) => (OpenReason::OpenedWarm, g, a),
+            Opening::Cold(g, a) => (OpenReason::OpenedCold, g, a),
+            Opening::Fresh(g, a) => (OpenReason::OpenedFresh, g, a),
+            Opening::Refused(cause) => {
+                let cause = cause.to_string().replace(['\n', '\r'], " ");
+                return write!(f, "refused {cause}");
+            }
+        };
+        write!(f, "{opened} tenure={}.{}", g.get(), a.get())
+    }
+}
+
+/// Offers `line` with its line feed to `opens` in one `write` call. The writer's answer is dropped here, so its
+/// destructor runs inside the caller's unwind boundary: an error, `Interrupted` or a part taken offers the line
+/// no second time, as `serve`'s recovery line is offered once, where `write_all` would offer it again for as
+/// long as the writer answers `Interrupted`.
+fn written(opens: &mut dyn std::io::Write, line: OpenLine<'_>) {
+    let mut text = line.to_string();
+    text.push('\n');
+    let _ = opens.write(text.as_bytes());
+    #[cfg(test)]
+    if TWICE.get() {
+        let _ = opens.write(text.as_bytes());
     }
 }
 
@@ -878,9 +1005,14 @@ pub enum Incarnated<S, L, Z, T> {
 /// client return. A role that waits refused no open, so behind such a drop it ends [`Incarnated::Ended`] with a
 /// refused open whose cause is that exit. `lane` starts the store lane over the
 /// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
-/// fails ends the tenure with [`Exit::Fault`] before it serves, as duties that refuse their capture policy do,
+/// fails ends the tenure with [`Exit::Fault`] before it serves, with the kind of its error alone, as duties that
+/// refuse their capture policy do,
 /// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
-/// clock behind it or a build of the duties that unwinds ends it [`Rerun::Unwound`]. A start that fails or
+/// clock behind it or a build of the duties that unwinds ends it [`Rerun::Unwound`], as a start does whose
+/// error unwinds as it drops. The start runs on the owner's thread with the owner `Live`, and its error drops
+/// there, as the payload of an unwind of either does, ahead of the owner's teardown: a start that blocks, or an
+/// error or a payload whose drop does, holds the owner ahead of that teardown and of the caller's stop, and the
+/// driver ends no such wait. A start that fails or
 /// unwinds with the client still in its place leaves it there, and the client returns in the result, behind the
 /// caller's stop. Each of these ends goes through the owner's teardown and the caller's stop. A teardown's last
 /// shutdown, behind these ends and behind the serving loop, runs inside an unwind boundary as [`settle`]'s
@@ -895,7 +1027,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// with a job at work is joined there.
 /// `opened` takes the open's outcome exactly once for each open, at the point the open ends: an accepted open
 /// behind the duties' build and ahead of the first serving turn, and a refused one ahead of the caller's stop and
-/// of a park. A caller that reports an open reports it from that call, since the result returns only once the
+/// of a park. Directly ahead of that call the driver offers the open's line to [`Composition::opens`]
+/// (ONE-LINE): a caller that prints an open passes a writer that keeps that field's duties there, one that
+/// never blocks and takes a line whole or not at all, and formats nothing itself; what the writer
+/// answers, an unwind among it, keeps no report from its call.
+/// A caller that reports an open reports it from that call, since the result returns only once the
 /// process stops serving or leaves its park; it runs on the owner's thread, so its work is bounded and never
 /// blocks, and a caller whose report can block hands the outcome to a buffer or to another thread. `hook` runs on
 /// the owner's thread in each serving turn behind the duties' turn, bounded as [`serve`] states for its duties;
@@ -937,7 +1073,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// difference, or a cell held across the tries of that long, does. Between two calls the driver reads the stop flag, which ends the
 /// park. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
-/// through the owner's teardown, the caller's stop and the lane's end. `stop` and `park` run outside every unwind
+/// through the owner's teardown, the caller's stop and the lane's end. A panic raised on the owner's thread runs
+/// the process's panic hook there, ahead of the boundary that catches its unwind. A payload that
+/// `resume_unwind` raises runs no hook: the lane's end resumes a panic of the lane's thread that way, and that
+/// panic ran the hook on the lane's thread. So a hook that writes is the process's to bound on every thread that
+/// can panic, as its writers are. `stop` and `park` run outside every unwind
 /// boundary of the incarnation: an unwind of either leaves through `incarnate`. So does an unwind of
 /// [`bring_up`]'s setup ahead of its first turn, where the attach-shape check, the volume's attach and the owner's
 /// start call the disk and the transport: the driver and the transport drop in the frame that unwound.
@@ -994,11 +1134,24 @@ where
         stop: stopping,
         record,
         sink,
+        opens,
         patience_us,
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
-    let mut opened = Some(opened);
+    // The offer of the open's line and the caller's report are one call that is taken once, the offer first: no
+    // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
+    // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
+    let (volume, numbered) = (holder.volume, run.1);
+    let mut opened = Some(move |open: &Opening| {
+        let line = OpenLine {
+            volume,
+            incarnation: numbered,
+            open,
+        };
+        let _ = contain(|| written(&mut *opens, line));
+        opened(open);
+    });
     // The caller's vetting step has its one owner here. The closure `begin` is given takes the step out for the
     // one call `begin` makes, which consumes it inside `begin`'s unwind boundary; a step `begin` did not call
     // is dropped by `unvetted`.
@@ -1011,8 +1164,9 @@ where
     let mut unstarted;
     let unstopped = 'ended: {
         // The serving periods were validated under bounds of the caller's choosing. A tenure serves under the
-        // bounds of its inputs, so periods that pass that window start no incarnation: nothing is published,
-        // read, written or connected, and the client and the transport return.
+        // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
+        // no store request is issued and nothing connects; the refused open's line is offered and its caller
+        // told at the common end, and the client and the transport return.
         if serving.periods.within(&inputs.bounds()).is_err() {
             let fault = Exit::Fault(UNWINDOWED.to_owned());
             break 'ended Unstopped {
@@ -1487,6 +1641,8 @@ pub(crate) type Planted = Box<dyn FnMut(Point)>;
 #[cfg(test)]
 thread_local! {
     pub(crate) static AT: std::cell::RefCell<Option<Planted>> = const { std::cell::RefCell::new(None) };
+    /// A test build's plant: while set, an open's line is written a second time.
+    pub(crate) static TWICE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]

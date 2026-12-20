@@ -2454,8 +2454,8 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
             "\u{e9}".repeat(length)
         )
     };
-    let campaign = named(750_000);
-    let (args, output) = judged_to(&scratch.0, &named(500_000));
+    let campaign = named(3_000_000);
+    let (args, output) = judged_to(&scratch.0, &named(2_000_000));
     let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),

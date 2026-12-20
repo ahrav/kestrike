@@ -1,15 +1,16 @@
 //! A core holds one checksum row and one digest row for each backing buffer a request may hold: `BUFFERS_PER_READ` plus the read commands its volume reads ahead.
 
-use crate::net::frame::DATA_DIGEST_LEN;
+use crate::net::frame::{DATA_DIGEST_LEN, Header, Kind, Status};
 use crate::net::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN};
 use crate::net::owner_tests::{OWNER, TestOwner};
 use crate::net::requests::{RequestId, RequestTable};
 use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::{Request, Requests};
+use crate::net::session::Admitted;
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
-use crate::storage::{EngineBudget, MAX_READ_AHEAD};
+use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
-use super::{GetOutcome, Manifest, ServeCore};
+use super::{Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore};
 
 type Chunk = Box<[u8]>;
 
@@ -178,4 +179,176 @@ fn an_owners_serve_charge_adds_a_row_per_slot_for_each_command_its_volume_reads_
             "{ahead} ahead over {slots} slots and {windows} windows"
         );
     }
+}
+
+/// The reply rings' two bounds on the charge's arithmetic alone, with no ring allocated. The last total within the count's bound, `u32::MAX`, is 65,535 rings of 65,537 entries, and the first past it, `2^32`, is two rings of `2^31`, each the last width within the ring's bound.
+#[test]
+fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_first_past_it() {
+    let rows = [
+        (ReplyBound::Ring, (1 << 31, 1), ((1 << 31) + 1, 1)),
+        (ReplyBound::Count, (65_537, 65_535), (1 << 31, 2)),
+    ];
+    let charge = |(replies, peers): (u32, u16)| {
+        let config = ServeConfig { replies, ..CONFIG };
+        (
+            ServeCore::reply_entries(replies, peers),
+            ServeCore::charge(&config, peers, SLOTS, BATCH, WINDOWS as u32, 0).is_some(),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (bound, within, past) in rows {
+        let entries = within.0 as usize * usize::from(within.1);
+        if charge(within) != (Ok(entries), true) {
+            wrong.push(format!("the last geometry within {bound:?} does not start"));
+        }
+        if charge(past) != (Err(bound), false) {
+            let found = charge(past);
+            wrong.push(format!(
+                "the first geometry past {bound:?} is not refused by it: {found:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built. A depth past the volume's maximum beside such a geometry reads the same refusal: the constructor judges the geometry ahead of the depth, which it asserts for a geometry it charges.
+#[test]
+fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
+    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 0, 2);
+    let requests = Requests::new(table, CONFIG.slots, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::unlimited();
+    let config = ServeConfig {
+        replies: (1 << 31) + 1,
+        ..CONFIG
+    };
+    for read_ahead in [0, MAX_READ_AHEAD + 1] {
+        let refused = ServeCore::new(
+            config,
+            &requests,
+            BATCH,
+            0,
+            WINDOWS as u32,
+            read_ahead,
+            &mut budget,
+        )
+        .err();
+        assert_eq!(
+            (refused, budget.used()),
+            (
+                Some(EngineBudgetExceeded {
+                    limit: usize::MAX,
+                    used: 0,
+                    requested: usize::MAX,
+                }),
+                0
+            ),
+            "the constructor's refusal and the bytes it charged at a depth of {read_ahead}"
+        );
+    }
+}
+
+/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own. A CANCEL empties the queued answer of its own session alone. Behind the later session's CANCEL the earlier session's next frame still shares its answer and the later session's queues a new one; behind the earlier session's CANCEL, which ends the request, that session's next frame queues a new one and the later session's shares its own.
+#[test]
+fn a_queued_answer_of_another_session_answers_no_frame() {
+    let (mut core, _) = built(0);
+    let request = get(0, 7, 1);
+    let later = Admitted {
+        epoch: 5,
+        ..session(1)
+    };
+    assert!(
+        matches!(core.get(session(1), &request, 0), GetOutcome::Read { .. }),
+        "premise: the request is live under the earlier session, so a CANCEL of its identity reaches the peer's queued replies"
+    );
+    let queue = |core: &mut Core<Chunk>, epoch| {
+        (core.serve).queue_parked(
+            crate::net::datagram::PeerId(0),
+            epoch,
+            request.request,
+            request.key,
+        )
+    };
+    assert_eq!(
+        [
+            queue(&mut core, 4),
+            queue(&mut core, 4),
+            queue(&mut core, 5)
+        ],
+        [Answer::Queued, Answer::Shared, Answer::Queued],
+        "a session's first frame queues its answer, its next shares it, and another session's frame queues its own"
+    );
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..request
+    };
+    core.cancel(later, &cancel, 0);
+    assert_eq!(
+        [queue(&mut core, 4), queue(&mut core, 5)],
+        [Answer::Shared, Answer::Queued],
+        "the later session's CANCEL leaves the earlier session's answer queued and empties its own"
+    );
+    core.cancel(session(1), &cancel, 0);
+    assert_eq!(
+        [queue(&mut core, 4), queue(&mut core, 5)],
+        [Answer::Queued, Answer::Shared],
+        "the earlier session's CANCEL empties its own answer and leaves the later session's queued"
+    );
+}
+
+/// A queued PARKED answer answers the frames of its own wire request and key alone. Under one session, a frame of another wire request and a frame of the same wire request under another key each queue an answer of their own, and a second frame of each of the three then shares its own.
+#[test]
+fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
+    let (mut core, _) = built(0);
+    let mut queue = |request, key| {
+        (core.serve).queue_parked(crate::net::datagram::PeerId(0), 4, request, [key; 32])
+    };
+    assert_eq!(
+        [queue(7, 1), queue(8, 1), queue(7, 2)],
+        [Answer::Queued; 3],
+        "a request's first frame, another request's and the same request's under another key each queue an answer"
+    );
+    assert_eq!(
+        [queue(7, 1), queue(8, 1), queue(7, 2)],
+        [Answer::Shared; 3],
+        "a second frame of each shares the answer queued for it"
+    );
+}
+
+/// The lookup of a request's queued answer follows the ring where its queue wraps. Peer 0's ring of eight entries sends seven answers, so its queue starts at the last entry; two further answers then stand in the last entry and the first. A second frame of each request shares its answer, the wrapped one included, and the ring queues two entries.
+#[test]
+fn a_queued_answer_is_found_where_the_rings_queue_wraps() {
+    let (mut core, _) = built(0);
+    let peer = crate::net::datagram::PeerId(0);
+    let queue =
+        |core: &mut Core<Chunk>, request| (core.serve).queue_parked(peer, 4, request, [1; 32]);
+    let width = u64::from(CONFIG.replies);
+    for request in 1..width {
+        assert_eq!(queue(&mut core, request), Answer::Queued);
+    }
+    let sent = core.poll(0, 64, |frames| frames.count());
+    assert_eq!(
+        (sent as u64, core.serve.reply_heads[0]),
+        (width - 1, (CONFIG.replies - 1, 0)),
+        "premise: the ring sent seven answers, and its empty queue starts at its last entry"
+    );
+    assert_eq!(
+        [width, width + 1, width, width + 1].map(|request| queue(&mut core, request)),
+        [
+            Answer::Queued,
+            Answer::Queued,
+            Answer::Shared,
+            Answer::Shared
+        ],
+        "the answer in the ring's last entry and the one that wrapped to its first each answer their request's next frame"
+    );
+    assert_eq!(
+        core.serve.reply_heads[0],
+        (CONFIG.replies - 1, 2),
+        "the ring queues the two answers"
+    );
 }

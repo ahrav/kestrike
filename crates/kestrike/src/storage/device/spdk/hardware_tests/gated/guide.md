@@ -686,3 +686,27 @@ the case prints `ok` false with that fact as `reason_code`:
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+## The crash exercise's cases
+
+A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
+started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
+to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+`kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+`reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
+bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
+`reuse`. Two cases are named `check`.
+`storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
+cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's
+verdict under `control` and with no instant.
+`storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
+cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
+`cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
+`gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
+exit 0 and that invocation's `RESULT`. The row of `KESTRIKE_CELL_INSTANT` above, the usage text of
+`gated/instant.rs`, and the doc of `judging` and the refusal `CRASH_AT_CHECK` in `gated/commands.rs` still
+say that a crash exercise's check runs with the word unset or under `control`: that is the rule of
+`gated::commands::check`, and `gated::crash::check` reads no instant's word and takes each start's instant
+from its `cell-armed.<ordinal>` record under either arm. The crash exercise's `fill`
+calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
+"The two words" states for such a command.

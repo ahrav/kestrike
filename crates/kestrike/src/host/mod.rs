@@ -17,7 +17,8 @@
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
 //! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
-//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value.
+//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
+//! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -111,5 +112,7 @@ mod recover_reach_tests;
 mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
+#[cfg(test)]
+mod starting_replay_tests;
 #[cfg(test)]
 mod wait_tests;

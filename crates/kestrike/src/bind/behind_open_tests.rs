@@ -251,7 +251,7 @@ fn a_bind_refuses_where_the_metadata_read_of_its_own_record_answers_not_found() 
     fs::write(&record, &planted).unwrap();
     let control = bind_eni_beside(&fixture, &binder, &[]);
     let control = (
-        matches!(control, Err(BindError::AlreadyBound)),
+        matches!(control, Err(BindError::AlreadyBound { .. })),
         untouched(&binder),
     );
     let stand_in = StandIn::not_found("fstat", MAPPINGS_NAME, 0);

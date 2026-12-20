@@ -3,6 +3,12 @@
 //! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
 //! clock, which reads 0 as the driver starts.
 //!
+//! The header's last member, `debug_assertions`, states the driver's build: `true` where the
+//! crate that compiles the driver was built with debug assertions on. The command that starts
+//! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
+//! value, since no file of the driver names a build configuration; a reader of the file tells
+//! a rehearsal from a run of the kind by it.
+//!
 //! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
 //! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
 //! `acked`. `read_back` is the count of acknowledged steady fills, each read back once; the bytes a
@@ -110,15 +116,18 @@ fn or_null(value: Option<u64>) -> String {
 /// The writer counts the rows it writes, so the closing line holds the counts the rows give.
 pub(super) struct Samples<W> {
     out: W,
+    /// Whether the driver was built with debug assertions on, as its caller states it.
+    debug_assertions: bool,
     hits: u64,
     compared_bytes: u64,
     fills: u64,
 }
 
 impl<W: Write> Samples<W> {
-    pub(super) fn new(out: W) -> Self {
+    pub(super) fn new(out: W, debug_assertions: bool) -> Self {
         Samples {
             out,
+            debug_assertions,
             hits: 0,
             compared_bytes: 0,
             fills: 0,
@@ -140,11 +149,12 @@ impl<W: Write> Samples<W> {
             .collect();
         writeln!(
             self.out,
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us}}}",
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
             quoted(run),
-            members.join(",")
+            members.join(","),
+            self.debug_assertions
         )
     }
 

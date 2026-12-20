@@ -16,8 +16,8 @@ use kestrike_tools::host_stop::{Disk, Step, Unwritten, publish, sync_directory};
 use kestrike_tools::text::Text;
 
 use super::{
-    Fault, Left, MARKER_LIMIT, OTHER, Observed, PASSED, Scratch, listing, passed, start_window,
-    window,
+    Fault, Left, MARKER_LIMIT, OTHER, Observed, PASSED, dir_in, listing, passed, scratch,
+    start_window, window,
 };
 
 const MARKS: [&str; 6] = [
@@ -66,9 +66,9 @@ fn umask() -> u32 {
 /// sync again and the directory's sync. The mark then holds its bytes with mode 0644 under the umask.
 #[test]
 fn each_mark_is_synced_linked_synced_again_and_its_directory_synced() {
-    let scratch = Scratch::new("marks-order");
+    let scratch = scratch("marks-order");
     for mark in MARKS {
-        let directory = scratch.dir(mark);
+        let directory = dir_in(&scratch, mark);
         let files = Observed::default();
         publish(
             &files,
@@ -115,7 +115,7 @@ fn each_mark_is_synced_linked_synced_again_and_its_directory_synced() {
 /// write with the step named, and the link's own failure leaves nothing named either.
 #[test]
 fn a_failure_before_the_link_leaves_no_entry() {
-    let scratch = Scratch::new("marks-before");
+    let scratch = scratch("marks-before");
     let cases = [
         ("open_directory", Step::OpenDirectory),
         ("open_unnamed", Step::OpenUnnamed),
@@ -125,7 +125,7 @@ fn a_failure_before_the_link_leaves_no_entry() {
     ];
     for mark in MARKS {
         for (step, named) in cases {
-            let directory = scratch.dir(&format!("{mark}-{step}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{step}"));
             let files = Observed::failing(&[Fault {
                 step,
                 nth: 1,
@@ -154,7 +154,7 @@ fn a_failure_before_the_link_leaves_no_entry() {
                 "the write ends at the failed step"
             );
         }
-        let directory = scratch.dir(&format!("{mark}-stalled"));
+        let directory = dir_in(&scratch, &format!("{mark}-stalled"));
         let files = Observed {
             stall: Some(1),
             ..Observed::default()
@@ -196,7 +196,7 @@ fn a_failure_before_the_link_leaves_no_entry() {
             ),
             ("stalled", None, Some(2)),
         ] {
-            let directory = scratch.dir(&format!("{mark}-partial-{case}"));
+            let directory = dir_in(&scratch, &format!("{mark}-partial-{case}"));
             let files = Observed {
                 faults: fault.into_iter().collect(),
                 write_cap: Some(7),
@@ -235,11 +235,11 @@ fn a_failure_before_the_link_leaves_no_entry() {
 /// and keeps its bytes, its target or its kind.
 #[test]
 fn an_entry_at_the_name_fails_the_link_and_keeps_its_bytes() {
-    let scratch = Scratch::new("marks-exists");
+    let scratch = scratch("marks-exists");
     for mark in MARKS {
         let name = file_name(mark);
         for kind in ["file", "link", "dangling", "directory"] {
-            let directory = scratch.dir(&format!("{mark}-{kind}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{kind}"));
             let path = directory.join(&name);
             match kind {
                 "file" => fs::write(&path, b"first").expect("the file is made"),
@@ -283,7 +283,7 @@ fn an_entry_at_the_name_fails_the_link_and_keeps_its_bytes() {
 /// removal failed. A standing mark keeps the whole of its bytes.
 #[test]
 fn a_failed_sync_after_the_link_removes_the_mark_and_names_what_holds() {
-    let scratch = Scratch::new("marks-after");
+    let scratch = scratch("marks-after");
     let file = |nth| Fault {
         step: "fsync",
         nth,
@@ -318,7 +318,7 @@ fn a_failed_sync_after_the_link_removes_the_mark_and_names_what_holds() {
             ("directory stands", vec![directory_sync(1), kept]),
         ];
         for (case, faults) in cases {
-            let directory = scratch.dir(&format!("{mark}-{}", case.replace(' ', "-")));
+            let directory = dir_in(&scratch, &format!("{mark}-{}", case.replace(' ', "-")));
             let files = Observed::failing(&faults);
             let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
                 .expect_err("the planted sync fails");
@@ -413,9 +413,9 @@ fn a_failed_sync_after_the_link_removes_the_mark_and_names_what_holds() {
 /// reports more bytes than it was given ends the loop, and the write goes on to its sync and link.
 #[test]
 fn short_writes_leave_the_mark_whole() {
-    let scratch = Scratch::new("marks-short");
+    let scratch = scratch("marks-short");
     for mark in MARKS {
-        let directory = scratch.dir(mark);
+        let directory = dir_in(&scratch, mark);
         let files = Observed {
             write_cap: Some(7),
             ..Observed::default()
@@ -438,7 +438,7 @@ fn short_writes_leave_the_mark_whole() {
             bytes_of(mark)
         );
     }
-    let directory = scratch.dir("interrupted");
+    let directory = dir_in(&scratch, "interrupted");
     let files = Observed {
         faults: vec![Fault {
             step: "write",
@@ -465,7 +465,7 @@ fn short_writes_leave_the_mark_whole() {
         fs::read(directory.join("stop.json")).expect("reads"),
         bytes_of("stop")
     );
-    let directory = scratch.dir("over");
+    let directory = dir_in(&scratch, "over");
     let files = Observed {
         overreport: true,
         ..Observed::default()
@@ -496,8 +496,8 @@ fn short_writes_leave_the_mark_whole() {
 /// `ENOTDIR`, and the directory it names stays empty.
 #[test]
 fn a_link_at_the_directory_fails_the_open() {
-    let scratch = Scratch::new("marks-link");
-    let real = scratch.dir("real");
+    let scratch = scratch("marks-link");
+    let real = dir_in(&scratch, "real");
     symlink(&real, scratch.0.join("link")).expect("the link is made");
     for mark in MARKS {
         let failed = publish(
@@ -520,7 +520,7 @@ fn a_link_at_the_directory_fails_the_open() {
 /// A name that is no single path component is refused before any step.
 #[test]
 fn a_name_other_than_one_component_takes_no_step() {
-    let scratch = Scratch::new("marks-name");
+    let scratch = scratch("marks-name");
     for name in ["", ".", "..", "a/b", "/abs", "nul\0"] {
         let files = Observed::default();
         let failed = publish(&files, &scratch.0, OsStr::new(name), b"{}\n");
@@ -549,8 +549,8 @@ fn a_name_other_than_one_component_takes_no_step() {
 /// the open's error.
 #[test]
 fn a_directory_sync_opens_and_syncs_the_directory() {
-    let scratch = Scratch::new("marks-sync");
-    let directory = scratch.dir("real");
+    let scratch = scratch("marks-sync");
+    let directory = dir_in(&scratch, "real");
     symlink(&directory, scratch.0.join("link")).expect("the link is made");
     let files = Observed::default();
     sync_directory(&files, &scratch.0.join("link")).expect("a link to a directory syncs");
@@ -635,10 +635,10 @@ fn a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands() {
         paused_write(&window, &place);
         return;
     }
-    let scratch = Scratch::new("marks-kill");
+    let scratch = scratch("marks-kill");
     for mark in MARKS {
         for (cut, stands) in CUTS {
-            let place = scratch.dir(&format!("{mark}-{}", cut.replace(' ', "-")));
+            let place = dir_in(&scratch, &format!("{mark}-{}", cut.replace(' ', "-")));
             let marks = place.join("marks");
             fs::create_dir(&marks).expect("the mark directory is made");
             let log = place.join("log");
@@ -687,9 +687,9 @@ fn a_mark_has_mode_0644_under_an_umask_of_0() {
         }
         return;
     }
-    let scratch = Scratch::new("marks-mode");
+    let scratch = scratch("marks-mode");
     for mask in ["000", "077"] {
-        let place = scratch.dir(mask);
+        let place = dir_in(&scratch, mask);
         let output = start_window(MODE_CASE, mask, &place, &format!("umask {mask};"))
             .output()
             .expect("the window starts");
@@ -706,7 +706,7 @@ fn a_mark_has_mode_0644_under_an_umask_of_0() {
 /// stalled write's name.
 #[test]
 fn a_sentence_keeps_a_path_byte_other_than_utf8() {
-    let scratch = Scratch::new("marks-bytes");
+    let scratch = scratch("marks-bytes");
     let directory = scratch.0.join(OsStr::from_bytes(b"evidence-\xff"));
     fs::create_dir(&directory).expect("the directory is made");
     let sync = Fault {
@@ -812,12 +812,12 @@ fn failed_link(failed: &Unwritten, errno: i32, row: &str) {
 /// with the name absent.
 #[test]
 fn a_link_that_makes_its_entry_and_returns_an_error_writes_the_mark() {
-    let scratch = Scratch::new("marks-made");
+    let scratch = scratch("marks-made");
     for mark in MARKS {
         let name = file_name(mark);
         for errno in [libc::EIO, libc::EEXIST, libc::EINTR] {
             let row = format!("{mark} errno {errno}");
-            let directory = scratch.dir(&format!("{mark}-{errno}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{errno}"));
             let files = Observed {
                 faults: vec![link_fault(errno)],
                 link_leaves: Some(Left::Made),
@@ -837,7 +837,7 @@ fn a_link_that_makes_its_entry_and_returns_an_error_writes_the_mark() {
             assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
             linked_inode(&files, &path);
 
-            let control = scratch.dir(&format!("{mark}-{errno}-unmade"));
+            let control = dir_in(&scratch, &format!("{mark}-{errno}-unmade"));
             let files = Observed::failing(&[link_fault(errno)]);
             let failed = publish(&files, &control, OsStr::new(&name), &bytes_of(mark))
                 .expect_err("a link that makes no entry writes no mark");
@@ -853,10 +853,10 @@ fn a_link_that_makes_its_entry_and_returns_an_error_writes_the_mark() {
 /// as it does after a link that returned success, and the result reports the mark as linked.
 #[test]
 fn a_failed_sync_behind_a_link_error_read_as_made_removes_the_mark() {
-    let scratch = Scratch::new("marks-made-unsynced");
+    let scratch = scratch("marks-made-unsynced");
     for mark in MARKS {
         let name = file_name(mark);
-        let directory = scratch.dir(mark);
+        let directory = dir_in(&scratch, mark);
         let files = Observed {
             faults: vec![
                 link_fault(libc::EIO),
@@ -900,12 +900,12 @@ fn a_failed_sync_behind_a_link_error_read_as_made_removes_the_mark() {
 /// right after the look and preserves that file's bytes.
 #[test]
 fn another_file_at_the_name_behind_a_link_error_is_left_and_the_link_fails() {
-    let scratch = Scratch::new("marks-other");
+    let scratch = scratch("marks-other");
     for mark in MARKS {
         let name = file_name(mark);
         for errno in [libc::EIO, libc::EEXIST] {
             let row = format!("{mark} errno {errno}");
-            let directory = scratch.dir(&format!("{mark}-{errno}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{errno}"));
             let files = Observed {
                 faults: vec![link_fault(errno)],
                 link_leaves: Some(Left::Other),
@@ -995,7 +995,7 @@ const LINK_ERRORS: [(i32, &str); 2] = [
 /// returns `Ok` if the link created the entry and the link's error if the name is absent.
 #[test]
 fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
-    let scratch = Scratch::new("marks-may-stand");
+    let scratch = scratch("marks-may-stand");
     for mark in MARKS {
         let name = file_name(mark);
         for (made, link) in [true, false]
@@ -1003,7 +1003,7 @@ fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
             .flat_map(|made| LINK_ERRORS.map(|link| (made, link)))
         {
             let row = format!("{mark} made {made} errno {}", link.0);
-            let directory = scratch.dir(&format!("{mark}-{made}-{}", link.0));
+            let directory = dir_in(&scratch, &format!("{mark}-{made}-{}", link.0));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 link_leaves: made.then_some(Left::Made),
@@ -1025,7 +1025,7 @@ fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
                 assert_eq!(listing(&directory), Vec::<String>::new(), "{row}");
             }
 
-            let control = scratch.dir(&format!("{mark}-{made}-{}-looked", link.0));
+            let control = dir_in(&scratch, &format!("{mark}-{made}-{}-looked", link.0));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 link_leaves: made.then_some(Left::Made),
@@ -1046,7 +1046,7 @@ fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
 /// the control arm the read succeeds and `publish` returns `Ok` for the entry the link created.
 #[test]
 fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
-    let scratch = Scratch::new("marks-unread");
+    let scratch = scratch("marks-unread");
     for mark in MARKS {
         let name = file_name(mark);
         for (made, link) in [true, false]
@@ -1054,7 +1054,7 @@ fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
             .flat_map(|made| LINK_ERRORS.map(|link| (made, link)))
         {
             let row = format!("{mark} made {made} errno {}", link.0);
-            let directory = scratch.dir(&format!("{mark}-{made}-{}", link.0));
+            let directory = dir_in(&scratch, &format!("{mark}-{made}-{}", link.0));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 link_leaves: made.then_some(Left::Made),
@@ -1070,7 +1070,7 @@ fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
             assert!(files.looked.borrow().is_empty(), "{row}");
             assert_eq!(listing(&directory).len(), usize::from(made), "{row}");
         }
-        let control = scratch.dir(&format!("{mark}-read"));
+        let control = dir_in(&scratch, &format!("{mark}-read"));
         let files = Observed {
             faults: vec![link_fault(libc::EIO)],
             link_leaves: Some(Left::Made),
@@ -1089,7 +1089,7 @@ fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
 /// link. A failed read of the count beside an absent name is `Unwritten::MayStand` with that error.
 #[test]
 fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand() {
-    let scratch = Scratch::new("marks-count");
+    let scratch = scratch("marks-count");
     let link = LINK_ERRORS[0];
     for mark in MARKS {
         let name = file_name(mark);
@@ -1098,7 +1098,7 @@ fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand()
             (Standing::Other, "another file"),
         ] {
             let row = format!("{mark} read as {reads}");
-            let directory = scratch.dir(&format!("{mark}-{answer:?}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{answer:?}"));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 link_leaves: Some(Left::Made),
@@ -1114,7 +1114,7 @@ fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand()
             assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
             linked_inode(&files, &path);
 
-            let control = scratch.dir(&format!("{mark}-{answer:?}-unmade"));
+            let control = dir_in(&scratch, &format!("{mark}-{answer:?}-unmade"));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 look_answer: Some(answer),
@@ -1126,7 +1126,7 @@ fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand()
             assert_eq!(files.count_reads.get(), 1, "{row}");
             assert_eq!(listing(&control), Vec::<String>::new(), "{row}");
         }
-        let directory = scratch.dir(&format!("{mark}-uncounted"));
+        let directory = dir_in(&scratch, &format!("{mark}-uncounted"));
         let files = Observed {
             faults: vec![link_fault(link.0)],
             count: Some(Err(libc::ESTALE)),
@@ -1142,10 +1142,10 @@ fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand()
 
 #[test]
 fn a_link_that_returns_success_makes_no_identity_read_look_or_count_read() {
-    let scratch = Scratch::new("marks-unlooked");
+    let scratch = scratch("marks-unlooked");
     for mark in MARKS {
         let name = file_name(mark);
-        let directory = scratch.dir(mark);
+        let directory = dir_in(&scratch, mark);
         let files = Observed {
             id_fault: Some(libc::ESTALE),
             look_fault: Some(libc::EACCES),
@@ -1175,7 +1175,7 @@ fn a_link_that_returns_success_makes_no_identity_read_look_or_count_read() {
 /// `\udcff` and begins with the path's own bytes.
 #[test]
 fn a_may_stand_sentence_keeps_a_path_byte_other_than_utf8() {
-    let scratch = Scratch::new("marks-may-stand-bytes");
+    let scratch = scratch("marks-may-stand-bytes");
     let directory = scratch.0.join(OsStr::from_bytes(b"evidence-\xff"));
     fs::create_dir(&directory).expect("the directory is made");
     let files = Observed {
@@ -1210,13 +1210,13 @@ fn a_may_stand_sentence_keeps_a_path_byte_other_than_utf8() {
 
 #[test]
 fn a_planted_link_count_of_2_or_3_beside_a_name_read_as_absent_may_stand() {
-    let scratch = Scratch::new("marks-count-above");
+    let scratch = scratch("marks-count-above");
     let link = LINK_ERRORS[0];
     for mark in MARKS {
         let name = file_name(mark);
         for count in [0, 2, 3] {
             let row = format!("{mark} count {count}");
-            let directory = scratch.dir(&format!("{mark}-{count}"));
+            let directory = dir_in(&scratch, &format!("{mark}-{count}"));
             let files = Observed {
                 faults: vec![link_fault(link.0)],
                 look_answer: Some(Standing::Absent),
