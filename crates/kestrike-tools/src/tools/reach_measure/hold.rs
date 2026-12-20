@@ -704,19 +704,36 @@ fn scanned(root: &Path, table: &Path, own: u32, leader: u32) -> io::Result<bool>
     live(root, own, leader)
 }
 
-fn mounted(root: &Path) -> io::Result<Option<u64>> {
+fn mounted(root: &Path) -> io::Result<u64> {
     let name = CString::new(root.as_os_str().as_bytes())?;
-    let found = statx(libc::AT_FDCWD, Some(&name), 0, libc::STATX_MNT_ID).map_err(|error| {
-        let text = format!("the mount of {}: {error}", root.display());
-        io::Error::new(error.kind(), text)
-    })?;
-    Ok((found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id))
+    let found = statx(libc::AT_FDCWD, Some(&name), 0, libc::STATX_MNT_ID);
+    identified(root, found)
+}
+
+/// `identified` returns the mount ID in `found`, the answer of `statx` for `root`. Kernels
+/// before Linux 5.8 answer with no mount ID, and a read of their mount table can omit the row
+/// behind a mount removed during the read. [`visible`] needs every row, so each scan on such a
+/// kernel fails here.
+///
+/// # Errors
+///
+/// `identified` returns the error in `found` with `root` named, and an `Unsupported` error for
+/// an answer whose mask holds no `STATX_MNT_ID`.
+fn identified(root: &Path, found: io::Result<libc::statx>) -> io::Result<u64> {
+    let named = |kind: io::ErrorKind, reason: &dyn std::fmt::Display| {
+        io::Error::new(kind, format!("the mount of {}: {reason}", root.display()))
+    };
+    let found = found.map_err(|error| named(error.kind(), &error))?;
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        let reason = "statx reports no mount ID";
+        return Err(named(io::ErrorKind::Unsupported, &reason));
+    }
+    Ok(found.stx_mnt_id)
 }
 
 /// `flags` holds per-mount options; `options` holds superblock options.
 struct Entry<'a> {
     id: u64,
-    parent: u64,
     point: &'a [u8],
     flags: &'a [u8],
     kind: &'a [u8],
@@ -733,9 +750,9 @@ impl<'a> Entry<'a> {
             field.parse::<u64>().ok().filter(|_| digits)
         };
         let behind = 6 + fields.iter().skip(6).position(|field| *field == b"-")?;
+        let (id, _parent) = (id(0)?, id(1)?);
         Some(Self {
-            id: id(0)?,
-            parent: id(1)?,
+            id,
             point: fields.get(4)?,
             flags: fields.get(5)?,
             kind: fields.get(behind + 1)?,
@@ -746,7 +763,7 @@ impl<'a> Entry<'a> {
 }
 
 /// `whole` validates `/proc` mount visibility before [`scanned`] calls [`live`].
-fn whole(table: &Path, mount: Option<u64>) -> io::Result<()> {
+fn whole(table: &Path, mount: u64) -> io::Result<()> {
     let refused = |reason: String| {
         let text = format!("{}: {reason}", table.display());
         io::Error::new(io::ErrorKind::InvalidData, text)
@@ -760,15 +777,13 @@ fn whole(table: &Path, mount: Option<u64>) -> io::Result<()> {
     unhidden(&entry).map_err(refused)
 }
 
-/// With `mount = Some(id)`, `visible` selects the unique `/proc` entry with mount ID `id`.
-/// With `mount = None`, it selects the unique `/proc` entry that is the parent of no other
-/// `/proc` entry: a mount made or moved over `/proc` has the mount under it as its parent.
-fn visible(bytes: &[u8], mount: Option<u64>) -> Result<Entry<'_>, String> {
+/// `visible` selects the unique `/proc` entry with mount ID `mount`.
+fn visible(bytes: &[u8], mount: u64) -> Result<Entry<'_>, String> {
     let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
     if lines.pop().is_some_and(|rest| !rest.is_empty()) {
         return Err("the table ends inside an entry".to_owned());
     }
-    let mut stack = Vec::new();
+    let mut judged = Vec::new();
     for line in lines {
         let shown = String::from_utf8_lossy(line);
         let Some(entry) = Entry::read(line) else {
@@ -792,28 +807,16 @@ fn visible(bytes: &[u8], mount: Option<u64>) -> Result<Entry<'_>, String> {
                 "a mount at or below the directory of a process, which can hide its record: {shown}"
             ));
         }
-        if entry.point == b"/proc" {
-            stack.push(entry);
+        if entry.point == b"/proc" && entry.id == mount {
+            judged.push(entry);
         }
     }
-    let parents: Vec<u64> = stack.iter().map(|entry| entry.parent).collect();
-    let covered = |id: u64, at: usize| {
-        let mut others = parents.iter().enumerate().filter(|(other, _)| *other != at);
-        others.any(|(_, parent)| *parent == id)
-    };
-    let mut judged = stack
-        .into_iter()
-        .enumerate()
-        .filter(|(at, entry)| mount.map_or_else(|| !covered(entry.id, *at), |id| entry.id == id));
+    let mut judged = judged.into_iter();
     match (judged.next(), judged.next()) {
-        (Some((_, entry)), None) => Ok(entry),
+        (Some(entry), None) => Ok(entry),
         (first, _) => {
             let count = first.map_or("no entry", |_| "more than one entry");
-            let which = match mount {
-                Some(id) => format!("with the mount ID {id}"),
-                None => "that is the parent of no other entry at /proc".to_owned(),
-            };
-            Err(format!("{count} at /proc {which}"))
+            Err(format!("{count} at /proc with the mount ID {mount}"))
         }
     }
 }

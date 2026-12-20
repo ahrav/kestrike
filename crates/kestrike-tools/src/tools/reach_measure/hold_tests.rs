@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{ended_by, mounted, scanned, whole};
+use super::{ended_by, identified, mounted, scanned, whole};
 use crate::paths::tests::Scratch;
 
 const ROOT: &str = "25 1 0:24 / / rw,relatime - xfs /dev/root rw";
@@ -14,7 +14,7 @@ fn at_proc(id: u64, parent: u64, kind: &str, options: &str) -> String {
     format!("{id} {parent} 0:{id} / /proc rw,nosuid - {kind} {kind} {options}")
 }
 
-fn judged(scratch: &Scratch, name: &str, lines: &[String], mount: Option<u64>) -> io::Result<()> {
+fn judged(scratch: &Scratch, name: &str, lines: &[String], mount: u64) -> io::Result<()> {
     let table = scratch.0.join(name);
     std::fs::write(&table, lines.join("\n") + "\n").expect("the table is written");
     whole(&table, mount)
@@ -73,20 +73,16 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
         ),
     ];
     for (at, (lines, accepted)) in legs.iter().enumerate() {
-        for mount in [None, Some(26)] {
-            let read = judged(&scratch, &format!("mountinfo-{at}"), lines, mount);
-            assert_eq!(
-                read.is_ok(),
-                *accepted,
-                "{lines:?} under {mount:?}: {read:?}"
-            );
-        }
+        let read = judged(&scratch, &format!("mountinfo-{at}"), lines, 26);
+        assert_eq!(read.is_ok(), *accepted, "{lines:?}: {read:?}");
     }
-    let absent = whole(&scratch.0.join("absent"), None);
+    let absent = whole(&scratch.0.join("absent"), 26);
     assert!(absent.is_err(), "an absent table: {absent:?}");
 }
 
-/// The covering mount's parent ID identifies the covered mount in all six stacks.
+/// Each stack holds a covered mount and the mount over it, whose parent ID is the covered
+/// mount's ID. The scan's `statx` reads the mount on top, so each leg judges by the covering
+/// mount's ID.
 #[test]
 fn the_covering_mount_at_proc_is_judged_in_either_order_of_the_two_entries() {
     let scratch = Scratch::new("reach-hold-stack");
@@ -108,11 +104,10 @@ fn the_covering_mount_at_proc_is_judged_in_either_order_of_the_two_entries() {
             [ROOT.to_owned(), entry(covered), entry(covering)],
         ];
         for (order, lines) in orders.iter().enumerate() {
-            for mount in [None, Some(covering.0)] {
-                let read = judged(&scratch, &format!("mountinfo-{at}-{order}"), lines, mount);
-                if read.is_ok() != accepted {
-                    wrong.push(format!("{lines:?} under {mount:?}: {read:?}"));
-                }
+            let name = format!("mountinfo-{at}-{order}");
+            let read = judged(&scratch, &name, lines, covering.0);
+            if read.is_ok() != accepted {
+                wrong.push(format!("{lines:?} under {}: {read:?}", covering.0));
             }
         }
     }
@@ -124,54 +119,36 @@ fn a_table_without_exactly_one_entry_to_judge_at_proc_is_refused() {
     let scratch = Scratch::new("reach-hold-choice");
     let open = |id: u64, parent: u64| at_proc(id, parent, "proc", "rw");
     let root = ROOT.to_owned();
-    let childless = "at /proc that is the parent of no other entry at /proc";
     let legs = [
-        (vec![root.clone()], None, format!("no entry {childless}")),
-        (
-            vec![root.clone()],
-            Some(26),
-            "no entry at /proc with the mount ID 26".to_owned(),
-        ),
-        (
-            vec![root.clone(), open(26, 25)],
-            Some(99),
-            "no entry at /proc with the mount ID 99".to_owned(),
-        ),
-        (
-            vec![root.clone(), open(26, 25)],
-            Some(25),
-            "no entry at /proc with the mount ID 25".to_owned(),
-        ),
+        (vec![root.clone()], 26, "no entry"),
+        (vec![root.clone(), open(26, 25)], 99, "no entry"),
+        (vec![root.clone(), open(26, 25)], 25, "no entry"),
         (
             vec![root.clone(), open(26, 25), open(26, 25)],
-            Some(26),
-            "more than one entry at /proc with the mount ID 26".to_owned(),
+            26,
+            "more than one entry",
         ),
         (
             vec![root.clone(), open(26, 27), open(27, 26)],
-            None,
-            format!("no entry {childless}"),
-        ),
-        (
-            vec![root.clone(), open(26, 25), open(27, 25)],
-            None,
-            format!("more than one entry {childless}"),
+            28,
+            "no entry",
         ),
     ];
     let mut wrong = Vec::new();
-    for (at, (lines, mount, reason)) in legs.iter().enumerate() {
+    for (at, (lines, mount, count)) in legs.iter().enumerate() {
         let read = judged(&scratch, &format!("mountinfo-{at}"), lines, *mount);
-        let named = matches!(&read, Err(error) if error.to_string().contains(reason));
+        let reason = format!("{count} at /proc with the mount ID {mount}");
+        let named = matches!(&read, Err(error) if error.to_string().contains(&reason));
         if !named {
-            wrong.push(format!("{lines:?} under {mount:?}: {read:?}"));
+            wrong.push(format!("{lines:?} under {mount}: {read:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     let hiding = at_proc(27, 25, "proc", "rw,hidepid=invisible");
     let pair = [root, open(26, 25), hiding];
-    let read = judged(&scratch, "mountinfo-pair", &pair, Some(26));
+    let read = judged(&scratch, "mountinfo-pair", &pair, 26);
     assert!(read.is_ok(), "the mount ID of the open procfs: {read:?}");
-    let read = judged(&scratch, "mountinfo-pair", &pair, Some(27));
+    let read = judged(&scratch, "mountinfo-pair", &pair, 27);
     assert!(read.is_err(), "the mount ID of the hiding procfs: {read:?}");
 }
 
@@ -183,9 +160,9 @@ fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
     let raw = |name: &str, bytes: &[u8]| {
         let table = scratch.0.join(name);
         std::fs::write(&table, bytes).expect("the table is written");
-        [None, Some(26)].map(|mount| whole(&table, mount))
+        whole(&table, 26)
     };
-    let passed = |read: &[io::Result<()>; 2]| read.iter().all(Result::is_ok);
+    let passed = |read: &io::Result<()>| read.is_ok();
     let entry = &b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=noaccess\n"[..];
     let read = raw("mountinfo-raw-entry", entry);
     assert!(passed(&read), "premise: the procfs alone: {read:?}");
@@ -216,9 +193,9 @@ fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
     ]
     .concat();
     let read = raw("mountinfo-raw-read", &hiding);
-    let named = |read: &io::Result<()>| matches!(read, Err(error) if error.to_string().contains("hidepid=invisible"));
+    let named = matches!(&read, Err(error) if error.to_string().contains("hidepid=invisible"));
     assert!(
-        read.iter().all(named),
+        named,
         "a hiding procfs behind a mount point elsewhere that is no UTF-8: {read:?}"
     );
     let refused: [(&str, &[u8]); 10] = [
@@ -268,9 +245,7 @@ fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
         .enumerate()
         .filter(|(at, (_, line))| {
             let name = format!("mountinfo-raw-refused-{at}");
-            raw(&name, &[entry, line].concat())
-                .iter()
-                .any(Result::is_ok)
+            raw(&name, &[entry, line].concat()).is_ok()
         })
         .map(|(_, (what, _))| *what)
         .collect();
@@ -297,11 +272,9 @@ fn a_mount_at_or_below_the_directory_of_a_process_is_refused() {
     for (point, accepted) in legs {
         let under = format!("27 26 0:27 / {point} rw - tmpfs tmpfs rw");
         let lines = [ROOT.to_owned(), entry.clone(), under];
-        for mount in [None, Some(26)] {
-            let read = judged(&scratch, "mountinfo", &lines, mount);
-            if read.is_ok() != accepted {
-                wrong.push(format!("{point} under {mount:?}: {read:?}"));
-            }
+        let read = judged(&scratch, "mountinfo", &lines, 26);
+        if read.is_ok() != accepted {
+            wrong.push(format!("{point}: {read:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -312,20 +285,15 @@ fn a_mount_table_that_ends_inside_an_entry_is_refused() {
     let scratch = Scratch::new("reach-hold-cut");
     let table = scratch.0.join("mountinfo");
     let entry = at_proc(26, 25, "proc", "rw");
-    for mount in [None, Some(26)] {
-        std::fs::write(&table, format!("{entry}\n")).expect("the table is written");
-        let read = whole(&table, mount);
-        assert!(
-            read.is_ok(),
-            "premise: the whole entry under {mount:?}: {read:?}"
-        );
-        std::fs::write(&table, &entry).expect("the table is written");
-        let error = whole(&table, mount).expect_err("an entry with no line feed");
-        assert!(
-            error.to_string().contains("ends inside an entry"),
-            "under {mount:?}: {error}"
-        );
-    }
+    std::fs::write(&table, format!("{entry}\n")).expect("the table is written");
+    let read = whole(&table, 26);
+    assert!(read.is_ok(), "premise: the whole entry: {read:?}");
+    std::fs::write(&table, &entry).expect("the table is written");
+    let error = whole(&table, 26).expect_err("an entry with no line feed");
+    assert!(
+        error.to_string().contains("ends inside an entry"),
+        "{error}"
+    );
 }
 
 /// `sized` returns a table of `length` bytes that ends on a whole entry: a procfs at `/proc` and
@@ -346,11 +314,11 @@ fn a_mount_table_of_1_mib_is_read_and_one_byte_more_is_refused_for_its_length() 
     let scratch = Scratch::new("reach-hold-bound");
     let full = scratch.0.join("mountinfo-full");
     std::fs::write(&full, sized(1 << 20)).expect("the table is written");
-    let read = whole(&full, None);
+    let read = whole(&full, 26);
     assert!(read.is_ok(), "a table of 1,048,576 bytes: {read:?}");
     let over = scratch.0.join("mountinfo-over");
     std::fs::write(&over, sized((1 << 20) + 1)).expect("the table is written");
-    let error = whole(&over, None).expect_err("a table of 1,048,577 bytes");
+    let error = whole(&over, 26).expect_err("a table of 1,048,577 bytes");
     assert!(
         error.to_string().contains("holds more than 1048576 bytes"),
         "the refusal names the bound: {error}"
@@ -363,8 +331,7 @@ fn a_mount_table_of_1_mib_is_read_and_one_byte_more_is_refused_for_its_length() 
 #[test]
 fn the_mount_id_of_proc_is_the_first_field_of_one_entry_at_proc_in_the_mount_table() {
     let id = mounted(Path::new("/proc"))
-        .expect("statx answers for /proc")
-        .expect("premise: this kernel's statx reports a mount ID")
+        .expect("statx answers for /proc with a mount ID")
         .to_string();
     let table = std::fs::read("/proc/self/mountinfo").expect("the mount table is read");
     let points: Vec<&[u8]> = table
@@ -399,13 +366,22 @@ fn a_scan_is_refused_where_statx_fails_for_its_root() {
     let own = std::process::id();
     std::fs::write(root.join("self/status"), format!("NStgid:\t{own}\n"))
         .expect("the status is written");
-    let id = mounted(&root)
-        .expect("statx answers for the root")
-        .unwrap_or(26);
+    let id = mounted(&root).expect("statx answers for the root with a mount ID");
     let table = scratch.0.join("mountinfo");
-    std::fs::write(&table, at_proc(id, 25, "proc", "rw") + "\n").expect("the table is written");
-    let scan =
-        move || scanned(&root, &table, own, 7).map_err(|error| (error.kind(), error.to_string()));
+    let tabled = |id: u64| {
+        std::fs::write(&table, at_proc(id, 25, "proc", "rw") + "\n").expect("the table is written");
+    };
+    let scanning = (root.clone(), table.clone());
+    let scan = move || {
+        let (root, table) = &scanning;
+        scanned(root, table, own, 7).map_err(|error| (error.kind(), error.to_string()))
+    };
+    tabled(id + 1);
+    let (kind, text) = scan().expect_err("a table whose entry holds another mount ID");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
+    let reason = format!("no entry at /proc with the mount ID {id}");
+    assert!(text.contains(&reason), "{text}");
+    tabled(id);
     assert_eq!(scan(), Ok(false), "premise: the scan where statx answers");
     let (sent, taken) = mpsc::channel();
     thread::spawn(move || {
@@ -418,4 +394,32 @@ fn a_scan_is_refused_where_statx_fails_for_its_root() {
     let (kind, text) = answer.expect_err("a scan whose statx fails");
     assert_eq!(kind, io::ErrorKind::PermissionDenied, "{text}");
     assert!(text.contains("the mount of"), "{text}");
+}
+
+/// `answered` returns a `statx` answer with the mount ID 26, whose mask holds `mask`.
+fn answered(mask: u32) -> libc::statx {
+    // SAFETY: all-zero bytes are a valid `statx`, a C structure of integers.
+    let mut found: libc::statx = unsafe { std::mem::zeroed() };
+    found.stx_mask = mask;
+    found.stx_mnt_id = 26;
+    found
+}
+
+#[test]
+fn a_statx_answer_with_no_mount_id_in_its_mask_is_refused() {
+    let root = Path::new("/proc");
+    let read = identified(root, Ok(answered(libc::STATX_MNT_ID | libc::STATX_INO)));
+    assert_eq!(read.ok(), Some(26), "an answer whose mask holds the ID");
+    let error = identified(root, Ok(answered(libc::STATX_INO)))
+        .expect_err("an answer whose mask holds no mount ID");
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+    let text = error.to_string();
+    assert_eq!(text, "the mount of /proc: statx reports no mount ID");
+    let failed = io::Error::from_raw_os_error(libc::EACCES);
+    let error = identified(root, Err(failed)).expect_err("a statx that fails");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    assert!(
+        error.to_string().starts_with("the mount of /proc: "),
+        "{error}"
+    );
 }
