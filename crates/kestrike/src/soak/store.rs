@@ -1282,7 +1282,10 @@ type Named = (Shard, Host, Namespace);
 /// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
 /// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
 /// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
-/// record's, the call takes the store directory's lock with no wait.
+/// record's, the call takes the store directory's lock with no wait. The call writes the watermark and sets no
+/// signal's action itself, so its process has `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored, or blocked on the
+/// calling thread and left blocked for the thread's life, ahead of the call, as `host::serve` states for the
+/// process of its own entry: the default action of the first two ends the process with the lock held.
 ///
 /// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
 /// its client, one that calls the constructor a second time while the first client lives, and one that
