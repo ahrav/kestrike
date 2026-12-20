@@ -101,8 +101,6 @@ const WATCH: Duration = Duration::from_millis(10);
 const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
-/// The name of the cell's stop mark in the state directory, which holds the id of the boot that set it.
-const STOP_MARK: &str = "cell-unstopped";
 /// The cell's refusal of a stop mark that holds this boot's id, as [`marked`] returns it. The standing release
 /// hands that text on behind its own word, and `kill` takes a release as refused under this boot's mark by it.
 pub(super) const UNPROVEN_STOP: &str =
@@ -116,8 +114,8 @@ pub(super) const NODE_LATE: &str = "; the volume's block node did not return ins
 pub(super) const NO_IDENTITY: &str = "the state directory holds no identity record";
 
 thread_local! {
-    /// `MARKED` runs in [`kill_run`] between its read of the stop mark through [`marked`] and its read of the
-    /// mark's bytes. It holds nothing unless a case installed a hook on the calling thread.
+    /// `MARKED` runs in [`kill_run`] between its two reads of the stop mark through [`marked`]. It holds
+    /// nothing unless a case installed a hook on the calling thread.
     pub(super) static MARKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
@@ -2953,8 +2951,12 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// them and beside a release that answered that the device is released: the mark is no cut beside that one
 /// refusal alone. `CUSTODY` states `released` as the release
 /// answered, and null where it did not run. It clears no mark, so the next bind waits for the host's next boot.
-/// A mark of another kind stays a cut. Between its read of the mark through [`marked`] and its read of the
-/// mark's bytes, `kill_run` runs the thread's [`MARKED`] hook, which holds nothing unless a case installed one.
+/// A mark of another kind stays a cut. `kill_run` reads the mark twice through [`marked`], the second time
+/// where no IOMMU is allowed and the boot's id is read, and a mark that stands and does not read at the second
+/// read is a read that failed and no absent mark: it is a cut, beside a release that answered that the device
+/// is released too. An error of the first read is no cut beside that one refusal only where it is the refusal
+/// of this boot's mark; a first read that failed for another cause stays a cut there. Between the two reads
+/// `kill_run` runs the thread's [`MARKED`] hook, which holds nothing unless a case installed one.
 pub(crate) fn kill_run<S: Signals, R>(
     base: &Base,
     held: &std::fs::File,
@@ -3038,10 +3040,10 @@ where
             hook();
         }
     });
-    let own = boot.filter(|_| no_iommu).is_some_and(|boot| {
-        let standing = state::read_bounded(&base.state, STOP_MARK, boot.len() + 1);
-        standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))
-    });
+    // The second read goes through the typed read of the first: a mark that does not read there is a read
+    // that failed, and no absent mark.
+    let again = (boot.filter(|_| no_iommu)).map(|boot| marked(&base.state, boot));
+    let own = matches!(&again, Some(Err(mark)) if mark == UNPROVEN_STOP);
     drop(cycle);
     let freed: Option<Result<(), String>> = freed.into_inner();
     let mut lines = Vec::new();
@@ -3082,11 +3084,14 @@ where
     };
     // The mark is no cut beside that refusal alone: beside a release that answered that the device is
     // released, that did not run or that failed for another cause, a mark of this boot is a cut as any other,
-    // at whichever of the two reads it stood.
-    let standing = mark.or_else(|| own.then(|| UNPROVEN_STOP.to_owned()));
+    // at whichever of the two reads it stood. Beside that refusal the mark's own refusal alone is waived: a
+    // read of the mark that failed for another cause stays a cut.
+    let standing = mark.or_else(|| again.and_then(Result::err));
+    let waived = |mark: &String| refused && mark == UNPROVEN_STOP;
     let custody = [
         unfreed.map(str::to_owned),
-        (standing.filter(|_| !refused)).map(|mark| format!("a custody mark stands: {mark}")),
+        (standing.filter(|mark| !waived(mark)))
+            .map(|mark| format!("a custody mark stands: {mark}")),
     ];
     let cuts = [
         unstood,

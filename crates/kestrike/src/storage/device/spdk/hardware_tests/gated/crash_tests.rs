@@ -10550,6 +10550,91 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
     );
 }
 
+/// `kill` reads the stop mark twice through the cell's typed read, with the thread's hook between the two
+/// reads. Beside a release that answered that the device is released, no mark at either read is no cut, and a
+/// mark that arrives between the reads and does not read at the second is a cut: that read failed, and the
+/// mark is no absent one. Beside a release that was refused under this boot's mark, a first read that returned
+/// the mark's own refusal, and one that found no mark, is no cut, and a first read that failed for another
+/// cause stays one.
+#[test]
+fn kill_takes_a_stop_mark_that_does_not_read_at_one_of_its_two_reads_as_a_failed_read_and_no_absent_mark()
+ {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let mark = dir.join("cell-unstopped");
+    // One kill over the mark as `ahead` leaves it, with `between` run between the kill's two reads of the mark:
+    // its exit and what `CUSTODY` states of the release. The mark's name is free again behind each kill.
+    let run = |answer: Result<(), String>, ahead: fn(&Path), between: fn(&Path)| {
+        ahead(&mark);
+        let units = Signalled(vec![unit.clone()], true, launched.clone());
+        let mut out = Vec::new();
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| released_in(dir, answer);
+        let custody = (Some(FIRST_BOOT), true);
+        let own = || Ok(release);
+        let placed = mark.clone();
+        MARKED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || between(&placed))));
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        MARKED.with(|hook| hook.borrow_mut().take());
+        match mark.is_dir() {
+            true => std::fs::remove_dir(&mark).unwrap(),
+            false => std::fs::remove_file(&mark).unwrap_or(()),
+        }
+        let told = tagged(&String::from_utf8(out).unwrap(), "CUSTODY");
+        (exit, told.map(|told| told["released"].clone()))
+    };
+    let none: fn(&Path) = |_| ();
+    let of_this_boot: fn(&Path) = |mark| std::fs::write(mark, FIRST_BOOT).unwrap();
+    let no_file: fn(&Path) = |mark| std::fs::create_dir(mark).unwrap();
+    let of_no_boot: fn(&Path) = |mark| std::fs::write(mark, "no boot's id").unwrap();
+    let file_again: fn(&Path) = |mark| {
+        std::fs::remove_dir(mark).unwrap();
+        std::fs::write(mark, FIRST_BOOT).unwrap();
+    };
+    let under = || Err(format!("release: {UNPROVEN_STOP}"));
+    let rows = [
+        (
+            (Ok(()), none, none),
+            (0, None),
+            "no mark at either read beside a release that answered that the device is released",
+        ),
+        (
+            (Ok(()), none, no_file),
+            (1, None),
+            "a mark that arrives between the reads and is no regular file, beside that release: the second \
+             read failed, and the mark is no absent one",
+        ),
+        (
+            (Ok(()), none, of_no_boot),
+            (1, None),
+            "a mark that arrives between the reads and holds no boot's id, beside that release",
+        ),
+        (
+            (under(), of_this_boot, none),
+            (0, Some(json!(false))),
+            "this boot's mark at both reads beside a release that was refused under it: the first read's \
+             error is the mark's own refusal",
+        ),
+        (
+            (under(), none, of_this_boot),
+            (0, Some(json!(false))),
+            "this boot's mark at the second read alone beside that refusal",
+        ),
+        (
+            (under(), no_file, file_again),
+            (1, Some(json!(false))),
+            "a first read that failed for another cause than this boot's mark, beside that refusal: the \
+             read's error stays a cut",
+        ),
+    ];
+    for ((answer, ahead, between), expected, row) in rows {
+        assert_eq!(run(answer, ahead, between), expected, "{row}");
+    }
+}
+
 #[test]
 fn kill_that_read_no_identity_holds_its_lifecycle_lock_through_the_wait_and_runs_no_release_behind_an_identity_that_arrives_there()
  {
