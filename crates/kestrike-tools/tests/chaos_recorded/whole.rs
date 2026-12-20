@@ -41,7 +41,7 @@
 //! run.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::fd::AsRawFd as _;
@@ -74,7 +74,8 @@ use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{fresh, signal};
 use crate::process_support::{Stat, marker};
 use crate::restart::{
-    Start as Token, own_proc, started_again, waitable, without_token_under, without_token_with,
+    Start as Token, bounded, own_proc, started_again, waitable, without_token_under,
+    without_token_with,
 };
 use crate::scratch_support::{executable_on, scratch_root};
 
@@ -218,7 +219,7 @@ fn capped(reader: impl std::io::Read, bound: u64) -> std::io::Result<Vec<u8>> {
 impl Owed<'_> {
     /// `digested` writes the digest of the file at `path` below the tree for each
     /// `<sha256:path>` of `text`.
-    fn digested(&self, text: &str) -> Result<String, String> {
+    fn digested(tree: &Tree, text: &str) -> Result<String, String> {
         const LEAD: &str = "<sha256:";
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -229,7 +230,7 @@ impl Owed<'_> {
             if !Tree::plain(path) {
                 return Err(format!("{path} names no entry below the tree"));
             }
-            let data = regular(&self.tree.below(path), DIGESTED)
+            let data = regular(&tree.below(path), DIGESTED)
                 .map_err(|error| format!("{path} has no digest: {error}"))?;
             out.push_str(before);
             out.push_str(&hexdigest(&data));
@@ -242,7 +243,7 @@ impl Owed<'_> {
     /// `file` gives the text a written file owes for its `recorded` text, with the times and the
     /// count of seconds of `gave`.
     fn file(&self, recorded: &str, gave: &[u8]) -> Result<String, String> {
-        let mut text = self.digested(recorded)?;
+        let mut text = Self::digested(self.tree, recorded)?;
         for (script, tool) in self.rows {
             text = text.replace(script, tool);
         }
@@ -1479,24 +1480,11 @@ fn a_capped_read_stops_one_byte_past_its_bound() {
 
 #[test]
 fn a_written_file_longer_than_a_captured_stream_takes_its_digest() {
-    let (document, _) = document(FILE);
-    let row = document.rows().next().expect("the file holds a row");
-    let tree = Tree::build(&document, row);
+    let tree = Tree::empty();
     let long = vec![b'0'; usize::try_from(CAPTURED).expect("the cap fits") + 1];
-    let mut file = File::create_new(tree.root.join("long")).expect("the file is made");
+    let mut file = File::create_new(tree.below("long")).expect("the file is made");
     std::io::Write::write_all(&mut file, &long).expect("the file is written");
-    let places = Places {
-        cgroup: PathBuf::new(),
-        runtime: PathBuf::new(),
-    };
-    let owed = Owed {
-        tree: &tree,
-        places: &places,
-        rows: &[],
-        since: "",
-        seconds: None,
-    };
-    assert_eq!(owed.digested("<sha256:long>"), Ok(hexdigest(&long)));
+    assert_eq!(Owed::digested(&tree, "<sha256:long>"), Ok(hexdigest(&long)));
 }
 
 #[test]
@@ -1533,37 +1521,92 @@ fn the_exit_code_goes_into_a_new_file_and_never_through_a_link() {
 /// `ln -sf` would resolve `$place/$name` from the working directory.
 fn links() -> String {
     format!(
-        "#!/bin/sh\nplace=$(tr '\\0' '\\n' < /proc/$PPID/environ | sed -n 's/^{ROLE}=//p')\n\
-         case \"$place\" in /*) ;; *) exit 125 ;; esac\n\
-         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n"
+        "#!/bin/sh\n\
+         refused() {{ printf 'links: %s\\n' \"$1\" >&2; exit \"$2\"; }}\n\
+         records=$(tr '\\n\\0' '\\002\\n' < \"/proc/$PPID/environ\") || \
+         refused 'the parent environment does not read' 97\n\
+         place=$(printf '%s\\n' \"$records\" | sed -n 's/^{ROLE}=//p')\n\
+         case \"$place\" in [!/]* | '') \
+         refused 'the parent names no absolute {ROLE}' 125 ;; esac\n\
+         if [ ! -h \"$place/exit\" ]; then\n\
+         [ -f \"$place/environ\" ] && [ ! -h \"$place/environ\" ] || \
+         refused \"$place holds no environ\" 125\n\
+         held=\n\
+         for open in /proc/$PPID/fd/*; do [ \"$open\" -ef \"$place/stdout\" ] && held=1; done\n\
+         [ -n \"$held\" ] || refused \"the parent holds no stdout of $place\" 125\n\
+         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n\
+         fi\n"
     )
 }
 
-/// The test sets or clears [`ROLE`] on the parent because the child reads `/proc/$PPID/environ`.
-/// An empty value would make `"$place/$name"` a root-level path, and a relative value would
-/// resolve from the working directory, so in either case the script exits 125 before invoking
-/// `ln`.
 #[test]
-fn the_linking_lines_ask_for_a_link_only_below_an_absolute_directory_their_parent_names() {
-    let lines = format!("ln() {{ printf '%s\\n' \"$*\"; }}\n{}", links());
-    let asked = |token: Option<&str>| {
-        let mut parent = Command::new("/bin/sh");
-        parent
-            .args(["-c", "/bin/sh -c \"$0\"; exit $?", &lines])
-            .env_remove(ROLE)
-            .stdin(Stdio::null());
-        if let Some(token) = token {
-            parent.env(ROLE, token);
+fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_holds() {
+    own_proc();
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-links-");
+    let directory = |name: &str, files: &[&str]| {
+        let at = place.join(name);
+        fs::create_dir(&at).expect("a directory of the case is made");
+        for file in files {
+            File::create_new(at.join(file)).expect("a file of the case is made");
         }
-        let ran = parent.output().expect("the parent shell starts");
-        let links = String::from_utf8_lossy(&ran.stdout).into_owned();
-        (ran.status.code(), links)
+        at
     };
-    for unnamed in [None, Some(""), Some("held"), Some("./held")] {
-        assert_eq!(asked(unnamed), (Some(125), String::new()), "{unnamed:?}");
+    let held = directory("held dir", &["environ", "stdout"]);
+    directory("decoy", &["environ", "stdout"]);
+    let unheld = directory("unheld", &["environ", "stdout"]);
+    let bare = directory("bare", &["stdout"]);
+    let planted = directory("planted", &["environ", "stdout"]);
+    std::os::unix::fs::symlink("environ", planted.join("exit")).expect("the link is made");
+    // A trailing `exit $?` keeps the outer shell the parent of the lines' shell and passes on its
+    // exit status.
+    let outer = format!(
+        "exec 7< \"$2/bare/stdout\" 8< \"$2/decoy/stdout\" 9< \"$2/held dir/stdout\"\n\
+         {ROLE}=\"$2/decoy\" /bin/sh -c \"$1\"; exit $?"
+    );
+    let asked = |stubs: &str, token: Option<&OsStr>| {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &outer, "sh"])
+            .arg(format!(
+                "ln() {{ printf '%s\\000' \"$#\" \"$@\"; }}\n{stubs}{}",
+                links()
+            ))
+            .arg(&place)
+            .env_clear()
+            .envs(ENVIRONMENT);
+        if let Some(token) = token {
+            command.env(ROLE, token);
+        }
+        let ran = bounded(command, Duration::from_secs(10));
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        let asked = String::from_utf8(ran.stdout).expect("the requests are UTF-8");
+        ((ran.status.code(), asked), said)
+    };
+    let mut newline = held.clone().into_os_string();
+    newline.push("\nmore");
+    let names = ["", "held", "./held", "/", "//"].map(OsStr::new);
+    let refused = [None]
+        .into_iter()
+        .chain(names.map(Some))
+        .chain([&unheld, &bare].map(|at| Some(at.as_os_str())))
+        .chain([Some(newline.as_os_str())]);
+    let refusals: Vec<_> = refused.map(|token| (token, asked("", token))).collect();
+    let failed = asked("tr() { return 1; }\n", Some(held.as_os_str()));
+    let again = asked("", Some(planted.as_os_str()));
+    let accepted = asked("", Some(held.as_os_str()));
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    for (token, (ran, said)) in refusals {
+        assert_eq!(ran, (Some(125), String::new()), "{token:?}: {said}");
     }
-    let below = ["exit", "stdout", "stderr"].map(|name| format!("-sf environ /held/{name}\n"));
-    assert_eq!(asked(Some("/held")), (Some(0), below.concat()));
+    assert_eq!(failed.0, (Some(97), String::new()), "{}", failed.1);
+    assert_eq!(again.0, (Some(0), String::new()), "{}", again.1);
+    let below = ["exit", "stdout", "stderr"].map(|name| {
+        let to = held.join(name);
+        let to = to.to_str().expect("a scratch path is UTF-8");
+        format!("3\0-sf\0environ\0{to}\0")
+    });
+    assert_eq!(accepted.0, (Some(0), below.concat()), "{}", accepted.1);
 }
 
 /// The stand-in gets the token's directory from [`ROLE`] in the row process's environment and
@@ -1571,6 +1614,7 @@ fn the_linking_lines_ask_for_a_link_only_below_an_absolute_directory_their_paren
 /// its file's name, and the row's process fails to write `exit`.
 #[test]
 fn a_link_the_run_leaves_at_each_file_of_the_token_s_directory_is_a_fault_of_its_row() {
+    own_proc();
     let (document, _) = document(FILE);
     let id = "a-complete-live-run";
     let row = document.rows().find(|row| text_of(row, "id") == id);
@@ -1585,7 +1629,10 @@ fn a_link_the_run_leaves_at_each_file_of_the_token_s_directory_is_a_fault_of_its
         .filter(|one| one.starts_with("start: "))
         .collect();
     let [ended, read @ ..] = &starts[..] else {
-        panic!("the run raised no fault of its start: {found:?}");
+        panic!(
+            "the run raised no fault of its start; a refused link states its reason on the \
+             stand-in's standard error: {found:?}"
+        );
     };
     let lead = "start: the row's process ended by exit status: 101: ";
     assert!(ended.starts_with(lead), "{ended}");

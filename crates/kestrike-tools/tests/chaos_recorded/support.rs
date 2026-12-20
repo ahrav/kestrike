@@ -660,15 +660,7 @@ impl Tree {
 
     /// `build_with` is [`Tree::build`] with `writer` for each executable file.
     pub fn build_with(document: &Document, row: &Object, writer: Writer<'_>) -> Self {
-        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-        let scratch = fresh(&parent, "chaos-recorded-");
-        let root = scratch.join("tree");
-        fs::create_dir(&root).expect("the tree's directory is made");
-        let mut tree = Self {
-            scratch,
-            root,
-            commit: None,
-        };
+        let mut tree = Self::empty();
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
@@ -702,6 +694,18 @@ impl Tree {
             tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         tree
+    }
+
+    pub fn empty() -> Self {
+        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let scratch = fresh(&parent, "chaos-recorded-");
+        let root = scratch.join("tree");
+        fs::create_dir(&root).expect("the tree's directory is made");
+        Self {
+            scratch,
+            root,
+            commit: None,
+        }
     }
 
     /// `plain` accepts `.hidden` and `a/./b` because `Path::components` yields only normal

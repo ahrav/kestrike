@@ -273,18 +273,27 @@ mod cases {
 
         let mut other = Command::new("/bin/sh")
             .args(["-c", "exit 3"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .expect("another child starts");
         let exit = libc::WEXITED | libc::WNOWAIT;
         let began = Instant::now();
-        while report(other.id(), exit).expect("the look reads").is_none() {
-            assert!(began.elapsed() < LIMIT, "another child ends");
+        let mut look = report(other.id(), exit);
+        while matches!(look, Ok(None)) && began.elapsed() < LIMIT {
             std::thread::sleep(Duration::from_millis(2));
+            look = report(other.id(), exit);
         }
-        install_beside(&file, TEXT.as_bytes(), 0o755, || {})
-            .expect("the stop wait reads its own writer beside another child's exit");
-        let ended = other.wait().ok().and_then(|status| status.code());
-        assert_eq!(ended, Some(3), "the other child's exit stays waitable");
+        if !matches!(look, Ok(Some((libc::CLD_EXITED, 3)))) {
+            let killed = other.kill();
+            let reaped = shown(other.wait());
+            panic!("another child exits 3: {look:?}; kill {killed:?}, reap {reaped:?}");
+        }
+        let installed = install_beside(&file, TEXT.as_bytes(), 0o755, || {});
+        let ended = shown(other.wait());
+        installed.expect("the stop wait reads its own writer beside another child's exit");
+        assert_eq!(ended, Ok(Some(3)), "the other child's exit stays waitable");
         written(&file);
         fs::remove_file(&file).unwrap();
         assert!(childless());
@@ -298,6 +307,8 @@ mod cases {
     /// its standard output, open for writing. A writer that exits, one that stops on the null
     /// device, on another file or on the staged file open for reading, and one that runs past the
     /// limit each cause `install_beside_with` to return an error identifying the failed condition.
+    /// A writer stopped at its open installs the file even when another child's exit is pending,
+    /// and that exit stays waitable.
     #[test]
     fn a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it() {
         match started_again(AWAY_AT) {
