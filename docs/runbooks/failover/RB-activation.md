@@ -198,7 +198,11 @@ default build opens the gate, and step 13 decides it.
   whose count rose, or the first report behind one that stood outside the row's filter or carried no count, and
   it is none of the six. The six is an assumed number of the alarm catalog, ruled in the owner's place by an
   entry of the campaign's decision ledger that `docs/DECISIONS.md` records with its terms; no measured span
-  stands behind it, and the owner has adopted no value. The report holds no count of reads offered, so the row
+  stands behind it, and the owner has adopted no value. The window's terms hold for a zone whose
+  `silent_periods` reads 6, the zone loop's default, and whose `report_period_us` is longer than the host
+  agent's bound on a status's freshness (`STALE_US` in `host/agent.rs`, 3 s): at a period at or below that bound
+  one owner status can stand in more than one report, and its count reads flat between them. Read both values
+  from each zone's `{config}`. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
   The row fires once on a flat run and raises nothing more until the count rises, so step T1 keeps an idle
   owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone, so the row fires
@@ -206,36 +210,50 @@ default build opens the gate, and step 13 decides it.
   the owner process's own counts also show work outstanding with no progress.
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
   another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
-  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn`
+  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn` unless a hold or a
+  survey state of the shard classes it `blocked`
   ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
   `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
   it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
-  one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` alone reads an
+  one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
-  seals it. The other four read the entry the report contract carries, and no code of this tree publishes it
+  seals it. The other four read the entry the report contract carries for their state, and no code of this tree
+  publishes it
   yet: a fresh acquisition's park publishes its exit's label with no entry, a refusal that reruns publishes
   nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up
   that parked, held or faulted ships on no tree. None of the four fires in a deployment until a build seals its
-  entry.
+  entry. Once a build runs a starter, one label reaches a serving entry through code this tree holds: the next
+  incarnation carries its predecessor's exit label on every status, the serving duties publish it and the host
+  agent seals it, so `owner-ended-fault`, which reads the label and no phase, fires on the serving successor of
+  a faulted incarnation. That firing reports a fault a rerun cured; it is no alarm for a bring-up that keeps
+  faulting, which publishes no entry, and the state keeps the gate closed until a build seals that entry.
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
-  whose entry the change's build, or the build an earlier change shipped, publishes and seals, or a named
+  whose entry the build that runs on the deployment's owner hosts behind the change publishes and seals, the
+  change's own or one an earlier change shipped that still runs there, or a named
   monitor, that opens its procedure. The stall row names its window with a value, six consecutive reports of one
   tenure, and the operator file's `{stall_window}` states that window for the zone as six times its configured
-  `report_period_us`.
+  `report_period_us`. Each zone's `silent_periods` reads 6, and its `report_period_us` is longer than `STALE_US`.
 - **Timeout:** none.
 - **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
   no alarm row and no named monitor, or the stall row names no window: the gate stays closed. A row reads an
-  entry that neither the change's build nor the build an earlier change shipped publishes and seals: no report
-  of that build carries the entry, the row fires on none, its state has no alarm there, and the gate stays
-  closed until a build publishes and seals the entry or a named monitor reads the state.
+  entry that no build running on the deployment's owner hosts behind the change publishes and seals, a host that
+  runs another build included: no report of such a host carries the entry, the row fires on none, its state has
+  no alarm there, and the gate stays closed until every such host runs a build that publishes and seals the entry
+  or a named monitor reads the state. A zone's `{config}` states another count of silent periods than 6, or a
+  report period at or below `STALE_US`: the window's terms do not hold for that zone, and the gate stays closed
+  for it until the window is ruled again for it or a named monitor reads the state. The operator file states no
+  `{stall_window}` for a zone, or another span than six times its configured `report_period_us`: the gate stays
+  closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the revised runbooks; for each state named above, the id of its alarm row with the function that
-  publishes the entry in the row's state and the one that seals it, or the name and definition of its monitor;
+  publishes the entry in the row's state and the one that seals it, in the build each owner host runs behind the
+  change, or the name and definition of its monitor;
   the publishers read for an entry of `unsupported` in phase `starting`, `standby` or `closing`, with what each
-  can publish; and the stall row's window with its basis as the Action states it: six reports, an assumed number
-  ruled in the owner's place, with no measured span.
+  can publish; the stall row's window with its basis as the Action states it: six reports, an assumed number
+  ruled in the owner's place, with no measured span; and for each zone its `silent_periods` and
+  `report_period_us` as `{config}` states them, with the operator file's `{stall_window}` beside them.
 
 ### Step 6: Registrant room
 

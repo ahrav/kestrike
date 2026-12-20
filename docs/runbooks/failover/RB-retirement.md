@@ -121,7 +121,13 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
   request.
 - **Timeout:** none.
-- **Deviation:** the record moved on: the request is stale and the reconciler refuses it; stop.
+- **Deviation:** the record moved on: the request is stale and the reconciler refuses it; stop. The entry
+  carries no tenure, as the parked entry of a fresh acquisition at `E = 0` does, so it names no `(g, E)` to hold
+  against the record, and no read of the parked incarnation's exit text gives the request's `(g, owner, E)`
+  ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) names that read and its blocked
+  command): the request stands unconfirmed with the volume retained. Record the entry and the record, escalate
+  to `{escalation_owner}` and take neither exit; the record's current target does not stand in for the
+  request's.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry and the record.
