@@ -1313,15 +1313,35 @@ impl<O: Ops> Ops for Counted<'_, O> {
     }
 }
 
-/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+fn idle_room<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    values: super::shape::Values,
+) -> u32 {
+    let lent = std::cell::Cell::new(0);
+    super::binding::head_form! {
+        let facts = volume.attach_facts().expect("the simulated device's attach facts");
+        if facts.read_share == crate::storage::device::ReadShare::Lent {
+            lent.set(values.read_commands.saturating_sub(1));
+        }
+    }
+    let kept = u32::from(values.table_depth).checked_sub(values.read_commands);
+    let room = kept.expect("a table deeper than the read share") + lent.get();
+    assert_eq!(volume.write_room(), room, "the write room");
+    room
+}
+
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    closed_load(None);
+}
+
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+/// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
+fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
     use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
     const BOUND: u64 = 64;
     const WRITES: u64 = 9000;
-    const ROOM: u32 = 4;
-    const LOAD_POLLS: u64 = WRITES / ROOM as u64 + 1;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1360,10 +1380,11 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let scratch = Scratch::new();
     let arena = tuned.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &tuned);
+    rig.facts = facts;
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-    assert_eq!(tenure.volume().write_room(), ROOM, "the write room");
+    let room = idle_room(tenure.volume(), tuned.values());
     let control = rig.control().expect("the simulated device").clone();
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
@@ -1413,14 +1434,35 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     ends.sort_unstable();
     let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
     assert_eq!(overtaken, None, "a fill ended behind a later fill");
-    let needed = WRITES / u64::from(ROOM);
+    let needed = WRITES.div_ceil(u64::from(room));
     assert!(
-        (needed..=LOAD_POLLS).contains(&spent),
+        (needed..=needed + 1).contains(&spent),
         "the load took {spent} polls"
     );
     load(Op::Get, Outcome::Hit);
     drop(counted);
     stop(&mut rig, tenure).unwrap();
+    room
+}
+
+super::binding::head_form! {
+    fn kept_share(capacity: u64) -> Option<crate::storage::AttachFacts> {
+        let facts = crate::storage::volume_fixture::facts_for(capacity, BUFFER_BYTES);
+        Some(crate::storage::AttachFacts {
+            read_share: crate::storage::device::ReadShare::Kept,
+            ..facts
+        })
+    }
+
+    /// `ReadShare::Kept` reserves four of the eight command slots for reads, leaving four for fills.
+    #[test]
+    fn a_closed_load_on_a_kept_read_share_holds_its_order_and_its_64_polls_at_four_write_slots() {
+        assert_eq!(
+            closed_load(Some(kept_share)),
+            4,
+            "the room of a kept read share"
+        );
+    }
 }
 
 #[test]
@@ -1436,6 +1478,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = idle_room(tenure.volume(), wide.values());
     let control = rig.control().expect("the simulated device").clone();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
     let keys = [0u64, 2, 1, 3, 5];
@@ -1445,7 +1488,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let mut ended = Vec::new();
     ops.step(&mut ended);
     let writes = control.ready(Stage::Execute);
-    assert_eq!((writes.len(), ended.len()), (4, 0), "{ended:?}");
+    assert_eq!((writes.len(), ended.len()), (room as usize, 0), "{ended:?}");
     control.hold(writes[0]);
     control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
     ops.step(&mut ended);

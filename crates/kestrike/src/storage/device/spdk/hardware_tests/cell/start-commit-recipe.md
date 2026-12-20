@@ -72,11 +72,12 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in five files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express in six files: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
-two items of the binding cases (`cell/binding_tests.rs`), and the head form's value in three cases whose figure the
-head's write room changes. The first item of the binding cases is the five block-device methods of the case
+two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
+head's write room changes, and two items of the owner's cases (`cell/owner_tests.rs`) that name the read share.
+The first item of the binding cases is the five block-device methods of the case
 kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
 start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
@@ -87,11 +88,20 @@ the start form, seven in the head form, whose fill writes also hold the idle rea
 samples digest of `phases_tests::an_ungated_run_writes_the_bytes_its_build_form_seals`, and the digest of the
 samples through the restart's opening line in
 `phases_tests::an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants`. Each of those three cases
-states the start form's value and sets the head form's inside the macro.
+states the start form's value and sets the head form's inside the macro. The first item of the owner's cases
+stands in `idle_room`, which gives the write room of an idle volume as the table's depth less the read commands
+and, in the head form, adds each read command but one where the device's attach facts lend the read share. The
+cases `owner_tests::a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls` and
+`owner_tests::a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in_start_order` take
+their room from it: four slots in the start form, and seven in the head form on the simulated rig's own facts,
+which lend the read share. The second item is the attach facts `kept_share`, the rig's own with the read share
+kept, and the case
+`owner_tests::a_closed_load_on_a_kept_read_share_holds_its_order_and_its_64_polls_at_four_write_slots`, which
+runs the closed load under them.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/exercise_tests.rs` and two in `cell/phases_tests.rs`, and none in any other `.rs` file at the top of this
-directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+`cell/exercise_tests.rs`, two in `cell/phases_tests.rs` and two in `cell/owner_tests.rs`, and none in any other
+`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
