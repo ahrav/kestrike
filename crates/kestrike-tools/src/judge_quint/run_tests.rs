@@ -414,15 +414,25 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                     "quint/watermark_check.py",
                 ]
             );
-            let again = object(get(recorded, "again"));
+            let agains = again_entries(recorded).expect("the view's again reads");
+            let pinned: Vec<(&str, &str, &str)> = agains
+                .iter()
+                .map(|again| (again.commit, again.model.0, again.model.1))
+                .collect();
             assert_eq!(
-                string(get(again, "commit")),
-                "238fcde27c5899b05b180f89d83d75b48062ef71"
-            );
-            let blobs = object(get(again, "blobs"));
-            assert_eq!(
-                string(get(blobs, "quint/tenure.qnt")),
-                "7339332bab7c50bf4b069e2927175453fed0197a"
+                pinned,
+                [
+                    (
+                        "238fcde27c5899b05b180f89d83d75b48062ef71",
+                        "quint/tenure.qnt",
+                        "7339332bab7c50bf4b069e2927175453fed0197a"
+                    ),
+                    (
+                        "9febb7aa2ecd9e00231b0082aac2084d9712fc8c",
+                        "quint/standbys.qnt",
+                        "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
+                    ),
+                ]
             );
             continue;
         }
@@ -438,4 +448,112 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             "{name:?}"
         );
     }
+}
+
+struct ViewAgain<'a> {
+    commit: &'a str,
+    model: (&'a str, &'a str),
+}
+
+fn again_entries(recorded: &Object) -> Result<Vec<ViewAgain<'_>>, String> {
+    let Some(Value::Array(entries)) = recorded.get("again") else {
+        return Err("the view's again is no list".into());
+    };
+    if entries.is_empty() {
+        return Err("the view's again lists no entry".into());
+    }
+    let members = ["blobs", "changed", "command", "commit", "paths", "rows"];
+    let mut read = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let Value::Object(entry) = entry else {
+            return Err(format!("again[{at}] is no object"));
+        };
+        let keys: Vec<Option<&str>> = entry.iter().map(|(key, _)| key.to_str()).collect();
+        if !keys
+            .iter()
+            .copied()
+            .eq(members.iter().map(|member| Some(*member)))
+        {
+            return Err(format!("again[{at}] holds other members than its six"));
+        }
+        let Some(Value::String(commit)) = entry.get("commit") else {
+            return Err(format!("again[{at}].commit is no text"));
+        };
+        let Some(Value::Object(blobs)) = entry.get("blobs") else {
+            return Err(format!("again[{at}].blobs is no object"));
+        };
+        let Some(Value::Array(paths)) = entry.get("paths") else {
+            return Err(format!("again[{at}].paths is no list"));
+        };
+        let [(path, Value::String(blob))] = blobs.iter().collect::<Vec<_>>()[..] else {
+            return Err(format!("again[{at}].blobs names other than one model"));
+        };
+        let (Some(path), Some(blob)) = (path.to_str(), blob.to_str()) else {
+            return Err(format!("again[{at}].blobs holds no text"));
+        };
+        if !paths
+            .iter()
+            .any(|listed| matches!(listed, Value::String(listed) if listed.to_str() == Some(path)))
+        {
+            return Err(format!(
+                "again[{at}] names {path}, which again[{at}].paths does not list"
+            ));
+        }
+        let commit = (commit.to_str()).ok_or(format!("again[{at}].commit holds no text"))?;
+        if read
+            .iter()
+            .any(|earlier: &ViewAgain<'_>| earlier.model.0 == path)
+        {
+            return Err(format!(
+                "again[{at}] names {path}, which an earlier entry of again names"
+            ));
+        }
+        read.push(ViewAgain {
+            commit,
+            model: (path, blob),
+        });
+    }
+    Ok(read)
+}
+
+#[test]
+fn the_view_s_again_reads_as_a_list_of_two_entries_and_refuses_another_form() {
+    let Ok(Value::Object(document)) = json::parse_unique(include_str!("view_recorded.json")) else {
+        panic!("the view recording is no JSON object");
+    };
+    let recorded = object(get(&document, "recorded"));
+    let agains = again_entries(recorded).expect("the view's again reads");
+    assert_eq!(agains.len(), 2);
+    let refused = |change: &dyn Fn(&mut Object)| {
+        let mut head = recorded.clone();
+        change(&mut head);
+        again_entries(&head).err()
+    };
+    let Some(Value::Array(entries)) = recorded.get("again") else {
+        panic!("the view's again is no list");
+    };
+    let (first, second) = (entries[0].clone(), entries[1].clone());
+    assert_eq!(
+        refused(&|head| head.insert("again", first.clone())),
+        Some("the view's again is no list".into())
+    );
+    assert_eq!(
+        refused(&|head| head.insert("again", Value::Array(Vec::new()))),
+        Some("the view's again lists no entry".into())
+    );
+    assert_eq!(
+        refused(&|head| head.insert(
+            "again",
+            Value::Array(vec![first.clone(), second.clone(), second.clone()])
+        )),
+        Some("again[2] names quint/standbys.qnt, which an earlier entry of again names".into())
+    );
+    let mut moved = second.clone();
+    if let Value::Object(entry) = &mut moved {
+        entry.insert("paths", Value::Array(Vec::new()));
+    }
+    assert_eq!(
+        refused(&|head| head.insert("again", Value::Array(vec![first.clone(), moved.clone()]))),
+        Some("again[1] names quint/standbys.qnt, which again[1].paths does not list".into())
+    );
 }
