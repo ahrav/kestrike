@@ -1,0 +1,52 @@
+{
+ "kind": "io2-served",
+ "inputs": [
+  {
+   "path": "verification/measurement/targets/value-rules-io2-served.md",
+   "sha256": "17e29c5e257ef36772920bc10560ddea013ed843dedb6ecaf12ad487569dbcf1"
+  }
+ ],
+ "sizes": {
+  "object_bytes": [
+   8192,
+   15743,
+   241011,
+   8076
+  ],
+  "metadata_bytes": [
+   48,
+   48,
+   48,
+   0
+  ],
+  "weights": [
+   1,
+   1,
+   1,
+   1
+  ],
+  "large_object_bytes": 241011,
+  "volume_gib": 95,
+  "population_objects": 890000,
+  "keys": "uniform"
+ },
+ "rates": {
+  "concurrency": 32,
+  "requests_per_second": 400,
+  "miss_share": 0.05,
+  "raw_flush": false
+ },
+ "durations": {
+  "steady_s": 300,
+  "saturation_s": 60,
+  "restart_span_s": 60,
+  "refill_cap_s": 1800
+ },
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ]
+}
