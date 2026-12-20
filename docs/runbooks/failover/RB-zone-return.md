@@ -96,7 +96,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
   hold, also that it relies on the hold from that read on; where this run set the hold, also its own reason for
-  the hold, as step 1 of RB-zone-hold records it.
+  the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
+  as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
+  still awaits step 4's verification and no step's read or write is open.
 
 ### Step 2: Confirm nothing was replaced
 

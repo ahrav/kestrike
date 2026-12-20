@@ -77,8 +77,18 @@ hold.
   it. A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
   rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
   hold and replaces none of it. Three recorded dispositions end a relying run's claim: its completion, its
-  rollback, and its abandonment, which is a record in that run's own Evidence, made by the persons whom that
-  run's runbook names for its decisions, that the run will not go on and that no step of it is in flight. A run
+  rollback, and its abandonment, a record of its own in that run's Evidence,
+  made by the persons who hold the roles that that run's runbook names for its decisions.
+  The abandonment record precedes the clearing run's read; no note in the clearing run stands in its place.
+  The record gives its time, names each of the two different persons with the role held then, and identifies
+  the execution and the hold that run recorded as relied on (zone and directory `version` at that read).
+  Both record that the run will not go on, that no step of it is in flight and that nothing it started still
+  awaits its required verification. Name the run's last record, which both read, and what the run last issued;
+  cite the record or reading made after that last record that showed the outcome of that operation at
+  abandonment, with no step in flight and no required verification still due for work the run started.
+  A passed review interval, the run's silence, a true hold sample or a bare assertion by both persons does
+  not by itself show this. Without such a record or reading, record no abandonment: the hold stays set and the
+  question goes to this runbook's escalation owner, who decides nothing new. A run
   so recorded goes on no further: work taken up again is a new run, which reads the hold under the lock by this
   Action. A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
