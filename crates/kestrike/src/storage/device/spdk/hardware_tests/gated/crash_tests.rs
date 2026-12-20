@@ -9,7 +9,7 @@ use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
 
-use super::super::cell::channel::{Call, Remote, Replied, Reply};
+use super::super::cell::channel::{Call, Remote, Replied, Reply, SOCKET};
 use super::super::cell::commands::{self, Seen, last_open, own_euid, readied, taken};
 use super::super::cell::exercise::{
     Ended, Exercise, end_record, record_name, start_record, tenure_record,
@@ -8124,7 +8124,10 @@ impl<C: Call> Call for Unserved<C> {
 /// Start 2 stops clean and start 3 is killed, each with no row. At start 4 a reuse reads a miss of every filled
 /// key, so it writes no row, and start 4 stops clean. Start 5 opens, and a refill of the first filled key stands
 /// in the ledger under the session of its open: the session of start 2 where `shared` holds, with the owner's
-/// replies read under it, and start 5's own else.
+/// replies read under it, and start 5's own else. Where `shared` holds, the open record of start 5 is published
+/// again only behind the socket of its owner: the owner links the record, syncs the directory, holds the entry
+/// at the name to the file it linked and listens behind that alone, so a record that took the name ahead of
+/// that check would end the owner with no socket and leave the check of start 5 with no owner to dial.
 fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
     let given = Given::default();
     let cycle = Cycle::new();
@@ -8200,6 +8203,16 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
         let (clean, served) = (session_of(2), session_of(5));
         let under = if shared { clean } else { served };
         if shared {
+            // The owner listens behind its check of the entry at the open record's name.
+            let socket = dir.join(SOCKET);
+            let begun = Reading::now();
+            while !socket.exists() && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                socket.exists(),
+                "the owner of start 5 listens behind its open record"
+            );
             // The open record of start 5 names the session of start 2; its owner serves under its own.
             let name = record_name("open", 5);
             let open = state::read(dir, &name).unwrap().expect("the open record");
