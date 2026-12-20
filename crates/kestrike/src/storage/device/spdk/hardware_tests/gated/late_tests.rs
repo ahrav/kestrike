@@ -762,8 +762,9 @@ impl Bench {
         };
         let script = Rc::new(RefCell::new(script));
         let driver = Scripted(Rc::clone(&script));
-        // SAFETY: The reader touches the case's script alone, which the scripted driver shares: it takes no
-        // completion and changes no command of the driver.
+        // SAFETY: The reader touches the case's script alone, which the scripted driver shares: it raises and
+        // returns the script's count of reports, takes no completion, and changes no command and no stop of the
+        // driver. Where a case has it unwind, it unwinds ahead of that rise and has changed nothing.
         let timed = unsafe { Timed::over(driver, clock, reports, Rc::clone(&counts)) };
         Self {
             timed,
@@ -1750,7 +1751,7 @@ fn settle_settled_waits_for_the_delay_s_end_and_for_a_record_with_no_command_out
     let owner = Answering::of(dir, &[3, 1, 0]);
     let walls = [STATED_US, end_us - 1, end_us];
     let waited = scripted(&owner, &walls, 1_000, |waiting, out| {
-        settling(base, Form::Settled, waiting, out)
+        settling(base, own_euid(), Form::Settled, waiting, out)
     });
     assert_eq!(waited.exit, 0, "{}", waited.out);
     assert_eq!(
@@ -1793,7 +1794,7 @@ fn settle_settled_waits_on_each_count_of_the_record_that_stands_outstanding_alon
         let owner = Answering::of(dir, &[2, 0]);
         owner.alone.set(Some(alone));
         let waited = scripted(&owner, &[end_us], 1_000, |waiting, out| {
-            settling(base, Form::Settled, waiting, out)
+            settling(base, own_euid(), Form::Settled, waiting, out)
         });
         let record = Record::read(dir, base, 1).unwrap().unwrap();
         assert_eq!(
@@ -1810,7 +1811,7 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
     let (dir, base) = (cycle.dir(), cycle.base());
     let settle = |owner: &Answering<'_>, walls: &[u64], step_us: u64| {
         let waited = scripted(owner, walls, step_us, |waiting, out| {
-            settling(base, Form::Settled, waiting, out)
+            settling(base, own_euid(), Form::Settled, waiting, out)
         });
         let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
         (waited.exit, waited.out, owner.answered.get(), record)
@@ -1820,7 +1821,7 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
     // The form `killed` reads no delay and asks at once, so its refusal stands on the armed record alone.
     let asked = |owner: &Answering<'_>| {
         let waited = scripted(owner, &[], 1_000, |waiting, out| {
-            settling(base, Form::Killed, waiting, out)
+            settling(base, own_euid(), Form::Killed, waiting, out)
         });
         let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
         (waited.exit, waited.out, owner.answered.get(), record)
@@ -1900,7 +1901,7 @@ fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     opened(&cycle, 1, SESSION);
     let owner = Answering::of(dir, &[5]);
     let waited = scripted(&owner, &[], 1_000, |waiting, out| {
-        settling(base, Form::Killed, waiting, out)
+        settling(base, own_euid(), Form::Killed, waiting, out)
     });
     let record = Record::read(dir, base, 1).unwrap().unwrap();
     assert_eq!(
@@ -1967,7 +1968,7 @@ fn settle_in_either_form_refuses_a_record_of_another_session_and_one_with_more_a
             let owner = Answering::of(dir, &[0]);
             owner.overdrawn.set(overdrawn);
             let waited = scripted(&owner, &[end_us], 1_000, |waiting, out| {
-                settling(base, form, waiting, out)
+                settling(base, own_euid(), form, waiting, out)
             });
             let settled = Settled::read(dir, base, 1).unwrap();
             let agrees = !foreign && !overdrawn;
@@ -1991,7 +1992,7 @@ fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask()
     let owner = Answering::of(dir, &[0]);
     let quiet = |walls: &[u64], step_us: u64| {
         let waited = scripted(&owner, walls, step_us, |waiting, out| {
-            quieting(base, waiting, out)
+            quieting(base, own_euid(), waiting, out)
         });
         (waited.exit, waited.out, waited.pauses)
     };
@@ -2035,6 +2036,112 @@ fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask()
         before <= read && read <= behind,
         "the wall clock reads {read} between {before} and {behind}"
     );
+}
+
+/// `displaced` moves the state directory at `dir` aside and puts an empty directory of mode 0700 in its place.
+/// It returns where the cycle's own directory then stands.
+fn displaced(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let moved = dir.with_extension("moved");
+    std::fs::rename(dir, &moved).unwrap();
+    std::fs::create_dir(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    moved
+}
+
+/// `displacing` runs `command` as [`scripted`] does, over a cell clock whose first reading calls `displace`
+/// ahead of the owner's turn.
+fn displacing(
+    owner: &Answering<'_>,
+    wall: u64,
+    displace: impl FnOnce(),
+    command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32,
+) -> Waited {
+    let mut displace = Some(displace);
+    scripted(owner, &[wall], 100_000, |waiting, out| {
+        let mut clock = || {
+            if let Some(displace) = displace.take() {
+                displace();
+            }
+            (waiting.clock)()
+        };
+        let mut waiting = Waiting {
+            wall: &mut *waiting.wall,
+            clock: &mut clock,
+            pause: &mut *waiting.pause,
+        };
+        command(&mut waiting, out)
+    })
+}
+
+#[test]
+fn settle_reads_and_writes_in_the_directory_it_took_first_where_the_path_names_another_behind_its_first_reads()
+ {
+    for (form, tag) in [(Form::Settled, "SETTLED"), (Form::Killed, "ASKED")] {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        cycle.started(1, &late(TIMEOUT_US));
+        opened(&cycle, 1, SESSION);
+        let end_us = STATED_US + 2_000_000;
+        delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+        // `settle` reads the cell's clock first for its limit, behind its reads of the armed record, the delay's
+        // record and the open record and ahead of its ask. There the cycle's directory moves aside and an empty
+        // one takes the path; the owner's stand-in answers in the cycle's own directory.
+        let moved = dir.with_extension("moved");
+        let owner = Answering::of(&moved, &[0]);
+        let displace = || assert_eq!(displaced(dir), moved);
+        let waited = displacing(&owner, end_us, displace, |waiting, out| {
+            settling(base, own_euid(), form, waiting, out)
+        });
+        let settled = Settled::read(&moved, base, 1).unwrap();
+        let asked = moved.join(record_name("ask", 1)).exists();
+        let stray: Vec<_> = std::fs::read_dir(dir).unwrap().collect();
+        assert_eq!(
+            (waited.exit, waited.out.contains(tag), owner.answered.get()),
+            (0, true, 1),
+            "{form:?}: the ask is placed and its answer read in the directory settle took first: {}",
+            waited.out
+        );
+        assert_eq!(
+            (settled.map(|settled| settled.settle), asked, stray.len()),
+            (Some(form), true, 0),
+            "{form:?}: the settle record stands beside the records it was read from, and the directory \
+             that took the path's place holds no entry: {stray:?}"
+        );
+        std::fs::remove_dir(dir).unwrap();
+        std::fs::rename(&moved, dir).unwrap();
+    }
+}
+
+#[test]
+fn quiet_reads_the_delay_s_record_of_the_directory_it_took_where_the_path_names_another_behind_its_hold()
+ {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    cycle.started(1, &late(TIMEOUT_US));
+    let (name, end_us) = (Delayed::name(base), STATED_US + 2_000_000);
+    let quiet_us = end_us + 300_000;
+    delayed(dir, &name, (STATED_US, end_us), 300);
+    // `quiet` reads the cell's clock for its limit behind its hold of the state directory and ahead of its read
+    // of the delay's record. There the cycle's directory moves aside, and the one that takes the path holds a
+    // delay's record with a later end and a longer latency, which the wall clock of the case never reaches.
+    let moved = dir.with_extension("moved");
+    let owner = Answering::of(&moved, &[]);
+    let displace = || {
+        assert_eq!(displaced(dir), moved);
+        delayed(dir, &name, (STATED_US, end_us + 5_000_000), 700);
+    };
+    let waited = displacing(&owner, quiet_us, displace, |waiting, out| {
+        quieting(base, own_euid(), waiting, out)
+    });
+    let line = json!({"end_us": end_us, "latency_ms": 300, "at_us": quiet_us});
+    assert_eq!(
+        (waited.exit, waited.out),
+        (0, format!("\nQUIET {line}\n")),
+        "quiet waits for the end and the latency of the record in the directory it took"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::rename(&moved, dir).unwrap();
 }
 
 /// The interrupted start of a cycle behind `late`: start 1 with its owner's `record` and the record of the
@@ -2925,7 +3032,7 @@ fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
     }
     let owner = Answering::of(dir, &[0]);
     let waited = scripted(&owner, &[], 1_000, |waiting, out| {
-        settling(base, Form::Killed, waiting, out)
+        settling(base, own_euid(), Form::Killed, waiting, out)
     });
     let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
     assert_eq!(
@@ -2943,7 +3050,7 @@ fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
         std::fs::remove_file(dir.join(format!("pad.{pad}"))).unwrap();
     }
     let waited = scripted(&owner, &[], 1_000, |waiting, out| {
-        settling(base, Form::Killed, waiting, out)
+        settling(base, own_euid(), Form::Killed, waiting, out)
     });
     assert_eq!(
         (waited.exit, owner.answered.get()),
@@ -3299,7 +3406,8 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
-            let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
+            let settled =
+                waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
             kill.store(true, Ordering::Release);
             (sent, reused, settled)
         },
@@ -3344,7 +3452,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
     let (second, (reused, quiet, checked, changed, round, (lost, restated))) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
             let checked = check(exercise);
             let changed = check_changed(exercise, (None, Some(key)));
             // The same cycle with another last round. First a round through a connection that answers every
@@ -3497,7 +3605,8 @@ fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_t
             let start_us = wall_us();
             delay.raise(true);
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-            let asked = waited(|waiting, out| settling(base, Form::Killed, waiting, out));
+            let asked =
+                waited(|waiting, out| settling(base, own_euid(), Form::Killed, waiting, out));
             kill.store(true, Ordering::Release);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), latency_ms);
@@ -3532,7 +3641,7 @@ fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_t
     let (second, (reused, quiet, behind, checked, changed)) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
             let behind = wall_us() >= quiet_us;
             let changed = check_changed(exercise, (None, Some(key)));
             (reused, quiet, behind, check(exercise), changed)
@@ -3834,7 +3943,8 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
-            let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
+            let settled =
+                waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
             kill.store(true, Ordering::Release);
             (sent, reused, settled)
         },
@@ -3857,7 +3967,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             // dead tenure lands behind this tenure's fill of the extent.
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
-            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
             // The control: with the medium as the round's refills left it, the cycle passes.
             let whole = check(exercise);
             let at = damaged(&book, &payload_of(acts, (key, version)));
@@ -4382,7 +4492,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
-            let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
+            let settled =
+                waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
             // The last start stands behind no interrupted start. With its armed record it is no result, as
             // before. With that record gone, the counts of late in its owner's record make the cycle no result;
             // a settle record alone is read by no command, since `settle` refuses a start that was not armed
@@ -4392,7 +4503,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             uncounted.late = None;
             let armed = read(1, check(exercise));
             cut(0);
-            let refusal = waited(|waiting, out| settling(base, Form::Killed, waiting, out)).0;
+            let refusal =
+                waited(|waiting, out| settling(base, own_euid(), Form::Killed, waiting, out)).0;
             let kept = read(1, check(exercise));
             put(1, &line(&uncounted));
             let settle = read(1, check(exercise));
@@ -4502,7 +4614,7 @@ fn second_tenure_of_the_marks_case(
     let (second, (digests, earlier, (marks, foreign), scans, shapes)) =
         tenure(cycle, (&mut rig, kept), next, delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
             assert_eq!((reused, quiet.0), (0, 0), "{}", quiet.1);
             let whole = read(check(exercise));
             let texts = [text(0), text(1), text(2), text(3)];
@@ -4805,14 +4917,11 @@ fn refused_scan(exercise: &Exercise, key: u64) -> (i32, String, bool) {
 /// the exit, whether a tally stands in the directory that took the path's place, and whether one stands in the
 /// cycle's own directory, which the case puts back.
 fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = exercise.base.state.as_path();
     let (moved, name) = (dir.with_extension("moved"), record_name("reuse", 2));
     std::fs::remove_file(dir.join(&name)).unwrap();
     let swapping = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-        std::fs::rename(dir, &moved).unwrap();
-        std::fs::create_dir(dir).unwrap();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(displaced(dir), moved);
         commands::remote(exercise, acts, opening)
     };
     let exit = reusing(exercise, own_euid(), swapping, &mut clock_us);

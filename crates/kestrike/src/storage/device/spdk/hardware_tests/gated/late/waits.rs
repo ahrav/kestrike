@@ -8,6 +8,9 @@
 //! - NO-DEVICE-ACT: neither command sends a fill, a get or an invalidation to the owner's channel, or a command
 //!   to the device. `settle` places asks for the owner's record and publishes its own record; `quiet` reads the
 //!   delay's record and the clocks.
+//! - ONE-DIRECTORY: each command holds the state directory once, ahead of its first read, in the form `fill`,
+//!   `reuse` and `check` hold it, and reads and writes every record through that hold. The directory that the
+//!   configured path names later is read by neither.
 
 use std::io::Write;
 use std::time::Duration;
@@ -15,7 +18,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::super::super::cell::binding::Host;
-use super::super::super::cell::commands::{Var, own_euid, stated_as};
+use super::super::super::cell::commands::{Var, own_euid, pinned, state_held, stated_as};
 use super::super::super::cell::exercise::{Exercise, last_start, opening, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -86,10 +89,27 @@ fn waiting_command(var: Var<'_>, command: impl FnOnce(&Exercise, &mut Waiting<'_
 pub(crate) fn settle_command(var: Var<'_>) -> i32 {
     match Form::read(var) {
         Ok(form) => waiting_command(var, |exercise, waiting| {
-            settling(&exercise.base, form, waiting, &mut Printed)
+            settling(&exercise.base, 0, form, waiting, &mut Printed)
         }),
         Err(why) => usage(&why),
     }
+}
+
+/// `held` opens the state directory of `base` once, as [`state_held`] does for `owner`, and returns that hold
+/// with the base whose state path names the held directory itself, as [`pinned`] spells it. A command that
+/// reads and writes through the returned base stays in the directory it took, whatever the configured path
+/// names later; the hold lasts as long as the returned file.
+///
+/// # Errors
+///
+/// The refusal of [`state_held`].
+fn held(base: &Base, owner: u32) -> Result<(std::fs::File, Base), String> {
+    let hold = state_held(&base.state, owner)?;
+    let within = Base {
+        state: pinned(&hold),
+        ..base.clone()
+    };
+    Ok((hold, within))
 }
 
 /// The session of start `last`'s open record, under which alone `settle` takes the owner's record, as every
@@ -123,7 +143,8 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 
 /// `settling` runs `settle` behind the cycle's last start, which was armed with `late`, and publishes
 /// `cell-settle.<ordinal>` with the form, the number of the ask it took and the digest of the record that
-/// answered it.
+/// answered it. It holds the state directory once for `owner`, ahead of its first read, and reads every record,
+/// places every ask and publishes its record through that hold.
 ///
 /// In the form `settled` it reads the delay's record, waits until the wall clock reads at or past the delay's
 /// end, and then asks for the owner's record, again at most every [`ASK_AGAIN`], until one names no command
@@ -131,22 +152,28 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// the record, whatever it names outstanding, and waits for no terminal, so that the kill, a later command, can
 /// land inside the delay; nothing ties the record's counts to the instant of the signal.
 ///
-/// It exits 2 where the state directory lacks the entries `settle` reserves of its scan, where it or the last
-/// start's armed record cannot be read, where that start was not armed with `late` and, in the form `settled`,
-/// where the delay's record is refused. It exits 1 where the
-/// cell's clock or the wall clock is unreadable, where the delay's end lies behind the command's limit, where
-/// the last start's open record names no session, where
-/// the ask cannot be placed or the owner states no record that can be read, where a record answers the ask
-/// under another session than the open record's, where a command stays outstanding
-/// at that limit, where the record it took is at odds with itself
-/// ([`disagreeing`]), and where the settle record or the line cannot be written. It exits 0 behind the printed
-/// line.
+/// It exits 2 where the state directory cannot be held, where it lacks the entries `settle` reserves of its
+/// scan, where it or the last start's armed record cannot be read, where that start was not armed with `late`
+/// and, in the form `settled`, where the delay's record is refused. In either form it exits 1 where the cell's
+/// clock is unreadable, where the last start's open record names no session, where the ask cannot be placed or
+/// the owner states no record that can be read inside the command's limit, where a record answers the ask under
+/// another session than the open record's, where the record it took is at odds with itself ([`disagreeing`]),
+/// and where the settle record or the line cannot be written. In the form `settled` alone it also exits 1 where
+/// the wall clock is unreadable, where that clock still reads short of the delay's end at the command's limit,
+/// and where a command stays outstanding at that limit; the form `killed` reads no wall clock and exits 0 over a
+/// record that names commands outstanding. It exits 0 behind the printed line.
 pub(crate) fn settling(
     base: &Base,
+    owner: u32,
     form: Form,
     waiting: &mut Waiting<'_>,
     out: &mut impl Write,
 ) -> i32 {
+    let (_hold, within) = match held(base, owner) {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let base = &within;
     let dir = base.state.as_path();
     let read = reserved(dir, "settle", SETTLE_RESERVE)
         .and_then(|()| {
@@ -231,18 +258,32 @@ pub(crate) fn settling(
 
 pub(crate) fn quiet_command(var: Var<'_>) -> i32 {
     waiting_command(var, |exercise, waiting| {
-        quieting(&exercise.base, waiting, &mut Printed)
+        quieting(&exercise.base, 0, waiting, &mut Printed)
     })
 }
 
-/// `quieting` runs `quiet`: it reads the delay's record and returns once the wall clock reads at or past the
-/// delay's end plus its latency, behind which no command the delay held is on its way. It prints `QUIET` with
-/// the record's end and latency and the reading it returned at.
+/// `quieting` runs `quiet`: it reads the delay's record and returns at the first reading of the host's wall
+/// clock at or past the delay's end plus its latency, the instant from which the delay's own statement holds no
+/// command. Nothing holds the host's clock to the delaying service's, and `quiet` observes no completion: its
+/// return is no witness that a held command ended. It prints `QUIET` with the record's end and latency and the
+/// reading it returned at. It holds the state directory once for `owner` and reads the delay's record through
+/// that hold; its limit runs from the cell's clock as it reads behind the hold, ahead of the record's read.
 ///
-/// It exits 2 where the delay's record is refused, 1 where the cell's clock or the wall clock is unreadable,
-/// where the awaited reading lies behind the command's limit and where the line cannot be written, and 0 behind
-/// the line.
-pub(crate) fn quieting(base: &Base, waiting: &mut Waiting<'_>, out: &mut impl Write) -> i32 {
+/// It exits 2 where the state directory cannot be held and where the delay's record is refused, 1 where the
+/// cell's clock or the wall clock is unreadable, where the awaited reading lies behind the command's limit and
+/// where the line cannot be written, and 0 behind the line.
+pub(crate) fn quieting(
+    base: &Base,
+    owner: u32,
+    waiting: &mut Waiting<'_>,
+    out: &mut impl Write,
+) -> i32 {
+    let (_hold, within) = match held(base, owner) {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let base = &within;
+    let limit = window(waiting.clock, base.limit_s);
     let name = Delayed::name(base);
     let read = Delayed::read(&base.state, base).and_then(|delay| {
         let quiet_us = delay.quiet_us();
@@ -253,8 +294,7 @@ pub(crate) fn quieting(base: &Base, waiting: &mut Waiting<'_>, out: &mut impl Wr
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
-    let waited = window(waiting.clock, base.limit_s)
-        .and_then(|limit_us| passed(waiting, quiet_us, limit_us));
+    let waited = limit.and_then(|limit_us| passed(waiting, quiet_us, limit_us));
     let line = match waited {
         Ok(at_us) => {
             json!({"end_us": delay.end_us, "latency_ms": delay.latency_ms, "at_us": at_us})
