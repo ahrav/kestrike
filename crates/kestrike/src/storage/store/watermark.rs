@@ -886,7 +886,8 @@ impl WatermarkLog for FileLog {
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
-    /// refuse, before it replaces the file.
+    /// refuse, before it replaces the file. Its other errors are those of the whole replacement (`written`), and
+    /// behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
@@ -930,6 +931,12 @@ impl WatermarkLog for FileLog {
     /// names another file by then, or none, returns `NotFound` with that file as it stands and nothing staged.
     /// That look and the rename are two calls, so a file another writer renames over the path between them is
     /// replaced, as by any record.
+    ///
+    /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
+    /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
+    /// nothing staged. Behind the writer's return the reload reads the mode and the new file's link count
+    /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
+    /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
@@ -988,11 +995,21 @@ impl WatermarkLog for FileLog {
 /// links that file behind the new file's sync; a record passes none and replaces whatever file the path names,
 /// since the marks it writes are the client's own.
 ///
+/// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
+/// return `written` reads the file once through the returned descriptor and keeps it only where its mode reads
+/// 0600 and its link count is not above one. The count is the new file's own: the file it replaced may have
+/// other names. A count of 0 passes this look: the file then has no name and the path names another file or
+/// none, which the callers' looks at the path answer. Both are read at that look and held against no change
+/// behind it.
+///
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
 /// with `read`, `NotFound`, with no rename made and nothing staged, where the path names another file than
-/// `read` or none; the writer's error otherwise.
+/// `read` or none; `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
+/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
+/// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
+/// otherwise.
 fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -1002,6 +1019,13 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
         Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
         None => crate::bind::Mappings::write_private(path, &bytes)?,
     };
+    let meta = file.metadata()?;
+    if meta.mode() & 0o7777 != 0o600 || meta.nlink() > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the recorded file's mode is not its owner's alone, or the file has a second name",
+        ));
+    }
     let indices = mark
         .marks
         .keys()

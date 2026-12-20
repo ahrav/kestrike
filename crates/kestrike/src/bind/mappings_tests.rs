@@ -1405,6 +1405,82 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
     );
 }
 
+/// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
+/// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
+/// create asks for, a change of mode that returns success and changes nothing (`MODE_KEPT`) refuses
+/// `write_private` and `write_kept_over` with `PermissionDenied` and no cause of the writer's: the record keeps
+/// its bytes and its inode, and no staging entry stands. Under the same mask and without the seam each form
+/// publishes a file of mode 0600. The body runs in a child of its own, since the mask is the whole process's.
+#[test]
+fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::Unconfirmed;
+            use super::mappings::MODE_KEPT;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            const EARLIER: &[u8] = b"the earlier record";
+            const WRITTEN: &[u8] = b"the written record";
+            type Write = fn(&std::path::Path, &fs::File) -> std::io::Result<fs::File>;
+            let forms: [(&str, Write); 2] = [
+                ("write_private", |path, _| {
+                    Mappings::write_private(path, WRITTEN)
+                }),
+                ("write_kept_over", |path, read| {
+                    Mappings::write_kept_over(path, WRITTEN, read)
+                }),
+            ];
+            for (form, write) in forms {
+                for kept in [true, false] {
+                    let dir = scratch("mode-kept");
+                    let path = dir.join("record");
+                    fs::write(&path, EARLIER).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                    let read = fs::File::open(&path).unwrap();
+                    let stood = read.metadata().unwrap().ino();
+                    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                    // the changed mask.
+                    let earlier = unsafe { libc::umask(0o200) };
+                    MODE_KEPT.set(kept);
+                    let written = write(&path, &read);
+                    // SAFETY: as above.
+                    unsafe { libc::umask(earlier) };
+                    assert!(
+                        !MODE_KEPT.take(),
+                        "{form}: the write reached its change of mode"
+                    );
+                    let meta = fs::metadata(&path).unwrap();
+                    let left = (
+                        fs::read(&path).unwrap(),
+                        meta.ino() == stood,
+                        format!("{:o}", meta.mode() & 0o7777),
+                    );
+                    let listed = fs::read_dir(&dir).unwrap();
+                    let names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+                    fs::remove_dir_all(dir).unwrap();
+                    let written = written
+                        .map(drop)
+                        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+                    let (answer, stands) = match kept {
+                        true => (
+                            Err((std::io::ErrorKind::PermissionDenied, None)),
+                            (EARLIER.to_vec(), true, "600".to_owned()),
+                        ),
+                        false => (Ok(()), (WRITTEN.to_vec(), false, "600".to_owned())),
+                    };
+                    assert_eq!(written, answer, "{form}, the seam {kept}");
+                    assert_eq!(
+                        left, stands,
+                        "{form}, the seam {kept}: the record's bytes, whether it is the file that stood, its mode"
+                    );
+                    assert_eq!(names, ["record"], "{form}, the seam {kept}: nothing staged");
+                }
+            }
+        },
+    );
+}
+
 /// On vfat, `record.tmp` can resolve to a record with the short name `RECORD.TMP` or the name `record.tmp.`.
 /// The case plants that record at `record.tmp`, the entry the writer's link meets on any file system.
 fn aliased(other: &[u8]) -> (std::io::Result<()>, Option<Vec<u8>>, bool) {

@@ -481,6 +481,9 @@ thread_local! {
     /// Tests use `LINKED` to act once between `Self::linked` and the pre-rename `directory.links` check in
     /// `installed_in`.
     pub(crate) static LINKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// A case sets `MODE_KEPT` for the next private write on this thread: the change of its unnamed staging
+    /// file's mode returns success and changes nothing, as on a file system that takes no mode.
+    pub(crate) static MODE_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The record directory's file system must support `O_TMPFILE`.
@@ -913,8 +916,15 @@ impl Mappings {
         Self::kept(path, bytes, false, None)
     }
 
-    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and sets the staging file's mode to 0600
-    /// before the rename.
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and, ahead of the write, sets the
+    /// unnamed staging file's mode to 0600 and reads it back on the same descriptor. The file it publishes read
+    /// mode 0600 at that look, and the write holds the mode against no change behind it.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of [`write_kept`](Self::write_kept), the error of the change of mode or of the read
+    /// behind it, and `PermissionDenied` where the mode does not read back as 0600, as on a file system that
+    /// takes no mode. Each leaves the record's name as it stood, with nothing staged.
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         Self::kept(path, bytes, true, None)
     }
@@ -929,7 +939,7 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// Beside the errors of [`write_kept`](Self::write_kept), an error of kind `NotFound` that carries
+    /// Beside the errors of [`write_private`](Self::write_private), an error of kind `NotFound` that carries
     /// [`Unconfirmed::Displaced`] where, behind the staging file's sync, the record's name links another file
     /// than `read` or links none. The write then makes no rename and unlinks its staging file.
     pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
@@ -969,8 +979,10 @@ impl Mappings {
     /// even after a crash. If another entry takes the staging name after the identity check, the rename installs
     /// that entry at `name`.
     ///
-    /// With `private`, the staging file's mode is set on its descriptor ahead of the write, so the installed
-    /// record reads mode `0o600` whatever the process's umask took from the mode its create asked for.
+    /// With `private`, the staging file's mode is set to `0o600` on its unnamed descriptor and read back there,
+    /// ahead of the write and the link, whatever the process's umask took from the mode its create asked for. The
+    /// installed record read mode `0o600` at that look, and the write holds the mode against no change behind
+    /// it.
     ///
     /// With `read`, the file the caller read at `name`, the rename runs only where `name` links that file behind
     /// the staging file's sync. That look and the rename are two calls as well.
@@ -978,7 +990,9 @@ impl Mappings {
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
-    /// [`check_record_name`] refuses. With `read`, it returns an error that carries [`Unconfirmed::Displaced`]
+    /// [`check_record_name`] refuses. With `private`, it returns the error of the change of mode or of the read
+    /// behind it, and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
+    /// and no rename made. With `read`, it returns an error that carries [`Unconfirmed::Displaced`]
     /// where `name` links another file than `read` or none, with no rename made and its staging file unlinked.
     fn installed_in(
         directory: &HeldDirectory,
@@ -1007,9 +1021,24 @@ impl Mappings {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
-        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask.
+        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask,
+        // and the mode is read back from the same descriptor: a change that did not take refuses here, ahead of
+        // the write, with nothing linked.
         if private {
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::MetadataExt;
+            #[cfg(not(test))]
+            let kept = false;
+            #[cfg(test)]
+            let kept = MODE_KEPT.take();
+            if !kept {
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            if file.metadata()?.mode() & 0o7777 != 0o600 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the staging file's mode does not read back as its owner's alone",
+                ));
+            }
         }
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;

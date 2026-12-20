@@ -425,7 +425,7 @@ pub(crate) use mappings::{
     sweep, sweep_at,
 };
 #[cfg(test)]
-pub(crate) use mappings::{LINKED, PROCFS_USER};
+pub(crate) use mappings::{LINKED, MODE_KEPT, PROCFS_USER};
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]

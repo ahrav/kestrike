@@ -677,6 +677,149 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
     );
 }
 
+/// The record of a converting reload reads its staging file's mode back on the unnamed descriptor, ahead of the
+/// link. Under a umask that takes the owner's write bit from the mode a create asks for, with the record's
+/// change of mode returning success and changing nothing, the reload returns `PermissionDenied` with no cause of
+/// the writer's: the format 3 file stands with its bytes and its inode, and nothing is staged. The next reload,
+/// whose change of mode takes, converts the file. The control under the same umask and without the seam is
+/// `the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create`.
+/// The case runs in a child of its own, since a umask is the whole process's.
+#[test]
+fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_3_file_in_place()
+ {
+    crate::exact_child::run(
+        "storage::store::watermark::formats_tests::\
+         a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_3_file_in_place",
+        std::time::Duration::from_secs(120),
+        || {
+            use crate::bind::{MODE_KEPT, Unconfirmed};
+
+            let directory =
+                crate::scratch::own_dir(&std::env::temp_dir(), "watermark-mode-kept", 0o700);
+            let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+            put(&path, V3);
+            let read = inode(&path);
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            unsafe { libc::umask(0o200) };
+            let mut log = FileLog::new(path.clone()).unwrap();
+            MODE_KEPT.set(true);
+            let refused = log.reload();
+            assert!(!MODE_KEPT.take(), "the record reached its change of mode");
+            let refused = refused
+                .map(drop)
+                .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+            let denied = (std::io::ErrorKind::PermissionDenied, None);
+            assert_eq!(refused, Err(denied), "the reload");
+            let left = (
+                std::fs::read(&path).unwrap() == V3,
+                inode(&path) == read,
+                staged.exists(),
+            );
+            assert_eq!(
+                left,
+                (true, true, false),
+                "the format 3 file's bytes, its inode, and whether a staged sibling stands"
+            );
+            let expected = watermark(&committed());
+            let next = log.reload().map_err(|error| error.kind());
+            assert_eq!(next.as_ref(), Ok(&expected), "the next reload");
+            let mode = std::fs::metadata(&path).unwrap().mode() & 0o7777;
+            let converted = (std::fs::read(&path).unwrap() == V2, mode);
+            assert_eq!(converted, (true, 0o600), "the converted file");
+            std::fs::remove_dir_all(&directory).unwrap();
+        },
+    );
+}
+
+/// A record and a converting reload read the file their writer returns once, ahead of keeping it: its mode and
+/// its own link count, behind its publication. A staged file that gains a second name, and one whose mode
+/// changes, between the writer's link of the staging name and its rename is published by the rename, and the
+/// call returns `PermissionDenied` with no cause of the writer's. The new file stands at the path as the change
+/// left it, a file the log's own reload refuses. The next record replaces it and succeeds. The count read is
+/// the new file's: a record over a file that has a second name succeeds and leaves that name its file.
+#[test]
+fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refused_and_the_next_record_replaces_it()
+ {
+    use std::io::ErrorKind::{InvalidData, PermissionDenied};
+
+    use crate::bind::{LINKED, Unconfirmed};
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-looked", 0o700);
+    let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
+    let expected = watermark(&committed());
+    let kind = |error: std::io::Error| error.kind();
+    // What the path names: its bytes against the format 2 file's, its link count and its mode.
+    let named = || {
+        let meta = std::fs::metadata(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap() == V2;
+        (bytes, meta.nlink(), meta.mode() & 0o7777)
+    };
+    for call in ["record", "reload"] {
+        for change in ["a second name", "another mode"] {
+            if call == "reload" {
+                put(&path, V3);
+            }
+            let (sibling, second) = (staged.clone(), aside.clone());
+            LINKED.set(Some(Box::new(move || match change {
+                "a second name" => std::fs::hard_link(&sibling, &second).unwrap(),
+                _ => std::fs::set_permissions(&sibling, PermissionsExt::from_mode(0o640)).unwrap(),
+            })));
+            let mut log = FileLog::new(path.clone()).unwrap();
+            let refused = match call {
+                "record" => log.record(&expected),
+                _ => log.reload().map(drop),
+            };
+            assert!(
+                LINKED.take().is_none(),
+                "{call}, {change}: the record linked its file"
+            );
+            let refused = refused.map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+            assert_eq!(refused, Err((PermissionDenied, None)), "{call}, {change}");
+            let left = match change {
+                "a second name" => (true, 2, 0o600),
+                _ => (true, 1, 0o640),
+            };
+            assert_eq!(named(), left, "{call}, {change}: the new file at the path");
+            assert!(!staged.exists(), "{call}, {change}: nothing staged");
+            let (published, again) = (inode(&path), FileLog::new(path.clone()).unwrap().reload());
+            assert_eq!(
+                again.map_err(kind),
+                Err(InvalidData),
+                "{call}, {change}: the log's reload of the published file"
+            );
+            assert_eq!(
+                log.record(&expected).map_err(kind),
+                Ok(()),
+                "{call}, {change}: the next record"
+            );
+            assert_ne!(inode(&path), published, "{call}, {change}: a new file");
+            assert_eq!(
+                named(),
+                (true, 1, 0o600),
+                "{call}, {change}: the recorded file"
+            );
+            let loaded = log.load().map_err(kind);
+            assert_eq!(loaded.as_ref(), Ok(&expected), "{call}, {change}: a load");
+            for name in [&path, &aside] {
+                std::fs::remove_file(name).ok();
+            }
+        }
+    }
+    put(&path, V3);
+    std::fs::hard_link(&path, &aside).unwrap();
+    let mut log = FileLog::new(path.clone()).unwrap();
+    assert_eq!(
+        log.record(&expected).map_err(kind),
+        Ok(()),
+        "a record over a file that has a second name"
+    );
+    assert_eq!(named(), (true, 1, 0o600), "the recorded file");
+    let other = std::fs::metadata(&aside).unwrap();
+    let kept = (std::fs::read(&aside).unwrap() == V3, other.nlink());
+    assert_eq!(kept, (true, 1), "the replaced file under its second name");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. A
 /// load reads it whole, past format 2's 64 MiB. Its
 /// reload keeps every mark in a format 2 file of that slot count, and frees the file's bytes ahead of the record's
