@@ -871,8 +871,9 @@ What the read does not see:
     available and the bind's refusal.
   - A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
-    on standard error, one for each entry, ahead of the tool's last line: the owner lock's sweep found an entry
-    at a staging name of one of the directory's records and left it there (Entry conditions). The line names
+    on standard error, one for each entry, ahead of the tool's last line, or behind that line where one pipe
+    carries standard output and standard error: the owner lock's sweep found an entry at a staging name of one
+    of the directory's records and left it there (Entry conditions). The line names
     the entry's directory, here `{bind_state_dir}`. Behind `bound` and exit 0 the bind stands, and the entry
     refuses the next write of the record whose staging name it holds: take it through this item before an
     owner or a client starts over the directory. Behind
