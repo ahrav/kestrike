@@ -332,7 +332,7 @@ pub(crate) fn driver_of(seed: u64) -> Vec<String> {
 }
 
 /// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
-/// and population, and `seed`.
+/// and population, and `seed`; the header names the workload's kind and digest.
 pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let mut tape_text = Vec::new();
     tape::write(workload, seed, &mut tape_text).expect("the tape is written");
@@ -361,9 +361,9 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     };
     let phase =
         |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
-    let digest = workload.sha256();
+    let (kind, digest) = (workload.kind(), workload.sha256());
     let mut lines = vec![format!(
-        "{{\"form\":2,\"kind\":\"io2-served\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":2,\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000,\
          \"debug_assertions\":false}}"
     )];

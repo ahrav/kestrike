@@ -1,7 +1,7 @@
 //! The observation of a driver's steady phase on runs built by hand, each figure worked from
 //! the rows' stamps, and the command's print of it behind its notes.
 
-use super::super::fixtures::{Desk, driver, gate};
+use super::super::fixtures::{self, Desk, driver, gate};
 use super::super::run::{Form, Request, Run, Stage};
 use super::observed;
 use crate::measure::samples::Outcome;
@@ -179,6 +179,81 @@ fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_
     );
 }
 
+/// A steady row of the small class with each of its four stamps: its intended send, its first
+/// attempt, its start and its end.
+fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
+    let [intended, attempted, start, end] = stamps;
+    Request {
+        stage: Stage::Steady,
+        fill,
+        absent: fill || outcome != Outcome::Hit,
+        outcome,
+        owner: Some(0),
+        bytes: SMALL,
+        latency_us: end - intended,
+        lag_us: attempted - intended,
+        start_us: start,
+        end_us: end,
+    }
+}
+
+/// Which rows hold the volume, how two equal stamps are read and which stamps the two
+/// intervals take, on rows whose every figure is worked by hand from the stamps below.
+///
+/// The fills alone decide three hits. The hit at 2,000 starts at the end of an acknowledged
+/// fill, the only row that holds ahead of it, and so arrives beside; it holds to 2,300. The
+/// hit at 4,100 stands 100 microseconds behind the end of a fill that failed at 4,000, a
+/// short gap, and holds to 4,500. The hit at 6,100 stands 100 behind the end of a refused
+/// fill, which holds nothing, and 1,600 behind 4,500: idle, to 6,350. The hit at 7,000 starts
+/// inside a GET that failed, from 6,400 to 7,500, which holds nothing, 650 behind 6,350: idle,
+/// to 7,200. Two hits start at 8,000: the one the file holds first, which ends at 8,300,
+/// stands 800 behind 7,200, idle, and the other, which ends at 8,100, starts under it,
+/// beside. So two arrive beside, with ends less starts of 300 and 100, one behind a short
+/// gap, with 400, and three idle, with 250, 200 and 300: an idle share of 0.5, and medians
+/// of 100, 400 and 250.
+///
+/// The hit at 2,000 was intended at 1,990 and first tried at 1,995, so its start stands 10
+/// behind its intended send, the greatest lag of six, the others 0. The acknowledged fill
+/// was first tried at 1,110, 10 behind its miss's end at 1,100, and started at 1,150; the
+/// two other fills were first tried 20 and 10 behind their misses' ends.
+///
+/// The case rejects a reading in which no fill holds, one in which a refused fill holds,
+/// one in which a failed fill does not, one in which a failed GET holds, one in which a
+/// start at the greatest holding end is a gap, one that walks two rows of one start in
+/// another order than the file's, one that takes a hit's lag from its first attempt and one
+/// that takes a fill's wait from its start.
+#[test]
+fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_attempts() {
+    let hit = |stamps| stamped(false, stamps, Outcome::Hit);
+    let miss = |at: u64| stamped(false, [at, at, at, at + 100], Outcome::Miss);
+    let rows = vec![
+        miss(1_000),
+        stamped(true, [1_000, 1_110, 1_150, 2_000], Outcome::Acked),
+        hit([1_990, 1_995, 2_000, 2_300]),
+        miss(3_000),
+        stamped(true, [3_000, 3_120, 3_120, 4_000], Outcome::Error),
+        hit([4_100, 4_100, 4_100, 4_500]),
+        miss(5_000),
+        stamped(true, [5_000, 5_110, 5_110, 6_000], Outcome::Refused),
+        hit([6_100, 6_100, 6_100, 6_350]),
+        stamped(false, [6_400, 6_400, 6_400, 7_500], Outcome::Error),
+        hit([7_000, 7_000, 7_000, 7_200]),
+        hit([8_000, 8_000, 8_000, 8_300]),
+        hit([8_000, 8_000, 8_000, 8_100]),
+    ];
+    let hits = "steady hits of 8192 bytes: 2 arrived beside a request in flight, 1 behind a gap \
+                shorter than 250 microseconds with none in flight, 3 idle behind 250 \
+                microseconds or more with none in flight, 0 first or with an unknown \
+                predecessor; idle share 0.5 of the 6 arrivals whose form is known; median of \
+                end less start in microseconds: beside 100, short gap 400, idle 250, first or \
+                unknown none; lag of a start behind its intended time in microseconds: median \
+                0, 99th percentile 10, greatest 10";
+    let fills = "steady fills of 8192 bytes behind a miss: 3; first attempt less the miss's end \
+                 in microseconds: median 10, 99th percentile 20, greatest 20";
+    let expected = [hits, super::BESIDE, fills, super::COPY];
+    assert_eq!(observed(&run(false, rows)), expected);
+}
+
 /// A phase whose one hit stands behind a miss alone has no arrival of a known form: the miss
 /// holds nothing, so the hit's predecessor is unknown, and its line gives the words that no
 /// form is known in the share's place and no share. A phase with no hit and no fill gives no
@@ -242,8 +317,9 @@ fn the_command_prints_the_reading_of_a_driver_s_file_behind_its_notes() {
             .map(|count| count.parse::<u64>().expect("a number"))
             .sum()
     };
-    let steady = driver.iter().filter(|line| line.contains("\"get\""));
-    let steady = steady.filter(|line| line.contains("\"hit\"")).count() as u64 - 392;
+    let steady = &driver[fixtures::rows(&driver, "steady")];
+    let steady = steady.iter().filter(|line| line.contains("\"get\""));
+    let steady = steady.filter(|line| line.contains("\"hit\"")).count() as u64;
     assert_eq!(hits.iter().map(counted).sum::<u64>(), steady);
 
     let mut debug = driver.clone();

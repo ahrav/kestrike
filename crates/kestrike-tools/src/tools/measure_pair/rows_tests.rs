@@ -823,3 +823,107 @@ fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
         assert_eq!(found, judged.lines().take(7).collect::<Vec<_>>());
     }
 }
+
+/// A saturation phase built by hand for the workload's concurrency of 4, from 0 to 1,050,000
+/// microseconds: three lanes of 1,000 hits each, 1,000 microseconds long and back to back,
+/// one lane of the first record size, one of the second and one of the third and the fourth
+/// in turn; and a fourth lane that holds 100 hits of the third size, a GET of the first size
+/// that missed from 100,000 to 210,000, 720 hits of the third size, and a GET of the second
+/// size that failed from 930,000, inside the second of admission, to 1,050,000, in the
+/// drain. `more` stands beside those rows, and `fewer` of the third lane's last hits are left
+/// out.
+fn held_by_two(more: &[Request], fewer: u64) -> Run {
+    let sizes = workload().object_bytes().to_vec();
+    let row = |start: u64, end: u64, class: usize, outcome: Outcome| Request {
+        stage: Stage::Saturation,
+        fill: false,
+        absent: false,
+        outcome,
+        owner: Some(0),
+        bytes: sizes[class],
+        latency_us: end - start,
+        lag_us: 0,
+        start_us: start,
+        end_us: end,
+    };
+    let hit = |at: u64, class: usize| row(1_000 * at, 1_000 * (at + 1), class, Outcome::Hit);
+    let mut requests: Vec<Request> = (0..1_000).flat_map(|at| [hit(at, 0), hit(at, 1)]).collect();
+    requests.extend((0..1_000 - fewer).map(|at| hit(at, if at % 2 == 0 { 2 } else { 3 })));
+    requests.extend((0..100).chain(210..930).map(|at| hit(at, 2)));
+    requests.push(row(100_000, 210_000, 0, Outcome::Miss));
+    requests.push(row(930_000, 1_050_000, 1, Outcome::Error));
+    requests.extend(more);
+    requests.sort_by_key(|request| request.start_us);
+    Run {
+        form: Form::Driven {
+            name: String::new(),
+            debug_assertions: false,
+            caller: None,
+        },
+        seed: SEED,
+        zero_unix_us: 0,
+        members: Vec::new(),
+        spans: vec![
+            (Stage::Load, 0, 0),
+            (Stage::Steady, 0, 0),
+            (Stage::Saturation, 0, 1_050_000),
+        ],
+        requests,
+    }
+}
+
+/// The slot time that requests of another outcome held is the sum over every such row, of
+/// each outcome, from its start to its end, the drain among it. In [`held_by_two`] a missed
+/// GET holds 110,000 microseconds and a failed one 120,000, 50,000 of them behind the second
+/// of admission. A twentieth of the phase's slot time, 4 times 1,050,000, is 210,000: each
+/// row stands under it, and so does their sum cut at the second of admission, 180,000; the
+/// sum, 230,000, stands above it. So `hit-throughput` gives the note with 230,000 and no
+/// line, and the record states the share 230,000 over 4,200,000 rounded up, 0.055. One of
+/// 1,001 requests of each of the two record sizes ended otherwise, inside the bound by
+/// record size, and the mean in flight is 4,050,000 over 1,050,000, above 3.8.
+///
+/// A phase that breaks an earlier bound as well gives that bound's note alone. With 300
+/// hits fewer the mean is 3,750,000 over 1,050,000, 3.571, under 3.8, and the note is the
+/// width's. With one more missed GET of the first record size, 2 of its 1,002 requests ended
+/// otherwise, and the note is the one by record size.
+///
+/// The case rejects a held time that is the greatest such row's, one that counts failed
+/// requests alone, one cut at the phase's second of admission, and a row that gives the held
+/// time's note beside the note of an earlier bound.
+#[test]
+fn the_held_slot_time_sums_every_row_of_another_outcome_and_yields_to_an_earlier_bound() {
+    let row = ROWS[5];
+    let noted = |run: &Run| -> Vec<String> {
+        let verdict = lines_within(&workload(), run, bounds::COUNT_MAX).expect("the run's lines");
+        assert!(!verdict.text().contains(row), "{}", verdict.text());
+        let notes = verdict.notes().iter();
+        let notes = notes.filter(|note| note.starts_with(&format!("{row}: ")));
+        notes.cloned().collect()
+    };
+    let run = held_by_two(&[], 0);
+    let past = format!(
+        "{row}: the requests of phase saturation that ended with another outcome held 230000 \
+         microseconds in flight, above the 210000 that a twentieth of the phase's slot time, \
+         its span times the workload file's concurrency of 4, allows"
+    );
+    assert_eq!(noted(&run), [past]);
+    let record = record::text(&workload(), &run, "", None);
+    let record = json::parse(&record).expect("the record is JSON");
+    assert_eq!(held(&record, &["held_share", "saturation"]), "0.055");
+
+    let narrow = format!(
+        "{row}: phase saturation held a mean of 3.571 requests in flight, under the 3.8 that \
+         the workload file's concurrency of 4 asks"
+    );
+    assert_eq!(noted(&held_by_two(&[], 300)), [narrow]);
+
+    let mut missed = run.requests[0];
+    missed.outcome = Outcome::Miss;
+    let counted = format!(
+        "{row}: of the requests the phase saturation started, by record size, 8076: 0 of 500, \
+         8192: 2 of 1002, 15743: 1 of 1001, 241011: 0 of 1320 ended with another outcome, \
+         above one in a thousand of a record size or with none started of a record size of \
+         positive weight"
+    );
+    assert_eq!(noted(&held_by_two(&[missed], 0)), [counted]);
+}

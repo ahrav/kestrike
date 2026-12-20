@@ -12,8 +12,8 @@ use std::rc::Rc;
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, ended, errored, flying, gate, gate_of, held, latencies,
-    member, number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_for, ended, errored, flying, gate, gate_of, held,
+    latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{created, written};
@@ -230,11 +230,12 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
 /// silence states no `polling`. With `"caller":"polling"` ahead of the header's last member
 /// the command prints the fixture's lines and notes, and the record is the fixture's with the
 /// member `caller` behind its last and the digest of the file's own bytes. A header that
-/// states another word gives that word the same way. A `caller` that is no text is refused at
+/// states another word gives that word the same way, one with a quote, a backslash and a
+/// letter outside ASCII among them. A `caller` that is no text is refused at
 /// line 1 and creates no record.
 ///
-/// The case rejects a record that writes `polling` whatever the header holds, and a command
-/// that withholds or changes a line by the member.
+/// The case rejects a record that writes `polling` whatever the header holds, one that writes
+/// the word with no escape, and a command that withholds or changes a line by the member.
 #[test]
 fn the_record_states_the_caller_s_form_as_the_header_states_it() {
     let desk = Desk::new();
@@ -251,10 +252,11 @@ fn the_record_states_the_caller_s_form_as_the_header_states_it() {
         panic!("{kept:?} is no object");
     };
     assert_eq!(members.get("caller"), None, "a silent header's record");
-    for word in ["polling", "waiting"] {
+    let escaped = r#"a \"quoted\" back\\slash \u00e9"#;
+    for (at, word) in ["polling", "waiting", escaped].into_iter().enumerate() {
         let quoted = format!("\"{word}\"");
         let lines = headed(&quoted);
-        let (ended, record) = recorded(&desk, &lines, &format!("{word}.json"));
+        let (ended, record) = recorded(&desk, &lines, &format!("caller-{at}.json"));
         assert_eq!(ended, silent, "{word} moves no line and no note");
         let mut expected = members.clone();
         let digest = format!("\"{}\"", sha256(text(&lines)));
@@ -1773,6 +1775,45 @@ fn a_plan_as_made_is_held_and_the_record_names_its_digest() {
         }
     }
     assert_eq!(held, expected, "the record under --plan");
+}
+
+/// The plan's two spans are the workload file's `steady_s` and `saturation_s` and no other
+/// member of it. On a workload file whose `restart_span_s`, `refill_cap_s` and `volume_gib`
+/// differ from both, the plan that states the file's `steady_s` and `saturation_s` is held,
+/// and a plan that states the restart span as `steady_s`, or the refill cap as
+/// `saturation_s`, is refused by that line.
+///
+/// The case rejects a command that builds a span of the plan from another duration of the
+/// workload file.
+#[test]
+fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
+    let desk = Desk::new();
+    let apart = WORKLOAD
+        .replace("\"restart_span_s\": 8", "\"restart_span_s\": 7")
+        .replace("\"refill_cap_s\": 1", "\"refill_cap_s\": 3")
+        .replace("\"volume_gib\": 1", "\"volume_gib\": 2");
+    desk.put("workload.json", &apart);
+    let workload = Workload::read(apart.as_bytes()).expect("the workload reads");
+    let driver = driver_for(&workload, SEED);
+    let made = plan().replace(&sha256(WORKLOAD), &sha256(&apart));
+    assert_ne!(made, plan());
+    let held = |text: &str| {
+        let plan = desk.put("plan.txt", text);
+        desk.lines(&driver, &["--plan", plan.to_str().expect("UTF-8")])
+    };
+    let ended = held(&made);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    for (name, from, to) in [("steady_s", "8", "7"), ("saturation_s", "1", "3")] {
+        let edited = made.replace(&format!("{name} {from}\n"), &format!("{name} {to}\n"));
+        assert_ne!(edited, made);
+        let ended = held(&edited);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        let refusal = format!(
+            "the plan's line {name} is \"{name} {to}\", and the workload file yields \"{name} \
+             {from}\" for the run \"fixture\""
+        );
+        assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+    }
 }
 
 /// A plan that differs from the plan the workload file's bytes yield for the header's run is
