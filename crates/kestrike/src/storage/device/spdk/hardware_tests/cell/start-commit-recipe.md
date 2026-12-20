@@ -286,8 +286,9 @@ dependencies of the crate's manifest, `kept_threads`, `libc`, `memchr`, `polyval
 beside them. It ends the block naming each other crate that a line links and each crate of that set that a line
 does not link. The kind's listing reads the crate's resolution under its default features, and this read holds
 the direct dependencies of the measure build's own selection. `emitted` reads the binary's path from the bin target's
-artifact record, as `bound` reads the binder's, and ends the block where it reads none or more than one, or a
-path that the record writes with an escape or that does not begin with `/`. The clean removes the release
+artifact record, as `bound` reads the binder's: each starts the tool `bin-executable` through the launcher on its
+build's messages, and the block ends unless the tool counts one path that begins with `/` and holds only scalar
+values at or above U+0020 other than `"` and `\`. The clean removes the release
 artifacts of the crate that the block's release test pass built ahead of it; that pass ran and was probed first.
 
 The count is recorded beside the executable's digest in a file of its own. Each block writes one line,
@@ -526,10 +527,7 @@ compiler() {
   printf 'compiler: Cargo runs %s, which resolves to %s\n' "$program" "$found" >&2
 }
 bound() {
-  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
-      exit n != 1 }'
+  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" bin-executable kestrike-bind
 }
 clean() {
   local status marked
@@ -949,10 +947,7 @@ compiler() {
   printf 'compiler: Cargo runs %s, which resolves to %s\n' "$program" "$found" >&2
 }
 bound() {
-  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
-      exit n != 1 }'
+  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" bin-executable kestrike-bind
 }
 clean() {
   local status marked
@@ -1022,10 +1017,7 @@ undo() {
   if owned "$pair" "$filed"; then rm -f -- "$pair" || :; fi
 }
 emitted() {
-  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-measure",/ &&
-      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "emitted: read " n + 0 " absolute paths of the measure binary with no escape, not one" > "/dev/stderr"
-      exit n != 1 }'
+  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" bin-executable kestrike-measure
 }
 depends() {
   local found
@@ -2097,8 +2089,8 @@ as no pair.
 - Each block also builds the binder, `kestrike-bind`, in its tree under that tree's lock file: the device-tests check
   of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
   form differs between the start commit and the head. The block reads the binder's path from that build's own
-  artifact record and ends where it reads none or more than one, or a path that the record writes with an
-  escape or that does not begin with `/`, and names the count it read. It copies the binder into `$kind` under a fresh name with
+  artifact record through the tool `bin-executable` and ends unless the tool counts one path that begins with `/`
+  and holds only scalar values at or above U+0020 other than `"` and `\`; the tool names the count it read. It copies the binder into `$kind` under a fresh name with
   `cp --`, as it copies the measure executable, so no path is read as an option, takes the
   SHA-256 of the file it holds on descriptor 8 through `/dev/fd/8` and, behind the second read, renames the entry at the staging name to `$kind/bind-<T>-<H>` beside the measure copy of the same
   two commits, in place of an earlier copy of that name, and prints that SHA-256 beside the name. That copy is

@@ -1,7 +1,7 @@
 //! The tests invoke `peak-rss` by the built binary's path, as the workspace runner does. They read
 //! `rust-lane.sh` and `tool.sh` as text to check the lane's patterns and the launcher's binary path.
 
-use super::{LIMIT, Scratch, bounded};
+use super::{LIMIT, bounded, scratch};
 use crate::weaken_orderings::{BINARY, top};
 use std::{
     fs::{self, File},
@@ -63,7 +63,7 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
     let compiler = "peak-rss check \"$EVIDENCE/$name-peak.txt\" cargo \"$COMPILER_PEAK_MIB\"";
     assert!(lane.contains(compiler), "{compiler}");
     patterns.push("cargo");
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let record = scratch.0.join("peak-rss.txt");
     let names = [
         "kestrike-0a1b",
@@ -93,7 +93,7 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
 
 #[test]
 fn each_command_ends_alike_under_a_top_that_does_not_exist() {
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let base = scratch.0.canonicalize().unwrap();
     fs::write(base.join("peak-rss.txt"), "cargo\texit 0\t1024\n").unwrap();
     let missing = base.join("no-such-top");
@@ -147,7 +147,7 @@ fn a_word_list_outside_the_three_commands_is_the_usage_line_and_exit_2() {
 /// process; the control's limit leaves room for the line, which `check` then appends with exit 0.
 #[test]
 fn check_past_the_file_size_limit_of_its_output_exits_120_and_leaves_the_file_as_it_was() {
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let record = scratch.0.join("peak-rss.txt");
     fs::write(&record, "cargo\texit 0\t1024\n").unwrap();
     let length = 4096;

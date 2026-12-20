@@ -63,19 +63,32 @@ fn checked(root: &Path) -> PathBuf {
     root
 }
 
-/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it. [`Scratch::new`]
-/// makes it under the root as [`checked`] returns it, so no case installs a stand-in under a directory
-/// that another user owns or can write.
-struct Scratch(PathBuf);
+/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it, the one removal.
+/// [`Tree::new`] makes it under the root as [`checked`] returns it, so no case installs a stand-in
+/// under a directory that another user owns or can write. The checked helper makes it there and
+/// gives its path up. The helper refuses a root that resolves to a path that is no UTF-8 text, so
+/// under such a root, which one case passes, [`fresh`] makes it.
+struct Tree(PathBuf);
 
-impl Scratch {
+// The module `own_change` names the suite's tree by the name `Scratch`.
+#[cfg(target_os = "linux")]
+use Tree as Scratch;
+
+impl Tree {
     fn new() -> Self {
         Self::under(scratch_root())
     }
 
-    /// `under` is [`Scratch::new`] with `root` in the scratch root's place.
+    /// `under` is [`Tree::new`] with `root` in the scratch root's place.
     fn under(root: &Path) -> Self {
-        Self(fresh(&checked(root), "review-workflow-"))
+        let root = checked(root);
+        if root.to_str().is_some() {
+            Self(crate::paths::tests::Scratch::within(&root, "review-workflow").released())
+        } else {
+            // The helper refuses a parent whose resolved path is no UTF-8 text, and the case on
+            // such a root needs a tree under it.
+            Self(fresh(&root, "review-workflow-"))
+        }
     }
 
     fn path(&self) -> &Path {
@@ -83,7 +96,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
         let removed = fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
@@ -105,7 +118,7 @@ impl Drop for Scratch {
 #[test]
 fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_any_stand_in() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let own = Scratch::new();
+    let own = Tree::new();
     let rooted = |mode: u32| {
         let parent = own.path().join(format!("{mode:o}"));
         let root = parent.join("root");
@@ -124,7 +137,7 @@ fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_a
     opened
         .set_modified(past)
         .expect("the root's modification time is set");
-    let refused = std::panic::catch_unwind(|| Scratch::under(&link)).err();
+    let refused = std::panic::catch_unwind(|| Tree::under(&link)).err();
     let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
     let said = said.expect("a root under a group-writable directory is refused with a sentence");
     assert!(
@@ -138,7 +151,7 @@ fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_a
         "nothing is made under the refused root at any time of the call"
     );
     let (_, root, link) = rooted(0o700);
-    let taken = Scratch::under(&link);
+    let taken = Tree::under(&link);
     assert_eq!(taken.path().parent(), Some(root.as_path()));
 }
 
@@ -621,6 +634,7 @@ fn commands(step: &str) -> String {
 const DIFF_BODY: &str = "4f8e14520422c79e0000ee80e3676704c72bd26ddfc9c85bf396b7db8ef04d8c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const CLASS_BODY: &str = "95bc32d26e675ca7d2e651cae51355cb69266a5fe8ad4328e068c8dff4e7288f";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -636,6 +650,7 @@ fn held_bodies(workflow: &Workflow) {
         ("Diff of the reviewed commits", DIFF_BODY),
         ("Existing review comments", COMMENTS_BODY),
         ("Rust format check", FORMAT_BODY),
+        ("Class of a failed model call", CLASS_BODY),
         ("Post review summary", SUMMARY_BODY),
     ];
     for (name, digest) in steps {
@@ -1475,7 +1490,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
-    let own = Scratch::new();
+    let own = Tree::new();
     let link = outside_utf8(own.path());
     let root = checked(&link);
     assert!(
@@ -1653,6 +1668,106 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
 fn prompt_points_at_the_pr_copies_of_restored_configuration() {
     let workflow = Workflow::read();
     assert!(workflow.prompt.contains(".claude-pr/"));
+}
+
+/// The execution file of a failed review holds the prompt, the model's answer, each error message
+/// and the model call's failure class.
+#[test]
+fn the_class_of_a_failed_model_call_is_printed_from_checked_scalar_values_alone() {
+    failed_class(&Workflow::read());
+}
+
+fn failed_class(workflow: &Workflow) {
+    let step = workflow.step_named("Class of a failed model call");
+    let body = after_run(&step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    // jq's error text can quote a value of the file. Under `-s` the program's input is the list of
+    // the file's JSON documents, and the program can require exactly one.
+    let call = compiled(
+        r#"\n {12}if line=\$\(jq -rs '([^']*)' "\$file" 2>/dev/null\) && \[ -n "\$line" \]; then\n {14}class="execution_file=read \$line"\n"#,
+    );
+    let calls: Vec<&str> = call
+        .captures_iter(&body)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        (calls.len(), body.matches("jq").count()),
+        (1, 1),
+        "the body names jq once, in a call whose error text it discards and whose output it takes \
+         as a read where jq exits 0 and printed a line: {body}"
+    );
+    let program = calls[0];
+    let reads = [
+        "api_error_status",
+        "error",
+        "error_status",
+        "is_error",
+        "num_turns",
+        "subtype",
+        "type",
+    ];
+    let named = compiled(r"\.([a-z_]+)");
+    let read: HashSet<&str> = named
+        .captures_iter(program)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        read,
+        HashSet::from(reads),
+        "the fields the program reads by name"
+    );
+    // `\z` matches at the end of the string alone, so `word` gives `other` for a word followed by
+    // a line feed.
+    let filters = [
+        r#"def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}\\z") then . elif . == null then "none" else "other" end;"#,
+        r#"def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;"#,
+        r#"def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+        r#"def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+    ];
+    let defined = filters.map(|filter| program.matches(filter).count());
+    assert_eq!(
+        (defined, program.matches("def ").count()),
+        ([1; 4], 4),
+        "the program defines the four filters the case holds, and no other: {program}"
+    );
+    let printed = program.lines().rev().find(|line| !line.trim().is_empty());
+    let printed = printed.and_then(|line| line.trim().strip_prefix("| \""));
+    let printed = printed.and_then(|line| line.strip_suffix('"'));
+    let printed = printed.expect("the program's last line prints one string");
+    let pair = compiled(r"([a-z_]+)=\\\((?:[^()]|\([^()]*\))* \| ([a-z]+)\)");
+    let pairs: Vec<(&str, &str)> = pair
+        .captures_iter(printed)
+        .map(|found| found.extract())
+        .map(|(_, [name, filter])| (name, filter))
+        .collect();
+    let expected = [
+        ("subtype", "word"),
+        ("is_error", "flag"),
+        ("num_turns", "count"),
+        ("api_error_status", "status"),
+        ("error_type", "word"),
+    ];
+    assert_eq!(
+        (pairs.as_slice(), pair.replace_all(printed, "").as_ref()),
+        (expected.as_slice(), "    "),
+        "the line the program prints holds the five pairs, each value through its filter, one \
+         space between two pairs, and nothing else: {printed}"
+    );
+    // In the C locale the ranges of the pattern are ASCII ranges.
+    let end = r#"          case "$class" in
+            *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
+          esac
+          printf '::notice title=model-call-class::%s\n' "$class"
+          printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0"#;
+    assert!(
+        body.starts_with("          export LC_ALL=C\n") && body.trim_end().ends_with(end),
+        "the body's first line sets the C locale, and the body ends with the check of the line's \
+         characters, the two prints of `$class` and `exit 0`: {body}"
+    );
 }
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and
@@ -1844,7 +1959,7 @@ fn guidance_references_resolve() {
 
 #[test]
 fn reference_check_reports_each_broken_or_local_reference() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("scripts"));
     write(&root.join("scripts/real.py"), "");
@@ -1887,7 +2002,7 @@ fn reference_check_reports_each_broken_or_local_reference() {
 
 #[test]
 fn reference_check_reports_a_missing_chaos_path_and_a_missing_bare_root() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("scripts"));
     let doc = root.join("guide.md");
@@ -2166,7 +2281,7 @@ fn render_environment_under(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("chaos"), "");
     directory(&root.join("scripts"));
@@ -2186,7 +2301,7 @@ fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
 /// make the real closing fence open a new block, which would hide the references behind it.
 #[test]
 fn reference_check_closes_a_fence_only_on_a_matching_fence() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2204,7 +2319,7 @@ fn reference_check_closes_a_fence_only_on_a_matching_fence() {
 
 #[test]
 fn reference_check_reports_targets_outside_the_repository() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path().join("repo");
     directory(&root.join("scripts"));
     write(&root.join("scripts/real.py"), "");
@@ -2221,7 +2336,7 @@ fn reference_check_reports_targets_outside_the_repository() {
 
 #[test]
 fn reference_check_resolves_a_root_reached_through_a_symlink() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let real = scratch.path().join("real");
     directory(&real.join("scripts"));
     write(&real.join("scripts/real.py"), "");
@@ -2240,7 +2355,7 @@ fn reference_check_resolves_a_root_reached_through_a_symlink() {
 /// The reference check treats footnote text as prose and checks the links within it.
 #[test]
 fn reference_check_reads_footnotes_as_footnotes() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2259,7 +2374,7 @@ fn reference_check_reads_footnotes_as_footnotes() {
 /// lie inside the root.
 #[test]
 fn reference_check_rejects_a_target_outside_the_root() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path().join("repo");
     directory(&root.join("docs"));
     write(&scratch.path().join("outside.md"), "# Outside\n");
@@ -2279,7 +2394,7 @@ fn reference_check_rejects_a_target_outside_the_root() {
 
 #[test]
 fn reference_check_reads_an_angle_bracket_destination_with_spaces() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("present guide.md"), "# There\n");
     let doc = root.join("guide.md");
@@ -2303,7 +2418,7 @@ fn reference_check_reads_an_angle_bracket_destination_with_spaces() {
 /// `Foo` headings becomes `foo-1-1`, and a third `Foo` continues its own counter to `foo-2`.
 #[test]
 fn heading_anchors_disambiguate_against_every_earlier_anchor() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2320,7 +2435,7 @@ fn heading_anchors_disambiguate_against_every_earlier_anchor() {
 /// unbalanced `(` leaves the brackets as literal text.
 #[test]
 fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2337,7 +2452,7 @@ fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
 /// a line or column of the first two and reports each path whose suffix holds U+16AC0 in full.
 #[test]
 fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("docs"));
     write(&root.join("docs/a.md"), "# A\n");
@@ -2357,7 +2472,7 @@ fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
 /// and a missing component lets the walk go on through the `..`.
 #[test]
 fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("real.md"), "# Real\n");
     let passing = root.join("passing.md");
@@ -2372,7 +2487,7 @@ fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
 #[test]
 fn reference_check_reads_a_target_whose_name_is_no_utf8() {
     use std::os::unix::ffi::OsStrExt;
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let named = root.join(std::ffi::OsStr::from_bytes(b"\xffname.md"));
     write(&named, "# Head\n");
@@ -2388,7 +2503,7 @@ fn reference_check_reads_a_target_whose_name_is_no_utf8() {
 /// The walk collects `*.md` entries at any depth below `docs/agents/`.
 #[test]
 fn the_guide_walk_descends_into_directories_and_not_into_links() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let agents = root.join("docs/agents");
     directory(&agents.join("sub"));
@@ -2416,7 +2531,7 @@ fn the_guide_walk_descends_into_directories_and_not_into_links() {
 /// makes both `guidance` and `manifests` panic.
 #[test]
 fn the_guide_walk_and_the_manifest_scan_refuse_a_status_they_cannot_read() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let long = "x".repeat(256);
     for at in ["docs/agents", "crates"] {
@@ -2435,7 +2550,7 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
         (word.is_match("\u{18b00}"), word.is_match("\u{1e290}")),
         (true, false)
     );
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(&doc, "## A\u{18b00}\n## B\u{1e290}\n");
     let expected = ["a\u{18b00}", "b"];
@@ -2474,7 +2589,7 @@ fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
 /// in U+03C2, and `ΑΣ\u{301}Β` and the first sigma of `ΣΟΦΟΣ` take U+03C3.
 #[test]
 fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     for (name, title, refusal) in [
         (
             "mark.md",
@@ -2533,7 +2648,7 @@ fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
 #[test]
 fn reference_check_keeps_a_byte_outside_utf8_apart_from_its_escape() {
     use std::os::unix::ffi::OsStrExt;
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("docs/policies"));
     let byte = root.join(std::ffi::OsStr::from_bytes(b"docs/policies/\xffx.md"));
@@ -2609,7 +2724,7 @@ fn set_mode(path: &Path, mode: u32) {
 /// returns the sibling guide.
 #[test]
 fn the_guide_walk_refuses_a_start_it_cannot_read() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let (docs, closed) = (root.join("docs"), root.join("docs/agents/closed"));
     directory(&closed);
@@ -2639,7 +2754,7 @@ fn the_guide_walk_refuses_a_start_it_cannot_read() {
 /// not search it, and the scan goes on to the later entries.
 #[test]
 fn the_manifest_scan_takes_directories_and_links_to_them() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let crates = root.join("crates");
     for at in ["one", "empty", "closed"] {

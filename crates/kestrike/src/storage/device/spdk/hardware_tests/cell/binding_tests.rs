@@ -16047,8 +16047,17 @@ fn a_start_of_the_launcher_is_a_cargo_command_of_a_block_and_the_final_check_alo
     }
 }
 
+const READER: &str = concat!(
+    "#!/bin/bash\n",
+    "printf '%s\\0' \"$#\" \"$@\" \"${CARGO_RESOLVER_LOCKFILE_PATH+a lock file path}\" >> \"$0.calls\"\n",
+    "cat > \"$0.input\"\n",
+    "if test -e \"$0.says\"; then cat -- \"$0.says\"; fi\n",
+    "if test -e \"$0.refuses\"; then cat -- \"$0.refuses\" >&2; exit 1; fi\n",
+);
+
 #[test]
-fn bound_reads_one_absolute_binder_path_and_the_copy_takes_an_option_shaped_path_as_a_path() {
+fn bound_hands_its_build_s_messages_to_the_tool_and_the_copy_takes_an_option_shaped_path_as_a_path()
+{
     let blocks = blocks();
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -16059,52 +16068,66 @@ fn bound_reads_one_absolute_binder_path_and_the_copy_takes_an_option_shaped_path
         )
     };
     let absolute = "/built/release/kestrike-bind";
+    let refusal = "bin-executable: read 2 absolute paths of the bin target 'kestrike-bind' with no escape, not one\n";
     for (at, block) in blocks.into_iter().enumerate() {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let bound = function(block, "bound");
-        let refused = |count: usize| {
-            format!("bound: read {count} absolute binder paths with no escape, not one\n")
-        };
-        for (row, records, code, said) in [
+        let root = dir.join(format!("root-{at}"));
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        let launcher = root.join("scripts/tool.sh");
+        executable(&launcher, READER);
+        let beside = |ending: &str| root.join(format!("scripts/tool.sh.{ending}"));
+        let script = [
+            options,
+            "export CARGO_RESOLVER_LOCKFILE_PATH=/elsewhere/Cargo.lock\n",
+            "root=\"$ROOT\"\n",
+            bound,
+            "binder=\"$(printf '%s\\n' \"$RECORDS\" | bound)\"\n",
+            "printf 'binder %s\\n' \"$binder\"\n",
+        ]
+        .concat();
+        let lines = [record(absolute), record(absolute)].join("\n");
+        for (row, says, refuses, code, said) in [
             (
-                "one absolute path",
-                vec![record(absolute)],
+                "the tool prints a path",
+                Some(format!("{absolute}\n")),
+                None,
                 Some(0),
-                format!("{absolute}\n"),
+                format!("binder {absolute}\n"),
             ),
             (
-                "an option-shaped path",
-                vec![record("--help")],
+                "the tool refuses",
+                None,
+                Some(refusal),
                 Some(1),
-                refused(0),
-            ),
-            (
-                "a relative path",
-                vec![record("built/kestrike-bind")],
-                Some(1),
-                refused(0),
-            ),
-            (
-                "an escaped path",
-                vec![record("/built/a\\\"b")],
-                Some(1),
-                refused(0),
-            ),
-            (
-                "two absolute paths",
-                vec![record(absolute), record(absolute)],
-                Some(1),
-                format!("{absolute}\n{absolute}\n{}", refused(2)),
+                refusal.to_owned(),
             ),
         ] {
-            let lines = records.join("\n");
-            let set = [("RECORDS", os(&lines))];
-            let script = [options, bound, "printf '%s\\n' \"$RECORDS\" | bound\n"].concat();
+            for ending in ["calls", "input", "says", "refuses"] {
+                let _ = std::fs::remove_file(beside(ending));
+            }
+            if let Some(says) = &says {
+                std::fs::write(beside("says"), says).unwrap();
+            }
+            if let Some(refuses) = refuses {
+                std::fs::write(beside("refuses"), refuses).unwrap();
+            }
+            let set = [("RECORDS", os(&lines)), ("ROOT", root.as_os_str())];
             let (ended, output) = ran(dir, &script, &set);
             assert_eq!(
                 (ended, output),
                 (code, said),
-                "block {at}, {row}: bound prints one absolute path or ends the block"
+                "block {at}, {row}: bound prints the tool's path or ends the block with the tool's status"
+            );
+            assert_eq!(
+                std::fs::read(beside("calls")).unwrap(),
+                b"2\0bin-executable\0kestrike-bind\0\0",
+                "block {at}, {row}: one start of the tool for the binder's target, with the lock path taken out"
+            );
+            assert_eq!(
+                std::fs::read_to_string(beside("input")).unwrap(),
+                format!("{lines}\n"),
+                "block {at}, {row}: the tool reads the bytes piped to bound"
             );
         }
         let fresh = function(block, "fresh");
@@ -16204,7 +16227,7 @@ const LATER_TREES: &str =
     "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4-0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
 
 #[test]
-fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_and_reads_the_binary_s_path_from_its_record()
+fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_and_hands_the_build_s_records_to_the_tool()
  {
     let [_, later] = blocks();
     let scratch = Scratch::new();
@@ -16540,51 +16563,70 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
     };
     let path = "/work/target/release/kestrike-measure";
     let made = record("kestrike-measure", path);
+    let root = dir.join("root");
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    executable(&root.join("scripts/tool.sh"), READER);
+    let beside = |ending: &str| root.join(format!("scripts/tool.sh.{ending}"));
+    let staged = |says: Option<&str>, refuses: Option<&str>| {
+        for ending in ["calls", "input", "says", "refuses"] {
+            let _ = std::fs::remove_file(beside(ending));
+        }
+        if let Some(says) = says {
+            std::fs::write(beside("says"), says).unwrap();
+        }
+        if let Some(refuses) = refuses {
+            std::fs::write(beside("refuses"), refuses).unwrap();
+        }
+    };
+    let said = format!("{path}\n");
+    let refusal = "bin-executable: read 0 absolute paths of the bin target 'kestrike-measure' with no escape, not one\n";
     let emitted = [
         "set -e -o pipefail\n",
+        "export CARGO_RESOLVER_LOCKFILE_PATH=/elsewhere/Cargo.lock\n",
+        "root=\"$ROOT\"\n",
         function(later, "emitted"),
-        "printf '%s' \"$LINES\" | emitted\n",
+        "measured=\"$(printf '%s' \"$LINES\" | emitted)\"\n",
+        "printf 'measured %s\\n' \"$measured\"\n",
     ]
     .concat();
-    for (row, lines, passes) in [
-        ("the binary's record", made.clone(), true),
+    let lines = format!(
+        "{}{made}",
+        record("kestrike-bind", "/work/target/release/kestrike-bind")
+    );
+    for (row, says, refuses, code, printed) in [
         (
-            "the binder's record beside it",
-            format!(
-                "{}{made}",
-                record("kestrike-bind", "/work/target/release/kestrike-bind")
-            ),
-            true,
+            "the tool prints a path",
+            Some(said.as_str()),
+            None,
+            Some(0),
+            format!("measured {path}\n"),
         ),
         (
-            "no record",
-            record("kestrike-bind", "/work/target/release/kestrike-bind"),
-            false,
-        ),
-        ("two records", format!("{made}{made}"), false),
-        (
-            "a relative path",
-            record("kestrike-measure", "target/release/kestrike-measure"),
-            false,
-        ),
-        (
-            "an escaped path",
-            record("kestrike-measure", "/work/a\\\"b/kestrike-measure"),
-            false,
+            "the tool refuses",
+            None,
+            Some(refusal),
+            Some(1),
+            refusal.to_owned(),
         ),
     ] {
-        let (code, output) = ran(dir, &emitted, &[("LINES", os(&lines))]);
-        match passes {
-            true => assert_eq!(
-                (code, output.as_str()),
-                (Some(0), format!("{path}\n").as_str()),
-                "{row}"
-            ),
-            false => assert!(
-                code == Some(1) && output.contains("emitted: read "),
-                "{row}: {output}"
-            ),
-        }
+        staged(says, refuses);
+        let set = [("LINES", os(&lines)), ("ROOT", root.as_os_str())];
+        let (ended, output) = ran(dir, &emitted, &set);
+        assert_eq!(
+            (ended, output),
+            (code, printed),
+            "{row}: emitted prints the tool's path or ends the block with the tool's status"
+        );
+        assert_eq!(
+            std::fs::read(beside("calls")).unwrap(),
+            b"2\0bin-executable\0kestrike-measure\0\0",
+            "{row}: one start of the tool for the measure binary's target, with the lock path taken out"
+        );
+        assert_eq!(
+            std::fs::read_to_string(beside("input")).unwrap(),
+            lines,
+            "{row}: the tool reads the bytes piped to emitted"
+        );
     }
 
     let bin_dir = dir.join("bin");
@@ -16602,6 +16644,7 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
     );
     let build = [
         "set -e -o pipefail\n",
+        "root=\"$ROOT\"\n",
         function(later, "units"),
         function(later, "emitted"),
         "program=rustc\n",
@@ -16612,37 +16655,53 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
     ]
     .concat();
     let (err, out) = (dir.join("err"), dir.join("out"));
-    for (row, lines, records, passes) in [
+    for (row, lines, records, refuses, passes) in [
         (
             "both units and the binary's record",
             format!("{lib}{bin}"),
             made.clone(),
+            None,
             true,
         ),
         (
             "a test target",
             format!("{}{bin}", lib.replacen(" --crate-type lib", " --test", 1)),
             made.clone(),
+            None,
             false,
         ),
         (
             "the lines on standard output",
             String::new(),
             format!("{lib}{bin}{made}"),
+            None,
             false,
         ),
-        ("no record", format!("{lib}{bin}"), String::new(), false),
+        (
+            "the tool refuses a build that names no record",
+            format!("{lib}{bin}"),
+            String::new(),
+            Some(refusal),
+            false,
+        ),
     ] {
         std::fs::write(&err, &lines).unwrap();
         std::fs::write(&out, &records).unwrap();
+        staged(refuses.is_none().then_some(said.as_str()), refuses);
         let set = [
             ("PATH", standins.as_os_str()),
             ("ERR", err.as_os_str()),
             ("OUT", out.as_os_str()),
+            ("ROOT", root.as_os_str()),
         ];
         let (code, output) = ran(dir, &build, &set);
         let read = output.contains(&format!("measured {path}\n"));
         assert_eq!((code == Some(0), read), (passes, passes), "{row}: {output}");
+        assert_eq!(
+            std::fs::read_to_string(beside("input")).unwrap(),
+            records,
+            "{row}: the tool reads Cargo's standard output and no line of its standard error"
+        );
     }
 }
 

@@ -99,7 +99,7 @@ impl Client for Keeping {
 fn a_run_that_closes_leaves_its_client_no_request_and_one_that_stops_leaves_those_in_flight() {
     let tape = tape();
     let mut client = Keeping::default();
-    let closed = drive(&mut client, &tape, &mut Vec::new());
+    let closed = drive(&mut client, &tape, false, &mut Vec::new());
     assert!(closed.is_ok(), "{closed:?}");
     assert!(client.admitted.is_empty(), "{:?}", client.admitted);
 
@@ -108,7 +108,7 @@ fn a_run_that_closes_leaves_its_client_no_request_and_one_that_stops_leaves_thos
         keeps: true,
         ..Keeping::default()
     };
-    let stopped = drive(&mut client, &tape, &mut Vec::new());
+    let stopped = drive(&mut client, &tape, false, &mut Vec::new());
     let steady = Phase::Steady;
     assert!(
         matches!(stopped, Err(Stop::Failed { phase, .. }) if phase == steady),
@@ -123,7 +123,7 @@ fn a_run_that_closes_leaves_its_client_no_request_and_one_that_stops_leaves_thos
     // in flight where the client hands the kept decision over, which names none of them: the run
     // stops in that turn.
     client.keeps = false;
-    let later = drive(&mut client, &tape, &mut Vec::new());
+    let later = drive(&mut client, &tape, false, &mut Vec::new());
     let breach = "a decision names no request in flight";
     assert!(
         matches!(later, Err(Stop::Client(what)) if what == breach),
