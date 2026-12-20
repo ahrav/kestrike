@@ -4019,11 +4019,21 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
 /// first tick reads the request `received`, then `draining`. A label at or past the withdrawal releases the
 /// transfer only beside the planned cause on its own entry. Under any other cause, under none and under the planned
 /// cause of another entry the action keeps its slot, and no row halts the gate.
+///
+/// Behind the rows the case sweeps the cause over the same three ticks and both first reports: no cause and every
+/// label of a withdrawal's cause, each beside each label at or past the withdrawal on the departed owner's one
+/// entry of the shard, with the state that cause leaves. The planned cause alone releases the transfer. Three more
+/// plays hold the planned cause beside each of those labels on a report of the owner that is not fresh from the
+/// second tick on: each keeps its slot, since the gate takes the owner's exit from a fresh report alone.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
     use crate::failover::report::RecoveryKind::Lineage;
     use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
-    use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
+    use Withdrawal::{
+        ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
+        LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
+        Report, RestartCheck, Unheld, Unverified,
+    };
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
     // The planned entry of a row whose report holds two entries of the shard: its place among the two, and the
@@ -4046,10 +4056,54 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         ("planned on an entry behind", 7, Exited, None, behind, 1),
         ("planned on an entry ahead", 7, Exited, None, ahead, 1),
     ];
+    // Whether a withdrawal for the cause requests the flip: the retirement triggers do (`Cause::requests_flip`).
+    // The match names every label of the cause, so a label the report gains does not compile until it stands
+    // here, beside the list the sweep plays.
+    let flips = |cause| match cause {
+        Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
+        RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
+        Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+    };
+    let every = [
+        Report,
+        RecordedHolder,
+        Unheld,
+        Conflict,
+        PreemptAborted,
+        ForceDetach,
+        Attachment,
+        Modification,
+        RestartCheck,
+        ActivationRecord,
+        Exhausted,
+        Planned,
+        Flipped,
+        NewerFence,
+        LaterTenure,
+        Regression,
+        Unverified,
+        HolderVolume,
+    ];
+    let past = [Withdrawn, Waiting, Exited];
+    let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
+        let kept = usize::from(cause != planned);
+        past.map(|status| (("the sweep", 7, status, cause, None, kept), true))
+    });
+    let stale = past.map(|status| {
+        let row = ("a report that is not fresh", 7, status, planned, None, 1);
+        (row, false)
+    });
+    let rows: Vec<_> = (cases.map(|row| (row, true)).into_iter())
+        .chain(swept)
+        .chain(stale)
+        .collect();
+    // The fourteen rows, no cause and the eighteen labels beside three exit labels each, and the three plays on a
+    // report that is not fresh.
+    assert_eq!(rows.len(), 14 + 19 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
-        for (name, id, status, cause, beside, unreleased) in cases {
+        for &((name, id, status, cause, beside, unreleased), fresh) in &rows {
             let mut world = World::new();
             let mut gate = gate();
             let command = handoff(&world, 1, 7);
@@ -4064,7 +4118,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
                 exit: exit(operation(id), status),
                 withdrawal: cause,
                 serving: cause.map(|_| Serving::Withdrawn),
-                flip: cause == report,
+                flip: cause.is_some_and(flips),
                 recovery: Recovery::UNAVAILABLE,
                 ..owned
             };
@@ -4074,9 +4128,10 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
                 left[1].volume = volume("vol-0f");
             }
             for entry in left {
-                assert_eq!(entry.encode().err(), None, "{name}");
+                assert_eq!(entry.encode().err(), None, "{name}, {status:?}, {cause:?}");
                 world.departed.push((host(1), entry));
             }
+            world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
             // The transfer's write leaves the record as a takeover's write does: the target named one attempt up
             // with no standby. The target recovers there and reports no kind.
             taken_over_by_target(&mut world);
@@ -4087,11 +4142,16 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
             world.later(20);
             served_by_target(&mut world, action.shard.2, 2, Some(Lineage));
             tick(&mut gate, &mut world, Vec::new());
-            read.push((name, first, written, gate.unreleased().count(), gate.halt()));
-            expected.push((name, first, (1, None), unreleased, None));
+            let slot = gate.unreleased().count();
+            read.push((name, status, cause, first, written, slot, gate.halt()));
+            expected.push((name, status, cause, first, (1, None), unreleased, None));
         }
     }
-    assert_eq!(read, expected);
+    // Each play that reads another end than its row gives, as the pair of what it read and what the row gives.
+    let differing: Vec<_> = (read.iter().zip(&expected))
+        .filter(|(read, expected)| read != expected)
+        .collect();
+    assert_eq!(differing, []);
 }
 
 #[test]
