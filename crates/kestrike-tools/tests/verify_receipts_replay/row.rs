@@ -85,8 +85,11 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// common directory and its object store; under `tmp-in-evidence` a temporary directory that
 /// stands inside the stored evidence directory, which the fixture makes there; under
 /// `git-trace` and `git-events` a trace variable of Git's that names a file in the receipts'
-/// directory, and under `git-trace-stderr` one that sends the trace to standard error.
-const CALLER: [(&str, &str, &str); 19] = [
+/// directory, and under `git-trace-stderr` one that sends the trace to standard error; under
+/// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
+/// configuration that names a file of the receipts' directory as the target of the event
+/// trace.
+const CALLER: [(&str, &str, &str); 20] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -114,6 +117,7 @@ const CALLER: [(&str, &str, &str); 19] = [
     ("git-trace", "GIT_TRACE", "{out}/trace.txt"),
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
+    ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -915,7 +919,9 @@ struct Case {
     /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
     /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
     /// caller's own Git configuration, in the home directory, names a file of the receipts'
-    /// directory as the target of Git's event trace.
+    /// directory as the target of Git's event trace. Under `xdg-trace` the configuration that
+    /// names that target stands below the directory that the caller's `XDG_CONFIG_HOME`
+    /// names, where a Git child reads it under any home directory.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -1250,11 +1256,23 @@ fn ran(case: &Case) -> Ran {
     let (head, evidence) = fixture(case, &top, &git_directory);
     // A target of Git's event trace in the caller's own configuration, a file in the receipts'
     // directory, with no trace variable in the environment: a Git child that reads the
-    // configuration appends its events there.
-    if case.standin == "configured-trace" {
-        let target = out.join("events.json");
-        let target = format!("[trace2]\n\teventTarget = {}\n", target.display());
-        fs::write(home.join(".gitconfig"), target).expect("the caller's configuration");
+    // configuration appends its events there. The home directory's configuration is read by
+    // each Git child that runs under the caller's home, a rerun's reproducer's among them.
+    // The one below the caller's directory of configuration files is read under any home, so
+    // by a Git child of the lane as well, whose home is the recipe's own.
+    for (standin, configuration) in [
+        ("configured-trace", home.join(".gitconfig")),
+        ("xdg-trace", work.join("xdg/git/config")),
+    ] {
+        if case.standin == standin {
+            let target = out.join("events.json");
+            let target = format!("[trace2]\n\teventTarget = {}\n", target.display());
+            let directory = configuration
+                .parent()
+                .expect("the configuration's directory");
+            fs::create_dir_all(directory).expect("the configuration's directory is made");
+            fs::write(configuration, target).expect("the caller's configuration");
+        }
     }
     for (standin, directory) in [
         ("shared-tmp", &tmp),
@@ -2295,6 +2313,12 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant behind a clean-tree run",
         shows: "the mutant behind the lane's own run, each in a scratch copy of its own",
         stored: false, said: REJECTION, ..REJECTED },
+    Case { name: "a clean-tree run of a caller whose directory of configuration files names a file for the event trace",
+        shows: "the receipt is the one write: a file that the command did not ask for: the lane runs under a home directory of the recipe's own, and a Git child of the lane still reads the configuration below the directory that the caller's XDG_CONFIG_HOME names; the lane starts with the three targets set off, so a Git child that inherits them appends no event to the file named there; exit 0",
+        stored: false, standin: "xdg-trace", said: CREDITED, ..GOOD },
+    Case { name: "a mutant run of a caller whose Git configuration names a file for the event trace",
+        shows: "the receipt is the one write: a file that the command did not ask for: the rerun's reproducer asks Git for the status and the revision of its copy under the caller's home directory, and each of those Git children would append its events to the file that the caller's own Git configuration names; the three targets of that trace are set off, where the caller's environment leaves them unset, in the environment that the reproducer starts in, so the run writes its receipt and nothing else; exit 1",
+        standin: "configured-trace", said: REJECTION, ..REJECTED },
     Case { name: "a named project file whose directory covers the target",
         shows: "the mutant: a named path of the project file",
         row: NAMED, said: REJECTION, ..REJECTED },

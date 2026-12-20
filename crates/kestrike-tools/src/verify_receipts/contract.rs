@@ -173,6 +173,18 @@ pub struct Base {
     pub rows: HashSet<Text>,
 }
 
+/// `untraced` sets each of [`TRACE_TARGETS`] that `environ` leaves unset or empty to `0`: a
+/// Git process started in `environ`, or in an environment that inherits those three
+/// variables from it, writes no trace to a target that a Git configuration names. A target
+/// that `environ` names stays as it is.
+pub(super) fn untraced(environ: &mut Environ) {
+    for name in TRACE_TARGETS {
+        if get(environ, name).is_none_or(|target| target.is_empty()) {
+            set(environ, name, "0".into());
+        }
+    }
+}
+
 /// `git_ended` starts `git -C <top> <args>` through [`git::git_spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
 /// input, waits for it once and returns its end: its exit status and both streams. That starter
@@ -181,10 +193,11 @@ pub struct Base {
 /// and blobs, whatever `refs/replace` entry the caller's repository holds. The child runs with
 /// [`GRAFTS`] set and empty, so a merge base and an ancestry follow each commit's stored
 /// parents whatever graft file the caller's repository holds or the caller's environment
-/// names. Each of [`TRACE_TARGETS`] that `environ` leaves unset or empty is set to `0`, so a
-/// target of that tracing in the caller's Git configuration writes no trace of a child; a
-/// target that the caller's environment names stays the caller's, and the variables of Git's
-/// first tracing, which no configuration sets, stay as `environ` has them.
+/// names. [`untraced`] sets the targets of Git's second tracing off where `environ` leaves
+/// them unset or empty, so a target of that tracing in the caller's Git configuration writes
+/// no trace of a child; a target that the caller's environment names stays the caller's, and
+/// the variables of Git's first tracing, which no configuration sets, stay as `environ` has
+/// them.
 ///
 /// # Errors
 ///
@@ -196,11 +209,7 @@ pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Resul
         remove(&mut given, name);
     }
     set(&mut given, GRAFTS, OsString::new());
-    for name in TRACE_TARGETS {
-        if get(&given, name).is_none_or(|target| target.is_empty()) {
-            set(&mut given, name, "0".into());
-        }
-    }
+    untraced(&mut given);
     let started = git::git_spawned(&given, |git| {
         git.arg("-C")
             .arg(top)
