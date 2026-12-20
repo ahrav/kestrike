@@ -244,10 +244,12 @@
   by whatever road the responder reached the step: the start for exit 1 or a stop, each start behind a repair
   and the `Log` start of exit 3 are among them. Where a record of step R1 holds the unit at that read, start
   nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
-  follows it. Where step R1's evidence cannot be read, at the first read or at that read, or its records do not
-  show that none of them holds the unit, the unit is not shown free of the hold: start nothing and repair
-  nothing, record that step R1's disposition of the unit is unknown, and never that none was recorded, with
-  each record of step R1 that was read, and escalate to `{escalation_owner}`. That read shows the records of
+  follows it. Where no record that was read holds the unit, but the read does not show the unit free of the
+  hold, because step R1's evidence cannot be read, at the first read or at that read, or its records do not
+  show that none of them holds the unit: start nothing and repair nothing; a repair that this step made ahead
+  of the read stays as it was made, and no start follows it; record that step R1's disposition of the unit is
+  unknown, and never that none was recorded, with the unit's exit status and each record of step R1 that was
+  read, and escalate to `{escalation_owner}`. That read shows the records of
   step R1 that it finds for the unit and none that is written later: a record that is written between the read
   and the start is not seen, and the start then stands behind that record. The run of step R1 that wrote the
   record reads the unit's state once more behind its stops, and that later read, the Action's last read of the
