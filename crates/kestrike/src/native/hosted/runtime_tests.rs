@@ -1308,6 +1308,54 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
     assert_eq!((refused, returned), (1, 0));
 }
 
+/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_serves_on() {
+    let gate: Arc<Gate> = Arc::default();
+    let planted = Some(Plant::UntakenStale);
+    let runtime = link_start(link_config(), planted, &gate, Custody::Lent);
+    let runtime = runtime.expect("the link starts");
+    let handle = runtime.handle();
+    let deadline_us = handle.now_us() + 50_000;
+    let submitted = handle.get(KEY, 0, deadline_us);
+    let lost = submitted.expect("the table takes the get").ticket;
+    let expired = done(handle.wait(lost));
+    assert_eq!(expired.outcome(), Outcome::Expired);
+    assert!(
+        expired.decided_us() >= deadline_us,
+        "the table wrote the expiry at the caller's deadline: {expired:?}"
+    );
+    assert_eq!(expired.decided_us(), expired.end_us());
+    drop(expired);
+    assert_eq!(runtime.refused_reports(), 1);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "the entry of the start the table refused stays occupied"
+    );
+    let began = Instant::now();
+    while fetched(&handle, KEY).outcome() != Outcome::Missing {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the runtime serves its other entries"
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
+    // The turns behind the last get retire it.
+    gate.passed(8);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "no other entry is lost"
+    );
+    assert_eq!(runtime.refused_reports(), 1, "and no other report refused");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
 #[cfg_attr(
     miri,
