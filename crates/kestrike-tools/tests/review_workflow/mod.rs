@@ -70,10 +70,6 @@ fn checked(root: &Path) -> PathBuf {
 /// under such a root, which one case passes, [`fresh`] makes it.
 struct Tree(PathBuf);
 
-// The module `own_change` names the suite's tree by the name `Scratch`.
-#[cfg(target_os = "linux")]
-use Tree as Scratch;
-
 impl Tree {
     fn new() -> Self {
         Self::under(scratch_root())
