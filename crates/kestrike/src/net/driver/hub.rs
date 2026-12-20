@@ -6,7 +6,7 @@
 //! - FILED BY PEER: a datagram reaches the [`Port`] of the endpoint whose index the transport attributed it to, and no other port. A datagram the transport attributed to no peer, or to a peer index at or above the endpoint count, is dropped at the receive and counted in the strangers.
 //! - EACH CLIENT SEES ITS ENDPOINT AS PEER 0: a port hands its client each datagram as from peer 0 and sends each of the client's datagrams to its own endpoint, so the engine client runs unchanged, one for each endpoint.
 //! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll.
-//! - Each client's poll takes the transport's device returns as it did over its own transport: a port's reclaim is the transport's, so the returns keep pace with the clients' sends.
+//! - Each client's poll takes the transport's device returns, as a client over a transport of its own does: a port's reclaim is the transport's, so the returns keep pace with the clients' sends.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -121,9 +121,13 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         }))
     }
 
-    /// The bytes a hub of `batch` receive slots holds on the heap, its transport among them.
+    /// The bytes a hub of `batch` receive slots holds on the heap: its shared cell with the transport and the two counts beside it, and its filing.
     pub(super) fn bytes(batch: u32) -> usize {
-        size_of::<RefCell<Self>>().saturating_add(Filing::<PacketLease<'m>>::bytes(batch as usize))
+        (size_of::<RefCell<Self>>() + 2 * size_of::<usize>()).saturating_add(Filing::<
+            PacketLease<'m>,
+        >::bytes(
+            batch as usize
+        ))
     }
 
     /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.

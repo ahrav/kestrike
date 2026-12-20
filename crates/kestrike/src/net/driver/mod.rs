@@ -137,7 +137,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, and `Nonce` for a fill that handed two clients one nonce; `budget` is unchanged on every error, `nonce` runs only where a client's own checks reach it, and a refused build drops `transport`, as the client's own does.
+    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, and `Nonce` for a fill that handed two clients one nonce; `budget` is unchanged on every error, `nonce` runs only where a client's own checks reach it, and a refused build drops `transport`, as the client's own does.
     pub fn new(
         config: DriverConfig<'_>,
         memory: DriverMemory<'m>,
@@ -323,7 +323,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 router.check(at, clients[at].observe());
             }
         }
-        // NO LEASE BEHIND A TURN: what no client took is dropped, and the device's returns are taken behind the polls' sends.
+        // NO LEASE BEHIND A TURN: what no client took is dropped.
         self.hub.borrow_mut().finish();
         if failed.is_some() {
             self.failed_polls += 1;

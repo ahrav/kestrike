@@ -141,7 +141,7 @@ pub enum DriverError {
     Routes,
     /// The boot-nonce fill handed two clients one nonce. The driver's premise on the engine's CONFIRM asks of each client a boot nonce that no earlier client bore, and the client built before is one.
     Nonce,
-    /// The budget does not hold the driver's table, its hub or a client's request table.
+    /// The budget does not hold the driver's table, its hub, what the driver holds of each endpoint, or a client's request table.
     Budget(EngineBudgetExceeded),
     /// An engine client refused its own build.
     Client(ClientError),

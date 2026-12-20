@@ -2434,6 +2434,7 @@
             "net::driver_tests::negative_control_an_unsettled_cancelled_put_ended_not_started",
             "net::driver_tests::negative_control_any_invalidated_acknowledging_the_oldest_invalidate",
             "net::driver_tests::owners::a_driver_for_several_owners_refuses_each_row_of_its_build_and_charges_nothing",
+            "net::driver_tests::owners::a_faulted_endpoints_openings_leave_its_slots_standby_to_its_backoff",
             "net::driver_tests::owners::a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_session",
             "net::driver_tests::owners::a_peer_that_leaves_up_hastens_its_slots_other_peers_and_the_slot_serves_within_the_bound",
             "net::driver_tests::owners::a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready",

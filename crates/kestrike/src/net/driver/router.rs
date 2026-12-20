@@ -2,11 +2,11 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - A KEY'S SLOT IS ITS ONLY SLOT: the key function gives an operation its slot at the submit, and [`Router::route`] walks that slot's endpoints alone, so no frame of a request reaches an endpoint of another slot, whatever those endpoints answer.
+//! - A KEY'S SLOT IS ITS ONLY SLOT: the key function gives an operation its slot at the submit, and [`Router::route`] reads that slot's list alone, so the offer loop walks no other slot's endpoints and no frame of a request reaches an endpoint of another slot, whatever those endpoints answer.
 //! - READY IS A CHECK, ON EVERY ACTIVATING READY: the configuration declares each slot's shard number. [`Router::check`] compares the shard an endpoint's activating READY named with its slot's declared number whenever the engine's count of activating READYs moved, the first READY included, and a reconnect on a new session and a takeover among them. The comparison is read from the engine client's observer behind each poll, ahead of the turn's offers, and the earlier verdict is discarded with the READY that replaced its session. An endpoint whose READY named another shard holds its slot's fault from that READY to its next activating one and is offered no request meanwhile. The declared number never places a key.
 //! - OFFERED ONCE A PEER: a waiting operation is offered to the endpoints of its slot in the configured order, to the next one only past an endpoint that refused it with nothing sent or that holds its slot's fault, and never again to an endpoint it has passed; one the engine has no room for is offered to the same endpoint in the next turn. An operation the engine admitted stays with its endpoint: a sent put is never offered to another.
-//! - A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: an endpoint under its slot's fault is offered no request, and each operation that passes it over shows its session policy what a refusal for a route that stands elsewhere shows. The policy then opens a session with it anew one opening time later, so the fault ends at the READY of an owner of the declared shard and stands at the READY of any other. The cost is one handshake each opening time while requests arrive for the slot; no request frame goes to the endpoint, and with no request for its slot nothing opens.
-//! - ONE RECORD A PEER: the session policy keeps one record for each endpoint and decides each by that endpoint's own signals. RESET BY THE SLOT: when an endpoint's record leaves up, each other endpoint of its slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, so a standby whose openings failed while the owner served is opened within one opening time of the owner's leaving.
+//! - A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: an endpoint under its slot's fault is offered no request, and each operation that passes it over shows its session policy what a refusal for a route that stands elsewhere shows. The policy then opens a session with it anew one opening time later, so the fault ends at the READY of an owner of the declared shard and stands at the READY of any other. While the endpoint answers each opening with a READY of another shard, the cost is at most one handshake each opening time while requests arrive for the slot, and nothing opens while none arrives; an opening it leaves unanswered is followed on the policy's backoff, as at any endpoint that reads down. No request frame goes to the endpoint.
+//! - ONE RECORD A PEER: the session policy keeps one record for each endpoint and decides each by that endpoint's own signals. RESET BY THE SLOT: when the record of an endpoint that holds no fault leaves up, each other endpoint of its slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, so a standby whose openings failed while the owner served is opened within one opening time of the owner's leaving. A faulted endpoint served nothing, so its record's leaving up at a passed-over offer hastens no one and the slot's other endpoints keep their backoff.
 //!
 //! The READY check rests on the engine client's own merge: an activating READY has reached the shared shard routes under the shard it named before this module reads it, and a route keeps its place for the table's life. The driver's build therefore refuses a route table of fewer routes than slots plus endpoints, which holds a route for every declared shard while each endpoint announces at most one other shard over the table's life.
 
@@ -147,7 +147,7 @@ impl Router {
             .saturating_add(endpoints.saturating_mul(size_of::<Peer>() + size_of::<u32>()))
     }
 
-    /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record left up, the records of the slot's other endpoints are hastened. Returns whether the decision opened a session.
+    /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record of an endpoint that holds no fault left up, the records of the slot's other endpoints are hastened. Returns whether the decision opened a session.
     pub(super) fn signal<'m, D: Datagrams<'m>>(
         &mut self,
         clients: &mut [Client<'m, D>],
@@ -157,7 +157,7 @@ impl Router {
     ) -> bool {
         let peer = &mut self.peers[endpoint];
         let (next, action) = policy::decide(&peer.bounds, peer.record, shown, now_us);
-        let left = peer.record.up() && !next.up();
+        let left = peer.record.up() && !next.up() && peer.fault.is_none();
         peer.record = next;
         match action {
             Some(Action::Open) => clients[endpoint].session(now_us),
