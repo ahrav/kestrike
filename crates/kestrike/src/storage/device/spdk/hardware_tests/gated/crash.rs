@@ -2067,7 +2067,8 @@ impl Held<'_> {
 /// # Errors
 ///
 /// `unserved` returns the refusal of the ledger's open, of the recovery's open record, which is an error where
-/// it left its name, of a record of an interrupted start, and the error of [`in_flight`]. It returns an error
+/// it left its name, of a record of an interrupted start, and the errors of [`unplaced`] and of [`in_flight`].
+/// It returns an error
 /// where an open record that it reads is another open than the accepted one of its ordinal in `opens`: the
 /// recovery's own, an interrupted start's, by its session, and any accepted open of the list as it reads
 /// again behind the interruptions. The debt of each start is taken from `opens` and the interruptions from
@@ -2357,7 +2358,10 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger, the
 /// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
 /// last start that stands behind no interrupted start, and the error of [`in_flight`] for a hold's record that
-/// names another act in flight than the pattern's first act with no ledger row. Behind no interrupted start a
+/// names another act in flight than the pattern's first act with no ledger row, with the error of [`unplaced`]
+/// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
+/// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
+/// pattern. Behind no interrupted start a
 /// carried miss that fails a verdict that holds stands ahead of those refusals too.
 fn judged(
     exercise: &Exercise,
@@ -2819,7 +2823,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// the standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
 /// input that lies inside it and for a start history it cannot read ahead of the standing check, and, ahead of
 /// the standing check and its connection, where the session of the last start's open wrote an act of the
-/// pattern and the ledger lacks an act of the pattern, as [`unended`] reads the rows. It exits as
+/// pattern and the ledger lacks an act of the pattern, as [`unended`] reads the rows: `check` is refused there
+/// as a sender, since the standing check refills a key that missed ahead of the append of its row. It exits as
 /// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
