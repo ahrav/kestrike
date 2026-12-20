@@ -418,6 +418,32 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
+fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops() {
+    child(
+        "the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops",
+        || {
+            let mut out = Watched::default();
+            let bdf = "0000:5c:1a.0";
+            let ran = hooked(0, Live::Recorded, bdf, &mut out, || {
+                crate::storage::device::grant_transfer(131_072);
+            });
+            assert_eq!(
+                crate::storage::device::granted_transfer(),
+                Some(131_072),
+                "premise: the scripted namespace granted 131,072 bytes"
+            );
+            assert_eq!(ran.printed, Ok(()));
+            let (text, _) = out.flushed.expect("the step flushed its output");
+            assert_eq!(text, accepted_ebs(bdf));
+            assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(exit_status(ran.outcome), (0, None));
+        },
+    );
+}
+
+#[test]
 fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
     child(
         "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse",

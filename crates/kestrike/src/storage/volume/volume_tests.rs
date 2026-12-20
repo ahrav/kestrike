@@ -210,6 +210,19 @@ fn storage_edited(
     Ok(Storage::initialize(&validated, &placement, TestPlatform::heap(PAGE)).expect("storage"))
 }
 
+pub(super) fn storage_for_shape(
+    shape: &crate::storage::AttachShape,
+    body_cap: usize,
+) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let units = sized_units(record, body_cap);
+    let reads = (shape.read_ops, shape.read_commands, shape.read_ahead);
+    storage_edited(units * IO_UNIT, reads, record, body_cap, |volume| {
+        volume.metadata_commands = shape.metadata_commands;
+    })
+    .expect("a valid storage of the shape")
+}
+
 pub(super) fn storage(read_ops: u32) -> Storage<TestPlatform> {
     storage_with(read_ops, RecordConfig { chunk_len: CHUNK }).expect("valid")
 }

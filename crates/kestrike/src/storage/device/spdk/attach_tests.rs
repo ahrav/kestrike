@@ -890,6 +890,17 @@ pub(crate) enum Live {
     DetachRefused,
 }
 
+pub(crate) fn grant_transfer(max_transfer: u32) {
+    SCRIPT.with_borrow_mut(|script| {
+        let facts = script.facts.as_mut().expect("scripted namespace facts");
+        facts.max_transfer = max_transfer;
+    });
+}
+
+pub(crate) fn granted_transfer() -> Option<u32> {
+    SCRIPT.with_borrow(|script| script.facts.map(|facts| facts.max_transfer))
+}
+
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
