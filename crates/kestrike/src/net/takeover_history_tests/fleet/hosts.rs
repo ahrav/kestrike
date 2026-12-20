@@ -6486,13 +6486,11 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
     };
     let (bump, taken) = (&pair[0], &pair[1]);
     // The restart's bump is the last write at or ahead of the takeover's that raised the attempt count: the whole
-    // record `flip::bumped` gives for the version it read, with the binding a single-reach bump writes beside it.
+    // record `flip::bumped` gives for the version it read, with no member taken from the version under check.
     // Versions at the bumped count may follow it, a designation among them; the owner and the generation stand.
     let raised = (versions[..=at].windows(2)).rfind(|edge| edge[0].attempts != edge[1].attempts);
     let bumped = raised.is_some_and(|edge| {
-        let binding = edge[1].binding;
-        let wrote = flip::bumped(&edge[0]).map(|kept| ShardRecord { binding, ..kept });
-        wrote.ok() == Some(edge[1])
+        flip::bumped(&edge[0]).ok() == Some(edge[1])
             && (edge[1].generation, edge[1].owner) == (bump.generation, bump.owner)
     });
     // The takeover's write is the whole record `flip::taken_over` gives for the version ahead of it: the named

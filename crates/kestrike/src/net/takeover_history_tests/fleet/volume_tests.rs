@@ -257,6 +257,24 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         versions[at].cut += 1;
     });
     assert_eq!(recut, missing(hosts::CURRENT_TAKEOVER));
+    // The bump's write is `flip::bumped` of the version it read and nothing beside it: a bump version that
+    // introduces a binding, which every later version carries, is not that write.
+    let bound = altered(&taken, |r| {
+        use crate::failover::records::{EXECUTION, Execution, TenureBinding};
+        let instance = crate::failover::attachments::InstanceId::new("i-0123456789abcdef0");
+        let binding = TenureBinding {
+            instance: instance.expect("an instance ID"),
+            execution: Execution::new([7; EXECUTION]),
+        };
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let bump = takeover_of(versions) - 1;
+        assert_eq!(versions[bump - 1].attempts + 1, versions[bump].attempts);
+        for version in &mut versions[bump..] {
+            version.binding = Some(binding);
+        }
+    });
+    assert_eq!(bound, missing(hosts::CURRENT_TAKEOVER));
     let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
     assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
     // The tenure deposed unopened owes no sweep because the taker sweeps the same volume's retained set: without
