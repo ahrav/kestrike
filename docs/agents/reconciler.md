@@ -553,12 +553,12 @@ count across the pages of their action:
   throttle (`RequestLimitExceeded`) among them. A body that holds no code of
   1 to 64 letters, digits, dots, hyphens and underscores reads
   `with no error code the line can print`.
-- `page <n> of <action> returned HTTP 200 with a body the listing cannot
-  use`: the body is another document than the action's.
-- ``<action> holds more pages than the <pages> the configuration's `pages`
-  allows``: the `pages` stop.
-- `page <n> of <action> returned a continuation token the read had
-  followed`.
+- `page <n> of <action> returned HTTP 200 with a body the listing cannot use`:
+  the body is another document than the action's.
+- ``<action> holds more pages than the <pages> the configuration's `pages` allows``:
+  the `pages` stop.
+- `page <n> of <action> returned a continuation token the read had followed`:
+  the provider repeated a token of an earlier page.
 - `<action> names volume <id> in two forms`: two rows of the volume, or two
   statuses, differ.
 - `row <n> of <action>, volume <id>, holds a value the listing refuses`: the
