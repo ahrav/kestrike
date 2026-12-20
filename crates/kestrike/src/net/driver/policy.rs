@@ -190,7 +190,7 @@ pub(in crate::net) enum Signal {
     Reopened,
     /// The engine refused a request with `NoSession`, or a get admitted under the record's generation was ended by its session. A put its session ended shows [`Silent`](Self::Silent) or nothing.
     Lost,
-    /// The engine refused a request with `Unrouted`, or an operation passed the endpoint over for its slot's fault.
+    /// The engine refused a request with `Unrouted`, an operation passed the endpoint over for its slot's fault, or another endpoint of its slot left up while this one's record read up, under no fault, over a session that does not hold the slot's route.
     Unrouted,
     /// A request admitted under the record's generation at `admitted_us` ended in silence: a put ended `Unknown`, or a get ended by the engine's wait with its first GET frame taken, and the client's poll accepted no datagram since that admission.
     Silent { admitted_us: u64 },

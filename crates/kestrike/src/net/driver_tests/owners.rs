@@ -750,6 +750,71 @@ fn negative_control_with_no_reset_of_the_slots_other_peers_the_standby_serves_la
     the_owner_leaves(false);
 }
 
+/// The serving owner leaves a standby that reads up over a deposed session. Slot 0 lists endpoints 0 and 1. Endpoint 1's owner serves first, under the slot's first tenure, while no owner stands at endpoint 0. An owner then starts at endpoint 0 under a second, higher tenure and takes the slot: the slot's put is admitted at endpoint 0, which is listed first, so no request reaches endpoint 1, and endpoint 1's record still reads up over the session of the first tenure, which the route has left. Endpoint 1's owner is then replaced by one of a third tenure, and endpoint 0's owner stops taking turns. A get admitted at endpoint 0 ends in silence, and one floor past its admission endpoint 0's record leaves up. In that turn endpoint 1's record goes down as an unrouted refusal takes it, with its next opening one opening time behind the leaving. That opening's READY names the third tenure, and the slot's next put ends `Published` by endpoint 1, admitted within twice the opening time of the leaving. A reset that leaves every record that reads up as it stands shows endpoint 1 nothing: no session is opened with it, and the slot's requests go on to the silent owner.
+#[test]
+fn a_standby_that_reads_up_over_a_deposed_session_is_opened_within_one_opening_time_of_the_serving_owners_leaving()
+ {
+    owners(0x1EF8, &a_pair_and_one()[..1], 2, 3, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the first owner serves", |scene| scene.serves(1));
+        let first = scene.put(key(100), 1, b"under the first tenure");
+        assert_eq!(
+            (first.outcome, first.endpoint),
+            (Outcome::Published, Some(1))
+        );
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the second owner's READY", |scene| scene.serves(0));
+        let second = scene.put(key(102), 1, b"under the second tenure");
+        assert_eq!(
+            (second.outcome, second.endpoint),
+            (Outcome::Published, Some(0))
+        );
+        scene.kill(1);
+        scene.launch(1, (SHARDS[0], 3, 0));
+        // The premise: no request reached endpoint 1 behind the takeover, and its record reads up over the session of the first tenure.
+        let generation =
+            |row: &PeerRow| (row.session.active).map(|active| active.tenure.generation.get());
+        assert!(
+            !scene.cells[1].keys.contains(&key(102)),
+            "a request behind the takeover reached the deposed owner"
+        );
+        assert_eq!(
+            (
+                scene.driver.record_of(1).standing,
+                generation(&scene.rows()[1])
+            ),
+            (Standing::Up { silence_us: None }, Some(1)),
+            "the standby's record and the tenure of its session ahead of the leaving"
+        );
+        scene.cells[0].silent = true;
+        let short = scene.submit(key(102), Request::Get, &[], 2_000);
+        assert_eq!(scene.end(short, 40).outcome, Outcome::Expired);
+        scene.until(100, "the serving owner's record leaves up", |scene| {
+            !scene.driver.record_of(0).up()
+        });
+        let left_us = scene.now() - ROUND_US;
+        let shown = scene.driver.record_of(1);
+        let standing = Standing::Down {
+            next_open_us: left_us + OPEN_US,
+        };
+        assert_eq!(
+            (shown.failed, shown.standing),
+            (0, standing),
+            "the standby that read up over a deposed session was shown nothing at the serving owner's leaving"
+        );
+        let bound = 2 * OPEN_US / ROUND_US;
+        scene.until(bound, "the standby's READY at the third tenure", |scene| {
+            generation(&scene.rows()[1]) == Some(3)
+        });
+        let next = scene.put(key(104), 1, b"behind the leaving");
+        assert_eq!((next.outcome, next.endpoint), (Outcome::Published, Some(1)));
+        assert!(
+            (next.admitted_us).is_some_and(|admitted| admitted <= left_us + 2 * OPEN_US),
+            "the standby serves within twice the opening time of the serving owner's leaving"
+        );
+    });
+}
+
 /// [`Record::hastened`](crate::net::driver::Record::hastened) over each standing, at 1,000,000 microseconds under the fixtures' opening time of 25,000: a record that reads down far ahead opens one opening time behind the reset, one that would open sooner keeps its time, and both lose their count of failed openings; an opening in flight and a record that reads up keep their standing; the generation stands; and a reset at the last microsecond opens there.
 #[test]
 fn a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_session() {
@@ -966,6 +1031,15 @@ fn the_invalidate_behind_a_takeover(former: usize) {
             (ended.outcome, ended.endpoint),
             (Outcome::Acknowledged, Some(standby as u32)),
             "the invalidate behind the takeover, with the former owner at endpoint {former}"
+        );
+        // The walk reaches the former owner where it is listed first, and its client's refusal takes its record down. The reset behind that leaving leaves the record of the endpoint that holds the route as it stands.
+        assert_eq!(
+            (
+                down(&scene, former).is_some(),
+                scene.driver.record_of(standby).up()
+            ),
+            (former == 0, true),
+            "the records of the former owner and of the endpoint that holds the route"
         );
         assert!(
             matches!(scene.driver.take(first), Taken::Pending),
