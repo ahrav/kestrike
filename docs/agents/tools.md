@@ -389,11 +389,11 @@ case makes; some cases also ask `git` about the checkout itself and write no tra
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
 Where a tool sends Python text of its own to python3
 (`crates/kestrike-tools/src/measurement_frame/declarations.rs`, and no other without
-a ruling), no case runs that text under an interpreter. The cases of its test file,
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, name POSIX `sh` stand-ins as the
-command, the link to `/usr/bin/cat` named above aside, and one case holds the text to the digest that
-its recorded replies name. The test run needs the host's Python for one case alone of the test files
-that follow, the case of `crates/kestrike-tools/tests/pre_push_checks/row_unit.rs` that starts a
+a ruling), no case runs that text under an interpreter. Each command that a case of its test file,
+`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, starts is a POSIX `sh` stand-in or
+the link to `/usr/bin/cat` named above, and one case holds the text to the digest that its recorded
+replies name. Of the cases that the test files that follow run by default, one alone needs the host's
+Python, the case of `crates/kestrike-tools/tests/pre_push_checks/row_unit.rs` that starts a
 `python3` of the host's `PATH` and is skipped where none loads `ctypes`, and a case that starts
 the interpreter is added to no other file without a ruling.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
