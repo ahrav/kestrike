@@ -1211,24 +1211,23 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 #[cfg(any(test, feature = "measure"))]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
 
-/// `SHARED` maps each directory's device and inode to a weak reference to its mutex-protected [`LocalStore`].
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = ((u64, u64), std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
-    /// `over` reuses the live store for `dir` when the device and inode match, and otherwise builds one through
-    /// [`LocalStore::over`].
+    /// `over` reuses the live store for `dir` when the mount ID, device and inode match, and otherwise builds one
+    /// through [`LocalStore::over`].
     ///
     /// # Errors
     ///
-    /// `over` propagates the metadata read's error and the errors of [`LocalStore::over`].
+    /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let meta = dir.0.metadata()?;
-        let place = (meta.dev(), meta.ino());
+        let place = Place::of(&dir.0)?;
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

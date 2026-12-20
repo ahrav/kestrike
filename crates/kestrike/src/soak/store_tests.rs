@@ -3422,3 +3422,30 @@ fn the_store_client_writes_the_held_directory_where_a_stand_in_took_its_name_beh
     assert_eq!(stand_in, 0, "the stand-in receives no record");
     assert_eq!(attempts, 2, "the held store's record holds both bumps");
 }
+
+#[test]
+fn the_shared_registry_keys_a_store_by_its_directory_s_place_and_refuses_a_place_with_no_mount_id()
+{
+    use crate::bind::UNREPORTED;
+    let state = state("shared-place");
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let owner = fs::metadata(&store).unwrap().uid();
+    let dir = HeldDir::open(&store).unwrap();
+    UNREPORTED.set(libc::STATX_MNT_ID);
+    let unplaced = Shared::over(dir.clone(), owner)
+        .map(drop)
+        .map_err(|error| error.kind());
+    UNREPORTED.set(0);
+    let first = Shared::over(dir.clone(), owner).unwrap();
+    let second = Shared::over(dir, owner).unwrap();
+    let one = Arc::ptr_eq(first.0.as_ref().unwrap(), second.0.as_ref().unwrap());
+    drop((first, second));
+    remove(&state);
+    assert_eq!(
+        unplaced,
+        Err(io::ErrorKind::Unsupported),
+        "an answer that holds no mount ID keys no store"
+    );
+    assert!(one, "two opens of one place share one store");
+}
