@@ -658,6 +658,12 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
+    /// The count of the fills and invalidations of which the owner's wire carried a frame in this tenure: an
+    /// invalidation whose INVALIDATE the transport took at least once, and a fill whose put the client admitted,
+    /// behind which the client sends the upload's frames. An act that the wire took and ended ahead of any frame
+    /// counts in none of the record's counts, and every acknowledged act counts here, so `taken` above `acked`
+    /// tells that the wire carried an act that ended with no acknowledgment, or carries one at the record's turn.
+    pub(crate) taken: u64,
     /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
     /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's
     /// socket, so the count holds an act whose reply was never written and whatever a client read of a reply.
@@ -679,7 +685,8 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
+    /// `read` returns [`recorded`]'s error, which refuses a record that lacks a member, `taken` among them, and
+    /// an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
     /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
@@ -1049,6 +1056,7 @@ impl Watch {
             session: turn.session,
             outstanding: Outstanding::of(&turn.report, turn.table_commands),
             journal,
+            taken: turn.acts.carried,
             acked: turn.acts.acked,
             owed: owed(&self.ends, journal.persisted),
             in_flight: turn.acts.flight.map(|request| Flight {

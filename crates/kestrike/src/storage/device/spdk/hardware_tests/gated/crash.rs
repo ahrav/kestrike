@@ -1454,15 +1454,18 @@ pub(super) fn misses(
 /// The invalidation in flight behind the pattern's ledger rows, which excuses a miss of its key.
 ///
 /// An idle record rules the invalidation out: the record of the interrupted start, the latest or an older one,
-/// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight` and an
-/// `acked` equal to the count of its session's ledger rows: a hold's record, written on the turn the owner
-/// parked, that names no act in flight and counts no acknowledgment beyond the rows. Every other record, and an
+/// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight`, an
+/// `acked` equal to the count of its session's ledger rows and a `taken` equal to its `acked`: a hold's record,
+/// written on the turn the owner parked, that names no act in flight, counts no acknowledgment beyond the rows
+/// and counts no act of which the wire carried a frame beyond the acknowledged ones. Every other record, and an
 /// absent one, leaves the invalidation in flight: the owner may have applied it behind its last acknowledgment.
 ///
-/// Limit: an idle record does not show that the owner took no invalidation behind its last acknowledgment. An
-/// invalidation that the wire took and ended with no acknowledgment, late or refused, leaves the same three
-/// members, and the owner's record holds no count of the acts its wire took. `check` can therefore read
-/// `check:missed-fill` for a key that the owner removed ahead of its hold.
+/// The member `taken` shows an invalidation that the wire carried and ended with no acknowledgment, late or
+/// refused: its record counts one act more as taken than as acknowledged, so the invalidation stays in flight
+/// and the miss of its key is excused. That one take excuses the key of the pattern's first act that the ledger
+/// lacks and no other, and an invalidation that the wire took and sent no frame of is counted nowhere and
+/// excuses nothing. What stays unseen: `taken` counts acts and names none, so a record whose wire carried
+/// another act that ended with no acknowledgment, a fill among them, leaves the invalidation in flight as well.
 pub(super) fn in_flight(
     pattern: &Pattern,
     ledger: &Ledger,
@@ -1476,7 +1479,10 @@ pub(super) fn in_flight(
         let acted = |line: &&Line| Some(line.session) == start.session;
         let written = ledger.lines.iter().filter(acted).count() as u64;
         let idle = |record: &Record| {
-            record.ask.is_none() && record.in_flight.is_none() && record.acked == written
+            record.ask.is_none()
+                && record.in_flight.is_none()
+                && record.acked == written
+                && record.taken == record.acked
         };
         writer.is_some() && start.session == writer && start.record.as_ref().is_some_and(idle)
     });

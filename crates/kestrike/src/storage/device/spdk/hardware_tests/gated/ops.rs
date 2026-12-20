@@ -134,6 +134,22 @@ enum Stage {
     Get(Getting),
 }
 
+impl Stage {
+    /// Whether the wire carried a frame of the act. An invalidation carried one once `sent` holds a request
+    /// number: the client returns the number only where the transport took the INVALIDATE. A fill gives the wire
+    /// no such point. The client sends an upload's frames on its own poll and the wire reads no answer of the
+    /// transport for them, so a fill counts from the client's admission of its put, the last point the wire
+    /// reads ahead of the BEGIN: a fill whose put was never admitted sent nothing, and an admitted one may have.
+    /// A get counts in none of the wire's counts.
+    fn carried(&self) -> bool {
+        match self {
+            Self::Fill(filling) => filling.put.is_some(),
+            Self::Invalidate(asked) => !asked.sent.is_empty(),
+            Self::Get(_) => false,
+        }
+    }
+}
+
 /// `Deadlines` compares the turn clock's reading `now_us` with an operation's wait. The wait passes at `end_us`,
 /// and the operation is late `BACKSTOP_US` after `end_us`.
 #[derive(Clone, Copy)]
@@ -457,16 +473,21 @@ pub(super) struct Wire<'m, 'c> {
     ended: Option<(u64, Outcome)>,
     verified: Option<Verified>,
     retiring: Vec<Retire>,
-    /// The fills and invalidations the wire took, and those of them the owner acknowledged.
+    /// The fills and invalidations the wire took, those of them of which it carried a frame, as
+    /// [`Stage::carried`] reads one, and those of them the owner acknowledged.
     taken: u64,
+    carried: u64,
     acked: u64,
 }
 
-/// The fills and invalidations of one tenure as its wire counts them: those it took, those the owner acknowledged,
-/// and the one in flight. A get counts in none of them.
+/// The fills and invalidations of one tenure as its wire counts them: those it took, those of them of which it
+/// carried a frame, those the owner acknowledged, and the one in flight. A get counts in none of them. An act
+/// is taken at its start, ahead of its first frame, so `taken` counts an act that sent nothing; `carried` counts
+/// no such act, and every acknowledged act is a carried one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Counts {
     pub(super) taken: u64,
+    pub(super) carried: u64,
     pub(super) acked: u64,
     pub(super) flight: Option<Request>,
 }
@@ -525,16 +546,19 @@ impl<'m, 'c> Wire<'m, 'c> {
             verified: None,
             retiring: Vec::new(),
             taken: 0,
+            carried: 0,
             acked: 0,
         })
     }
 
     /// `counts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame
-    /// it sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out.
+    /// it sends, `progress` counts it as carried on the step behind which [`Stage::carried`] first reads it so,
+    /// and `end` counts an acknowledgment on the turn whose `settle` hands it out.
     pub(super) fn counts(&self) -> Counts {
         let flight = self.flight.as_ref().map(|flight| flight.request);
         Counts {
             taken: self.taken,
+            carried: self.carried,
             acked: self.acked,
             flight: flight.filter(|request| request.op != Op::Get),
         }
@@ -633,11 +657,15 @@ impl<'m, 'c> Wire<'m, 'c> {
             now_us: self.now_us,
             end_us: flight.end_us,
         };
+        let unsent = !flight.doing.carried();
         let step = match &mut flight.doing {
             Stage::Fill(filling) => filling.step(client, flight.request, at, deadline_past),
             Stage::Invalidate(asked) => asked.step(client, past, at),
             Stage::Get(getting) => getting.step(client, flight.request, at, deadline_past),
         };
+        if unsent && flight.doing.carried() {
+            self.carried += 1;
+        }
         self.retiring.extend(step.retire);
         if let Some(seen) = step.seen {
             self.note(seen);

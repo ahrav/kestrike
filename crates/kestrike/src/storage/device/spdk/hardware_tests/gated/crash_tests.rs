@@ -2237,7 +2237,7 @@ fn a_hold_in_the_record_of_a_start_that_stands_behind_an_earlier_start_refuses_t
         let hold = payload_hold(answer.expect("the answer to the fill's ask"));
         let mut hold = serde_json::to_value(&hold).unwrap();
         (hold["ordinal"], hold["session"]) = (2.into(), second_session(dir).into());
-        (hold["acked"], hold["owed"]) = (0.into(), 0.into());
+        (hold["taken"], hold["acked"], hold["owed"]) = (0.into(), 0.into(), 0.into());
         let hold: Record = serde_json::from_value(hold).unwrap();
         let name = record_name("instant", 2);
         state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
@@ -2991,14 +2991,23 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
     };
     let hold = |acked: u64, flight: Value| {
         let mut record = held_record(payload, (1, 1), &[]);
-        record.acked = acked;
+        (record.taken, record.acked) = (acked, acked);
         record.in_flight = serde_json::from_value(flight).unwrap();
         record
     };
     assert_eq!(
         judge(SESSION, Some(hold(acked, Value::Null))),
         (None, (1, 0)),
-        "a hold's record with no act in flight and a row for each acknowledged act: the miss fails"
+        "a hold's record with no act in flight, a row for each acknowledged act and no act carried beyond \
+         them: the miss fails"
+    );
+    let mut carried = hold(acked, Value::Null);
+    carried.taken = acked + 1;
+    assert_eq!(
+        judge(SESSION, Some(carried)),
+        (flown, (0, 1)),
+        "the wire carried a frame of one act more than the owner acknowledged, and the record is idle in its \
+         other members: the invalidation may have reached the owner, and the miss passes"
     );
     let named = json!({"op": "invalidate", "key": gone.key, "version": gone.version});
     assert_eq!(
@@ -5129,7 +5138,7 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
         },
         "journal": {"certified": 0, "persisted": 4, "head": 5},
-        "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
+        "taken": 4, "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
         "reuse": null,
     });
     serde_json::from_value(record).unwrap()
@@ -5837,7 +5846,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
     // A session with no row at all that lacks one lacks the row of its one acknowledgment.
     let once = |rows: &[(Op, u64, u64, u64)]| {
         let mut record = held_record("asked", (1, 1), &[]);
-        (record.ask, record.acked, record.owed) = (Some(1), 1, 0);
+        (record.ask, record.taken, record.acked, record.owed) = (Some(1), 1, 1, 0);
         let interrupted = Interrupted {
             ordinal: 1,
             session: Some(SESSION),
@@ -5883,7 +5892,7 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
     };
     let answer = |acked: u64, owed: u64| {
         let mut record = held_record("asked", (1, 1), &[]);
-        (record.ask, record.acked, record.owed) = (Some(1), acked, owed);
+        (record.ask, record.taken, record.acked, record.owed) = (Some(1), acked, acked, owed);
         record
     };
     let start = |session: u64, record: Option<Record>| Interrupted {
@@ -6202,7 +6211,7 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
     let answered = |ordinal: u64, session: u64, (acked, owed): (u64, u64)| {
         let mut record = held_record("asked", (0, 0), &[]);
         (record.ask, record.session) = (Some(1), session);
-        (record.acked, record.owed) = (acked, owed);
+        (record.taken, record.acked, record.owed) = (acked, acked, owed);
         Interrupted {
             ordinal,
             session: Some(session),
@@ -6407,7 +6416,7 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
             false => held_record("asked", (1, 1), &[]),
         };
         record.ask = (!held).then_some(1);
-        (record.acked, record.owed) = (acked, acked);
+        (record.taken, record.acked, record.owed) = (acked, acked, acked);
         let interrupted = Interrupted {
             ordinal: 1,
             session: Some(SESSION),

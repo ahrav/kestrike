@@ -801,6 +801,10 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "every acknowledged act is owed once its journal block is written: {answers:?}"
     );
     assert_eq!(
+        last.taken, acts,
+        "the wire carried a frame of each act of the pattern and of no other: {last:?}"
+    );
+    assert_eq!(
         (&last.in_flight, last.ranges.len(), last.reuse),
         (&None, 0, None)
     );
@@ -932,6 +936,21 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
             "{counted:?}"
         );
     }
+    // A record states `taken`, the count of the acts of which its wire carried a frame: the reader takes an
+    // answer and a hold's record with the member, and refuses each whose line lacks it.
+    for record in [last, &hold] {
+        assert_eq!(read(record), Ok(true), "{record:?}");
+        let whole = super::instants::line(record);
+        let member = format!("\"taken\":{},", record.taken);
+        assert_eq!(whole.matches(&member).count(), 1, "{whole}");
+        let lacking = whole.replace(&member, "");
+        super::super::cell::state::publish(&dir, "cell-instant.1", lacking.as_bytes()).unwrap();
+        assert_eq!(
+            Record::read(&dir, &base, 1),
+            Err("cell-instant.1 holds other members than its kind's".to_owned()),
+            "{lacking}"
+        );
+    }
     // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
     // empty one: the watch of the start behind it takes the first and refuses each other.
     let held = |session: u64, range: [u64; 2]| {
@@ -967,6 +986,103 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
     assert!(
         refused.starts_with("cell-instant.1 ") && refused.contains("empty or reversed"),
         "{refused}"
+    );
+}
+
+/// The pattern's first invalidation ends at its wait with no acknowledgment, in two tenures. In the first the
+/// wire carries its frames: each INVALIDATE names a wider interval, so the owner removes the key and answers no
+/// interval the wire waits for. In the second the wire takes the invalidation at its start and sends no frame of
+/// it: the transport refuses every send toward the owner from the end of the last first fill to the end of the
+/// invalidation. Each tenure's record is the owner's answer to an ask behind that end, read as the hold's record
+/// of that turn: a held word with no ask's number.
+#[test]
+fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_where_it_sent_none()
+{
+    use super::crash::{Interrupted, in_flight, misses};
+    use crate::net::link::Faults;
+    const WAIT_US: u64 = 500_000;
+    let acts = acts();
+    let fills = acts.steps().take_while(|act| act.op == Op::Fill).count();
+    let gone = acts.steps().nth(fills).expect("an act behind the fills");
+    assert_eq!(
+        gone.op,
+        Op::Invalidate,
+        "premise: the first act behind them"
+    );
+    let last_fill = asked(&acts, acts.steps().nth(fills - 1).expect("a first fill"));
+    let invalidation = asked(&acts, gone);
+    let widened = Plant {
+        wait_us: Some(WAIT_US),
+        high_past: 1,
+        ..Plant::default()
+    };
+    let mut refusing = false;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let ended_at = |at: Request| request == Some(at) && ended.is_some();
+        refusing = (refusing || ended_at(last_fill)) && !ended_at(invalidation);
+        let faults = Faults {
+            would_block: if refusing { 100 } else { 0 },
+            ..Faults::default()
+        };
+        net.set_faults(1, faults);
+    });
+    let refused = Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    };
+    let run = |plant: Plant| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        PLANT.with(|planted| *planted.borrow_mut() = plant);
+        let unarmed = (None, None, None, None, None);
+        let (tenured, asked, _) = first(&setup, &mut rig, &mut doubled, unarmed, |_, filled| {
+            let answer = answered(&dir, 1, ask(&dir, &base, 1)?)?;
+            Ok::<_, String>((filled, answer))
+        });
+        let (filled, answer) = asked.unwrap().unwrap();
+        let cut = filled.expect_err("the fill ends at the invalidation");
+        assert!(cut.contains("answered Error"), "{cut}: {tenured:?}");
+        assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+        let ledger = ledger(&setup.state);
+        assert_eq!(ledger.lines.len(), fills, "a row for each first fill");
+        assert_eq!(
+            (answer.acked, &answer.in_flight),
+            (fills as u64, &None),
+            "the answer stands behind the invalidation's end: {answer:?}"
+        );
+        let mut hold = answer.clone();
+        (hold.instant, hold.ask) = (Instant::SuffixWrite.word().to_owned(), None);
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(answer.session),
+            armed: None,
+            record: Some(hold),
+        };
+        let flight = in_flight(&acts, &ledger, &[interrupted]);
+        let missed = std::collections::BTreeSet::from([gone.key]);
+        let sessions = [(answer.session, answer.acked)];
+        (
+            answer.taken,
+            flight,
+            misses(&ledger, &sessions, &missed, flight),
+        )
+    };
+    let (acked, flown) = (fills as u64, Some((fills, gone.key)));
+    assert_eq!(
+        run(widened),
+        (acked + 1, flown, (0, 1)),
+        "the wire carried a frame of the invalidation, which ended with no acknowledgment: the record counts \
+         it as taken, and the miss of its key is not judged a missed fill"
+    );
+    assert_eq!(
+        run(refused),
+        (acked, None, (1, 0)),
+        "the wire took the invalidation at its start and sent no frame of it: the record counts as many \
+         taken as acknowledged acts, and the miss of its key is judged a missed fill"
     );
 }
 
@@ -1563,6 +1679,7 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     };
     let taken = Counts {
         taken: 4,
+        carried: 4,
         acked: 3,
         flight: Some(refill),
     };
@@ -1656,6 +1773,7 @@ fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_i
     };
     let taken = Counts {
         taken: 4,
+        carried: 4,
         acked: 3,
         flight: Some(refill),
     };
@@ -1757,6 +1875,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
     let turn = |now_us: u64, acked: u64, report: VolumeReport| {
         let acts = Counts {
             taken: acked,
+            carried: acked,
             acked,
             flight: None,
         };
@@ -1921,6 +2040,7 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
     };
     let armed = Counts {
         taken: 1,
+        carried: 1,
         acked: 1,
         flight: None,
     };
@@ -1977,6 +2097,7 @@ fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_bloc
     use crate::storage::recovery::suffix_tests::take;
     let armed = Counts {
         taken: 1,
+        carried: 1,
         acked: 1,
         flight: None,
     };
@@ -2139,6 +2260,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
     };
     let refilling = Counts {
         taken: KEYS + 1,
+        carried: KEYS + 1,
         acked: KEYS,
         flight: None,
     };
@@ -2283,6 +2405,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             now_us: ASK_PERIOD_US,
             acts: Counts {
                 taken: 2,
+                carried: 2,
                 acked: 2,
                 flight: None,
             },
