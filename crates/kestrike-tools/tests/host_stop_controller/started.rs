@@ -28,9 +28,10 @@ use super::listing;
 use super::plane::calendar;
 use crate::case_id;
 use crate::host_stop_support::{
-    BLOCKS, Scratch, TARGET, gd2_mut, json, met, object, operator, package, rewrite, set, tree,
-    value,
+    BLOCKS, TARGET, gd2_mut, json, met, object, operator, package, rewrite, scratch, set, snapshot,
+    tree, value, write,
 };
+use crate::paths::tests::Scratch;
 use crate::restart::{
     Start, bounded, role_needs_its_token, shell_token, started_again, started_by_shell,
     without_token,
@@ -95,7 +96,7 @@ impl Started {
     /// an hour from now, with an observation of 1 s, an effect timeout of 20 s and a deadline of
     /// 60 s.
     fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let top = scratch.0.join("top");
         write_top(&top, &met());
         let (bin, state) = (scratch.0.join("bin"), scratch.0.join("state"));
@@ -110,11 +111,11 @@ impl Started {
         set(&mut held, &["run", "start"], number(opens));
         set(&mut held, &["run", "end"], number(opens + 600));
         let bytes = json(&held).into_bytes();
-        let package = scratch.write("package.json", &bytes);
+        let package = write(&scratch, "package.json", &bytes);
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
         fs::write(evidence.join("package.json"), &bytes).expect("the copy is written");
-        let snapshot = scratch.snapshot();
+        let snapshot = snapshot(&scratch);
         let cut = start - 2;
         rewrite(&snapshot.join("shards.jsonl"), |rows| {
             for row in rows {
@@ -145,7 +146,7 @@ impl Started {
         ] {
             set(&mut o, &[key], number(seconds));
         }
-        let operator = scratch.write("operator.json", json(&o).as_bytes());
+        let operator = write(&scratch, "operator.json", json(&o).as_bytes());
         let started = Self {
             scratch,
             top,
@@ -712,9 +713,7 @@ fn the_tool_without_aws_refuses_run_at_step_one_and_restore_at_the_caller_check(
                 &["identity"],
                 Value::String(Text::from("operator-role")),
             );
-            let operator = started
-                .scratch
-                .write("held-operator.json", json(&o).as_bytes());
+            let operator = write(&started.scratch, "held-operator.json", json(&o).as_bytes());
             let args: [&Path; 5] = [
                 Path::new("restore"),
                 Path::new("--operator"),

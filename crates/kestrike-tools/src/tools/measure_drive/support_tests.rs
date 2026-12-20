@@ -128,6 +128,7 @@ impl Case {
             workload.concurrency(),
             workload.steady_s(),
             workload.saturation_s(),
+            workload.sha256(),
         )
         .expect("the plan holds the workload's values");
         let tape = Tape::read(&tape_text, plan).expect("the tape reads");
@@ -213,7 +214,7 @@ impl Case {
 
 /// The driver on `rig`, writing to `out`.
 pub(super) fn drive(rig: &mut Rig, tape: &Tape, out: &mut Vec<u8>) -> Result<(), Stop> {
-    super::drive(rig, tape, out)
+    super::drive(rig, tape, false, out)
 }
 
 /// A second copy of the content rule: byte `at` of the stream of `key` is byte `at % 8`, in little
@@ -254,6 +255,9 @@ pub(super) enum Change {
     ShortMetadata,
     /// Adds one byte behind a hit's metadata, the body's first, and leaves the body whole.
     LongMetadata,
+    /// Moves the last byte of a hit's metadata to the head of its body: the returned bytes are
+    /// the content's, split one byte early, so both parts differ from the content's.
+    SplitEarly,
     /// Hands this decision over in the stand-in's place. The stand-in's store stays as the
     /// request left it: a PUT handed over as refused or failed is published there, and a later
     /// GET of its key hits.
@@ -484,6 +488,9 @@ impl Client for Rig {
                 (Some(Change::LongMetadata), Decision::Hit { metadata, body }) => {
                     metadata.push(body[0]);
                 }
+                (Some(Change::SplitEarly), Decision::Hit { metadata, body }) => {
+                    body.insert(0, metadata.pop().expect("the hit holds metadata"));
+                }
                 (Some(change), decision) => panic!("{change:?} meets {decision:?}"),
             }
             decided.push(one);
@@ -642,9 +649,11 @@ pub(super) fn stops_at(file: &File, phase: &str, key: u64, offset: usize) {
 
 /// The ways a returned object differs from the content of `asked`, each with the first offset at
 /// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a wrong last
-/// byte of the body, a short body, a long body, and a metadata one byte short and one byte long
-/// over a whole body.
-pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
+/// byte of the body, a short body, a long body, a metadata one byte short and one byte long
+/// over a whole body, and the content split one byte early. The last differs in both parts: its
+/// metadata lacks its last byte and its body holds a byte more, and the first offset is the
+/// metadata's, which is judged ahead of the body.
+pub(super) fn differences(asked: &Asked) -> [(Change, usize); 8] {
     assert!(asked.metadata > 0, "the object's class holds metadata");
     let (body_at, whole) = (asked.metadata + 9, asked.metadata + asked.body);
     [
@@ -655,6 +664,7 @@ pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
         (Change::Long, whole),
         (Change::ShortMetadata, asked.metadata - 1),
         (Change::LongMetadata, asked.metadata),
+        (Change::SplitEarly, asked.metadata - 1),
     ]
 }
 

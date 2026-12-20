@@ -5,11 +5,11 @@ use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting, lost,
-    nearest, waited,
+    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
+    lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    armed, drained, read, read_for, samples, taped, workload,
+    armed, drained, read, read_for, samples, samples_at, taped, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
 
@@ -390,6 +390,64 @@ fn the_open_part_of_each_file_holds_its_largest_start_behind_an_intended_send() 
             let behind: Vec<_> = (1..5).map(|part| lag(file, part)).collect();
             assert_eq!(behind, [None, None, None, None], "no rate part holds it");
         }
+    }
+}
+
+/// Each rate part of the wire holds, under `lost_share`, the share of its slot time that its lost exchanges
+/// held, as a number of three decimals rounded up, and neither an open part nor a part of the volume holds the
+/// member. The fixture's wire loses no exchange, and its four rate parts read 0.000. With the four slots of its
+/// part `hit` held by four lost exchanges through the part's one second, that part reads 1.000 and the three
+/// others stay. At depth 8 over six seconds, forty lost exchanges hold 40,000,000 of the part's 48,000,000
+/// microseconds, five sixths, which reads 0.834, and a part at the twentieth a throughput line allows reads
+/// 0.050 where a part a microsecond above it reads 0.051.
+#[test]
+fn each_rate_part_of_the_wire_holds_the_share_of_its_slot_time_that_lost_exchanges_held() {
+    let shares = |file: &Value| -> Vec<Option<String>> {
+        let share = |part: &Value| {
+            let Value::Object(held) = part else {
+                panic!("a part is no object");
+            };
+            let found = held.iter().find(|(key, _)| key == "lost_share");
+            found.map(|(_, value)| match value {
+                Value::Decimal(share) => share.clone(),
+                other => panic!("{other:?} is no number of three decimals"),
+            })
+        };
+        parts(file).iter().map(share).collect()
+    };
+    let read_as = |shares: [&str; 4]| -> Vec<Option<String>> {
+        let shares = shares.into_iter().map(|share| Some(share.to_owned()));
+        std::iter::once(None).chain(shares).collect()
+    };
+    let (volume, wire) = fixture();
+    let (device, transport) = recorded(&volume, &wire);
+    assert_eq!(shares(&device), [None, None, None, None, None]);
+    assert_eq!(shares(&transport), read_as(["0.000"; 4]));
+    let lost = read(Which::Wire, &hit_part_lost()).unwrap();
+    let (_, transport) = recorded(&volume, &lost);
+    assert_eq!(
+        shares(&transport),
+        read_as(["0.000", "1.000", "0.000", "0.000"])
+    );
+
+    let deep = workload_at(8, 6);
+    let volume = samples_at(Which::Volume, 3, (8, 6));
+    let volume = read_for(Which::Volume, &volume, &deep).unwrap();
+    let rounds = (0..5).flat_map(|round| (0..8).map(move |slot| round * 1_000_000 + slot));
+    let forty: Vec<u64> = rounds.collect();
+    for (lost, share) in [
+        (&forty[..], "0.834"),
+        (&[0, 1, 5_600_000], "0.050"),
+        (&[0, 1, 5_599_999], "0.051"),
+    ] {
+        let wire = read_for(Which::Wire, &lossy(lost, 0), &deep).unwrap();
+        let record = text(&deep, &volume, &wire);
+        let value = parse(record.as_bytes()).expect("the record is one JSON value");
+        let transport = member(&value, "wire");
+        assert_eq!(
+            shares(transport),
+            read_as(["0.000", share, "0.000", "0.000"])
+        );
     }
 }
 
