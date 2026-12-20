@@ -39,7 +39,6 @@ pub(crate) const TICKS: u64 = 1 << 20;
 
 #[cfg(test)]
 impl crate::storage::ServingClock for Ticking {
-    #[cfg(test)]
     fn now_us(&self) -> Option<u64> {
         let now = self.0.get();
         assert!(now < TICKS, "a step read the clock past its budget");
@@ -220,7 +219,6 @@ impl Strategy {
     /// The reading at `t`, nondecreasing in `t` for every strategy. Panics, as a fixture input error, when the
     /// strategy has no `u64` reading at `t`: a `Slow` divisor of zero, an `Honest` `error_us` of `u64::MAX`, or an
     /// offset whose sum with the elapsed part exceeds `u64::MAX`.
-    #[cfg(test)]
     pub(crate) fn read(self, t: u64) -> u64 {
         let reading = match self {
             Self::Honest {
@@ -297,7 +295,6 @@ pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
 
 #[cfg(test)]
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
-    #[cfg(test)]
     use super::super::device::sim::{Captured, Origin};
     control
         .capture()
@@ -561,7 +558,6 @@ impl Reserving {
         Self { limits, ..self }
     }
 
-    #[cfg(test)]
     pub(crate) fn into_disk(self) -> SimDisk {
         self.inner
     }
@@ -701,7 +697,6 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
-    #[cfg(test)]
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -833,7 +828,6 @@ unsafe impl Disk for Reserving {
         self.inner.loss_word()
     }
 
-    #[cfg(test)]
     fn check_reservation_report(
         &self,
         bytes: &[u8],
@@ -849,7 +843,6 @@ unsafe impl Disk for Reserving {
         super::super::device::check_report_identity(bytes, self.limits, self.own)
     }
 
-    #[cfg(test)]
     unsafe fn submit_reservation(
         &mut self,
         token: CommandToken,
@@ -900,7 +893,6 @@ unsafe impl Disk for Reserving {
         Ok(())
     }
 
-    #[cfg(test)]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
@@ -911,7 +903,6 @@ unsafe impl Disk for Reserving {
         });
     }
 
-    #[cfg(test)]
     fn drained(&self) -> bool {
         crate::instrument::unmeasured(|| {
             PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
