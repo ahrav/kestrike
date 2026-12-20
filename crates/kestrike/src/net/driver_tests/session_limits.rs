@@ -1,10 +1,10 @@
-//! The cases that pin what the session policy leaves as it stands: the two limits its module states, of the abandonment and of a put its session ended, and the rule that a request counts only under the generation of its admission. Each group is a pin beside a control of its own scene, over the simulated link.
+//! The cases that pin what the session policy leaves as it stands: two of the limits its module states, that the abandonment leaves a CONFIRM without its READY and that a put its session ended shows no lost session, and the rule that a request counts only under the generation of its admission. Each group is a pin beside a control of its own scene, over the simulated link.
 //!
 //! - The abandonment. The turn that abandons an opening polls first, and the abandonment leaves without its READY every CONFIRM of the opening whose READY that poll has not read. Two cases let such a CONFIRM through to the owner, one that the abandoning turn's own poll sends and one that the turn ahead of it sends: the owner activates the CONFIRM's session, which ends the one that served, the client refuses the READY and keeps the earlier session through one backoff, and the opening behind that backoff brings both ends to one session, which serves. The control holds the CHALLENGE past the abandoning turn, so no CONFIRM leaves and both ends keep the session that served.
 //! - The put's twin. The engine's outcome of a put names no decider, so a put its session ended shows the policy no lost session, and behind a datagram the client accepted since the put's admission it shows no silence either. Over both endings of a standing session, a spent send sequence and a withdrawn route, the record stays up while nothing more is submitted, and the next request's refusal opens: at once behind a refusal for no session, one opening time later behind a refusal as unrouted. The control is the get of the same scene, whose ending shows the lost session and opens in its own turn. The put with no datagram accepted since its admission stands in [`a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn`](super::sessions) for the spent sequence and in the endings table's row of a put under a withdrawn route.
-//! - The standing generation. A get and a put that their session ends, each admitted under the generation before the standing one and each admitted at the generation's last value, show the policy nothing. The control changes the generation of the admission alone, to the standing one: the get then shows the lost session and the put its silence.
+//! - The standing generation. A get and a put that their session ends, each admitted under the generation before the standing one and each admitted at the generation's last value, show the policy nothing. The control takes the rows of the generation before and changes the generation of the admission alone, to the standing one: the get then shows the lost session and the put its silence.
 //!
-//! The cases beside these that the groups rest on stand among the session cases: [`an_abandoned_opening_leaves_the_standing_session_and_no_late_reply_reopens_it`](super::sessions), [`a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn`](super::sessions), [`a_put_ended_not_started_shows_no_silence_and_the_refusal_behind_it_opens_at_once`](super::sessions) and [`a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing`](super::sessions).
+//! The cases beside these that the groups rest on stand among the session cases: [`an_abandoned_opening_leaves_the_standing_session_and_no_late_reply_reopens_it`](super::sessions), [`a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn`](super::sessions), [`a_put_ended_not_started_shows_no_silence_and_the_refusal_behind_it_opens_at_once`](super::sessions) and [`a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing`](super::sessions), and among the driver's own: [`the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one`](super) and [`the_session_generation_stands_at_its_last_value_and_invalidates_end_there_as_below_it`](super).
 
 use crate::net::client::SessionState;
 use crate::net::datagram::PeerId;
@@ -30,7 +30,7 @@ enum Read {
 }
 
 /// The kind and the session epoch of the newest datagram in flight toward the driver.
-fn in_flight(scene: &Scene<'_, '_>) -> Option<(Kind, u64)> {
+fn newest_toward_driver(scene: &Scene<'_, '_>) -> Option<(Kind, u64)> {
     let newest = scene.net.borrow().peek(0)?;
     let header = Message::decode(0, 0, 0, &newest).header?;
     Some((header.kind, header.epoch))
@@ -41,9 +41,9 @@ fn ends(scene: &Scene<'_, '_>) -> (Option<u64>, Option<u64>) {
     (scene.driver.client().session_epoch(), owner_epoch(scene))
 }
 
-/// An opening beside a session that serves, abandoned at twice the opening time, whose last HELLO the owner answers two rounds ahead of the abandoning turn with a CHALLENGE that the driver's poll reads in the turn `read` names. Under the session a get's silence opens against a peer that declines every CONFIRM, and the owner takes no turn from behind its third CHALLENGE on, so the opening's fourth HELLO waits at its address, as in the session cases' abandonment. From the owner's next turn on the link lets every CONFIRM through, holds the CHALLENGE to the round `read` names and delivers each READY one round late, past the poll of the turn behind its CONFIRM's.
+/// An opening beside a session that serves, abandoned at twice the opening time, whose last HELLO the owner answers two rounds ahead of the abandoning turn with a CHALLENGE that the driver's poll reads in the turn `read` names. Under the session a get's silence opens against a peer that declines every CONFIRM, and the owner takes no turn from three rounds behind its third CHALLENGE on, so the opening's fourth HELLO waits at its address, as in the session cases' abandonment. From the owner's next turn on the link lets every CONFIRM through, holds the CHALLENGE to the round `read` names and delivers each READY one round late, past the poll of the turn behind its CONFIRM's.
 ///
-/// Where the CHALLENGE is read in the abandoning turn or ahead of it, that turn's poll sends the CONFIRM and the owner activates its session in the same round, which ends the one that served. The abandonment leaves the READY unread on the link: the client refuses it as naming no handshake and holds its first session, with the engine's state `Failed`, through the one opening time the record backs off, while the owner holds the later one. Where the CHALLENGE is read behind the abandoning turn no CONFIRM leaves, and both ends hold the first session through that backoff. In each case the turn at the next-open time opens with one HELLO, and that opening brings both ends to one further session, under which a get returns the stored bytes.
+/// Where the CHALLENGE is read in the abandoning turn or ahead of it, that turn's poll sends the CONFIRM and the owner activates its session in the same round, which ends the one that served. The abandonment leaves the READY unread on the link: the client refuses it as naming no handshake and holds its first session, with the engine's state `Failed`, through the one opening time the record backs off, while the owner holds the later one. Where the CHALLENGE is read behind the abandoning turn the client refuses it, no CONFIRM leaves, and both ends hold the first session through that backoff. In each case the turn at the next-open time opens with one HELLO, and that opening brings both ends to one further session, under which a get returns the stored bytes.
 fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
     let stored = payload(100, 6);
     scene_built(0xABD, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
@@ -93,7 +93,7 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
         scene.silent = false;
         scene.round();
         assert_eq!(
-            in_flight(&scene).map(|(kind, _)| kind),
+            newest_toward_driver(&scene).map(|(kind, _)| kind),
             Some(Kind::Challenge),
             "premise: the owner answered the opening's last HELLO"
         );
@@ -114,18 +114,21 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
         let sent = read != Read::Behind;
         let owner = owner_epoch(&scene);
         assert_eq!(
-            owner > first,
-            sent,
-            "the owner activates a session behind the first exactly where a CONFIRM of the abandoned opening left: {owner:?} behind {first:?}"
+            (owner > first, owner == first),
+            (sent, !sent),
+            "the owner holds a session behind the first where a CONFIRM of the abandoned opening left, and else the first: {owner:?} beside {first:?}"
         );
         if sent {
             assert_eq!(
-                in_flight(&scene),
+                newest_toward_driver(&scene),
                 owner.map(|epoch| (Kind::Ready, epoch)),
                 "premise: the READY of the owner's session is in flight behind the abandoning turn's poll"
             );
         }
-        let refused = scene.driver.client().session_report().mismatched;
+        let before = (
+            arrivals(&scene),
+            scene.driver.client().session_report().mismatched,
+        );
         scene.round();
         scene.round();
         assert_eq!(
@@ -133,10 +136,12 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             (first, 1),
             "the client took a reply to a frame of the abandoned opening"
         );
+        let since = arrivals(&scene);
+        let mismatched = scene.driver.client().session_report().mismatched - before.1;
         assert_eq!(
-            scene.driver.client().session_report().mismatched - refused,
-            u64::from(sent),
-            "the client refuses the READY of the abandoned opening as naming no handshake"
+            (since.0 - before.0.0, since.1 - before.0.1, mismatched),
+            (1, 1, u64::from(sent)),
+            "the one reply the link held reaches the client behind the abandoning turn, and its session table refuses it: a READY as naming no handshake"
         );
         while scene.now() < next_open_us {
             scene.round();
@@ -179,8 +184,7 @@ fn a_confirm_the_abandoning_turn_sends_leaves_the_ends_on_different_sessions_for
 
 /// The same limit for a CONFIRM sent a turn earlier: the turn ahead of the abandoning one reads the CHALLENGE and sends the CONFIRM, the READY is still in flight when the abandoning turn polls, and the ends hold different sessions for one backoff as behind a CONFIRM of the abandoning turn itself.
 #[test]
-fn a_confirm_sent_a_turn_ahead_of_the_abandonment_leaves_the_same_split_where_its_ready_comes_behind()
- {
+fn a_confirm_sent_a_turn_ahead_of_the_abandonment_leaves_the_same_split_behind_its_late_ready() {
     an_abandoned_opening_whose_last_challenge_is_read(Read::Ahead);
 }
 
@@ -199,7 +203,7 @@ enum Ended {
     WithdrawnRoute,
 }
 
-/// One request under a standing session that `ending` ends behind a datagram of the owner: a put of 200,000 bytes where `put`, and else a get of a stored object of that size, each still in flight once the client has accepted a reply to it. Returns the scene behind the turn that wrote the request's terminal, with that terminal, to `behind`.
+/// One request under a standing session that `ending` ends behind a datagram of the owner: a put of 200,000 bytes where `put`, and else a get of a stored object of that size, each still in flight once a reply to it has reached the client behind the turn that admitted it. Returns the scene behind the turn that wrote the request's terminal, with that terminal, to `behind`.
 fn a_request_its_session_ends_behind_an_accepted_datagram(
     put: bool,
     ending: Ended,
@@ -213,14 +217,16 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
     };
     scene_built(0x7B1, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
         scene.open(1);
-        let before = arrivals(&scene);
         let name = if put { 2 } else { 1 };
         let flying = scene.submit(key(name), asked, &sent, 400_000);
+        // This round's turn admits the request, behind its poll.
+        scene.round();
+        let before = arrivals(&scene);
         rounds_until(&mut scene, 20, |scene| arrivals(scene).0 > before.0);
         assert_eq!(
             (arrivals(&scene).1 - before.1, scene.take(flying)),
             (0, Taken::Pending),
-            "premise: a datagram of the owner reached the client since the admission, its session table refused none, and the request is in flight"
+            "premise: the client's session table refused none of the datagrams that reached it since the admission, and the request is in flight"
         );
         match ending {
             Ended::SpentSequence => {
@@ -233,7 +239,7 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
     });
 }
 
-/// The put's twin of a get its session ended, behind an accepted datagram and over both endings. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. Through the silence floor and two opening times the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The next put then ends `OwnerUnavailable` with no admission and no BEGIN sent, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves. One HELLO leaves in the round behind that opening.
+/// The put's twin of a get its session ended, behind an accepted datagram and over both endings. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. In the turn of the ending, and through the silence floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The next put then ends `OwnerUnavailable` with no admission and no BEGIN sent, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves. One HELLO leaves in the round behind that opening.
 #[test]
 fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_next_refusal_opens() {
     for ending in [Ended::SpentSequence, Ended::WithdrawnRoute] {
@@ -243,10 +249,12 @@ fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_nex
                 (Outcome::Unknown, None),
                 "premise: its session ended the put under {ending:?}"
             );
-            nothing_opens(
-                &mut scene,
-                "a put its session ended behind an accepted datagram showed the policy an ending",
+            let shown = format!(
+                "a put its session ended behind an accepted datagram showed the policy an ending under {ending:?}"
             );
+            let up = Standing::Up { silence_us: None };
+            assert_eq!(scene.driver.record().standing, up, "{shown}");
+            nothing_opens(&mut scene, &shown);
             let (next, bytes) = put_of(20_000, 6);
             let refused = scene.submit(key(3), next, &bytes, 40_000);
             let refusal = scene.end(refused, 1);
@@ -304,13 +312,17 @@ fn a_get_its_session_ended_behind_an_accepted_datagram_opens_in_the_turn_of_its_
                     "a get its session ended shows the lost session in that turn under {ending:?}"
                 );
                 scene.round();
-                assert_eq!(scene.hellos[1..], [ended.decided_us + ROUND_US]);
+                assert_eq!(
+                    scene.hellos[1..],
+                    [ended.decided_us + ROUND_US],
+                    "the opening's HELLO under {ending:?}"
+                );
             },
         );
     }
 }
 
-/// A generation below the last value, which the rows admit under and end under.
+/// A generation below the last value: the rows of the generation before admit under it and end under the one above it, under which the control admits and ends.
 const GENERATION: u64 = 7;
 
 /// One request that its session ends with no datagram accepted since its admission, admitted while the record holds generation `admitted` and ended while it holds `standing`: a put where `put`, and else a get. No reply but the handshake's reaches the driver. The request's first frame has left when the record's generation is set to `standing` and the session's send sequence to its end, and the offer of an invalidate then finds no sequence: the engine ends the session there and the request with it, and the turn's second read writes the terminal. A READY that starts a generation is itself a datagram the client accepts, behind which a put shows no silence whatever its generation, so the rows move the record's generation by the driver's own setter and end the session with no READY. Returns the terminal and the record's standing behind that turn, in which the invalidate's refusal has not come.
@@ -373,7 +385,7 @@ fn a_request_of_the_generation_before_or_at_the_last_value_shows_the_policy_noth
     );
 }
 
-/// The control of the standing generation: the same rows with the generation of the admission changed alone, to the standing one. The get's ending then shows the lost session, and the record reads an opening begun in that turn; the put's shows its silence, and the record holds a silence deadline one floor past the put's admission.
+/// The control of the standing generation: the rows of the generation before, with the generation of the admission changed alone, to the standing one. The get's ending then shows the lost session, and the record reads an opening begun in that turn; the put's shows its silence, and the record holds a silence deadline one floor past the put's admission.
 #[test]
 fn the_same_ending_under_the_generation_of_its_admission_shows_the_lost_session_or_the_silence() {
     let standing = GENERATION + 1;
@@ -383,12 +395,9 @@ fn the_same_ending_under_the_generation_of_its_admission_shows_the_lost_session_
     };
     assert_eq!(shown, opening, "a get of the standing generation");
     let (put, shown) = a_request_its_session_ends_across_generations(true, standing, standing);
+    let admitted_us = put.admitted_us.expect("the engine admitted the put");
     let silent = Standing::Up {
-        silence_us: (put.admitted_us).map(|admitted_us| admitted_us + POLICY.silence_floor_us),
+        silence_us: Some(admitted_us + POLICY.silence_floor_us),
     };
     assert_eq!(shown, silent, "a put of the standing generation");
-    assert!(
-        put.admitted_us.is_some(),
-        "premise: the engine admitted the put"
-    );
 }
