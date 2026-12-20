@@ -1000,6 +1000,39 @@ fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
 }
 
+/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, and behind the close that wakes it the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
+#[test]
+fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_each_wakes() {
+    let (lock, hand, ticket) = signalled();
+    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "nobody is parked");
+    let parked = parked_waiters(&lock, &hand, ticket);
+    assert_eq!(lock.sleepers(ticket.entry), (false, WAITERS as u32));
+    hand.now_us.store(DUE_US, Ordering::SeqCst);
+    let expired = done(lock.take(ticket));
+    let read = woken(parked, "the take woke every waiter it counted");
+    assert_eq!(read, (WAITERS, vec![]), "each waiter reads gone");
+    assert_eq!(
+        lock.sleepers(ticket.entry),
+        (false, 0),
+        "each left the count"
+    );
+    lock.release(expired);
+    let began = hand.parked.load(Ordering::SeqCst);
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(DUE_US + 1))
+    };
+    let clock = Instant::now();
+    while hand.parked.load(Ordering::SeqCst) == began {
+        assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
+        thread::yield_now();
+    }
+    assert_eq!(lock.sleepers(ticket.entry), (true, 0), "the idle is marked");
+    lock.close();
+    polling.join().expect("the close wakes the marked idle");
+    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "the mark is down");
+}
+
 /// How long a probe waits for the table's lock where its case expects the lock held: behind this bound the probe reads the lock as held.
 const HELD: Duration = Duration::from_millis(100);
 

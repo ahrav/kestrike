@@ -3,11 +3,13 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
-//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition, and a call that writes, takes or discards a request's terminal signals every waiter of its entry. Each waiter checks its condition under the lock ahead of each wait.
+//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
+//! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
 
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -105,16 +107,22 @@ pub(crate) struct Shared<T> {
     polling: Condvar,
     /// One condition for each entry, signalled when its request's terminal is written, taken or discarded.
     waiters: Box<[Condvar]>,
+    /// Whether the polling thread is parked in [`idle`](Self::idle). Written and read with the table locked.
+    polling_parked: AtomicBool,
+    /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
+    parked: Box<[AtomicU32]>,
     timer: T,
 }
 
-/// The bytes the allocator is asked for one entry's waiter, the condition its waits block on: the size this build gives the condition type this module uses. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
-pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>();
+/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + size_of::<AtomicU32>();
 
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
         Self {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
+            polling_parked: AtomicBool::new(false),
+            parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer,
@@ -129,6 +137,30 @@ impl<T: Timer> Shared<T> {
     /// The table. A poisoned lock is taken as it stands: a section panics only on a broken invariant of the table, and a later caller is served from what that left.
     fn lock(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the polling thread is parked in its idle, read with the table locked: `locked` is the proof.
+    fn polling_parked(&self, _locked: &MutexGuard<'_, Table>) -> bool {
+        self.polling_parked.load(Relaxed)
+    }
+
+    /// Whether a caller is parked on entry `entry`'s condition, read with the table locked: `locked` is the proof.
+    fn entry_parked(&self, _locked: &MutexGuard<'_, Table>, entry: u32) -> bool {
+        self.parked[entry as usize].load(Relaxed) > 0
+    }
+
+    /// Parks the calling thread on entry `entry`'s condition until a signal or `until_us` on the timer's clock, counted as a sleeper of that entry from ahead of the wait, with the table locked, until behind it, with the table relocked.
+    fn park<'a>(
+        &'a self,
+        table: MutexGuard<'a, Table>,
+        entry: u32,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        let at = entry as usize;
+        self.parked[at].fetch_add(1, Relaxed);
+        let table = self.timer.wait(table, &self.waiters[at], until_us);
+        self.parked[at].fetch_sub(1, Relaxed);
+        table
     }
 
     /// Reserves one entry and lends its buffer, as [`Table::lend`] does.
@@ -180,8 +212,11 @@ impl<T: Timer> Shared<T> {
         deadline_us: u64,
     ) -> Result<Submitted, Refused> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
-        let queued = (self.lock()).put(lent, key, request, intended_us, deadline_us, now_us);
-        self.queued(queued, attempted_us)
+        let mut table = self.lock();
+        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
+        let parked = self.polling_parked(&table);
+        drop(table);
+        self.queued(queued, attempted_us, parked)
     }
 
     /// Queues `request` for `key` with a free entry's own buffer, as [`Table::submit`] does, and signals the polling thread.
@@ -197,21 +232,27 @@ impl<T: Timer> Shared<T> {
         deadline_us: u64,
     ) -> Result<Submitted, Refused> {
         let attempted_us = self.timer.now_us();
-        let queued = (self.lock()).submit(key, request, intended_us, deadline_us, attempted_us);
-        self.queued(queued, attempted_us)
+        let mut table = self.lock();
+        let queued = table.submit(key, request, intended_us, deadline_us, attempted_us);
+        let parked = self.polling_parked(&table);
+        drop(table);
+        self.queued(queued, attempted_us, parked)
     }
 
-    /// NO LOST WAKE for a queued request: the polling thread is signalled behind the section that queued it.
+    /// NO LOST WAKE for a queued request: the polling thread is signalled behind the section that queued it, where that section read it parked.
     fn queued(
         &self,
         queued: Result<Ticket, Refusal>,
         attempted_us: u64,
+        parked: bool,
     ) -> Result<Submitted, Refused> {
         let ticket = queued.map_err(|cause| Refused {
             cause,
             attempted_us,
         })?;
-        self.polling.notify_one();
+        if parked {
+            self.polling.notify_one();
+        }
         Ok(Submitted {
             ticket,
             attempted_us,
@@ -222,8 +263,9 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn take(&self, ticket: Ticket) -> Taken {
         let mut table = self.lock();
         let taken = table.take(ticket, self.timer.now_us());
+        let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
         drop(table);
-        self.taken(ticket, taken)
+        self.taken(ticket, taken, parked)
     }
 
     /// Blocks until `ticket`'s request has a terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
@@ -232,20 +274,21 @@ impl<T: Timer> Shared<T> {
         loop {
             match table.take(ticket, self.timer.now_us()) {
                 Taken::Pending { deadline_us } => {
-                    let waiter = &self.waiters[ticket.entry as usize];
-                    table = self.timer.wait(table, waiter, deadline_us);
+                    table = self.park(table, ticket.entry, deadline_us);
                 }
                 taken => {
+                    let done = matches!(taken, Taken::Done(_));
+                    let parked = done && self.entry_parked(&table, ticket.entry);
                     drop(table);
-                    return self.taken(ticket, taken);
+                    return self.taken(ticket, taken, parked);
                 }
             }
         }
     }
 
-    /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`.
-    fn taken(&self, ticket: Ticket, taken: Taken) -> Taken {
-        if matches!(taken, Taken::Done(_)) {
+    /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`. `parked` is whether the section that removed it read a caller parked on the entry.
+    fn taken(&self, ticket: Ticket, taken: Taken, parked: bool) -> Taken {
+        if parked {
             self.waiters[ticket.entry as usize].notify_all();
         }
         taken
@@ -258,9 +301,15 @@ impl<T: Timer> Shared<T> {
 
     /// Cancels `ticket`'s request, as [`Table::cancel`] does, waking its waiters and the polling thread.
     pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
-        let cancelled = self.lock().cancel(ticket);
-        if cancelled {
+        let mut table = self.lock();
+        let cancelled = table.cancel(ticket);
+        let waiters = cancelled && self.entry_parked(&table, ticket.entry);
+        let polling = cancelled && self.polling_parked(&table);
+        drop(table);
+        if waiters {
             self.waiters[ticket.entry as usize].notify_all();
+        }
+        if polling {
             self.polling.notify_one();
         }
         cancelled
@@ -271,13 +320,25 @@ impl<T: Timer> Shared<T> {
         self.lock().counters()
     }
 
+    /// Whether the polling thread is marked parked, and how many callers are counted parked on `entry`, read with the table locked, for a case of the marks.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn sleepers(&self, entry: u32) -> (bool, u32) {
+        let table = self.lock();
+        let polling = self.polling_parked(&table);
+        (polling, self.parked[entry as usize].load(Relaxed))
+    }
+
     /// The start of a polling turn: moves each cancel and each queued request into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline or at the stop. A `work` with room for twice the table's entries takes a turn's work without allocating.
     pub(crate) fn drain(&self, work: &mut Vec<Work>) -> (u64, bool) {
         let mut table = self.lock();
         let now_us = self.timer.now_us();
         while let Some(next) = table.next(now_us) {
             match next {
-                Work::Expired { entry } => self.waiters[entry as usize].notify_all(),
+                Work::Expired { entry } => {
+                    if self.entry_parked(&table, entry) {
+                        self.waiters[entry as usize].notify_all();
+                    }
+                }
                 next => work.push(next),
             }
         }
@@ -305,7 +366,7 @@ impl<T: Timer> Shared<T> {
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
-                            if wrote {
+                            if wrote && self.entry_parked(&table, started.entry) {
                                 self.waiters[started.entry as usize].notify_all();
                             }
                             None
@@ -332,33 +393,52 @@ impl<T: Timer> Shared<T> {
     ///
     /// `submit` itself, whole, where the table refuses it: nothing changed, and the start stays with the polling thread.
     pub(crate) fn unstarted(&self, started: Started, submit: Submit) -> Result<(), Submit> {
-        let returned = self.lock().unstarted(started, submit);
-        if returned.is_ok() {
+        let mut table = self.lock();
+        let returned = table.unstarted(started, submit);
+        let parked = returned.is_ok() && self.polling_parked(&table);
+        drop(table);
+        if parked {
             self.polling.notify_one();
         }
         returned
     }
 
-    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, and where `until_us` is not ahead of the timer's clock, with no timed wait; else at a signal or at `until_us` on that clock, whichever comes first. A polling thread whose idle sleep is zero asks for a time at its turn's own reading, so it turns again with no wait and no system call for one.
+    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, and where `until_us` is not ahead of the timer's clock, with no timed wait; else at a signal or at `until_us` on that clock, whichever comes first, marked as parked while it waits. A polling thread whose idle sleep is zero asks for a time at its turn's own reading, so it turns again with no wait and no system call for one.
     pub(crate) fn idle(&self, until_us: u64) {
         let table = self.lock();
-        if !table.waiting() && until_us > self.timer.now_us() {
-            drop(self.timer.wait(table, &self.polling, until_us));
+        if table.waiting() || until_us <= self.timer.now_us() {
+            return;
+        }
+        self.polling_parked.store(true, Relaxed);
+        let table = self.timer.wait(table, &self.polling, until_us);
+        self.polling_parked.store(false, Relaxed);
+        drop(table);
+    }
+
+    /// Closes admission, as [`Table::close`] does, and wakes the polling thread where it is parked.
+    pub(crate) fn close(&self) {
+        let mut table = self.lock();
+        table.close();
+        let parked = self.polling_parked(&table);
+        drop(table);
+        if parked {
+            self.polling.notify_one();
         }
     }
 
-    /// Closes admission, as [`Table::close`] does, and wakes the polling thread.
-    pub(crate) fn close(&self) {
-        self.lock().close();
-        self.polling.notify_one();
-    }
-
-    /// Ends every request that has no terminal `Stopped`, as [`Table::stop`] does at this call's clock read, and wakes every waiter.
+    /// Ends every request that has no terminal `Stopped`, as [`Table::stop`] does at this call's clock read, and wakes every parked waiter, and the polling thread where it is parked.
     pub(crate) fn stop(&self) {
         let mut table = self.lock();
         table.stop(self.timer.now_us());
+        for (waiter, parked) in self.waiters.iter().zip(&self.parked) {
+            if parked.load(Relaxed) > 0 {
+                waiter.notify_all();
+            }
+        }
+        let polling = self.polling_parked(&table);
         drop(table);
-        self.waiters.iter().for_each(Condvar::notify_all);
-        self.polling.notify_one();
+        if polling {
+            self.polling.notify_one();
+        }
     }
 }

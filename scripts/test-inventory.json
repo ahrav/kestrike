@@ -105,7 +105,9 @@
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
         "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
+        "native::hosted::lock::hosted_model::negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish",
         "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+        "native::hosted::lock::hosted_model::negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit",
         "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
         "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline"
       ]
