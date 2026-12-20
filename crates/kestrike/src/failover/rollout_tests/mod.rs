@@ -488,8 +488,10 @@ pub(crate) fn exit(operation: ExitOperation, status: ExitStatus) -> Option<Exit>
     Some(Exit { operation, status })
 }
 
-/// The entry a transfer's outgoing owner reports once its tenure ended for the plan: `owned`, its serving entry,
-/// with no role and no serving state, the exit of `id` exited and the planned cause.
+/// The fixture's entry for the outgoing owner of a completed transfer: `owned`, the fixture's serving entry, with
+/// no role and no serving state, the exit of `id` exited and the planned cause. It is the fixture's shape and no
+/// entry an owner reports: an owner's entry holds its authority's state beside the cause. The gate's first kept
+/// reading takes the exit's label and the cause and reads no state.
 pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
     VolumeEntry {
         role: None,
