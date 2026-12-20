@@ -3993,6 +3993,7 @@ const NO_LOCK: i32 = 42;
 const UNBOUND: i32 = 43;
 const ONE_MOUNT: i32 = 44;
 const UNREMOVED: i32 = 45;
+const UNPLACED: i32 = 46;
 
 /// The forked copy returns [`REFUSED`] even if writing the refusal text to `note` fails.
 fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
@@ -4117,10 +4118,10 @@ fn unbound(over: &Path) -> Result<(), i32> {
     Ok(())
 }
 
-fn two_mounts(store: &Path, state: &Path) -> bool {
+fn two_mounts(store: &Path, state: &Path) -> io::Result<bool> {
     let [named, above] =
         [store, state].map(|path| HeldDirectory::open(path).and_then(|held| held.place()));
-    matches!((named, above), (Ok(named), Ok(above)) if named.mount != above.mount)
+    Ok(named?.mount != above?.mount)
 }
 
 fn bound_open(state: &Path, receipt: &Path, when: &str, note: &Path) -> i32 {
@@ -4134,8 +4135,10 @@ fn bound_open(state: &Path, receipt: &Path, when: &str, note: &Path) -> i32 {
         if let Err(code) = bind(&store) {
             return code;
         }
-        if !two_mounts(&store, state) {
-            return ONE_MOUNT;
+        match two_mounts(&store, state) {
+            Ok(true) => {}
+            Ok(false) => return ONE_MOUNT,
+            Err(_) => return UNPLACED,
         }
     }
     let Ok(lock) = Held::acquire(state) else {
@@ -4154,11 +4157,12 @@ fn bound_open(state: &Path, receipt: &Path, when: &str, note: &Path) -> i32 {
         BEHIND_PARENT.set(Some(change));
     }
     let code = noted_open(receipt, &lock, note);
-    match changed.get() {
-        None => UNBOUND,
-        Some(Err(code)) => code,
-        Some(Ok(())) if (when == AHEAD) == two_mounts(&store, state) => ONE_MOUNT,
-        Some(Ok(())) => code,
+    match (changed.get(), two_mounts(&store, state)) {
+        (None, _) => UNBOUND,
+        (Some(Err(code)), _) => code,
+        (Some(Ok(())), Err(_)) => UNPLACED,
+        (Some(Ok(())), Ok(two)) if (when == AHEAD) == two => ONE_MOUNT,
+        (Some(Ok(())), Ok(_)) => code,
     }
 }
 
