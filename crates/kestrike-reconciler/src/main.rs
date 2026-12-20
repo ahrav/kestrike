@@ -5,11 +5,11 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `verdict::report` the zone's bounds,
-//! the volume listing, the boot clock and standard output, and nothing else. It sends only `DescribeVolumes` and
-//! `DescribeVolumeStatus`, and it opens neither the state directory nor the store table. No test runs that path
-//! to its end, since it calls the provider, so a case of the `verdict` module holds the bodies of `fn main` and
-//! of `fn verdict` whole: an edit of either changes that case with it.
+//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
+//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
+//! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
+//! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
+//! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,10 +17,10 @@ use std::process::ExitCode;
 use kestrike_reconciler::aws;
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::State;
-use kestrike_reconciler::verdict;
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -92,14 +92,5 @@ fn run(service: &Service) -> u8 {
 fn verdict(service: &Service) -> u8 {
     let (_, mut volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = verdict::report(
-        service.bounds(),
-        &mut volumes,
-        signal::boot_us,
-        &mut std::io::stdout(),
-    );
-    if let verdict::Exit::Clock(error) = &exit {
-        cli::report(format_args!("the boot clock: {error}"));
-    }
-    exit.code()
+    process::verdict(service.bounds(), &mut volumes)
 }

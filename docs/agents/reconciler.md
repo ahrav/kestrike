@@ -614,8 +614,13 @@ configuration its module takes the zone's bounds alone, beside the volume
 listing, the boot clock and a writer: it builds no store table, and a crate
 test holds its text free of the names that reach the state directory, the
 store client and the table. A second test holds that the module's run
-creates no entry at the configured `state` path, and a third that the binary
-hands that run the bounds, the volume listing, the boot clock and standard
-output and returns its exit code. The third reads the binary's text: no
-test runs the binary's `verdict` over a configuration that loads, since
-that run would call EC2.
+creates no entry at the configured `state` path. The binary hands the
+zone's bounds and the volume listing it built to one function of the crate,
+`process::verdict`, which runs the command over the process's boot clock and
+standard output and returns its exit code. The crate's tests run that
+function over a volume listing of their own, each in a process of its own,
+and hold its lines on standard output, its empty standard error, its exit
+code and the entries of the directory that holds its files. No test runs
+the binary's own `verdict` over a configuration that loads, since the
+listing the binary builds would call EC2: the construction of that listing
+and its hand-over are the two statements of the binary that no test runs.

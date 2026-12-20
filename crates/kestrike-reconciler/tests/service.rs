@@ -4,6 +4,11 @@
 //! `run::serve`, the binary's own composition, over a fake store table and fake zone listings, then exits with the
 //! run's exit code, so a signal and an exit code reach a real process. The fakes log every call, in order, into
 //! `calls.json` before the child exits, and copy each tick's status files aside so the parent reads every tick's.
+//!
+//! The `verdict` cases re-execute it the same way: under [`CHILD`] and [`LISTING`] its `verdicts::child` case calls
+//! `process::verdict`, what the binary runs behind the construction of its volume listing, over the volume listing
+//! [`LISTING`] names, and exits with its code. The injected listing is the one seam: the child reads the process's
+//! own boot clock and writes to its own standard streams, and no case reaches a provider.
 
 #[path = "../src/fixture.rs"]
 mod fixture;
@@ -23,13 +28,16 @@ use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, V
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::evidence::Instance;
+use kestrike::failover::zone_loop::evidence::{
+    Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
+};
+use kestrike::failover::zone_loop::observe::volume_read;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_reconciler::{config, run, signal};
+use kestrike_reconciler::{config, process, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -37,6 +45,8 @@ const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
+/// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
+const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
 const PAUSED_TICK: usize = 3;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
@@ -318,6 +328,7 @@ mod init {
 
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
+    /// A refused command prints nothing on standard output.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         let scratch = Scratch::new("refused-config");
@@ -330,6 +341,7 @@ mod init {
         for name in ["init", "run", "verdict"] {
             let output = command(name, &config);
             assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
             assert!(
                 stderr(&output).contains("zone configuration refused: Zero(TickUs)"),
                 "{name}: {}",
@@ -1137,6 +1149,205 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+    }
+}
+
+/// `verdict` as the binary runs it behind its volume listing, over a listing each case injects in the child process.
+mod verdicts {
+    use super::*;
+
+    fn listed(id: &str, state: ListedVolumeState, status: VolumeStatus) -> ListedVolume {
+        ListedVolume {
+            volume: VolumeId::new(id).unwrap(),
+            condition: VolumeCondition { state, status },
+            attachments: Vec::new(),
+            units: 64,
+            layout: None,
+        }
+    }
+
+    /// The volume listing `name` stands for, one answer for both describe actions. `between` names `vol-0a` in two
+    /// forms, by its capacity, with the row of `vol-0b` between the pair; `one-form` is that listing with the pair
+    /// in one form.
+    fn listing(name: &str) -> Result<Vec<ListedVolume>, Unlisted> {
+        let in_use = |id| listed(id, ListedVolumeState::InUse, VolumeStatus::Ok);
+        match name {
+            "complete" => {
+                let attached = |order: [&str; 2]| ListedVolume {
+                    attachments: order.map(str::to_owned).to_vec(),
+                    ..listed("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning)
+                };
+                Ok(vec![
+                    listed("vol-0d", ListedVolumeState::Error, VolumeStatus::Ok),
+                    attached(["i-0000000000000000b", "i-0000000000000000c"]),
+                    listed(
+                        "vol-f",
+                        ListedVolumeState::Available,
+                        VolumeStatus::InsufficientData,
+                    ),
+                    in_use("vol-0a"),
+                    attached(["i-0000000000000000c", "i-0000000000000000b"]),
+                ])
+            }
+            "failed" => Err(Unlisted),
+            "between" => {
+                let other = ListedVolume {
+                    units: 65,
+                    ..in_use("vol-0a")
+                };
+                Ok(vec![in_use("vol-0a"), in_use("vol-0b"), other])
+            }
+            "one-form" => Ok(vec![in_use("vol-0a"), in_use("vol-0b"), in_use("vol-0a")]),
+            other => panic!("unknown listing {other}"),
+        }
+    }
+
+    /// A volume source that gives the listing [`LISTING`] names and counts its calls by zone.
+    struct Injected {
+        answer: Result<Vec<ListedVolume>, Unlisted>,
+        calls: Vec<Zone>,
+    }
+
+    impl VolumeSource for Injected {
+        fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            self.calls.push(zone);
+            self.answer.clone()
+        }
+    }
+
+    /// The child process: loads the configuration in the scratch directory [`CHILD`] names, runs
+    /// `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not call
+    /// its source once, for the configured zone, fails this case, so the child then exits with libtest's status
+    /// and no code of the command. Without [`CHILD`] it returns at once.
+    #[test]
+    fn child() {
+        let Some(scratch) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            return;
+        };
+        let name = std::env::var(LISTING).unwrap();
+        let service = config::load(&scratch.join("config.json")).unwrap();
+        let mut volumes = Injected {
+            answer: listing(&name),
+            calls: Vec::new(),
+        };
+        let code = process::verdict(service.bounds(), &mut volumes);
+        assert_eq!(volumes.calls, [service.bounds().config().zone]);
+        std::process::exit(i32::from(code));
+    }
+
+    /// One run of the child over the configuration in `scratch` and the listing `name`: what the command wrote
+    /// on standard output, what the process wrote on standard error, and its exit code. Under `--nocapture`
+    /// libtest writes `test verdicts::child ... ` ahead of the case's first output, and the child exits before
+    /// libtest writes more, so the command's standard output is what follows those words.
+    fn run(scratch: &Scratch, name: &str) -> (String, String, Option<i32>) {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "verdicts::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .env(LISTING, name)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let (_, written) = stdout
+            .split_once("test verdicts::child ... ")
+            .unwrap_or_else(|| panic!("the child ran no case: {stdout}"));
+        (written.to_owned(), stderr(&output), output.status.code())
+    }
+
+    /// The names the scratch directory holds, sorted.
+    fn entries(scratch: &Scratch) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A complete read through the command's composition: the first line and one line for each listed volume, in
+    /// the order of the volume IDs, reach standard output and nothing reaches standard error; the process exits
+    /// 0; and the scratch directory holds the three fixture files and no `state` entry behind the run, as before
+    /// it. The process reads its own boot clock, so the run also shows that clock read.
+    #[test]
+    fn a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry() {
+        let scratch = Scratch::new("verdict-child-complete");
+        scratch.config(|_| {});
+        let files = ["config.json", "directory.json", "status.key"];
+        assert_eq!(entries(&scratch), files);
+        let (written, errors, code) = run(&scratch, "complete");
+        let lines = [
+            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=4\n",
+            "volume=vol-f state=Available status=InsufficientData verdict=none\n",
+            "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+            "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
+            "volume=vol-0d state=Error status=Ok verdict=Impaired\n",
+        ];
+        assert_eq!(written, lines.concat());
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(0));
+        assert_eq!(entries(&scratch), files);
+    }
+
+    /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
+    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3`, no volume line and
+    /// nothing on standard error, and the process exits 5.
+    #[test]
+    fn an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5() {
+        let scratch = Scratch::new("verdict-child-failed");
+        scratch.config(|config| {
+            config["zone"] = json!(7);
+            config["loss_ticks"] = json!(3);
+        });
+        scratch.directory(|directory| {
+            directory["zone"] = json!(7);
+            for host in directory["hosts"].as_array_mut().unwrap() {
+                host["zone"] = json!(7);
+            }
+        });
+        let (written, errors, code) = run(&scratch, "failed");
+        assert_eq!(
+            written,
+            "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
+        );
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(5));
+    }
+
+    /// Two rows that name one volume in two forms leave the read incomplete where a third volume's row stands
+    /// between them. The loop's own volume read refuses the listing the command takes and takes the same listing
+    /// with the pair in one form, and the command prints the first incomplete with exit 5 and the second complete
+    /// with its two volumes and exit 0.
+    #[test]
+    fn a_volume_between_two_rows_that_name_one_volume_in_two_forms_leaves_the_read_incomplete() {
+        let scratch = Scratch::new("verdict-child-between");
+        let service = config::load(&scratch.config(|_| {})).unwrap();
+        let read = |name: &str| {
+            let mut memory = VolumeMemory::new(service.bounds());
+            volume_read(&mut memory, listing(name), 1, 0)
+        };
+        assert_eq!(read("between"), Err(Unlisted));
+        assert_eq!(read("one-form"), listing("one-form"));
+        let (written, errors, code) = run(&scratch, "between");
+        assert_eq!(
+            written,
+            "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
+        );
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(5));
+        let (written, errors, code) = run(&scratch, "one-form");
+        let lines = [
+            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=2\n",
+            "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+            "volume=vol-0b state=InUse status=Ok verdict=Available\n",
+        ];
+        assert_eq!(written, lines.concat());
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(0));
     }
 }
 
