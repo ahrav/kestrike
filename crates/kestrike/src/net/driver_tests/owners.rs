@@ -1,0 +1,1172 @@
+//! The request driver for several owners: one driver over a [`Mux`] of one link for each endpoint, beside one simulated owner for each endpoint that stands.
+//!
+//! Every case turns one [`Driver`] in rounds of 100 microseconds of simulated time, as the scenes of the parent module do. An owner is launched at an endpoint under a session of a shard and a tenure the case names, so two owners announce two shards and a standby announces its slot's shard at a higher tenure. Each link's datagrams toward its owner are decoded behind every turn of the driver, apart from the driver's own state: the cases judge where a request's frames went by the keys and the request fields those frames carried.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::net::client::route::ShardRoutes;
+use crate::net::client::{ClientConfig, ClientError};
+use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
+use crate::net::driver::hub::{Hub, Port};
+use crate::net::driver::{
+    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
+    key_number, routes_needed,
+};
+use crate::net::fetch::{FetchConfig, Releases};
+use crate::net::frame::{Header, Kind, Status};
+use crate::net::link::{LinkEnd, Net, network};
+use crate::net::memory::sources;
+use crate::net::owner_tests::{
+    Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+};
+use crate::net::ownership::Shard;
+use crate::net::packet::{PacketPool, test_arena};
+use crate::net::rules::Message;
+use crate::sim::round::{Act, Actor, afresh, round};
+use crate::storage::device::sim::media;
+use crate::storage::owner_fixture::{
+    Device, Shape, SimControl, TestPlatform, arena, sequence_storage_with_body,
+};
+use crate::storage::store::Client as StoreClient;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::volume_fixture::{MEDIA, prefix_layout};
+use crate::storage::{BufferArena, CacheVersion, EngineBudget, ServingAuthority, Storage};
+
+use super::{
+    Driver, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request, SHAPE, STAND,
+    Stand, Submit, Taken, Terminal, config, fixed, plant, refusal_over,
+};
+
+/// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
+type Tenured = (u32, u64, u32);
+
+/// The shard of slot 0 in every scene, and the shard of slot 1.
+const SHARDS: [u32; 2] = [7, 9];
+
+fn shard(number: u32) -> Shard {
+    Shard::new(number).expect("a nonzero shard number")
+}
+
+/// One endpoint of a scene: the link to its address, the owner that stands there, and what the link carried toward it.
+struct Cell<'m> {
+    /// The owner; `None` while no process stands at the address, and what the driver sends there vanishes.
+    owner: Option<TestOwner<'m, 'm, 'm>>,
+    control: Option<SimControl>,
+    coverage: Option<StoreClient<Shared, MemLog>>,
+    net: Rc<RefCell<Net<'m>>>,
+    /// The owner's address, which every owner launched at the endpoint joins.
+    address: LinkEnd<'m>,
+    receive: &'m PacketPool<'m>,
+    /// The owner takes no turn.
+    silent: bool,
+    /// Each key a GET, a PUT BEGIN or an INVALIDATE toward the owner carried.
+    keys: BTreeSet<[u8; 32]>,
+    /// Each PUT BEGIN toward the owner, by its key and its request field.
+    begins: BTreeSet<([u8; 32], u64)>,
+}
+
+/// One driver beside its endpoints.
+struct Owners<'m> {
+    driver: Driver<'m, Mux<'m>>,
+    cells: Vec<Cell<'m>>,
+    /// What each later owner starts over, the last first: a storage of its own and the arena of its volume.
+    homes: Vec<&'m (Storage<TestPlatform>, BufferArena<TestPlatform>)>,
+    routes: Arc<ShardRoutes>,
+    /// The stranger's link, whose datagrams the transport attributes to no peer.
+    stranger: Rc<RefCell<Net<'m>>>,
+    /// Owners launched so far, which gives each its boot nonce.
+    launched: u8,
+    /// The next round's number; the round runs at `turn * ROUND_US`.
+    turn: u64,
+}
+
+/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for.
+fn owners(
+    seed: u64,
+    slots: &[Slot<'_>],
+    endpoints: usize,
+    homes: usize,
+    body: impl FnOnce(Owners<'_>),
+) {
+    let _sessions = crate::storage::restart_sessions();
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let homes: Vec<_> = (0..homes)
+        .map(|at| {
+            let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+            let seed = seed + at as u64;
+            storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+                seed,
+                seed.rotate_left(32),
+            ));
+            let buffers = crate::storage::volume_fixture::arena_with(
+                (crate::net::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+                (2 * storage.fill_capacity() as u32).max(4),
+            );
+            (storage, buffers)
+        })
+        .collect();
+    let pools: Vec<_> = (0..endpoints)
+        .map(|_| crate::net::owner_tests::pool())
+        .collect();
+    let count = endpoints as u32;
+    let (packets, sourcing) = (
+        test_arena(SHAPE.batch + 24 * count, 16384),
+        arena(4 * count),
+    );
+    let mut budget = EngineBudget::new(1 << 26);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, SHAPE.receive_reserve).unwrap();
+    let boards: Vec<_> = (0..endpoints)
+        .map(|_| Releases::new(SHAPE.request_slots, &mut budget).unwrap())
+        .collect();
+    let capacity = std::num::NonZeroU32::new(routes_needed(slots.len(), endpoints) as u32).unwrap();
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut budget).unwrap());
+    let mut ends = Vec::new();
+    let mut cells = Vec::new();
+    for (at, receive) in pools.iter().enumerate() {
+        let link = seed.rotate_left(at as u32 + 1);
+        let (end, owner_end, net) = network(64, 8384, link, Default::default());
+        ends.push(end);
+        cells.push(Cell {
+            owner: None,
+            control: None,
+            coverage: None,
+            net,
+            address: owner_end,
+            receive,
+            silent: false,
+            keys: BTreeSet::new(),
+            begins: BTreeSet::new(),
+        });
+    }
+    let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let memory = DriverMemory {
+        receive: &receive,
+        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        peers: (boards.iter())
+            .map(|releases| PeerMemory {
+                releases,
+                sources: sources(&sourcing, 4, &mut budget).unwrap(),
+            })
+            .collect(),
+        routes: routes.clone(),
+    };
+    let clients = vec![client_config(0); endpoints];
+    let config = DriverConfig {
+        clients: &clients,
+        slots,
+        key_function: key_number,
+        ..config()
+    };
+    let mut drawn = 0;
+    let nonce = |nonce: &mut [u8; 16]| {
+        drawn += 1;
+        fixed(0xC0 + drawn)(nonce)
+    };
+    let transport = Mux::new(ends).with_stranger(stray);
+    let keys = &entries()[..1];
+    let driver = Driver::new(config, memory, transport, keys, 1, &mut budget, nonce)
+        .expect("the driver builds");
+    let scene = Owners {
+        driver,
+        cells,
+        homes: homes.iter().rev().collect(),
+        routes,
+        stranger,
+        launched: 0,
+        turn: 0,
+    };
+    afresh(|| body(scene));
+}
+
+/// Installs in `owner` a fenced coverage of its tenure, over a store seeded with a record of the owner's own shard, so the owner acknowledges an INVALIDATE whatever shard it was launched under. Returns the coverage's store client, which each round's cover call takes.
+fn fenced_of(owner: &mut TestOwner<'_, '_, '_>) -> StoreClient<Shared, MemLog> {
+    use crate::storage::page_coverage::{Fencing, Progress};
+    use crate::storage::store_tests::{client, record_under};
+    let session = owner.tenure();
+    let record = crate::failover::records::ShardRecord {
+        shard: session.shard(),
+        ..record_under(session)
+    };
+    let store = Shared::new();
+    let mut client = client(&store);
+    client.create_shard(record).unwrap();
+    let mut fencing = Fencing::new(&record, session, 4).unwrap();
+    for at in 0..record.pages.get() {
+        let fenced = (0..8).any(|_| fencing.fence(&mut client, at) == Ok(Progress::Done));
+        assert!(fenced, "page {at} fences");
+    }
+    assert!(
+        owner.install_coverage(fencing).is_ok(),
+        "the coverage installs"
+    );
+    client
+}
+
+/// The frames of one datagram toward an owner: a packed datagram's GET frames each, and any other datagram's one frame.
+fn headers(bytes: &[u8]) -> Vec<Header> {
+    let first = Message::decode(0, 1, 0, bytes).header;
+    let packed = first.is_some_and(|header| header.kind == Kind::Get);
+    let pieces = if packed {
+        HEADER_LEN
+    } else {
+        bytes.len().max(1)
+    };
+    (bytes.chunks(pieces))
+        .filter_map(|piece| Message::decode(0, 1, 0, piece).header)
+        .collect()
+}
+
+impl Owners<'_> {
+    /// The time of the next round.
+    fn now(&self) -> u64 {
+        self.turn * ROUND_US
+    }
+
+    /// Starts an owner at `endpoint` under a session of `tenured`'s shard and tenure, over a spare storage and from a boot nonce of its own, with a fenced coverage of its tenure, so it acknowledges an INVALIDATE.
+    fn launch(&mut self, endpoint: usize, (number, generation, attempts): Tenured) {
+        let (storage, buffers) = self.homes.pop().expect("a spare storage");
+        let session = crate::storage::session_on(shard(number), generation, attempts);
+        let authority = ServingAuthority::fixture_under(session).laid_out(prefix_layout(storage));
+        let device = Device::attached(storage, buffers, media(MEDIA), authority);
+        let nonce = fixed(0xA0 + self.launched);
+        self.launched += 1;
+        let cell = &mut self.cells[endpoint];
+        let (mut owner, control) = crate::net::put_tests::start_on(
+            device,
+            storage,
+            cell.receive,
+            vec![cell.address.rejoin()],
+            (OWNER, &PRINCIPALS[..1]),
+            nonce,
+        )
+        .map_err(|(refused, _)| refused)
+        .expect("the owner starts");
+        cell.coverage = Some(fenced_of(&mut owner));
+        (cell.owner, cell.control) = (Some(owner), Some(control));
+    }
+
+    /// Ends the owner at `endpoint` as a process that stops: it closes, drains in rounds the driver takes its turns in, and shuts down. No owner stands at the address until a launch.
+    fn kill(&mut self, endpoint: usize) {
+        let now = self.now();
+        self.cells[endpoint].coverage = None;
+        let _ = (self.cells[endpoint].owner.as_mut())
+            .expect("an owner stands")
+            .close(now);
+        for _ in 0..1_000 {
+            let owner = self.cells[endpoint].owner.as_ref();
+            if owner.is_some_and(|owner| owner.blockers().is_none()) {
+                break;
+            }
+            self.round();
+        }
+        let owner = self.cells[endpoint].owner.take().expect("an owner stands");
+        assert!(owner.shutdown().is_ok(), "the closed owner drained");
+    }
+
+    /// One round as one controller round: each link's advance, the driver's turn, and for each owner that stands and is not silent its device's tick and its poll with its coverage of the INVALIDATEs it holds. Behind the driver's turn each link's datagrams toward its owner are decoded, and what stands toward an address with no owner vanishes.
+    fn round(&mut self) -> Option<u64> {
+        let (turn, now) = (self.turn, self.now());
+        let Self {
+            driver,
+            cells,
+            stranger,
+            ..
+        } = self;
+        let nets: Vec<_> = cells.iter().map(|cell| Rc::clone(&cell.net)).collect();
+        let mut advance = || {
+            nets.iter().for_each(|net| net.borrow_mut().advance(turn));
+            stranger.borrow_mut().advance(turn);
+        };
+        let mut next = None;
+        let seen = RefCell::new(Vec::new());
+        let mut drive = || {
+            next = driver.turn(now);
+            // Every datagram toward an owner is in flight here at least once, since the owners receive after the driver's turn.
+            for net in &nets {
+                let mut frames = Vec::new();
+                net.borrow_mut().retain(1, |bytes| {
+                    frames.extend(headers(bytes));
+                    true
+                });
+                seen.borrow_mut().push(frames);
+            }
+        };
+        let mut acts = vec![
+            Act::new(Actor::Link(0), &mut advance),
+            Act::new(Actor::Client(0), &mut drive),
+        ];
+        round(&mut acts);
+        drop(acts);
+        for (cell, frames) in cells.iter_mut().zip(seen.into_inner()) {
+            for header in frames {
+                let asks = matches!(header.kind, Kind::Get | Kind::PutBegin | Kind::Invalidate);
+                if asks {
+                    cell.keys.insert(header.key);
+                }
+                if header.kind == Kind::PutBegin {
+                    cell.begins.insert((header.key, header.request));
+                }
+            }
+            let Some(owner) = cell.owner.as_mut() else {
+                cell.net.borrow_mut().clear(1);
+                continue;
+            };
+            if cell.silent {
+                continue;
+            }
+            if let Some(control) = &cell.control {
+                control.tick(64);
+            }
+            owner.poll(now);
+            if let Some(coverage) = cell.coverage.as_mut() {
+                let covered = owner.cover_pending(coverage, &mut Vec::new(), now);
+                assert!(covered.is_ok(), "the owner keeps its fencing");
+            }
+        }
+        self.turn += 1;
+        next
+    }
+
+    /// Rounds until `met` holds of the scene, at most `rounds`.
+    fn until(&mut self, rounds: u64, what: &str, met: impl Fn(&Self) -> bool) {
+        for _ in 0..rounds {
+            if met(self) {
+                return;
+            }
+            self.round();
+        }
+        panic!("{what} within {rounds} rounds");
+    }
+
+    /// The driver's rows, one for each endpoint.
+    fn rows(&self) -> Vec<PeerRow> {
+        self.driver.peers().collect()
+    }
+
+    /// Whether `endpoint` holds an active session that its slot admitted.
+    fn serves(&self, endpoint: usize) -> bool {
+        let row = self.rows()[endpoint];
+        row.admitted && row.session.active.is_some()
+    }
+
+    /// Submits `request` for `key` at the next round's time with a deadline `wait_us` later, its buffer holding `bytes` followed by zeros up to both caps.
+    fn submit(
+        &mut self,
+        key: [u8; 32],
+        request: Request,
+        bytes: &[u8],
+        wait_us: u64,
+    ) -> OperationId {
+        let mut buffer = vec![0; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        let now = self.now();
+        let submit = Submit {
+            key,
+            request,
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + wait_us,
+            buffer: buffer.into(),
+        };
+        (self.driver.submit(submit, now)).expect("the table takes the submit")
+    }
+
+    /// Rounds until operation `id` has its terminal, at most `rounds`, and takes it.
+    fn end(&mut self, id: OperationId, rounds: u64) -> Terminal {
+        for _ in 0..rounds {
+            self.round();
+            if let Taken::Done(terminal) = self.driver.take(id) {
+                return terminal;
+            }
+        }
+        panic!("the operation ends within {rounds} rounds");
+    }
+
+    /// Puts `bytes` under `key` at `version` and returns its terminal.
+    fn put(&mut self, key: [u8; 32], version: u64, bytes: &[u8]) -> Terminal {
+        let id = self.submit(key, put_of(version, bytes), bytes, 400_000);
+        self.end(id, 4_000)
+    }
+}
+
+/// A put of `bytes`, no metadata, at cache version `version`.
+fn put_of(version: u64, bytes: &[u8]) -> Request {
+    Request::Put {
+        version: CacheVersion(version),
+        metadata_len: 0,
+        body_len: bytes.len() as u32,
+        ttl_ms: 60_000,
+    }
+}
+
+/// A two-slot list, one endpoint a slot, and a one-slot list of two endpoints, each under the scenes' shards.
+fn two_slots() -> [Slot<'static>; 2] {
+    [0, 1].map(|at| Slot {
+        shard: shard(SHARDS[at as usize]),
+        endpoints: if at == 0 { &[0] } else { &[1] },
+    })
+}
+
+/// What one get, one put and one invalidate of a key's object ended as, each through the driver: the put first, then the get of its bytes, then the invalidate of its version.
+fn serve(scene: &mut Owners<'_>, key: [u8; 32], bytes: &[u8]) -> [Terminal; 3] {
+    let put = scene.put(key, 1, bytes);
+    let get = scene.submit(key, Request::Get, &[], 400_000);
+    let get = scene.end(get, 4_000);
+    let asked = Request::Invalidate { low: 1, high: 1 };
+    let invalidate = scene.submit(key, asked, &[], 400_000);
+    [put, get, scene.end(invalidate, 4_000)]
+}
+
+/// The two-slot history. Slot 1 is dark at first: its get, its put and its invalidate each end `OwnerUnavailable` by no endpoint, and no frame that carries their key reaches slot 0's owner. Then slot 1's owner starts, both owners hold a session at once, each admitted under its slot's declared shard, and a put, a get of its bytes and an invalidate of each slot's key end by that slot's endpoint, with each key's frames on its own slot's link alone. The key function is the production one: keys of first byte 100 and 102 go to slot 0, of 101 and 103 to slot 1.
+fn the_two_slot_history() {
+    owners(0x2510, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "slot 0's owner serves", |scene| scene.serves(0));
+        let dark = [
+            (Request::Get, Vec::new()),
+            (put_of(1, b"dark"), b"dark".to_vec()),
+            (Request::Invalidate { low: 1, high: 1 }, Vec::new()),
+        ];
+        for (asked, bytes) in dark {
+            let id = scene.submit(key(101), asked, &bytes, 400_000);
+            let ended = scene.end(id, 4);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::OwnerUnavailable, None),
+                "a dark slot's {asked:?} ended otherwise"
+            );
+        }
+        assert!(
+            !scene.cells[0].keys.contains(&key(101)),
+            "a frame of the dark slot's key reached the other slot's owner"
+        );
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        let rows = scene.rows();
+        for (at, row) in rows.iter().enumerate() {
+            let named = row.session.active.map(|active| active.shard);
+            assert_eq!(
+                (row.slot, row.fault, named),
+                (at as u32, None, Some(shard(SHARDS[at]))),
+                "endpoint {at} holds no session of its slot's shard"
+            );
+        }
+        let nonce = |row: &PeerRow| row.session.active.map(|active| active.owner_nonce);
+        assert_ne!(
+            nonce(&rows[0]),
+            nonce(&rows[1]),
+            "two owners bear one boot nonce"
+        );
+        for (slot, first) in [(0, 100), (1, 101), (0, 102), (1, 103)] {
+            let bytes = [first; 300];
+            let ended = serve(&mut scene, key(first), &bytes);
+            let outcomes = ended
+                .each_ref()
+                .map(|ended| (ended.outcome, ended.endpoint));
+            let by = Some(slot);
+            let expected = [Outcome::Published, Outcome::Complete, Outcome::Acknowledged];
+            assert_eq!(
+                outcomes,
+                expected.map(|outcome| (outcome, by)),
+                "key {first}"
+            );
+            assert_eq!(ended[1].bytes(), bytes, "key {first} read other bytes");
+        }
+        let of_slot = |slot: u8| BTreeSet::from([key(100 + slot), key(102 + slot)]);
+        assert_eq!(
+            scene.cells[0].keys,
+            of_slot(0),
+            "the keys slot 0's owner was asked"
+        );
+        assert_eq!(
+            scene.cells[1].keys,
+            of_slot(1),
+            "the keys slot 1's owner was asked"
+        );
+        assert_eq!(scene.driver.counters().strangers, 0);
+    });
+}
+
+#[test]
+fn both_owners_hold_a_session_and_each_keys_requests_reach_its_slots_owner() {
+    the_two_slot_history();
+}
+
+/// The control: a router that tries the next slot's endpoints behind a slot's own sends the dark slot's requests to slot 0's owner, so they end by that owner in place of `OwnerUnavailable`.
+#[test]
+#[should_panic(expected = "a dark slot's Get ended otherwise")]
+fn negative_control_a_router_that_tries_the_next_slot_serves_a_dark_slots_request_elsewhere() {
+    let _planted = plant(Plant::NextSlot);
+    the_two_slot_history();
+}
+
+/// One slot of two endpoints under shard 7, and beside it a slot of one endpoint under shard 9.
+fn a_pair_and_one() -> [Slot<'static>; 2] {
+    [
+        Slot {
+            shard: shard(SHARDS[0]),
+            endpoints: &[0, 1],
+        },
+        Slot {
+            shard: shard(SHARDS[1]),
+            endpoints: &[2],
+        },
+    ]
+}
+
+/// Whether the policy's record of `endpoint` reads down.
+fn down(scene: &Owners<'_>, endpoint: usize) -> Option<u64> {
+    match scene.driver.record_of(endpoint).standing {
+        Standing::Down { next_open_us } => Some(next_open_us),
+        Standing::Opening { .. } | Standing::Up { .. } => None,
+    }
+}
+
+/// The takeover with the former owner still answering. Slot 0 lists the owner and a standby; the standby's address is dark while the owner serves, so its openings fail and its backoff stands above one opening time. The standby then starts under a higher tenure of the slot's shard, and the former owner goes on answering. While the standby's opening is in flight, a get of a 200,000-byte object (`get`) and a put of one (`put`) are sent to the former owner. The standby's READY raises the shared route above the former owner's tenure: the get its session held ends `Failed` and the put `Unknown`, each by no endpoint, and neither is sent again, so the get's key reaches the standby in no frame and the put leaves under one request field, toward the former owner alone. The slot's next put is refused unsent by the former owner's client, goes to the standby and ends `Published` by it, with no frame of its key toward the former owner, and its get returns its bytes.
+fn the_takeover(get: bool, put: bool) {
+    owners(0x7A4E, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        let object = payload(200_000, 1);
+        let stored = scene.put(key(100), 1, &object);
+        assert_eq!(
+            (stored.outcome, stored.endpoint),
+            (Outcome::Published, Some(0))
+        );
+        scene.until(4_000, "the standby's openings fail twice", |scene| {
+            scene.driver.record_of(1).failed >= 2 && down(scene, 1).is_some()
+        });
+        scene.launch(1, (SHARDS[0], 2, 0));
+        scene.until(4_000, "the standby's next opening", |scene| {
+            down(scene, 1).is_none()
+        });
+        let flying_get = get.then(|| scene.submit(key(100), Request::Get, &[], 400_000));
+        let flying_put = put.then(|| scene.submit(key(102), put_of(1, &object), &object, 400_000));
+        scene.until(400, "the standby's READY", |scene| scene.serves(1));
+        assert!(
+            scene.serves(0),
+            "the former owner's session was not left as it stood"
+        );
+        if let Some(flying) = flying_get {
+            let ended = scene.end(flying, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Failed, None),
+                "the get in flight at the takeover"
+            );
+            assert!(
+                !scene.cells[1].keys.contains(&key(100)),
+                "the get in flight at the takeover was sent to the standby"
+            );
+        }
+        if let Some(flying) = flying_put {
+            let ended = scene.end(flying, 400);
+            let begun = |cell: &Cell<'_>| {
+                cell.begins
+                    .iter()
+                    .filter(|begin| begin.0 == key(102))
+                    .count()
+            };
+            assert_eq!(
+                (begun(&scene.cells[0]), begun(&scene.cells[1])),
+                (1, 0),
+                "the put in flight at the takeover left under another count of request fields"
+            );
+            assert_eq!((ended.outcome, ended.endpoint), (Outcome::Unknown, None));
+        }
+        let next = scene.put(key(104), 1, b"behind the takeover");
+        assert_eq!(
+            (next.outcome, next.endpoint),
+            (Outcome::Published, Some(1)),
+            "the slot's next put"
+        );
+        assert!(
+            !scene.cells[0].keys.contains(&key(104)),
+            "a frame of the next put reached the former owner"
+        );
+        let read = scene.submit(key(104), Request::Get, &[], 400_000);
+        let read = scene.end(read, 400);
+        assert_eq!((read.outcome, read.endpoint), (Outcome::Complete, Some(1)));
+        assert_eq!(read.bytes(), b"behind the takeover");
+    });
+}
+
+#[test]
+fn a_standbys_ready_at_a_higher_tenure_takes_the_slots_next_request_while_the_former_owner_answers()
+{
+    the_takeover(true, true);
+}
+
+/// The control: a request its endpoint's session ended is offered to the slot's next endpoint, so the get that was sent to the former owner is sent to the standby too and ends by the standby's answer.
+#[test]
+#[should_panic(expected = "the get in flight at the takeover")]
+fn negative_control_a_request_offered_again_after_a_send_reaches_a_second_endpoint() {
+    let _planted = plant(Plant::OfferedAgain);
+    the_takeover(true, false);
+}
+
+/// The control: the same slot move for a put sends it under a second request field, toward the standby.
+#[test]
+#[should_panic(expected = "the put in flight at the takeover left under another count")]
+fn negative_control_a_slot_move_that_sends_the_put_again_begins_it_twice() {
+    let _planted = plant(Plant::OfferedAgain);
+    the_takeover(false, true);
+}
+
+/// The owner leaves. Slot 0 lists the owner and a standby, slot 1 one endpoint, and the addresses of the standby and of slot 1's endpoint are dark, so three openings of each have failed and each waits the ceiling of four opening times for its next. In the turn of the standby's third failure the standby starts under a higher tenure and the former owner stops taking turns. A get admitted there ends by its wait of 2 ms with its first frame taken and no datagram since, which is silence: one floor past its admission the policy opens the former owner's session again, so its record leaves up. In that turn the standby's record, and no other, is hastened: its count of failed openings is zero and its next opening stands one opening time behind the turn, where slot 1's endpoint keeps its three failures and its time. The standby's READY then comes within twice the opening time of the former owner's leaving, and the slot's next put ends `Published` by the standby. `record` says whether the hastened record is read; the control reads the bound alone.
+fn the_owner_leaves(record: bool) {
+    owners(0x1EF7, &a_pair_and_one(), 3, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        let stored = scene.put(key(100), 1, b"ahead of the leaving");
+        assert_eq!(stored.outcome, Outcome::Published);
+        scene.until(8_000, "the standby's third opening fails", |scene| {
+            scene.driver.record_of(1).failed >= 3 && down(scene, 1).is_some()
+        });
+        let waits = down(&scene, 1).expect("the standby's record reads down");
+        assert!(
+            waits >= scene.now() + 3 * OPEN_US,
+            "the standby's backoff stands below three opening times"
+        );
+        let elsewhere = scene.driver.record_of(2);
+        assert_eq!(
+            elsewhere,
+            scene.driver.record_of(1),
+            "the dark endpoints differ"
+        );
+        scene.launch(1, (SHARDS[0], 2, 0));
+        scene.cells[0].silent = true;
+        let short = scene.submit(key(100), Request::Get, &[], 2_000);
+        assert_eq!(scene.end(short, 40).outcome, Outcome::Expired);
+        scene.until(100, "the former owner's record leaves up", |scene| {
+            !scene.driver.record_of(0).up()
+        });
+        let left_us = scene.now() - ROUND_US;
+        if record {
+            let hastened = scene.driver.record_of(1);
+            let standing = Standing::Down {
+                next_open_us: left_us + OPEN_US,
+            };
+            assert_eq!(
+                (hastened.failed, hastened.standing),
+                (0, standing),
+                "the slot's other peer was not hastened"
+            );
+            assert_eq!(
+                scene.driver.record_of(2),
+                elsewhere,
+                "a peer of another slot was hastened"
+            );
+            let opening = Standing::Opening { began_us: left_us };
+            assert_eq!(scene.driver.record_of(0).standing, opening);
+        }
+        let bound = 2 * OPEN_US / ROUND_US;
+        scene.until(
+            bound,
+            "the standby serves within twice the opening time of the owner's leaving",
+            |scene| scene.serves(1),
+        );
+        let next = scene.put(key(102), 1, b"behind the leaving");
+        assert_eq!((next.outcome, next.endpoint), (Outcome::Published, Some(1)));
+    });
+}
+
+#[test]
+fn a_peer_that_leaves_up_hastens_its_slots_other_peers_and_the_slot_serves_within_the_bound() {
+    the_owner_leaves(true);
+}
+
+/// The control: with no reset of the slot's other peers the standby keeps its backoff of four opening times, and its READY comes later than twice the opening time behind the former owner's leaving.
+#[test]
+#[should_panic(expected = "the standby serves within twice the opening time")]
+fn negative_control_with_no_reset_of_the_slots_other_peers_the_standby_serves_late() {
+    let _planted = plant(Plant::NoReset);
+    the_owner_leaves(false);
+}
+
+/// [`Record::hastened`](crate::net::driver::Record::hastened) over each standing, at 1,000,000 microseconds under the fixtures' opening time of 25,000: a record that reads down far ahead opens one opening time behind the reset, one that would open sooner keeps its time, and both lose their count of failed openings; an opening in flight and a record that reads up keep their standing; the generation stands; and a reset at the last microsecond opens there.
+#[test]
+fn a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_session() {
+    use crate::net::driver::{Bounds, Record};
+    let bounds = Bounds::new(POLICY, &client_config(0)).expect("the fixtures' policy");
+    let (now, far) = (1_000_000, 9_000_000);
+    let record = |failed, standing| Record {
+        generation: 7,
+        failed,
+        standing,
+    };
+    let down = |next_open_us| Standing::Down { next_open_us };
+    let opening = Standing::Opening { began_us: 990_000 };
+    let up = Standing::Up {
+        silence_us: Some(far),
+    };
+    let rows = [
+        (record(3, down(far)), now, record(0, down(now + OPEN_US))),
+        (record(3, down(now + 1)), now, record(0, down(now + 1))),
+        (record(3, down(0)), now, record(0, down(0))),
+        (record(2, opening), now, record(0, opening)),
+        (record(0, up), now, record(0, up)),
+        (
+            record(1, down(u64::MAX)),
+            u64::MAX,
+            record(0, down(u64::MAX)),
+        ),
+    ];
+    for (before, at, after) in rows {
+        assert_eq!(before.hastened(&bounds, at), after, "{before:?} at {at}");
+    }
+}
+
+/// An endpoint that stands in the wrong slot. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 11, which no slot declares; the owners at endpoints 1 and 2 announce their slots' shards. Endpoint 0's row holds its slot's fault, the shard its READY named, and reads not admitted, beside an active session; the other two rows read admitted with no fault. Slot 0's put is offered to endpoint 0 in no frame and ends `Published` by endpoint 1, and slot 1's put by endpoint 2: the undeclared shard took a route of the table, which holds slots plus endpoints, and every declared shard still has its own.
+#[test]
+fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves()
+ {
+    owners(0x5107, &a_pair_and_one(), 3, 3, |mut scene| {
+        scene.launch(0, (11, 1, 0));
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.launch(2, (SHARDS[1], 1, 0));
+        scene.until(4_000, "every owner's READY", |scene| {
+            (scene.rows().iter()).all(|row| row.session.active.is_some())
+        });
+        let rows = scene.rows();
+        let read = |row: &PeerRow| (row.slot, row.admitted, row.fault);
+        assert_eq!(read(&rows[0]), (0, false, Some(shard(11))));
+        assert_eq!(read(&rows[1]), (0, true, None));
+        assert_eq!(read(&rows[2]), (1, true, None));
+        for (first, endpoint) in [(100, 1), (101, 2)] {
+            let ended = scene.put(key(first), 1, b"declared");
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Published, Some(endpoint)),
+                "the put of key {first}"
+            );
+        }
+        assert!(
+            scene.cells[0].keys.is_empty(),
+            "the endpoint under its slot's fault was sent a request"
+        );
+        let table = (scene.routes.held(), scene.routes.capacity());
+        assert_eq!(
+            table,
+            (3, routes_needed(2, 3)),
+            "routes held, of the table's"
+        );
+        assert_eq!(scene.routes.refused(), 0);
+    });
+}
+
+/// The READY check holds at every activating READY of one endpoint, in both directions. The slot's one endpoint is admitted under the slot's shard and serves a put. Its owner stops, an owner of shard 11 starts at the address, and the driver opens a new session: the READY that activates it names shard 11, so the endpoint holds the slot's fault, is no longer admitted, and the slot's put ends `OwnerUnavailable` by no endpoint with no BEGIN on the link. That owner stops, an owner of the slot's shard starts at a higher tenure, and the next session's READY names the declared shard: the endpoint is admitted again with no fault, and the slot's put ends `Published`.
+#[test]
+fn an_endpoints_admission_follows_each_activating_ready_in_both_directions() {
+    let slots = &a_pair_and_one()[..1];
+    let slot = [Slot {
+        endpoints: &[0],
+        ..slots[0]
+    }];
+    owners(0x0B07, &slot, 1, 3, |mut scene| {
+        let verdict = |scene: &Owners<'_>| {
+            let row = scene.rows()[0];
+            (row.admitted, row.fault, row.session.activations)
+        };
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the first READY", |scene| scene.serves(0));
+        assert_eq!(verdict(&scene), (true, None, 1));
+        assert_eq!(scene.put(key(100), 1, b"first").outcome, Outcome::Published);
+
+        scene.kill(0);
+        scene.launch(0, (11, 1, 0));
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        scene.until(400, "the READY of the owner of another shard", |scene| {
+            scene.rows()[0].session.activations == 2
+        });
+        assert_eq!(verdict(&scene), (false, Some(shard(11)), 2));
+        let refused = scene.put(key(102), 1, b"second");
+        assert_eq!(
+            (refused.outcome, refused.endpoint),
+            (Outcome::OwnerUnavailable, None)
+        );
+        assert!(
+            !scene.cells[0].keys.contains(&key(102)),
+            "a request was sent to the endpoint under its slot's fault"
+        );
+
+        scene.kill(0);
+        scene.launch(0, (SHARDS[0], 2, 0));
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        scene.until(400, "the READY of the slot's shard", |scene| {
+            scene.rows()[0].session.activations == 3
+        });
+        assert_eq!(verdict(&scene), (true, None, 3));
+        let served = scene.put(key(104), 1, b"third");
+        assert_eq!(
+            (served.outcome, served.endpoint),
+            (Outcome::Published, Some(0))
+        );
+    });
+}
+
+/// A slot whose successor is no peer of the client. Both slots serve, and a get of a 200,000-byte object is in flight at slot 0's one endpoint when the shard's route is raised above that endpoint's tenure, as the READY of a successor would raise it for a client that listed the successor; this client does not. The get ends `Failed` by no endpoint with no byte: no response of the deposed tenure is admitted behind the raised route. Slot 0's next get, put and invalidate each end `OwnerUnavailable` by no endpoint, no frame of their key leaves toward either owner, and slot 1 goes on serving.
+#[test]
+fn a_slot_whose_successor_is_no_peer_ends_its_requests_owner_unavailable_and_sends_none_elsewhere()
+{
+    use crate::failover::route::HighWater;
+    use crate::net::ownership::{ActivatedEpoch, Tenure};
+    owners(0x0A11, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        let object = payload(200_000, 3);
+        assert_eq!(scene.put(key(100), 1, &object).outcome, Outcome::Published);
+        let flying = scene.submit(key(100), Request::Get, &[], 400_000);
+        scene.round();
+        scene.round();
+        let Some(HighWater::Bound(tenure)) = scene.routes.route(shard(SHARDS[0])) else {
+            panic!("slot 0's route is bound");
+        };
+        let above = Tenure {
+            epoch: ActivatedEpoch::new(tenure.epoch.get() + 2).expect("an even epoch"),
+            ..tenure
+        };
+        let raised = scene.routes.admit(shard(SHARDS[0]), above, || None);
+        assert!(raised, "a response at a higher tenure raises the route");
+        let ended = scene.end(flying, 400);
+        assert_eq!(
+            (ended.outcome, ended.status, ended.endpoint),
+            (Outcome::Failed, Some(Status::SessionMismatch), None)
+        );
+        assert!(
+            ended.bytes().is_empty(),
+            "the deposed tenure's bytes came back"
+        );
+        let behind = [
+            (Request::Get, Vec::new()),
+            (put_of(1, b"behind"), b"behind".to_vec()),
+            (Request::Invalidate { low: 1, high: 1 }, Vec::new()),
+        ];
+        for (asked, bytes) in behind {
+            let id = scene.submit(key(102), asked, &bytes, 400_000);
+            let ended = scene.end(id, 4);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::OwnerUnavailable, None),
+                "{asked:?} of the slot whose successor is unlisted"
+            );
+        }
+        let asked = |cell: &Cell<'_>| cell.keys.contains(&key(102));
+        assert!(!asked(&scene.cells[0]) && !asked(&scene.cells[1]));
+        let other = scene.put(key(101), 1, b"the other slot");
+        assert_eq!(
+            (other.outcome, other.endpoint),
+            (Outcome::Published, Some(1))
+        );
+    });
+}
+
+/// A datagram of no configured peer reaches no client and is counted. Two datagrams stand on the stranger's link, whose datagrams the transport attributes to no peer, while both slots serve: the turn that receives them counts two strangers, no client's poll accepted or dropped one, both sessions stand as they stood, and the hub holds no lease behind the turn.
+#[test]
+fn a_strangers_datagrams_reach_no_client_and_are_counted() {
+    owners(0x57A6, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        let before = (scene.rows(), scene.driver.counters());
+        assert_eq!(before.1.strangers, 0);
+        for _ in 0..2 {
+            scene.stranger.borrow_mut().inject(0, &[0x5A; 256]);
+        }
+        scene.round();
+        let counters = scene.driver.counters();
+        assert_eq!(counters.strangers, 2);
+        assert_eq!((counters.fetch, counters.failed_polls), (before.1.fetch, 0));
+        assert_eq!(
+            scene.rows(),
+            before.0,
+            "a stranger's datagram moved a session"
+        );
+        assert_eq!(scene.driver.hub_held(), 0);
+    });
+}
+
+/// The hub over two links, with no driver: one datagram stands on each link. The turn's one receive takes both. Port 0's receive is handed the datagram of link 0 alone, as from peer 0, and port 1 is not polled, so the hub still holds link 1's datagram; the end of the turn drops it, and the hub holds no lease and the pool no buffer. In the next turn port 1 is handed link 1's datagram, as from peer 0 as well, and port 0 nothing.
+fn the_hub_behind_its_turns() {
+    let packets = test_arena(16, 16384);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, 8).unwrap();
+    let (first, _far, a) = network(64, 8384, 1, Default::default());
+    let (second, _other, b) = network(64, 8384, 2, Default::default());
+    let hub = Hub::new(Mux::new(vec![first, second]), &receive, 8, 2);
+    let mut ports = [0, 1].map(|at| Port::new(&hub, PeerId(at)));
+    fn polled<'m>(
+        port: &mut Port<'m, Mux<'m>>,
+        receive: &PacketPool<'m>,
+    ) -> Vec<(u8, Option<PeerId>)> {
+        let (mut into, mut meta) = ([None, None], [Received::default(); 2]);
+        let got = port.receive(receive, &mut into, &mut meta).unwrap();
+        let handed: Vec<_> = (into.iter().flatten())
+            .zip(meta)
+            .map(|(lease, meta)| (lease.bytes()[0], meta.peer))
+            .collect();
+        assert_eq!(got, handed.len());
+        handed
+    }
+    a.borrow_mut().inject(0, &[0xA0; 64]);
+    b.borrow_mut().inject(0, &[0xB1; 64]);
+    assert_eq!(hub.borrow_mut().receive(), 2);
+    assert_eq!(polled(&mut ports[0], &receive), [(0xA0, Some(PeerId(0)))]);
+    assert_eq!(
+        hub.borrow().held(),
+        1,
+        "the datagram of the port no poll took"
+    );
+    hub.borrow_mut().finish();
+    let behind = (hub.borrow().held(), receive.not_free());
+    assert_eq!(behind, (0, 0), "the hub kept a lease behind its turn");
+    b.borrow_mut().inject(0, &[0xB2; 64]);
+    assert_eq!(hub.borrow_mut().receive(), 1);
+    assert_eq!(polled(&mut ports[0], &receive), []);
+    assert_eq!(polled(&mut ports[1], &receive), [(0xB2, Some(PeerId(0)))]);
+    hub.borrow_mut().finish();
+    assert_eq!(hub.borrow().strangers(), 0);
+}
+
+#[test]
+fn the_hub_files_each_datagram_for_its_own_port_and_holds_no_lease_behind_a_turn() {
+    the_hub_behind_its_turns();
+}
+
+/// The control: a hub that keeps what no port took holds the unpolled port's lease behind its turn.
+#[test]
+#[should_panic(expected = "the hub kept a lease behind its turn")]
+fn negative_control_a_hub_that_keeps_an_unpolled_clients_leases_holds_one_behind_its_turn() {
+    let _planted = plant(Plant::LeasesKept);
+    the_hub_behind_its_turns();
+}
+
+/// Under a deposed owner's flood each completion reaches its own request. Slot 0 lists its owner at endpoint 0 and, at endpoint 2, the owner of an earlier tenure of its shard; slot 1 lists endpoint 1. A get of a 200,000-byte object is in flight on each slot while eight datagrams a round arrive from the deposed owner's address, which its own client drops. Each get ends `Complete` by its own slot's endpoint with its own object's bytes, and the hub holds no lease behind any turn.
+#[test]
+fn under_a_deposed_owners_flood_each_completion_reaches_its_own_request() {
+    let slots = [
+        Slot {
+            shard: shard(SHARDS[0]),
+            endpoints: &[0, 2],
+        },
+        two_slots()[1],
+    ];
+    owners(0xF100D, &slots, 3, 3, |mut scene| {
+        scene.launch(2, (SHARDS[0], 1, 0));
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "every owner's READY", |scene| {
+            (scene.rows().iter()).all(|row| row.admitted && row.session.active.is_some())
+        });
+        let objects = [payload(200_000, 5), payload(200_000, 6)];
+        for (at, object) in objects.iter().enumerate() {
+            let stored = scene.put(key(100 + at as u8), 1, object);
+            let by = Some(at as u32);
+            assert_eq!((stored.outcome, stored.endpoint), (Outcome::Published, by));
+        }
+        let gets = [100, 101].map(|first| scene.submit(key(first), Request::Get, &[], 400_000));
+        let mut ended = [None, None];
+        for _ in 0..2_000 {
+            for _ in 0..8 {
+                scene.cells[2].net.borrow_mut().inject(0, &[0xF1; 512]);
+            }
+            scene.round();
+            assert_eq!(scene.driver.hub_held(), 0, "a lease behind a turn");
+            for (ended, id) in ended.iter_mut().zip(gets) {
+                if let Taken::Done(terminal) = scene.driver.take(id) {
+                    *ended = Some(terminal);
+                }
+            }
+            if ended.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        for (at, (ended, object)) in ended.into_iter().zip(objects).enumerate() {
+            let ended = ended.expect("each get ends under the flood");
+            let by = Some(at as u32);
+            assert_eq!((ended.outcome, ended.endpoint), (Outcome::Complete, by));
+            assert_eq!(ended.bytes(), object, "get {at} read another object");
+        }
+    });
+}
+
+/// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
+///
+/// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`.
+fn the_build_of_a_driver_for_several_owners() {
+    let slot = |number, endpoints| Slot {
+        shard: shard(number),
+        endpoints,
+    };
+    let wide = Stand {
+        buffers: 65 + 48,
+        ..STAND
+    };
+    let build = |clients: &[ClientConfig], slots: &[Slot<'_>], stand: Stand| {
+        let config = DriverConfig {
+            clients,
+            slots,
+            key_function: key_number,
+            ..config()
+        };
+        refusal_over(config, &mut EngineBudget::new(1 << 24), stand)
+    };
+    let two = [client_config(0); 2];
+    let apart = [slot(7, &[0]), slot(9, &[1])];
+    assert_eq!(build(&two, &apart, wide), (None, 2));
+    assert_eq!(build(&two, &[slot(7, &[0, 1])], wide), (None, 2));
+    assert_eq!(build(&two, &[slot(7, &[1, 0])], wide), (None, 2));
+    let refused: [&[Slot<'_>]; 6] = [
+        &[slot(7, &[0])],
+        &[slot(7, &[0]), slot(7, &[1])],
+        &[slot(9, &[0]), slot(7, &[1])],
+        &[slot(7, &[0, 0]), slot(9, &[1])],
+        &[slot(7, &[0]), slot(9, &[2])],
+        &[slot(7, &[0, 1]), slot(9, &[])],
+    ];
+    for slots in refused {
+        let built = build(&two, slots, wide);
+        assert_eq!(built, (Some(DriverError::Slots), 0), "{slots:?}");
+    }
+    assert_eq!(build(&[], &apart, wide), (Some(DriverError::Clients), 0));
+    let one_board = Stand {
+        boards: Some(1),
+        ..wide
+    };
+    let built = build(&two, &apart, one_board);
+    assert_eq!(built, (Some(DriverError::Clients), 0));
+    let routes = |routes| Stand { routes, ..wide };
+    assert_eq!(build(&two, &apart, routes(3)).0, Some(DriverError::Routes));
+    assert_eq!(build(&two, &apart, routes(4)).0, None);
+
+    let mut narrow = two;
+    narrow[1].caps.window = 0;
+    let config = DriverConfig {
+        clients: &narrow,
+        slots: &apart,
+        key_function: key_number,
+        ..config()
+    };
+    let mut budget = EngineBudget::new(1 << 24);
+    budget.charge(1_000).expect("a charge ahead of the build");
+    let built = refusal_over(config, &mut budget, wide);
+    let caps = DriverError::Client(ClientError::Caps);
+    assert_eq!((built, budget.used()), ((Some(caps), 1), 1_000));
+    let one_nonce = Stand {
+        one_nonce: true,
+        ..wide
+    };
+    let built = build(&two, &apart, one_nonce);
+    assert_eq!(built, (Some(DriverError::Nonce), 2));
+
+    let boxed = |boxes| ClientConfig {
+        fetch: FetchConfig {
+            boxes,
+            ..client_config(0).fetch
+        },
+        ..client_config(0)
+    };
+    let shared = |reserve| Stand {
+        buffers: 32,
+        reserve,
+        ring: 16,
+        ..STAND
+    };
+    let four = [boxed(4); 2];
+    assert_eq!(build(&four, &apart, shared(24)), (None, 2));
+    let pool = DriverError::Client(ClientError::Pool);
+    assert_eq!(build(&four, &apart, shared(23)), (Some(pool), 0));
+    let built = build(&[boxed(5), boxed(4)], &apart, shared(24));
+    assert_eq!(
+        built,
+        (Some(DriverError::Boxes), 0),
+        "boxes that together pass the data capacity"
+    );
+}
+
+#[test]
+fn a_driver_for_several_owners_refuses_each_row_of_its_build_and_charges_nothing() {
+    the_build_of_a_driver_for_several_owners();
+}
+
+/// The control: a build that holds each client's boxes to the data capacity alone, with no sum over the clients, takes the two clients whose boxes each fit and together pass it.
+#[test]
+#[should_panic(expected = "boxes that together pass the data capacity")]
+fn negative_control_a_build_that_sums_no_boxes_takes_clients_whose_boxes_together_pass_the_cap() {
+    let _planted = plant(Plant::BoxesUnsummed);
+    the_build_of_a_driver_for_several_owners();
+}
+
+/// The slot counts of the stored vector.
+const COUNTS: [u32; 6] = [1, 2, 3, 4, 7, 8];
+
+/// The stored vector of the key function: a key's first byte and its slot under each of [`COUNTS`]. Each slot was computed apart from the function, by shell arithmetic as `((first - 100 + 256) % 256) % count`, for ten first bytes on both sides of the base and at both ends of a byte.
+const STORED: [(u8, [u32; 6]); 10] = [
+    (0, [0, 0, 0, 0, 2, 4]),
+    (1, [0, 1, 1, 1, 3, 5]),
+    (99, [0, 1, 0, 3, 3, 7]),
+    (100, [0, 0, 0, 0, 0, 0]),
+    (101, [0, 1, 1, 1, 1, 1]),
+    (103, [0, 1, 0, 3, 3, 3]),
+    (163, [0, 1, 0, 3, 0, 7]),
+    (199, [0, 1, 0, 3, 1, 3]),
+    (200, [0, 0, 1, 0, 2, 4]),
+    (255, [0, 1, 2, 3, 1, 3]),
+];
+
+/// The key function gives each stored key and slot count its stored slot. A key of the vector holds its first byte, thirty bytes of `0xEE` and a last byte of seven times the first, so a function that read any byte but the first would leave the vector. For every key the cluster profiles' fixture builds, key number `k` as the key of first byte `100 + k`, the slot is `k` modulo the count, which is the profiles' declared contract; and with no slot the function names none.
+fn the_key_function_over_its_vector() {
+    for (first, slots) in STORED {
+        let mut stored = [0xEE; 32];
+        (stored[0], stored[31]) = (first, first.wrapping_mul(7));
+        for (count, slot) in COUNTS.into_iter().zip(slots) {
+            assert_eq!(
+                key_number(&stored, count),
+                slot,
+                "the key of first byte {first} under {count} slots left the stored vector"
+            );
+        }
+    }
+    for number in 0..=155u8 {
+        for count in 1..=8 {
+            let built = key(KEY_NUMBER_BASE + number);
+            assert_eq!(key_number(&built, count), u32::from(number) % count);
+        }
+    }
+    assert_eq!(key_number(&key(101), 0), 0);
+}
+
+#[test]
+fn the_key_function_gives_each_stored_key_and_slot_count_its_stored_slot() {
+    the_key_function_over_its_vector();
+}
+
+/// The control: a key function that reads the key from its other end, its last byte in place of its first, leaves the stored vector.
+#[test]
+#[should_panic(expected = "left the stored vector")]
+fn negative_control_a_key_function_of_a_changed_byte_order_leaves_the_stored_vector() {
+    let _planted = plant(Plant::KeyReadBackwards);
+    the_key_function_over_its_vector();
+}
+
+/// The production key function's base is the base the cluster profiles' fixture adds to a key's number, so a change of either fails here.
+#[test]
+fn the_key_functions_base_is_the_cluster_profiles_base() {
+    assert_eq!(KEY_NUMBER_BASE, crate::net::world_tests::cluster::KEY_BASE);
+}

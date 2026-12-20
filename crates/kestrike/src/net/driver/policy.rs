@@ -1,4 +1,4 @@
-//! The session policy: one record for the peer and the one decision that says when the driver opens a session with it again.
+//! The session policy: one record for each peer and the one decision that says when the driver opens a session with it again.
 //!
 //! Invariants owned by this module:
 //!
@@ -151,6 +151,28 @@ impl Record {
             Standing::Down { next_open_us } => Some(next_open_us),
             Standing::Opening { began_us } => Some(bounds.abandon_us(began_us)),
             Standing::Up { silence_us } => silence_us,
+        }
+    }
+
+    /// Whether the session of the record's generation serves.
+    pub(in crate::net) fn up(&self) -> bool {
+        matches!(self.standing, Standing::Up { .. })
+    }
+
+    /// The record of a peer at `now_us`, the turn in which another peer of its slot left up: its count of failed openings is zero, and where it reads down its next opening comes no later than one opening time behind `now_us`. A standby whose openings failed while the slot's owner served has backed off toward the ceiling; the owner's leaving is the one event that makes an answer of the standby likely, so the backoff starts anew there.
+    ///
+    /// The reset stands outside [`decide`] and keeps its bounds: it returns no action, so it starts no opening and ends none; it moves a next-open time only earlier, and never before one opening time behind `now_us`; and it leaves a record that reads up, or that holds an opening in flight, at its standing and its generation. The driver hastens the other peers of the slot that was left, never the peer that left and never a peer of another slot.
+    pub(in crate::net) fn hastened(self, bounds: &Bounds, now_us: u64) -> Self {
+        let standing = match self.standing {
+            Standing::Down { next_open_us } => Standing::Down {
+                next_open_us: next_open_us.min(now_us.saturating_add(bounds.open_us)),
+            },
+            standing @ (Standing::Opening { .. } | Standing::Up { .. }) => standing,
+        };
+        Self {
+            failed: 0,
+            standing,
+            ..self
         }
     }
 }

@@ -1,0 +1,329 @@
+//! The hub: the driver's one transport and one receive view, shared by the engine clients of every endpoint.
+//!
+//! Invariants owned by this module:
+//!
+//! - ONE RECEIVE A TURN: [`Hub::receive`] makes the turn's one receive call on the transport, through the pool's one view, for at most the hub's batch, which is the least batch of the driver's clients. So the clients together post no second ring and no second batch against the pool's control reserve, and a client's own poll takes everything filed for it.
+//! - FILED BY PEER: a datagram reaches the [`Port`] of the endpoint whose index the transport attributed it to, and no other port. A datagram the transport attributed to no peer, or to a peer index at or above the endpoint count, is dropped at the receive and counted in the strangers.
+//! - EACH CLIENT SEES ITS ENDPOINT AS PEER 0: a port hands its client each datagram as from peer 0 and sends each of the client's datagrams to its own endpoint, so the engine client runs unchanged, one for each endpoint.
+//! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll.
+//! - The transport's device returns are taken once a turn, in [`Hub::finish`], behind the turn's sends; a port's own reclaim does nothing.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::net::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
+use crate::net::packet::{PacketLease, PacketPool};
+
+#[cfg(test)]
+use crate::net::driver_tests::{Plant, planted};
+
+/// The peer every engine client names its owner by.
+const OWNER: PeerId = PeerId(0);
+
+/// Datagrams one send call of a port carries to the transport under its endpoint's index.
+const SEND_CHUNK: usize = 8;
+
+/// One receive batch, each item under what the transport reported of its datagram.
+pub(in crate::net) struct Filing<T> {
+    items: Box<[Option<T>]>,
+    meta: Box<[Received]>,
+    /// The slots the last receive filled.
+    got: usize,
+    endpoints: u16,
+    strangers: u64,
+}
+
+impl<T> Filing<T> {
+    pub(in crate::net) fn new(batch: usize, endpoints: u16) -> Self {
+        Self {
+            items: std::iter::repeat_with(|| None).take(batch).collect(),
+            meta: vec![Received::default(); batch].into_boxed_slice(),
+            got: 0,
+            endpoints,
+            strangers: 0,
+        }
+    }
+
+    /// The bytes a filing of `batch` slots holds.
+    pub(super) fn bytes(batch: usize) -> usize {
+        batch.saturating_mul(size_of::<Option<T>>() + size_of::<Received>())
+    }
+
+    /// Files the first `got` slots, which a receive just filled: an item whose datagram the transport attributed to an endpoint stays for that endpoint's [`take`](Self::take), and every other item is dropped here and counted as a stranger's.
+    pub(in crate::net) fn file(&mut self, got: usize) {
+        self.got = got.min(self.items.len());
+        for at in 0..self.got {
+            let filed = (self.meta[at].peer).is_some_and(|peer| peer.0 < self.endpoints);
+            if !filed && self.items[at].take().is_some() {
+                self.strangers += 1;
+            }
+        }
+    }
+
+    /// Hands `hand` at most `room` of the items filed for `endpoint`, in arrival order, each with whether its datagram was truncated, and returns how many.
+    pub(in crate::net) fn take(
+        &mut self,
+        endpoint: PeerId,
+        room: usize,
+        mut hand: impl FnMut(T, bool),
+    ) -> usize {
+        let mut handed = 0;
+        for at in 0..self.got {
+            if handed == room {
+                break;
+            }
+            if self.meta[at].peer != Some(endpoint) {
+                continue;
+            }
+            if let Some(item) = self.items[at].take() {
+                hand(item, self.meta[at].truncated);
+                handed += 1;
+            }
+        }
+        handed
+    }
+
+    /// Drops every item no endpoint took.
+    pub(in crate::net) fn clear(&mut self) {
+        self.items[..self.got].fill_with(|| None);
+        self.got = 0;
+    }
+
+    /// The items filed and not taken.
+    #[cfg(any(test, kani))]
+    pub(in crate::net) fn held(&self) -> usize {
+        self.items.iter().flatten().count()
+    }
+}
+
+/// The driver's transport `D` behind one receive a turn, which every endpoint's [`Port`] shares.
+pub(in crate::net) struct Hub<'m, D> {
+    transport: D,
+    pool: &'m PacketPool<'m>,
+    filing: Filing<PacketLease<'m>>,
+    /// The failure of the turn's receive, which each port's receive of that turn returns.
+    failed: Option<DatagramError>,
+}
+
+impl<'m, D: Datagrams<'m>> Hub<'m, D> {
+    /// A hub over `transport` that receives at most `batch` datagrams a turn from `pool`'s buffers and files them for `endpoints` endpoints.
+    pub(in crate::net) fn new(
+        transport: D,
+        pool: &'m PacketPool<'m>,
+        batch: u32,
+        endpoints: u16,
+    ) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            transport,
+            pool,
+            filing: Filing::new(batch as usize, endpoints),
+            failed: None,
+        }))
+    }
+
+    /// The bytes a hub of `batch` receive slots holds beside its transport.
+    pub(super) fn bytes(batch: u32) -> usize {
+        Filing::<PacketLease<'m>>::bytes(batch as usize)
+    }
+
+    /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.
+    pub(in crate::net) fn receive(&mut self) -> usize {
+        let Filing { items, meta, .. } = &mut self.filing;
+        match self.transport.receive(self.pool, items, meta) {
+            Ok(got) => {
+                self.failed = None;
+                self.filing.file(got);
+                got
+            }
+            Err(error) => {
+                self.failed = Some(error);
+                0
+            }
+        }
+    }
+
+    /// Ends the turn: drops every lease no port took and takes the transport's device returns.
+    pub(in crate::net) fn finish(&mut self) {
+        #[cfg(test)]
+        let kept = planted(Plant::LeasesKept);
+        #[cfg(not(test))]
+        let kept = false;
+        if !kept {
+            self.filing.clear();
+        }
+        self.transport.reclaim();
+    }
+
+    /// Datagrams dropped at the receive as of no configured endpoint.
+    pub(in crate::net) fn strangers(&self) -> u64 {
+        self.filing.strangers
+    }
+
+    /// The leases filed and not taken.
+    #[cfg(test)]
+    pub(in crate::net) fn held(&self) -> usize {
+        self.filing.held()
+    }
+}
+
+/// One endpoint's side of the hub: the transport an engine client is built over.
+pub(in crate::net) struct Port<'m, D> {
+    hub: Rc<RefCell<Hub<'m, D>>>,
+    endpoint: PeerId,
+}
+
+impl<'m, D> Port<'m, D> {
+    /// The port of `endpoint` on `hub`.
+    pub(in crate::net) fn new(hub: &Rc<RefCell<Hub<'m, D>>>, endpoint: PeerId) -> Self {
+        Self {
+            hub: Rc::clone(hub),
+            endpoint,
+        }
+    }
+}
+
+impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
+    /// Hands over what the hub filed for this endpoint in the turn's receive, each datagram as from peer 0.
+    fn receive<'p>(
+        &mut self,
+        _pool: &'p PacketPool<'m>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let mut hub = self.hub.borrow_mut();
+        if let Some(error) = hub.failed {
+            return Err(error);
+        }
+        let room = into.len().min(meta.len());
+        let mut at = 0;
+        Ok(hub.filing.take(self.endpoint, room, |lease, truncated| {
+            into[at] = Some(lease);
+            meta[at] = Received {
+                peer: Some(OWNER),
+                truncated,
+            };
+            at += 1;
+        }))
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.hub.borrow().transport.rx_ring()
+    }
+
+    /// Nothing: the hub takes the transport's device returns once a turn.
+    fn reclaim(&mut self) {}
+
+    /// Sends `batch` to this endpoint: the client names its owner peer 0, and the transport is handed each datagram under the endpoint's own index.
+    fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
+        let mut hub = self.hub.borrow_mut();
+        if self.endpoint == OWNER {
+            return hub.transport.send(batch);
+        }
+        let mut sent = 0;
+        for chunk in batch.chunks(SEND_CHUNK) {
+            let mut named = [chunk[0]; SEND_CHUNK];
+            for (named, datagram) in named.iter_mut().zip(chunk) {
+                *named = Outgoing {
+                    peer: self.endpoint,
+                    ..*datagram
+                };
+            }
+            let taken = match hub.transport.send(&named[..chunk.len()]) {
+                Ok(taken) => taken,
+                // As the send contract has it, a call fails only before its first datagram: a later chunk's failure ends the accepted prefix.
+                Err(error) if sent == 0 => return Err(error),
+                Err(_) => break,
+            };
+            sent += taken;
+            if taken < chunk.len() {
+                break;
+            }
+        }
+        Ok(sent)
+    }
+}
+
+/// Kani proofs of the hub's filing: one receive batch, filed and then taken by every endpoint.
+///
+/// Bounds: eight endpoints and a batch of four slots, of which the receive filled any prefix. Each datagram is attributed to any peer index of the 65,536 or to no peer, and truncated or not. An item is its slot's number, so a proof tells which datagram a port was handed. The proofs cover the filing alone: the transport's receive, the leases' return to their pool and the clients' polls are the cases' of `net::driver_tests::owners` to show.
+#[cfg(kani)]
+mod verification {
+    use super::{Filing, PeerId, Received};
+
+    const ENDPOINTS: u16 = 8;
+    const BATCH: usize = 4;
+
+    /// A filing whose receive filled the first `got` of its slots, with the peer each slot's datagram is attributed to.
+    fn received() -> (Filing<u8>, [Option<PeerId>; BATCH], usize) {
+        let mut filing = Filing::new(BATCH, ENDPOINTS);
+        let got: usize = kani::any();
+        kani::assume(got <= BATCH);
+        let mut peers = [None; BATCH];
+        for at in 0..BATCH {
+            let peer = kani::any::<bool>().then(|| PeerId(kani::any()));
+            peers[at] = peer;
+            filing.meta[at] = Received {
+                peer,
+                truncated: kani::any(),
+            };
+            filing.items[at] = (at < got).then_some(at as u8);
+        }
+        (filing, peers, got)
+    }
+
+    /// Over every such batch: an endpoint's take hands it only datagrams the transport attributed to its own index; each datagram attributed to an endpoint is handed over exactly once, to that endpoint, with its truncation flag; each datagram attributed to no peer, or to an index at or above the endpoint count, is handed to no endpoint and counted once as a stranger's; and behind the takes the filing holds nothing.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn a_datagram_reaches_the_client_of_its_own_peer_alone_and_a_strangers_reaches_none() {
+        let (mut filing, peers, got) = received();
+        let truncated: [bool; BATCH] = std::array::from_fn(|at| filing.meta[at].truncated);
+        filing.file(got);
+        let mut handed = [0u8; BATCH];
+        let mut endpoint = 0;
+        while endpoint < ENDPOINTS {
+            let own = Some(PeerId(endpoint));
+            filing.take(PeerId(endpoint), BATCH, |item, cut| {
+                let at = usize::from(item);
+                assert!(peers[at] == own, "a datagram reached another peer's client");
+                assert!(cut == truncated[at]);
+                handed[at] += 1;
+            });
+            endpoint += 1;
+        }
+        let mut strangers = 0;
+        for at in 0..BATCH {
+            let known = peers[at].is_some_and(|peer| peer.0 < ENDPOINTS);
+            let filled = at < got;
+            assert!(handed[at] == u8::from(filled && known));
+            strangers += u64::from(filled && !known);
+        }
+        assert!(filing.strangers == strangers);
+        assert!(filing.held() == 0);
+        kani::cover!(got == BATCH && strangers == 0);
+        kani::cover!(got == BATCH && strangers == 2);
+        kani::cover!(peers[0] == Some(PeerId(7)) && peers[1] == Some(PeerId(8)) && got == 2);
+    }
+
+    /// The control: a planted filing by arrival order, which hands the datagram in slot `at` to endpoint `at` whatever peer the transport attributed it to. Its cover is satisfied by a batch in which the rule hands that datagram to another endpoint or to none, and its assertion shows that the two agree exactly where the transport attributed the datagram to peer `at`.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn a_planted_filing_by_arrival_order_hands_a_datagram_to_another_peers_client() {
+        let (mut filing, peers, got) = received();
+        let at: usize = kani::any();
+        kani::assume(at < got);
+        let by_arrival = PeerId(at as u16);
+        filing.file(got);
+        let mut by_rule = None;
+        let mut endpoint = 0;
+        while endpoint < ENDPOINTS {
+            filing.take(PeerId(endpoint), BATCH, |item, _| {
+                if usize::from(item) == at {
+                    by_rule = Some(PeerId(endpoint));
+                }
+            });
+            endpoint += 1;
+        }
+        kani::cover!(by_rule != Some(by_arrival));
+        assert!((by_rule == Some(by_arrival)) == (peers[at] == Some(by_arrival)));
+    }
+}

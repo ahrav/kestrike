@@ -483,6 +483,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         late_results: 2,
         failed_polls: 0,
         last_failure: None,
+        strangers: 0,
     });
     late_result(&shell, &handle);
     let counters = handle.counters();
@@ -531,6 +532,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         late_results: u64::MAX,
         failed_polls: 0,
         last_failure: None,
+        strangers: 0,
     });
     assert_eq!(
         handle.counters().late_results,
@@ -641,6 +643,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         late_results: 5,
         failed_polls: 0,
         last_failure: None,
+        strangers: 0,
     };
     shell.report(finished(4));
     let first = handle.counters();

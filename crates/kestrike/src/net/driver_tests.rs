@@ -21,7 +21,8 @@ use super::client::{Client, ClientConfig, ClientError, SessionState};
 use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, Refusal, Request, SessionPolicy, Standing, Submit, Taken, Terminal,
+    OperationId, Outcome, PeerMemory, Refusal, Request, SessionPolicy, Slot, Standing, Submit,
+    Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -37,6 +38,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod owners;
 mod sessions;
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
@@ -69,8 +71,13 @@ const POLICY: SessionPolicy = SessionPolicy {
     silence_floor_us: 3_000,
 };
 
-/// The one slot of the one endpoint.
-const ONE_SLOT: &[&[u32]] = &[&[0]];
+/// The one slot of the one endpoint, declared under the shard every owner of the fixtures announces.
+static ONE_SLOT: std::sync::LazyLock<[Slot<'static>; 1]> = std::sync::LazyLock::new(|| {
+    [Slot {
+        shard: crate::storage::store_tests::shard(),
+        endpoints: &[0],
+    }]
+});
 
 fn slot_zero(_: &[u8; 32], _: u32) -> u32 {
     0
@@ -101,6 +108,18 @@ pub(super) enum Plant {
     ExponentKept,
     /// A get the caller's cancel ended is weighed as one the engine's wait ended.
     CancelAsWait,
+    /// The hub keeps the leases no client took behind its turn.
+    LeasesKept,
+    /// The router tries the next slot's endpoints behind a slot's own.
+    NextSlot,
+    /// The key function reads the key from its last byte.
+    KeyReadBackwards,
+    /// The build holds each client's fetch boxes to the data capacity alone, with no sum over the clients.
+    BoxesUnsummed,
+    /// A get or a put its endpoint's session ended unsettled is offered to the slot's next endpoint.
+    OfferedAgain,
+    /// A peer that leaves up leaves the records of its slot's other peers as they were.
+    NoReset,
 }
 
 thread_local! {
@@ -181,7 +200,7 @@ struct Scene<'s, 'm> {
 }
 
 /// A boot nonce of sixteen `byte`s, so both ends send the same frames in every run.
-fn fixed(byte: u8) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+fn fixed(byte: u8) -> impl Fn(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
     move |nonce| {
         *nonce = [byte; 16];
         Ok(())
@@ -332,20 +351,22 @@ fn scene_of(
     let coverage = fenced(&mut owner);
     let memory = DriverMemory {
         receive: &receive,
-        releases: &releases,
         endpoint,
-        sources: sources(&sourcing, 4, &mut budget).unwrap(),
+        peers: vec![PeerMemory {
+            releases: &releases,
+            sources: sources(&sourcing, 4, &mut budget).unwrap(),
+        }],
         routes: routes.clone(),
     };
     let config = DriverConfig {
-        client: ClientConfig {
+        clients: &[ClientConfig {
             batch: sizes.batch,
             bootstrap_attempts: sizes.bootstrap_attempts,
             ..client_config(0)
-        },
+        }],
         entries: sizes.entries,
         limits: LIMITS,
-        slots: ONE_SLOT,
+        slots: &ONE_SLOT[..],
         key_function,
         ..config()
     };
@@ -514,7 +535,7 @@ impl<'m> Scene<'_, 'm> {
     /// Rounds until the driver's session generation is `generation`.
     fn open(&mut self, generation: u64) {
         for _ in 0..5_000 {
-            if self.driver.session_generation() == generation {
+            if self.driver.session_generation(0) == generation {
                 return;
             }
             self.round();
@@ -1598,7 +1619,7 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
             (
                 failed.outcome,
                 failed.endpoint,
-                scene.driver.session_generation()
+                scene.driver.session_generation(0)
             ),
             (Outcome::Failed, None, 2),
             "the READY's turn ends the sent invalidate"
@@ -1681,14 +1702,14 @@ fn an_invalidated_beside_the_replacing_ready(ready_first: bool) -> (Outcome, Opt
         scene.round();
         let now = scene.now();
         scene.counted(|driver| driver.lose_session(now));
-        let before = scene.driver.session_generation();
+        let before = scene.driver.session_generation(0);
         let refused = |scene: &Scene<'_, '_>| {
             let report = scene.driver.client().session_report();
             report.stale + report.mismatched
         };
         let unrefused = refused(&scene);
         for _ in 0..10 {
-            if scene.driver.session_generation() != before {
+            if scene.driver.session_generation(0) != before {
                 break;
             }
             let earlier = scene.take(id);
@@ -1699,7 +1720,7 @@ fn an_invalidated_beside_the_replacing_ready(ready_first: bool) -> (Outcome, Opt
             );
             scene.round();
         }
-        assert_eq!(scene.driver.session_generation(), before + 1);
+        assert_eq!(scene.driver.session_generation(0), before + 1);
         assert_eq!(
             (scene.net.borrow().pending(0), refused(&scene) - unrefused),
             (0, u64::from(ready_first)),
@@ -2050,7 +2071,7 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
         let counts = |scene: &Scene<'_, '_>| {
             let client = scene.driver.client();
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().activations,
                 client.state(),
             )
@@ -2120,7 +2141,7 @@ fn the_session_generation_stands_at_its_last_value_and_invalidates_end_there_as_
         let client = scene.driver.client();
         assert_eq!(
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().activations,
                 client.state(),
                 scene.driver.counters().late_results
@@ -2176,7 +2197,7 @@ fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadli
         let client = scene.driver.client();
         assert_eq!(
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().exhausted_sessions,
                 client.state(),
                 scene.driver.counters().late_results
@@ -2684,56 +2705,108 @@ fn an_entry_at_its_last_generation_retires_with_its_operation() {
     an_entry_at_its_last_generation_retires(true);
 }
 
+/// The fixtures' client, as the one client of a scene's driver.
+static ONE_CLIENT: std::sync::LazyLock<[ClientConfig; 1]> =
+    std::sync::LazyLock::new(|| [client_config(0)]);
+
 /// The configuration of a scene's driver under the fixtures' client, for a case to change a field of.
 fn config<'c>() -> DriverConfig<'c> {
     DriverConfig {
-        client: client_config(0),
+        clients: &ONE_CLIENT[..],
         entries: ENTRIES,
         limits: LIMITS,
-        slots: ONE_SLOT,
+        slots: &ONE_SLOT[..],
         key_function: slot_zero,
         policy: POLICY,
     }
 }
 
-/// Builds a driver from `config` over a link and memory of its own, charged to `budget`, and returns what refused the build, if anything did. A refused build left the budget as it was and drew a nonce only where the client's own checks were reached.
-fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<DriverError> {
-    let (packets, sourcing) = (test_arena(65 + 24, 16384), arena(4));
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+#[derive(Debug, Clone, Copy)]
+struct Stand {
+    buffers: u32,
+    reserve: u32,
+    ring: usize,
+    routes: u32,
+    boards: Option<usize>,
+    one_nonce: bool,
+}
+
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes, a board for each client, and a nonce of its own for each.
+const STAND: Stand = Stand {
+    buffers: 65 + 24,
+    reserve: 65,
+    ring: 0,
+    routes: 8,
+    boards: None,
+    one_nonce: false,
+};
+
+/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew. A refused build left the budget as it was.
+fn refusal_over(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+) -> (Option<DriverError>, u8) {
+    let endpoints = stand.boards.unwrap_or(config.clients.len());
+    let (packets, sourcing) = (
+        test_arena(stand.buffers, 16384),
+        arena(4 * endpoints.max(1) as u32),
+    );
     let kind = crate::storage::PoolKind::PacketReceive;
-    let receive = PacketPool::new(&packets, kind, 65).unwrap();
-    let releases = Releases::new(SHAPE.request_slots, &mut EngineBudget::new(1 << 20)).unwrap();
+    let receive = PacketPool::new(&packets, kind, stand.reserve).unwrap();
+    let mut spare = EngineBudget::new(1 << 20);
+    let boards: Vec<Releases> = (0..endpoints)
+        .map(|_| Releases::new(SHAPE.request_slots, &mut spare).unwrap())
+        .collect();
+    let peers = (boards.iter())
+        .map(|releases| PeerMemory {
+            releases,
+            sources: sources(&sourcing, 4, &mut spare).unwrap(),
+        })
+        .collect();
+    let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
     let memory = DriverMemory {
         receive: &receive,
-        releases: &releases,
         endpoint: SHAPE.validate(packets.config()).unwrap(),
-        sources: sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap(),
-        routes: super::client_tests::routes(),
+        peers,
+        routes: Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap()),
     };
-    let (end, _owner_end) = super::link::link(64, 8384);
+    let (mut end, _owner_end) = super::link::link(64, 8384);
+    end.set_ring(stand.ring);
     let before = *budget;
-    let mut drawn = false;
+    let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
-        drawn = true;
-        fixed(0xC0)(nonce)
+        drawn += 1;
+        fixed(if stand.one_nonce { 0xC0 } else { 0xC0 + drawn })(nonce)
     };
     let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
     let refused = built.err();
     if let Some(refused) = refused {
+        assert_eq!(*budget, before, "{refused:?} left the budget charged");
+    }
+    (refused, drawn)
+}
+
+/// [`refusal_over`] on [`STAND`] for a configuration of one client. A refused build drew a nonce only where the client's own checks were reached.
+fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<DriverError> {
+    let (refused, drawn) = refusal_over(config, budget, STAND);
+    if let Some(refused) = refused {
         let reached = matches!(refused, DriverError::Client(_));
-        assert_eq!((*budget, drawn), (before, reached), "{refused:?}");
+        assert_eq!(drawn > 0, reached, "{refused:?}");
     }
     refused
 }
 
-/// A driver takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.
+/// A driver of one client takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.
 #[test]
 fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
-    let build = |slots: &[&[u32]], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
+    let build = |slots: &[Slot<'_>], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
         let config = DriverConfig {
-            client: ClientConfig {
+            clients: &[ClientConfig {
                 batch,
                 ..client_config(0)
-            },
+            }],
             entries: capacity,
             slots,
             ..config()
@@ -2744,30 +2817,38 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         SHAPE.validate(test_arena(65 + 24, 16384).config()).unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let fits = (ENTRIES, SHAPE.batch);
-    let other: [&[&[u32]]; 5] = [&[], &[&[]], &[&[1]], &[&[0, 1]], &[&[0], &[0]]];
+    let slot = |endpoints| Slot {
+        endpoints,
+        ..ONE_SLOT[0]
+    };
+    let other: [&[Slot<'_>]; 5] = [
+        &[],
+        &[slot(&[])],
+        &[slot(&[1])],
+        &[slot(&[0, 1])],
+        &[slot(&[0]), slot(&[0])],
+    ];
     for slots in other {
         assert_eq!(build(slots, fits, &mut budget), Some(DriverError::Slots));
     }
+    let one = &ONE_SLOT[..];
     let empty = (0, SHAPE.batch);
-    assert_eq!(
-        build(ONE_SLOT, empty, &mut budget),
-        Some(DriverError::Entries)
-    );
+    assert_eq!(build(one, empty, &mut budget), Some(DriverError::Entries));
     // The driver's bound on the batch stands at the engine's 64 INVALIDATED frames: 65 is refused ahead of every charge, and 64 builds.
     assert_eq!(
-        build(ONE_SLOT, (ENTRIES, 65), &mut budget),
+        build(one, (ENTRIES, 65), &mut budget),
         Some(DriverError::Batch),
         "a batch above the engine's inbox of INVALIDATED frames builds"
     );
-    let at_bound = build(ONE_SLOT, (ENTRIES, 64), &mut EngineBudget::new(1 << 24));
+    let at_bound = build(one, (ENTRIES, 64), &mut EngineBudget::new(1 << 24));
     assert_eq!(at_bound, None, "a batch of the engine's inbox builds");
-    assert_eq!(build(ONE_SLOT, fits, &mut budget), None, "the build fits");
+    assert_eq!(build(one, fits, &mut budget), None, "the build fits");
     let charge = budget.used();
     assert!(
         charge > endpoint.charge(),
         "the table and the client are charged too"
     );
-    let short = build(ONE_SLOT, fits, &mut EngineBudget::new(charge - 1));
+    let short = build(one, fits, &mut EngineBudget::new(charge - 1));
     let unfunded = |refused: ClientError| {
         matches!(
             refused,
@@ -2778,7 +2859,7 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         matches!(short, Some(DriverError::Client(refused)) if unfunded(refused)),
         "{short:?}"
     );
-    let none = build(ONE_SLOT, fits, &mut EngineBudget::new(1));
+    let none = build(one, fits, &mut EngineBudget::new(1));
     assert!(matches!(none, Some(DriverError::Budget(_))), "{none:?}");
 }
 

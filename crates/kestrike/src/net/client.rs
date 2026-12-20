@@ -40,7 +40,7 @@ use super::frame::{
     Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
     mac_input_for, parse, seal,
 };
-use super::ownership::{OwnershipBody, Shard};
+use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
@@ -249,6 +249,27 @@ pub struct Invalidated {
     pub key: [u8; 32],
     pub low: u64,
     pub high: u64,
+}
+
+/// What [`Client::observe`] reads of the client's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionObserved {
+    pub state: SessionState,
+    /// The activating READYs the client accepted over its life. A copy of the standing session's READY is none.
+    pub activations: u64,
+    /// The active session, as its READY declared it; `None` while the session table holds no active session. A session whose send sequence was spent is gone from the table, so this reads `None` there while `state` still reads `Active`.
+    pub active: Option<ActiveSession>,
+}
+
+/// The active session as the READY that activated it declared it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveSession {
+    /// The owner's boot nonce, which differs between two boots of one owner.
+    pub owner_nonce: [u8; 16],
+    /// The shard the READY named, which the client merged into the shard routes on that READY.
+    pub shard: Shard,
+    /// The tenure the READY named.
+    pub tenure: Tenure,
 }
 
 impl<'m, D: Datagrams<'m>> Client<'m, D> {
@@ -1220,6 +1241,23 @@ impl<D> Client<'_, D> {
     /// The fetch core's counters over the client's life.
     pub fn fetch_report(&self) -> FetchReport {
         self.fetch.report()
+    }
+
+    /// The session as it stands: the state, the count of activating READYs, and the active session's owner boot nonce with the shard and the tenure its READY declared. Every value comes from what the READY handler stored at its one decode of that READY; the read changes nothing.
+    pub fn observe(&self) -> SessionObserved {
+        let active = (self.sessions.nonces(OWNER))
+            .zip(self.sessions.tenure(OWNER))
+            .zip(self.shard)
+            .map(|(((owner_nonce, _), tenure), shard)| ActiveSession {
+                owner_nonce,
+                shard,
+                tenure,
+            });
+        SessionObserved {
+            state: self.state,
+            activations: self.sessions.report().activations,
+            active,
+        }
     }
 
     /// GETs refused at admission over the client's life, one count per refused call, by cause. A refused GET

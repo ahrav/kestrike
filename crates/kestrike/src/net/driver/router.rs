@@ -1,0 +1,190 @@
+//! The router: the configured slots, and what the driver holds of each endpoint to choose where a request goes and when its session is opened again.
+//!
+//! Invariants owned by this module:
+//!
+//! - A KEY'S SLOT IS ITS ONLY SLOT: the key function gives an operation its slot at the submit, and [`Router::route`] walks that slot's endpoints alone, so no frame of a request reaches an endpoint of another slot, whatever those endpoints answer.
+//! - READY IS A CHECK, ON EVERY ACTIVATING READY: the configuration declares each slot's shard number. [`Router::check`] compares the shard an endpoint's activating READY named with its slot's declared number whenever the engine's count of activating READYs moved, the first READY included, and a reconnect on a new session and a takeover among them. The comparison is read from the engine client's observer behind each poll, ahead of the turn's offers, and the earlier verdict is discarded with the READY that replaced its session. An endpoint whose READY named another shard holds its slot's fault from that READY to its next activating one and is offered no request meanwhile. The declared number never places a key.
+//! - OFFERED ONCE A PEER: a waiting operation is offered to the endpoints of its slot in the configured order, to a further one only behind an endpoint that refused it unsent or holds a fault, and never again to one behind it. An operation the engine admitted stays with its endpoint: a sent put is never offered to another.
+//! - ONE RECORD A PEER: the session policy keeps one record for each endpoint and decides each by that endpoint's own signals. RESET BY THE SLOT: when an endpoint's record leaves up, each other endpoint of its slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, so a standby whose openings failed while the owner served is opened within one opening time of the owner's leaving.
+//!
+//! The READY check rests on the engine client's own merge: an activating READY has reached the shared shard routes under the shard it named before this module reads it, and a route keeps its place for the table's life. The driver's build therefore refuses a route table of fewer routes than slots plus endpoints, which holds a route for every declared shard while each endpoint announces at most one other shard over the table's life.
+
+use crate::net::client::{Client, SessionObserved};
+use crate::net::datagram::Datagrams;
+use crate::net::ownership::Shard;
+
+use super::config::Slot;
+use super::operation::Turn;
+use super::policy::{self, Action, Bounds, Record, Signal};
+#[cfg(test)]
+use crate::net::driver_tests::{Plant, planted};
+
+/// One endpoint's row of the driver's counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerRow {
+    /// The slot the configuration lists the endpoint under.
+    pub slot: u32,
+    /// Whether the endpoint's last activating READY named its slot's declared shard: the router offers the slot's requests to such an endpoint. It says nothing of whether that session still stands, which `session.active` shows.
+    pub admitted: bool,
+    /// The slot's fault at this endpoint: the shard its last activating READY named in place of the slot's declared one. The endpoint is offered no request while it stands, which is until its next activating READY.
+    pub fault: Option<Shard>,
+    /// The engine client's session as its observer reads it at this call; its `active` is `None` while no session is active.
+    pub session: SessionObserved,
+}
+
+/// What the driver holds of one endpoint.
+pub(super) struct Peer {
+    slot: u32,
+    bounds: Bounds,
+    pub(super) record: Record,
+    /// The count of the endpoint's datagrams so far: the datagrams its client's polls accepted, `PollReport::accepted` summed. The hub hands a client only what the transport attributed to its endpoint, and a datagram the client dropped is not among them.
+    accepted: u64,
+    /// The engine's count of activating READYs at the last READY check.
+    activations: u64,
+    admitted: bool,
+    fault: Option<Shard>,
+    /// Whether this turn's poll took an activating READY.
+    pub(super) activated: bool,
+}
+
+/// The slots in configuration order and each endpoint's state.
+pub(super) struct Router {
+    slots: Box<[(Shard, Box<[u32]>)]>,
+    peers: Box<[Peer]>,
+}
+
+impl Router {
+    /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order.
+    pub(super) fn new(slots: &[Slot<'_>], bounds: Vec<Bounds>) -> Self {
+        let mut peers: Box<[Peer]> = (bounds.into_iter())
+            .map(|bounds| Peer {
+                slot: 0,
+                bounds,
+                record: Record::START,
+                accepted: 0,
+                activations: 0,
+                admitted: false,
+                fault: None,
+                activated: false,
+            })
+            .collect();
+        for (at, slot) in slots.iter().enumerate() {
+            for &endpoint in slot.endpoints {
+                peers[endpoint as usize].slot = at as u32;
+            }
+        }
+        let slots = (slots.iter())
+            .map(|slot| (slot.shard, slot.endpoints.into()))
+            .collect();
+        Self { slots, peers }
+    }
+
+    pub(super) fn slots(&self) -> u32 {
+        self.slots.len() as u32
+    }
+
+    pub(super) fn peer(&self, endpoint: usize) -> &Peer {
+        &self.peers[endpoint]
+    }
+
+    pub(super) fn peer_mut(&mut self, endpoint: usize) -> &mut Peer {
+        &mut self.peers[endpoint]
+    }
+
+    /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count.
+    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32) {
+        self.peers[endpoint].accepted += u64::from(accepted);
+    }
+
+    /// The turn at `now_us` as `endpoint`'s operations read it: under its session generation and its count of accepted datagrams.
+    pub(super) fn turn(&self, endpoint: usize, now_us: u64) -> Turn {
+        let peer = &self.peers[endpoint];
+        Turn {
+            now_us,
+            generation: peer.record.generation,
+            accepted: peer.accepted,
+        }
+    }
+
+    /// The READY check of `endpoint`, read from its client's observer behind a poll: where the count of activating READYs moved, the earlier verdict is discarded and the shard the new session's READY named is compared with the slot's declared number.
+    pub(super) fn check(&mut self, endpoint: usize, seen: SessionObserved) {
+        let peer = &mut self.peers[endpoint];
+        if seen.activations == peer.activations {
+            return;
+        }
+        peer.activations = seen.activations;
+        let declared = self.slots[peer.slot as usize].0;
+        let named = seen.active.map(|active| active.shard);
+        peer.admitted = named == Some(declared);
+        peer.fault = named.filter(|named| *named != declared);
+    }
+
+    /// The endpoint a waiting operation of `slot` is offered to: the first at or behind place `from` of the slot's list that holds no fault, with its place. `None` for a slot the configuration does not hold and behind the slot's last endpoint.
+    pub(super) fn route(&self, slot: u32, from: u32) -> Option<(u32, usize)> {
+        let (_, endpoints) = self.slots.get(slot as usize)?;
+        // A negative control's planted defect: behind the slot's own endpoints come the next slot's.
+        #[cfg(test)]
+        let strayed = if planted(Plant::NextSlot) {
+            &*self.slots[(slot as usize + 1) % self.slots.len()].1
+        } else {
+            &[]
+        };
+        #[cfg(not(test))]
+        let strayed: &[u32] = &[];
+        (endpoints.iter().chain(strayed).enumerate())
+            .skip(from as usize)
+            .map(|(place, &endpoint)| (place as u32, endpoint as usize))
+            .find(|&(_, endpoint)| self.peers[endpoint].fault.is_none())
+    }
+
+    /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record left up, the records of the slot's other endpoints are hastened. Returns whether the decision opened a session.
+    pub(super) fn signal<'m, D: Datagrams<'m>>(
+        &mut self,
+        clients: &mut [Client<'m, D>],
+        endpoint: usize,
+        shown: Signal,
+        now_us: u64,
+    ) -> bool {
+        let peer = &mut self.peers[endpoint];
+        let (next, action) = policy::decide(&peer.bounds, peer.record, shown, now_us);
+        let left = peer.record.up() && !next.up();
+        peer.record = next;
+        match action {
+            Some(Action::Open) => clients[endpoint].session(now_us),
+            Some(Action::Abandon) => clients[endpoint].abandon_opening(),
+            None => {}
+        }
+        #[cfg(test)]
+        let left = left && !planted(Plant::NoReset);
+        if left {
+            let slot = peer.slot as usize;
+            for &other in self.slots[slot]
+                .1
+                .iter()
+                .filter(|&&other| other as usize != endpoint)
+            {
+                let other = &mut self.peers[other as usize];
+                other.record = other.record.hastened(&other.bounds, now_us);
+            }
+        }
+        action == Some(Action::Open)
+    }
+
+    /// The earliest time at which the passed time alone changes an endpoint's record.
+    pub(super) fn wake_us(&self) -> Option<u64> {
+        (self.peers.iter())
+            .filter_map(|peer| peer.record.wake_us(&peer.bounds))
+            .min()
+    }
+
+    /// `endpoint`'s row, with `session` as its client's observer reads it.
+    pub(super) fn row(&self, endpoint: usize, session: SessionObserved) -> PeerRow {
+        let peer = &self.peers[endpoint];
+        PeerRow {
+            slot: peer.slot,
+            admitted: peer.admitted,
+            fault: peer.fault,
+            session,
+        }
+    }
+}
