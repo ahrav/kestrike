@@ -2180,6 +2180,40 @@ when `cgroup.events` reports `populated 0`. That state remains held for its
 owner to repair; preserve it and use a new state directory and delegated
 root for further work.
 
+**A start cut ahead of its `started` record.** A start makes the attempt's
+directory, then its `attempt` record, its `reservation`, its `intent`, its
+cgroup and its `started` record, in that order. A kill between two of
+those steps cuts the start there, and so does a write the filesystem
+refuses: `dispatch` exits 4 and names the cause among its refusals, as
+`the store failed: No space left on device (os error 28)`, and its store
+writes nothing more. A disk that is full when `dispatch` measures it
+pauses the start instead, as step 6 states. A refused write takes a disk
+that fills between that measure and the write, a quota or a device
+fault. The next `dispatch` reads what the cut left:
+
+| The cut left | The next `dispatch` |
+| --- | --- |
+| the attempt's directory, with no entry | holds: `custody held: attempt record missing` |
+| the `attempt` record alone | holds: `custody held: pending attempt lacks reservation` |
+| `attempt` and `reservation` | records the attempt as `interrupted` and goes on |
+| `intent` and the cgroup, with no `started` | holds: `custody held: cgroup lacks matching started` |
+
+A cut behind `started` and ahead of the attempt's `finished` record also
+leaves an attempt that the next `dispatch` records as `interrupted`.
+Each of the three holds stands at every later `dispatch` of the state
+directory: it exits 4 and starts no job, the queue's other jobs
+included, and free disk space does not lift it. `status` reads the job
+as `running`, with an attempt whose `started_ms` is `null`, and
+`collect`, `findings` and `show` still exit 0. In the first two states
+the start made no cgroup and no process. The third is the kill's state of
+the paragraph above. An admission probe writes its `reservation`, its
+`intent` and its `started` in the same order, so a cut of `admit` or of
+`confirm` ahead of the probe's `started` leaves the third hold for
+`admit`, `confirm` and `dispatch`, and their other cuts clear at the next
+run. A state under one of the three holds remains held for its owner to
+repair; preserve it and use a new state directory and delegated root for
+further work.
+
 **Reading `storage`.** `dispatch`'s report and `campaign show` print
 `storage`: `roots` gives top-level entries, the fullest shard for `jobs`
 and `attempts`, against the scan `bound`; `free_bytes` and `free_inodes`
