@@ -184,14 +184,19 @@ fn main() {
     // prefix holds the archives' directory, and a change of that directory would rerun the checks of
     // a warm build for an archive replaced by an older file. A record that keeps an older time is
     // read at the script's next rerun: one restored under its old time, one exchanged by a rename
-    // for an older file, and one made unreadable.
+    // for an older file, and one made unreadable. The record is read in the one arm that names it as
+    // a rerun input and nowhere else, behind the one check of its directory, so no digest comes from
+    // a place Cargo was not told of.
     let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
-    match directory {
+    let recorded = match directory {
         Some(directory) => {
             println!("cargo::rerun-if-changed={directory}");
             let file = select::record_file(directory);
             if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
                 println!("cargo::rerun-if-changed={file}");
+                select::install_patches(directory)
+            } else {
+                None
             }
         }
         None => {
@@ -199,11 +204,9 @@ fn main() {
             if let Some(share) = share.filter(|share| share.is_dir()) {
                 println!("cargo::rerun-if-changed={}", share.display());
             }
+            None
         }
-    }
-    // The record is read only where its directory stood at the check above, so no digest comes from
-    // a place Cargo was not told of.
-    let recorded = directory.and_then(select::install_patches);
+    };
     let version = Path::new(&includedir).join("spdk/version.h");
     let declared = fs::read_to_string(&version)
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
