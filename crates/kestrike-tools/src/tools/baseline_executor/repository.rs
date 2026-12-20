@@ -34,6 +34,24 @@ pub(super) fn text(children: &Environ, at: &Path, args: &[&OsStr]) -> Result<Str
         .map_err(|_| format!("{} printed no UTF-8", label(args)))
 }
 
+/// `whole` is [`text`] for a read that counts only where Git said nothing beside its answer. A Git
+/// that exits with success and writes on its standard error has warned, as of a directory it could
+/// not open, and what it printed is then not the whole of what it was asked for.
+///
+/// # Errors
+///
+/// As [`text`], and the command with Git's standard error for a Git that succeeds and writes on
+/// its standard error.
+pub(super) fn whole(children: &Environ, at: &Path, args: &[&OsStr]) -> Result<String, String> {
+    let mut words = vec![OsStr::new("-C"), at.as_os_str()];
+    words.extend_from_slice(args);
+    let ran = output(children, &words).map_err(|error| error.to_string())?;
+    if !ran.status.success() || !ran.stderr.is_empty() {
+        return Err(failed(&words, &ran.stderr).to_string());
+    }
+    String::from_utf8(ran.stdout).map_err(|_| format!("{} printed no UTF-8", label(args)))
+}
+
 /// `words` gives `args` the type [`bytes`] and [`text`] take.
 pub(super) fn words<const N: usize>(args: [&str; N]) -> [&OsStr; N] {
     args.map(OsStr::new)

@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::name_of;
+use crate::control_text::{listed_name, name_of};
 use crate::production_text::closing;
 use crate::text::is_space;
 
@@ -103,12 +103,20 @@ impl Item {
 }
 
 /// The items of one masked code with its blocks and each scope's unbuilt answer, each computed
-/// once. Every scope a method takes is a span of that code.
+/// once. Every scope a method takes is a span of that code. The items stand under two indexes:
+/// by the name as the source writes it, which the module walk of a source reads, and by the
+/// name as libtest lists it, which the lane's listing reads.
 pub struct Items {
     masked: String,
     keys: Vec<(Kind, String)>,
     listed: Vec<Vec<Item>>,
     places: HashMap<(Kind, String), usize>,
+    /// Each kind and name as libtest lists it, in the order of its first item.
+    spellings: Vec<(Kind, String)>,
+    /// For each of `spellings`, the place and the position in `listed` of each of its items, in
+    /// source order.
+    spelled: Vec<Vec<(usize, usize)>>,
+    spelling_places: HashMap<(Kind, String), usize>,
     modules: OnceCell<Vec<Range<usize>>>,
     blocks: OnceCell<Vec<Range<usize>>>,
     unbuilt: RefCell<HashMap<Range<usize>, bool>>,
@@ -116,13 +124,19 @@ pub struct Items {
 
 impl Items {
     /// Reads each item of `masked` in source order. A name is indexed by its NFC form, in which
-    /// rustc compares two names, and a raw identifier keeps its `r#`.
+    /// rustc compares two names, and a raw identifier keeps its `r#`. The second index holds
+    /// each item under the one spelling libtest lists its name by ([`listed_name`]): `r#probe`
+    /// under `probe` and `r#type` under `r#type`. An item whose name has no such spelling, a
+    /// raw identifier of a word the editions differ on, stands in the first index alone.
     pub fn new(masked: &str) -> Self {
         let mut items = Self {
             masked: masked.to_owned(),
             keys: Vec::new(),
             listed: Vec::new(),
             places: HashMap::new(),
+            spellings: Vec::new(),
+            spelled: Vec::new(),
+            spelling_places: HashMap::new(),
             modules: OnceCell::new(),
             blocks: OnceCell::new(),
             unbuilt: RefCell::new(HashMap::new()),
@@ -144,6 +158,7 @@ impl Items {
                 ending: group(5).expect("the ending always takes part"),
                 name: name.clone(),
             };
+            let spelling = listed_name(&masked[name.clone()]);
             let key = (kind, name_of(&masked[name]));
             let place = *items.places.entry(key.clone()).or_insert_with(|| {
                 items.keys.push(key);
@@ -151,6 +166,15 @@ impl Items {
                 items.listed.len() - 1
             });
             items.listed[place].push(item);
+            if let Some(spelling) = spelling {
+                let key = (kind, spelling);
+                let at = *items.spelling_places.entry(key.clone()).or_insert_with(|| {
+                    items.spellings.push(key);
+                    items.spelled.push(Vec::new());
+                    items.spelled.len() - 1
+                });
+                items.spelled[at].push((place, items.listed[place].len() - 1));
+            }
         }
         items
     }
@@ -173,6 +197,27 @@ impl Items {
         self.places
             .get(&(kind, name_of(name)))
             .map_or(&[], |&place| &self.listed[place])
+    }
+
+    /// Each kind and name as libtest lists it with its items in source order, the names in the
+    /// order of their first item.
+    pub fn listed_index(&self) -> impl Iterator<Item = (Kind, &str, Vec<&Item>)> {
+        let spelled = self.spellings.iter().zip(&self.spelled);
+        spelled.map(|((kind, name), at)| (*kind, name.as_str(), self.placed(at)))
+    }
+
+    /// The items of `kind` that libtest lists as `name`, in source order: the name is compared
+    /// as given, so a spelling libtest does not print finds none.
+    fn spelled(&self, kind: Kind, name: &str) -> Vec<&Item> {
+        let at = self.spelling_places.get(&(kind, name.to_owned()));
+        at.map_or_else(Vec::new, |&at| self.placed(&self.spelled[at]))
+    }
+
+    fn placed(&self, at: &[(usize, usize)]) -> Vec<&Item> {
+        let items = at.iter();
+        items
+            .map(|&(place, position)| &self.listed[place][position])
+            .collect()
     }
 
     /// The span of each `mod` item that ends in `{`, in the index's order: from the item's start
@@ -273,6 +318,28 @@ impl Items {
         name: &str,
         unbuilt: bool,
     ) -> Vec<&Item> {
+        self.direct(self.named(kind, name).iter(), scope, kind, unbuilt)
+    }
+
+    /// [`Items::direct_matches`] over the items that libtest lists as `name`: `probe` finds
+    /// `fn r#probe` and `r#probe` finds none, so one declaration answers to one name.
+    pub fn listed_matches(
+        &self,
+        scope: &Range<usize>,
+        kind: Kind,
+        name: &str,
+        unbuilt: bool,
+    ) -> Vec<&Item> {
+        self.direct(self.spelled(kind, name).into_iter(), scope, kind, unbuilt)
+    }
+
+    fn direct<'a>(
+        &'a self,
+        named: impl Iterator<Item = &'a Item>,
+        scope: &Range<usize>,
+        kind: Kind,
+        unbuilt: bool,
+    ) -> Vec<&'a Item> {
         if self.unbuilt_scope(scope) {
             return Vec::new();
         }
@@ -280,8 +347,7 @@ impl Items {
             Kind::Fn => self.inline_modules(),
             Kind::Mod => self.brace_blocks(),
         };
-        self.named(kind, name)
-            .iter()
+        named
             .filter(|item| {
                 let at = item.span.start;
                 scope.contains(&at)

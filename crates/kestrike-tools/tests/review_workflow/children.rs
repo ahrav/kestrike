@@ -1,5 +1,5 @@
 //! The `bash` runs of the review workflow cases. Each call of [`fetch`] and [`tree`] builds a new
-//! [`Scratch`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
+//! [`Tree`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
 //! needs must be the first program of its name on the child's `PATH` that this process may execute.
 //! [`bounded`] starts the child with the null device as standard input, pipes for both output streams
 //! and a process group of its own.
@@ -18,7 +18,7 @@ use crate::restart::{bounded, executable};
 use crate::scratch_support::{executable_on, scratch_root};
 
 use super::workflow::{BASE_REF, HEAD_SHA, REPO};
-use super::{Scratch, directory, write};
+use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
 pub const LIMIT: Duration = Duration::from_secs(120);
@@ -299,7 +299,7 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
 /// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
 /// in its environment and its working directory, as the file system holds them.
 pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
-    let scratch = Scratch::under(root);
+    let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -364,13 +364,13 @@ pub enum Claim {
 /// `tree` builds a scratch tree that holds `chaos/tools/validate_contract.py`, the file `target.md` with
 /// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
 /// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
-pub fn tree(claim: Claim) -> Scratch {
+pub fn tree(claim: Claim) -> Tree {
     tree_under(scratch_root(), claim)
 }
 
 /// `tree_under` is [`tree`] with the scratch tree under `root`.
-pub fn tree_under(root: &Path, claim: Claim) -> Scratch {
-    let scratch = Scratch::under(root);
+pub fn tree_under(root: &Path, claim: Claim) -> Tree {
+    let scratch = Tree::under(root);
     let root = scratch.path();
     directory(&root.join("chaos/tools"));
     write(&root.join("chaos/tools/validate_contract.py"), "");
@@ -403,13 +403,13 @@ pub fn tree_under(root: &Path, claim: Claim) -> Scratch {
 /// `bash` would run the file a caller's `BASH_ENV` names ahead of the script, take the shell options
 /// of a caller's `SHELLOPTS` and `BASHOPTS`, and define each function a caller exports, which then
 /// runs in place of the program of its name on `PATH`.
-pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
+pub fn render(tree: &Tree, script: &str, fail: bool) -> Run {
     let caller = std::env::var_os("PATH").expect("the test process has a PATH");
     render_from(tree, script, fail, &caller)
 }
 
 /// `render_from` is [`render`] with `caller` in the place of the test process's `PATH`.
-pub fn render_from(tree: &Scratch, script: &str, fail: bool, caller: &OsStr) -> Run {
+pub fn render_from(tree: &Tree, script: &str, fail: bool, caller: &OsStr) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
     let path = ahead_of(&binaries, caller);

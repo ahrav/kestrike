@@ -919,7 +919,7 @@ fn an_environment_changed_after_the_caller_check_does_not_reach_the_stop() {
         changed_environment();
         return;
     }
-    let place = crate::host_stop_support::Scratch::new("environment-child");
+    let place = crate::host_stop_support::scratch("environment-child");
     let (status, shown) = child(
         ENVIRONMENT,
         &place.0,
