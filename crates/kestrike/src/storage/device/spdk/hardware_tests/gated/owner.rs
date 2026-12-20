@@ -775,6 +775,9 @@ where
             Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
         };
     }
+    // The write of the owner's loss record replaces a record that stands at the record's name.
+    let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+    super::instants::stopped(&tenured.stopped, &published);
     tenured
 }
 
@@ -1689,9 +1692,8 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
-                    if let Err(why) = serving.turn(&gated, storage, now) {
-                        return Some(Exit::Fault(why));
-                    }
+                    let served = serving.turn(&gated, storage, now);
+                    let lost = || owner.lost();
                     let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
                     super::instants::turned(|| super::instants::Turn {
                         now_us: now,
@@ -1702,9 +1704,14 @@ where
                         session: session.1,
                         ending: duty_ended.get() || serving.drain.is_some(),
                         stopped: &stopped,
+                        faulted: served.is_err(),
                         dir: &scope.dir,
                         publish: &published,
+                        lost: &lost,
                     });
+                    if let Err(why) = served {
+                        return Some(Exit::Fault(why));
+                    }
                     match *write {
                         Write::Idle => {
                             let checkpoint = (duties.open() == Open::Opened)
@@ -1774,6 +1781,7 @@ where
         Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
         Incarnated::Ended(ending) => ending,
     };
+    super::instants::exited(|| detail(&exit));
     PARKED.set(Some((left, link.status.take())));
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
@@ -1850,14 +1858,18 @@ where
 /// What an accepted tenure records of a store lane whose end unwound.
 const LANE_UNWOUND: &str = "the store lane's end unwound";
 
+/// An exit of the serving loop in the owner's words.
+fn detail(exit: &Exit) -> String {
+    match exit {
+        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
+        exit => format!("Exit::{exit:?}"),
+    }
+}
+
 /// How an accepted tenure's end reads: `None` for a stop request with a readable clock and a store lane that
 /// ended, and otherwise the clock's failure and the exit's detail, then the lane's end where it unwound. A tenure
 /// whose lane's end unwound never reads as a clean one.
 fn ended_of(exit: &Exit, clock_failed: bool, lane_unwound: bool) -> Option<String> {
-    let detail = |exit: &Exit| match exit {
-        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
-        exit => format!("Exit::{exit:?}"),
-    };
     let ended = match (exit, clock_failed) {
         (Exit::Stopped, true) => Some("clock".to_owned()),
         (exit, true) => Some(format!("clock, {}", detail(exit))),

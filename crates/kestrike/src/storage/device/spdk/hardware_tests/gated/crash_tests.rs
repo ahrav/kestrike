@@ -9,7 +9,7 @@ use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
 
-use super::super::cell::channel::{Call, Replied, Reply};
+use super::super::cell::channel::{Call, Replied, Reply, SOCKET};
 use super::super::cell::commands::{self, Seen, last_open, own_euid, readied, taken};
 use super::super::cell::exercise::{
     Ended, Exercise, end_record, record_name, start_record, tenure_record,
@@ -32,7 +32,9 @@ use super::crash::{
     filling_with, kill_run, kill_words, misses, owing, reusing, ruled, settled, streamed,
     unreached,
 };
-use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
+use super::instants::{
+    Armed, Given, Instant, Lost, Record, Stop, Watch, line, recorded, refilled, watching,
+};
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -124,24 +126,46 @@ impl Cycle {
     }
 }
 
-/// `killable` arms the kill of a simulated owner: once `kill` is raised, no device command executes from the
-/// owner's next service on, and the tenure's `stop` is raised.
-fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+/// How a raised flag ends a simulated owner's tenure.
+#[derive(Clone, Copy)]
+enum End {
+    /// As a kill of the owner's process: no device command executes from the owner's next service on, and the
+    /// tenure's `stop` is raised.
+    Kill,
+    /// As the loss of the owner's device: the owner's next service sets the tenure's driver gone, and the serving
+    /// loop ends by itself.
+    Loss,
+}
+
+/// `ending` arms the end of a simulated owner: once `raised` is raised, the owner's next service ends the tenure
+/// as `end` says.
+fn ending(rig: &mut Sim<'_>, end: End, raised: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
         *watched.borrow_mut() = control.cloned();
     }));
     let servicing = move || {
-        if !kill.load(Ordering::Acquire) {
+        if !raised.load(Ordering::Acquire) {
             return;
         }
-        if let Some(control) = attached.borrow().as_ref() {
-            for token in control.ready(Stage::Execute) {
-                control.hold(token);
+        let attached = attached.borrow();
+        let control = attached.as_ref();
+        match end {
+            End::Loss => {
+                if let Some(control) = control {
+                    control.set_gone();
+                }
+            }
+            End::Kill => {
+                if let Some(control) = control {
+                    for token in control.ready(Stage::Execute) {
+                        control.hold(token);
+                    }
+                }
+                stop.store(true, Ordering::Release);
             }
         }
-        stop.store(true, Ordering::Release);
     };
     SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(servicing)));
 }
@@ -152,8 +176,19 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 /// how often the owner parked.
 fn tenure<T: Send>(
     cycle: &Cycle,
+    rigs: (&mut Sim<'_>, &mut Doubled),
+    start: (u64, &Given),
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T, u32) {
+    tenure_to(cycle, rigs, start, End::Kill, commands)
+}
+
+/// `tenure_to` runs a tenure as [`tenure`] does, and the flag that `commands` is handed ends it as `end` says.
+fn tenure_to<T: Send>(
+    cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
+    end: End,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -161,7 +196,7 @@ fn tenure<T: Send>(
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop));
+    ending(rig, end, Arc::clone(&kill), Arc::clone(&stop));
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
     let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
@@ -9494,4 +9529,108 @@ fn a_fill_given_loss_relays_no_record_and_ends_as_a_fill_with_no_instant_does() 
         sent,
         "a row for each act"
     );
+}
+
+/// The serving loop's exit on a device loss, in the gated owner's words.
+const CONTROLLER_EVENT: &str = "Exit::Rerun(ControllerEvent)";
+/// The cut of a listening tenure whose serving loop ended with no cut of its own and no drain begun.
+const UNDRAINED: &str = "the serving loop ended with no drain";
+
+/// `served_out` waits until the owner's socket has left its name, which it does behind the serving loop's
+/// return and the driver's stop.
+fn served_out(dir: &Path) {
+    let begun = Reading::now();
+    while dir.join(SOCKET).exists() {
+        assert!(begun.elapsed() < SPAN, "the owner's socket kept its name");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// `unproven` makes the stop of the tenure's driver unproven, as the stop of a removed controller is: the rig's
+/// stop refuses, and the adapter reads the rig as unstopped behind it.
+fn unproven(rig: &mut Sim<'_>, doubled: &mut Doubled) {
+    rig.stop_refuses = true;
+    doubled.unproven_at_stop(true);
+}
+
+#[test]
+fn a_tenure_armed_with_loss_records_the_loss_its_owner_reports_and_one_with_no_word_records_none() {
+    for (given, pending) in [(loss(), false), (loss(), true), (Given::default(), false)] {
+        let armed = given.instant.is_some();
+        let cycle = Cycle::new();
+        let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        if pending {
+            unproven(&mut rig, &mut doubled);
+        }
+        let (first, (exit, out, unlost), parks) = tenure_to(
+            &cycle,
+            (&mut rig, &mut doubled),
+            (1, &given),
+            End::Loss,
+            |lose| {
+                let (exit, out) = fill(exercise, &given);
+                let unlost = Lost::read(dir, base, 1);
+                lose.store(true, Ordering::Release);
+                served_out(dir);
+                (exit, out, unlost)
+            },
+        );
+        let case = format!("armed {armed}, pending {pending}: {first:?}");
+        assert_eq!(
+            (exit, out.as_str(), parks),
+            (0, "", 0),
+            "the fill ends as one with no instant and the owner holds at nothing: {case}"
+        );
+        assert_eq!(unlost, Ok(None), "no record ahead of the loss: {case}");
+        assert_eq!(first.open, Opened::Cold, "{case}");
+        assert_eq!(
+            first.ended.as_deref(),
+            Some(CONTROLLER_EVENT),
+            "the simulated driver's loss ends the serving loop with the controller event: {case}"
+        );
+        assert_eq!(
+            matches!(first.stopped, Stopped::Unproven(_)),
+            pending,
+            "a stop that the rig refuses and the adapter reads as unstopped is unproven: {case}"
+        );
+        let record = Lost::read(dir, base, 1).unwrap();
+        if !armed {
+            assert_eq!(record, None, "no word armed, no record: {case}");
+            assert_eq!(Armed::read(dir, base, 1), Ok(None), "{case}");
+            continue;
+        }
+        let record = record.expect("the owner's loss record");
+        let sent = cycle.acts.steps().count() as u64;
+        assert_eq!(
+            (record.instant, record.exit.as_str(), &record.stop),
+            (Instant::Loss, CONTROLLER_EVENT, &Stop::of(&first.stopped)),
+            "the word, the loop's exit and the stop's outcome: {case}"
+        );
+        let cut = match pending {
+            true => format!("{UNDRAINED}; stop stop-driver"),
+            false => UNDRAINED.to_owned(),
+        };
+        assert_eq!(
+            (record.stop.cut.as_deref(), record.stop.unproven),
+            (Some(cut.as_str()), pending),
+            "the cut's word and whether the stop is unproven: {record:?}"
+        );
+        let opened = last_open(exercise, WORKLOAD).unwrap().1;
+        assert_eq!(Some(record.session), opened.session, "{record:?}");
+        let journal = record
+            .journal
+            .expect("the turn of the loss read the journal");
+        assert_eq!(
+            (record.taken, record.acked, record.owed, journal.persisted),
+            (sent, sent, Some(sent), journal.head),
+            "the sample of the turn of the loss, behind a fill that ended owed: {record:?}"
+        );
+        assert_eq!(
+            record.outstanding.payload_writes, 0,
+            "no fill is in flight at the loss: {record:?}"
+        );
+    }
 }

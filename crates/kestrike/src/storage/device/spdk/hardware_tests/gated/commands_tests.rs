@@ -99,6 +99,8 @@ impl Drop for Raised<'_> {
 pub(super) struct Held {
     pub(super) removals: Rc<Cell<bool>>,
     pub(super) killed: Rc<Cell<bool>>,
+    /// Once raised, each service sets the tenure's driver gone; a command the hook holds stays outstanding.
+    pub(super) gone: Rc<Cell<bool>>,
     /// The control of the simulated device the rig attached, once it attached one.
     pub(super) control: Rc<RefCell<Option<SimControl>>>,
 }
@@ -140,6 +142,9 @@ impl Held {
                     control.hold(token);
                     stalled.borrow_mut().push(token);
                 }
+            }
+            if held.gone.get() {
+                control.set_gone();
             }
         };
         SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(servicing)));

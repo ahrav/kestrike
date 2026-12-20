@@ -11,7 +11,7 @@
 //! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -75,6 +75,9 @@ pub(super) struct Plant {
     /// available.
     pub(super) link: Option<Link>,
     pub(super) seen: Option<Rc<RefCell<Vec<Seen>>>>,
+    /// Once raised, the wire's next poll fails, as a poll does whose transport failed. Every poll of the wire
+    /// reads it, so the plant costs the path of a hit and of a fill one load and one branch on each poll.
+    pub(super) broken: Rc<Cell<bool>>,
 }
 
 pub(super) type Link = Box<dyn for<'x> FnMut((Option<Request>, Option<Outcome>), &mut Net<'x>)>;
@@ -727,6 +730,9 @@ impl Ops for Wire<'_, '_> {
     }
 
     fn poll(&mut self) {
+        if self.plant.broken.get() {
+            (self.failure).get_or_insert_with(|| "the link was broken".to_owned());
+        }
         if self.failure.is_some() {
             return;
         }
