@@ -6240,6 +6240,81 @@ fn a_hit_with_other_bytes_ahead_of_a_refill_of_the_standing_check_that_ends_with
 }
 
 #[test]
+fn the_same_hit_ahead_of_such_a_refill_behind_a_start_armed_with_a_held_instant_stays_the_standing_exit()
+ {
+    let held = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let dir = cycle.dir();
+    // The interrupted start, by its records alone: start 1 was armed with a held instant, opened under a
+    // session of its own and left no end record. The tenure of this case is start 2, which was given no
+    // instant and whose open is cold, so the standing check refills a key whose read missed.
+    cycle.started(1, &held);
+    opened(&cycle, 1, SESSION);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = Started {
+        ordinal: 2,
+        given: &given,
+        boot: None,
+        counts: None,
+    };
+    let (second, (sent, scans)) = tenure(&cycle, (&mut rig, &mut kept), started, &delay, |_| {
+        let sent = fill(exercise, &given);
+        let ledger = Book::open(dir, &exercise.header()).unwrap();
+        let keys = filled(&ledger.expect("the fill's ledger").0);
+        let (key, later) = (keys[0].0, keys[keys.len() - 1].0);
+        assert!(key < later, "two filled keys");
+        // The scan of the case above: other bytes in the hit of `key`, a miss of `later`, and the standing
+        // check's refill of `later` answered with an error.
+        let cut = check_through(exercise, |exercise, acts, opening| {
+            let call = super::crash_tests::Changing {
+                call: commands::remote(exercise, acts, opening)?,
+                miss: Some(later),
+                other: Some(key),
+                sent: None,
+            };
+            Ok(Erring {
+                call,
+                session: opening.session.unwrap(),
+                unread: None,
+                unfilled: vec![(later, Replied::Error)],
+                failing: None,
+                foreign: None,
+            })
+        });
+        let report = state::read(dir, &record_name("check", 2)).unwrap();
+        // The same hit in a scan that finishes.
+        let finished = check_changed(exercise, (None, Some(key)));
+        (sent.0, (cut, report, finished))
+    });
+    assert_eq!(
+        (second.open, sent),
+        (Opened::Cold, 0),
+        "premise: the open is cold and the fill sent the pattern: {second:?}"
+    );
+    let (cut, report, finished) = scans;
+    assert_eq!(
+        (cut, report),
+        ((1, Value::Null), None),
+        "behind an interrupted start that was armed with another instant than late, a scan that ends at \
+         such a refill stays the standing check's exit of 1, with no RESULT and no report, whatever it read"
+    );
+    assert!(
+        fails_on_bytes(finished.0, &finished.1),
+        "premise: the scan reads the hit with other bytes, which fails the cycle where the scan finishes: \
+         {finished:?}"
+    );
+}
+
+#[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {
     let given = late(SCALED_TIMEOUT_US);
