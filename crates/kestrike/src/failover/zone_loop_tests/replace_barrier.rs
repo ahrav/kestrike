@@ -1352,3 +1352,71 @@ fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
         "the retirement ends the owner's entry"
     );
 }
+
+/// When the second loop lists the displaced owner again, its `Unhealthy` wait still writes the shard barrier.
+#[test]
+fn a_loop_waiting_ahead_of_the_fence_with_no_fence_writes_the_barrier_over_a_relisting_it_lists() {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let mut second_turn = |cell: &mut Cell| {
+        let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+        let world = &mut cell.fixture.world;
+        let stood = spare.and_then(|spare| {
+            let listed = world.volumes.iter().find(|listed| listed.volume == spare);
+            listed.map(|listed| (spare, listed.condition))
+        });
+        if let Some((spare, _)) = stood {
+            world.volume(spare, super::warning());
+        }
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let outcomes = second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        if let Some((spare, condition)) = stood {
+            world.volume(spare, condition);
+        }
+        let fenced = second.fences.contains_key(&shard(1));
+        (replace_of(&outcomes, 1).map(|step| step.verdict), fenced)
+    };
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        second_turn(&mut cell);
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the first loop keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        second_turn(&mut cell);
+        turn(&mut cell);
+    }
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    assert!(!flipped(&cell, &lost), "the flip's commit stands parked");
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let before = shard_commits(&cell);
+    let (waited, fenced) = second_turn(&mut cell);
+    let barred = shard_commits(&cell);
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked flip commit lands behind a relisting the second loop listed"
+    );
+    assert_eq!(waited, Some(Verdict::Wait(Reason::Unhealthy)));
+    assert!(!fenced, "the second loop's barrier starts no fence");
+    assert_eq!(
+        barred,
+        before + 1,
+        "the second loop writes the shard record back over the relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+    assert!(attached(&cell, lost.active).contains(&owner));
+}

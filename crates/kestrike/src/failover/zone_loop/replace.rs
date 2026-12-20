@@ -674,6 +674,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// versions then fails its condition. The write-backs spend zero budget and preserve the attachment and flip
     /// state. A write-back that refuses or reads unknown replaces `verdict` with its own, which is `Alarm(Fence)` past
     /// the fence's bound.
+    /// `barred` uses the witness from `Self::unfenced_sighting` for a single barrier write.
     fn barred(
         &mut self,
         gate: &StandbyGate,
@@ -681,14 +682,63 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, records): (Shard, &ShardRecords),
         verdict: Verdict,
     ) -> Verdict {
-        let Some(witness) = self.fence_sighted(tick, shard, records) else {
-            return verdict;
+        let witness = match self.fence_sighted(tick, shard, records) {
+            Some(witness) => witness,
+            None => match self.unfenced_sighting(gate, tick, (shard, records)) {
+                Ok(Some(witness)) => witness,
+                Ok(None) => return verdict,
+                Err(error) => return self.failed(error),
+            },
         };
         let overdue = self.fence_past(tick, shard);
         match self.bar(gate, &witness, overdue) {
             Ok(_) => verdict,
             Err(stopped) => stopped,
         }
+    }
+
+    fn unfenced_sighting(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (shard, records): (Shard, &ShardRecords),
+    ) -> Result<Option<Displacement>, ReconcileError> {
+        let record = &records.record;
+        let Some(spare) = record.spare else {
+            return Ok(None);
+        };
+        let created =
+            pending(records).is_some_and(|receipt| receipt.phase == Phase::Created(spare.0));
+        let fenced = (self.fences.get(&shard)).is_some_and(|fencing| fencing.stands(records));
+        if !created || fenced {
+            return Ok(None);
+        }
+        let volume = record.active;
+        let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
+        let rows = rows.filter(|row| row.volume == volume);
+        let sighted = tick.fresh.get(&volume).into_iter().flatten();
+        let listed: Vec<&String> = sighted
+            .chain(rows.flat_map(|row| &row.attachments))
+            .collect();
+        if listed.is_empty() {
+            return Ok(None);
+        }
+        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
+            .map(|entry| Peer {
+                host: entry.host,
+                instance: entry.instance,
+            })
+            .collect();
+        let witness =
+            match (self.reconciler).witness(gate, shard, Target::of(record), spare, &peers) {
+                Ok(witness) if witness.volume() == volume => witness,
+                Ok(_) | Err(Unwitnessed::Stale { .. }) => return Ok(None),
+                Err(Unwitnessed::Refused(error @ ReconcileError::Store(_))) => return Err(error),
+                Err(Unwitnessed::Refused(_)) => return Ok(None),
+            };
+        Ok((listed.iter())
+            .any(|id| witness.bound(id).is_some())
+            .then_some(witness))
     }
 
     fn decide(
