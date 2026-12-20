@@ -3,8 +3,8 @@
 //! refuses, and each write arm commits only on its condition.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -3302,4 +3302,371 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
     );
     drop(lock);
     remove(&state);
+}
+
+#[test]
+fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads_as_none() {
+    let shard = Shard::new(7).unwrap();
+    let keys = [
+        Key::Shard(shard),
+        Key::Volume(VolumeId::new("vol-0a").unwrap()),
+        Key::Page(shard, 0),
+        Key::Page(shard, u16::MAX),
+        Key::Standbys(crate::failover::standbys::Zone(3)),
+        Key::Replacement(shard),
+    ];
+    for key in keys {
+        assert_eq!(
+            key_of(name_of(&key).as_bytes()),
+            Some(key),
+            "{}",
+            name_of(&key)
+        );
+    }
+    let refused: [&[u8]; 10] = [
+        b"shard-0",
+        b"shard-07",
+        b"shard-+7",
+        b"page-7-65536",
+        b"page-7",
+        b"page-0-1",
+        b"standbys-",
+        b"volume-",
+        b"replacement-4294967296",
+        b"watermark",
+    ];
+    for name in refused {
+        assert_eq!(key_of(name), None, "{}", String::from_utf8_lossy(name));
+    }
+}
+
+fn staged(path: &Path, bytes: &[u8]) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap();
+}
+
+#[test]
+fn a_create_over_a_cut_staging_record_answers_unknown_and_the_open_names_it() {
+    let state = state("staged-cut");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let item = Item {
+        version: Version::FIRST,
+        value: b"the record".to_vec(),
+    };
+    let cut = slot(0, &item)[..SLOT_HEAD - 1].to_vec();
+    let staging = state.join("soak-store/shard-1.tmp");
+    staged(&staging, &cut);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = store.write(&key, &Write::Create(item.value.clone()));
+    let reached = SCRIPT.take().unwrap().reached;
+    let left = (
+        fs::read(&staging).unwrap(),
+        state.join("soak-store/shard-1").exists(),
+    );
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"shard-1.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(written, Outcome::Unknown);
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Link, None)),
+        "{reached:?}"
+    );
+    assert_eq!(left, (cut, false), "(the staged bytes, a record)");
+}
+
+#[test]
+fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_create_commits() {
+    let state = state("staged-whole");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let item = Item {
+        version: Version::FIRST,
+        value: b"the record".to_vec(),
+    };
+    let created = Item {
+        version: Version::FIRST,
+        value: crate::failover::standbys::tests::shard_record(SHARD, 11, None).encode(),
+    };
+    staged(&state.join("soak-store/shard-1.tmp"), &slot(0, &created));
+    staged(&state.join("soak-store/volume-vol-0a.tmp"), b"");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
+    let names = |state: &Path| {
+        let mut names: Vec<_> = fs::read_dir(state.join("soak-store"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let swept = names(&state);
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let written = store.write(&key, &Write::Create(item.value.clone()));
+    let read = store.read(&key).unwrap();
+    let after = names(&state);
+    drop(lock);
+    remove(&state);
+    assert_eq!((kept, swept), (Vec::<String>::new(), Vec::new()));
+    assert_eq!(written, Outcome::Committed(Version::FIRST));
+    assert_eq!(read, Some(item));
+    assert_eq!(after, ["shard-1"]);
+}
+
+#[test]
+fn a_run_over_a_store_directory_that_a_store_value_holds_is_refused_and_removes_no_staging_file() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    let (state, other) = (state("held-staging"), state("held-staging-other"));
+    let first_run = lock(&state);
+    let held = store_dir(&first_run).unwrap();
+    let mut store = LocalStore::over(held.0, held.1).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let value = crate::failover::standbys::tests::shard_record(SHARD, 11, None).encode();
+    let (from, to) = (state.join(STORE_DIR), other.join(STORE_DIR));
+    let staging = to.join("shard-1.tmp");
+    let second_run = |state: &Path| {
+        let state = state.to_owned();
+        let run = move || {
+            let mut second_run = lock(&state);
+            volume_session(&mut second_run, "vol-0a").map(|session| session.epoch().get())
+        };
+        std::thread::spawn(run).join().unwrap()
+    };
+    let beside = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (noted, mut paused) = (std::rc::Rc::clone(&beside), true);
+    let (moved, staged_at, under) = (to.clone(), staging.clone(), other.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut paused) {
+                fs::rename(&from, &moved).unwrap();
+                let refused = second_run(&under);
+                noted.replace(Some((refused, staged_at.exists())));
+            }
+        }),
+    }));
+    let created = store.write(&key, &Write::Create(value.clone()));
+    drop(SCRIPT.take());
+    let refusal = format!("soak store: {}", taken(&to).unwrap().1);
+    drop(store);
+    let _ = fs::remove_file(to.join("shard-1"));
+    let first = Item {
+        version: Version::FIRST,
+        value,
+    };
+    staged(&staging, &slot(0, &first));
+    let control = (second_run(&other), staging.exists());
+    drop(first_run);
+    remove(&state);
+    remove(&other);
+    assert_eq!(
+        (beside.take(), created),
+        (
+            Some((Err(refusal), true)),
+            Outcome::Committed(Version::FIRST)
+        ),
+        "the second run's open with whether the first value's staging file stands behind it, and the first \
+         value's create"
+    );
+    assert_eq!(
+        control,
+        (Ok(2), false),
+        "control: behind the first value's drop, the same open takes its session and removes the same staged \
+         bytes"
+    );
+}
+
+#[test]
+fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_version_slot() {
+    let state = state("staged-more");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let first = Item {
+        version: Version::FIRST,
+        value: b"the record".to_vec(),
+    };
+    let later = Item {
+        version: Version::FIRST.next().unwrap(),
+        value: b"the record".to_vec(),
+    };
+    let trailing = [slot(0, &first), b"trailing".to_vec()].concat();
+    let mut both = slot(0, &first);
+    both.resize(usize::try_from(SECOND).unwrap(), 0);
+    both.extend(slot(SECOND, &later));
+    let rows: [(&str, Vec<u8>, String); 3] = [
+        (
+            "shard-1.tmp",
+            trailing,
+            "bytes its record's proof refuses".to_owned(),
+        ),
+        (
+            "replacement-1.tmp",
+            slot(0, &later),
+            "bytes its record's proof refuses".to_owned(),
+        ),
+        (
+            "standbys-1.tmp",
+            both.clone(),
+            format!("{} bytes, past its record's bound", both.len()),
+        ),
+    ];
+    for (name, bytes, _) in &rows {
+        staged(&state.join("soak-store").join(name), bytes);
+    }
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    let left: Vec<Vec<u8>> = rows
+        .iter()
+        .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).unwrap())
+        .collect();
+    drop(lock);
+    remove(&state);
+    let mut expected: Vec<String> = rows
+        .iter()
+        .map(|(name, _, cause)| format!("kept the staging entry {name:?}: {cause}"))
+        .collect();
+    expected.sort();
+    assert_eq!(kept, expected);
+    let planted: Vec<Vec<u8>> = rows.into_iter().map(|(_, bytes, _)| bytes).collect();
+    assert_eq!(left, planted, "the staged bytes");
+}
+
+/// Even with a valid first-version slot checksum, removing a staged create requires the record to match the key in
+/// the staging name.
+#[test]
+fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
+    let state = state("staged-other-key");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let first = |value: Vec<u8>| {
+        slot(
+            0,
+            &Item {
+                version: Version::FIRST,
+                value,
+            },
+        )
+    };
+    let shard = |number| crate::failover::standbys::tests::shard_record(number, 11, None).encode();
+    let rows = [
+        ("shard-1.tmp", first(shard(2)), true),
+        ("volume-vol-0a.tmp", first(shard(1)), true),
+        ("shard-3.tmp", first(shard(3)), false),
+    ];
+    for (name, bytes, _) in &rows {
+        staged(&state.join("soak-store").join(name), bytes);
+    }
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    let left: Vec<Option<Vec<u8>>> = rows
+        .iter()
+        .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).ok())
+        .collect();
+    drop(lock);
+    remove(&state);
+    let mut expected: Vec<String> = rows
+        .iter()
+        .filter(|(.., held)| *held)
+        .map(|(name, ..)| {
+            format!("kept the staging entry {name:?}: bytes its record's proof refuses")
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(kept, expected);
+    let planted: Vec<Option<Vec<u8>>> = rows
+        .into_iter()
+        .map(|(_, bytes, held)| held.then_some(bytes))
+        .collect();
+    assert_eq!(
+        left, planted,
+        "the staged bytes, and no file where the create was removed"
+    );
+}
+
+#[test]
+fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_whole_one() {
+    let state = state("staged-watermark");
+    let lock = lock(&state);
+    let (dir, _) = store_dir(&lock).unwrap();
+    let staging = state.join("soak-store/watermark.tmp");
+    staged(&staging, b"a cut watermark");
+    let refused = HeldLog::in_dir(&dir).err().map(|error| error.to_string());
+    let kept = fs::read(&staging).unwrap();
+    fs::remove_file(&staging).unwrap();
+    let mut loaded = Vec::new();
+    for whole in [Watermark::default().encode(), Vec::new()] {
+        staged(&staging, &whole);
+        let mut log = HeldLog::in_dir(&dir).unwrap();
+        let removed = !staging.exists();
+        log.record(&Watermark::default()).unwrap();
+        loaded.push((removed, log.load().unwrap() == Watermark::default()));
+    }
+    drop(lock);
+    remove(&state);
+    let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
+    assert_eq!(refused.as_deref(), Some(named));
+    assert_eq!(kept, b"a cut watermark");
+    assert_eq!(
+        loaded,
+        [(true, true), (true, true)],
+        "(removed, the next record loads)"
+    );
+}
+
+#[test]
+fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exact_write() {
+    let state = state("record-fifo");
+    let lock = lock(&state);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let record = state.join("soak-store/shard-1");
+    crate::bind::fixture::make_fifo(&record);
+    let mut read = None;
+    let read_opened = crate::bind::fixture::data_opened(&record, || {
+        read = Some(store.read(&key).is_err());
+    });
+    let mut written = None;
+    let write_opened = crate::bind::fixture::data_opened(&record, || {
+        let exact = Write::Exact {
+            expect: Version::FIRST,
+            value: b"the record".to_vec(),
+        };
+        written = Some(store.write(&key, &exact));
+    });
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (read_opened, write_opened),
+        (false, false),
+        "(the read, the write) opened the FIFO"
+    );
+    assert_eq!(read, Some(true), "the read refuses the FIFO");
+    assert_eq!(written, Some(Outcome::NotCommitted(Refusal::Unsent)));
 }

@@ -634,6 +634,7 @@ fn commands(step: &str) -> String {
 const DIFF_BODY: &str = "4f8e14520422c79e0000ee80e3676704c72bd26ddfc9c85bf396b7db8ef04d8c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const CLASS_BODY: &str = "95bc32d26e675ca7d2e651cae51355cb69266a5fe8ad4328e068c8dff4e7288f";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -649,6 +650,7 @@ fn held_bodies(workflow: &Workflow) {
         ("Diff of the reviewed commits", DIFF_BODY),
         ("Existing review comments", COMMENTS_BODY),
         ("Rust format check", FORMAT_BODY),
+        ("Class of a failed model call", CLASS_BODY),
         ("Post review summary", SUMMARY_BODY),
     ];
     for (name, digest) in steps {
@@ -1666,6 +1668,106 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
 fn prompt_points_at_the_pr_copies_of_restored_configuration() {
     let workflow = Workflow::read();
     assert!(workflow.prompt.contains(".claude-pr/"));
+}
+
+/// The execution file of a failed review holds the prompt, the model's answer, each error message
+/// and the model call's failure class.
+#[test]
+fn the_class_of_a_failed_model_call_is_printed_from_checked_scalar_values_alone() {
+    failed_class(&Workflow::read());
+}
+
+fn failed_class(workflow: &Workflow) {
+    let step = workflow.step_named("Class of a failed model call");
+    let body = after_run(&step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    // jq's error text can quote a value of the file. Under `-s` the program's input is the list of
+    // the file's JSON documents, and the program can require exactly one.
+    let call = compiled(
+        r#"\n {12}if line=\$\(jq -rs '([^']*)' "\$file" 2>/dev/null\) && \[ -n "\$line" \]; then\n {14}class="execution_file=read \$line"\n"#,
+    );
+    let calls: Vec<&str> = call
+        .captures_iter(&body)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        (calls.len(), body.matches("jq").count()),
+        (1, 1),
+        "the body names jq once, in a call whose error text it discards and whose output it takes \
+         as a read where jq exits 0 and printed a line: {body}"
+    );
+    let program = calls[0];
+    let reads = [
+        "api_error_status",
+        "error",
+        "error_status",
+        "is_error",
+        "num_turns",
+        "subtype",
+        "type",
+    ];
+    let named = compiled(r"\.([a-z_]+)");
+    let read: HashSet<&str> = named
+        .captures_iter(program)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        read,
+        HashSet::from(reads),
+        "the fields the program reads by name"
+    );
+    // `\z` matches at the end of the string alone, so `word` gives `other` for a word followed by
+    // a line feed.
+    let filters = [
+        r#"def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}\\z") then . elif . == null then "none" else "other" end;"#,
+        r#"def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;"#,
+        r#"def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+        r#"def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+    ];
+    let defined = filters.map(|filter| program.matches(filter).count());
+    assert_eq!(
+        (defined, program.matches("def ").count()),
+        ([1; 4], 4),
+        "the program defines the four filters the case holds, and no other: {program}"
+    );
+    let printed = program.lines().rev().find(|line| !line.trim().is_empty());
+    let printed = printed.and_then(|line| line.trim().strip_prefix("| \""));
+    let printed = printed.and_then(|line| line.strip_suffix('"'));
+    let printed = printed.expect("the program's last line prints one string");
+    let pair = compiled(r"([a-z_]+)=\\\((?:[^()]|\([^()]*\))* \| ([a-z]+)\)");
+    let pairs: Vec<(&str, &str)> = pair
+        .captures_iter(printed)
+        .map(|found| found.extract())
+        .map(|(_, [name, filter])| (name, filter))
+        .collect();
+    let expected = [
+        ("subtype", "word"),
+        ("is_error", "flag"),
+        ("num_turns", "count"),
+        ("api_error_status", "status"),
+        ("error_type", "word"),
+    ];
+    assert_eq!(
+        (pairs.as_slice(), pair.replace_all(printed, "").as_ref()),
+        (expected.as_slice(), "    "),
+        "the line the program prints holds the five pairs, each value through its filter, one \
+         space between two pairs, and nothing else: {printed}"
+    );
+    // In the C locale the ranges of the pattern are ASCII ranges.
+    let end = r#"          case "$class" in
+            *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
+          esac
+          printf '::notice title=model-call-class::%s\n' "$class"
+          printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0"#;
+    assert!(
+        body.starts_with("          export LC_ALL=C\n") && body.trim_end().ends_with(end),
+        "the body's first line sets the C locale, and the body ends with the check of the line's \
+         characters, the two prints of `$class` and `exit 0`: {body}"
+    );
 }
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and

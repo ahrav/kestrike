@@ -58,19 +58,26 @@
 //! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
+//!
+//! `Mappings::write_private` stages each store record in an `O_TMPFILE` file and links it via
+//! `/proc/thread-self/fd`. The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd`
+//! must be accessible.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced};
+use crate::bind::{
+    Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
+    canonical_number, sweep_at,
+};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -108,6 +115,77 @@ const SLOT_HEAD: usize = 8 + 4 + 32;
 /// whose page and filesystem block are at most 64 KiB the two slots share no page or block, and a write to one leaves
 /// every byte of the other.
 const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
+
+const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
+
+/// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
+/// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format. The
+/// staged file's name supplies the key for [`names_key`].
+const STORE_RECORDS: [Family<'static>; 1] = [Family {
+    names: &|name| key_of(name).is_some(),
+    bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
+    whole: &|stem, file| {
+        let Some(key) = key_of(stem) else {
+            return Ok(false);
+        };
+        let length = file.metadata()?.len();
+        Ok(read_slot(file, 0)?.is_some_and(|item| {
+            item.version == Version::FIRST
+                && length == (SLOT_HEAD + item.value.len()) as u64
+                && names_key(&key, &item.value)
+        }))
+    },
+}];
+
+/// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
+fn names_key(key: &Key, value: &[u8]) -> bool {
+    use crate::failover::records::{CoveragePage, VolumeRecord};
+    use crate::storage::store::Tracked;
+    fn named<R: Tracked>(key: &Key, value: &[u8]) -> bool {
+        R::decode(value).is_ok_and(|record| record.names(key))
+    }
+    match key {
+        Key::Shard(_) => named::<ShardRecord>(key, value),
+        Key::Page(..) => named::<CoveragePage>(key, value),
+        Key::Volume(_) => named::<VolumeRecord>(key, value),
+        Key::Standbys(_) => named::<crate::failover::standbys::Census>(key, value),
+        Key::Replacement(_) => named::<crate::failover::loss::Receipt>(key, value),
+    }
+}
+
+fn name_of(key: &Key) -> String {
+    match key {
+        Key::Shard(shard) => format!("shard-{}", shard.get()),
+        Key::Volume(volume) => format!("volume-{}", volume.as_str()),
+        Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
+        Key::Standbys(zone) => format!("standbys-{}", zone.0),
+        Key::Replacement(shard) => format!("replacement-{}", shard.get()),
+    }
+}
+
+fn key_of(name: &[u8]) -> Option<Key> {
+    let rest = |prefix: &str| name.strip_prefix(prefix.as_bytes());
+    let shard = |digits: &[u8]| Shard::new(canonical_number(digits)?);
+    if let Some(digits) = rest("shard-") {
+        return shard(digits).map(Key::Shard);
+    }
+    if let Some(digits) = rest("replacement-") {
+        return shard(digits).map(Key::Replacement);
+    }
+    if let Some(digits) = rest("standbys-") {
+        return canonical_number(digits)
+            .map(|zone| Key::Standbys(crate::failover::standbys::Zone(zone)));
+    }
+    if let Some(id) = rest("volume-") {
+        return VolumeId::new(std::str::from_utf8(id).ok()?).map(Key::Volume);
+    }
+    let page = rest("page-")?;
+    let at = page.iter().position(|&byte| byte == b'-')?;
+    Some(Key::Page(
+        shard(&page[..at])?,
+        canonical_number(&page[at + 1..])?,
+    ))
+}
 
 /// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
 /// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
@@ -178,28 +256,18 @@ impl LocalStore {
     }
 
     fn path(&self, key: &Key) -> PathBuf {
-        let name = match key {
-            Key::Shard(shard) => format!("shard-{}", shard.get()),
-            Key::Volume(volume) => format!("volume-{}", volume.as_str()),
-            Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
-            Key::Standbys(zone) => format!("standbys-{}", zone.0),
-            Key::Replacement(shard) => format!("replacement-{}", shard.get()),
-        };
-        self.dir.at(&name)
+        self.dir.at(&name_of(key))
+    }
+
+    /// DIRECTORY-LOCK: `swept` sweeps the records' staging files while this value holds the directory lock.
+    fn swept(&self) -> Vec<KeptStaging> {
+        sweep_at(self.dir.0.as_fd(), &STORE_RECORDS)
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
-    /// Opening a final symbolic link fails with `ELOOP`, a FIFO opens without blocking, and an opened file other than
-    /// a regular file of the user `owner` with mode 0600, exactly one hard link and a length of at most [`SECOND`] plus
-    /// the longest slot's bytes fails with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
-    /// and EACCES for a file without write permission, and without `write` a directory returns `InvalidData`.
+    /// `open` returns `ELOOP` when the final component of `path` is a symbolic link.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(write)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
+        let file = match crate::bind::HeldDirectory::regular_at(path, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -216,7 +284,7 @@ impl LocalStore {
     fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        if !meta.is_file() || !private || meta.len() > RECORD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
@@ -820,6 +888,10 @@ impl HeldLog {
     /// [`FileLog::new`]'s.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::new(dir.at("watermark"))?;
+        let kept = log.swept(dir.0.as_fd());
+        if !kept.is_empty() {
+            return Err(io::Error::other(KeptStaging::joined(&kept)));
+        }
         let _dir = dir.clone();
         Ok(Self { log, _dir })
     }
@@ -972,6 +1044,13 @@ fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> 
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
+/// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
+fn reported(kept: &[KeptStaging]) {
+    for kept in kept {
+        super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
+    }
+}
+
 #[cfg(test)]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
@@ -990,6 +1069,7 @@ fn open_typed(
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
+    reported(&store.swept());
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
