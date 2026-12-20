@@ -4,6 +4,9 @@ mod cfg;
 #[cfg(test)]
 mod cfg_tests;
 mod declarations;
+mod expected;
+#[cfg(test)]
+mod expected_tests;
 #[cfg(test)]
 mod item_tests;
 mod items;
@@ -18,6 +21,7 @@ mod walk;
 mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
+pub use expected::ExpectedPanic;
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::crate_roots;
 pub(crate) use walk::{Declared, Input, walk};

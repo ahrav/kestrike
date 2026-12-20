@@ -1,0 +1,7 @@
+{"schema": 1, "unit": "ebs-hit-path",
+ "rows": {
+  "ebs-hit-path-busy": {"mutants": [
+   {"path": "crates/kestrike/src/storage/volume/read.rs",
+    "old": "        &self.buffer.bytes()[self.range.clone()]",
+    "new": "        &self.buffer.bytes()[self.range.start + usize::from(self.range.end >= 65536)..self.range.end + usize::from(self.range.end >= 65536)]"}
+  ]}}}

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -202,7 +202,12 @@ statements, and what does not:
   way under a German locale: they printed a holder by descriptor and a ring's unlinked registered file, and
   behind them 8,050 error lines, each a refusal the kernel gives an unprivileged user, the `map_files` follow
   among them, and none the error of an ended process. In that run a process had ended and was not reaped: the
-  scans printed no line for its `net` directory, where scans that walked into it printed 6. The read ran 0 times
+  scans printed no line for its `net` directory, where scans that walked into it printed 6. The `sed` stages
+  behind the scans came behind that run: the marks, the `?` in the place of a byte outside printable ASCII,
+  the one blank for a run of blanks and the `?` between the words of a mark ran in C over the cases' trees
+  alone in the session's probe; with the caller's `LC_ALL` set to `C.UTF-8`, to `en_US.UTF-8` and
+  to `de_DE.UTF-8`, on one aarch64 host (Linux 6.12) as an unprivileged user, the script printed for
+  each tree the lines the table expects with no locale set, and exited with the expected status. The read ran 0 times
   as root, so no run shows which
   error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
   has shown a holder of an NVMe namespace, or shown a namespace that no process holds.
@@ -216,14 +221,33 @@ statements, and what does not:
   number, of a mapping by name, of a ring's registered file and of a scan's error, and exited 2 ahead of its
   headings for a name that is no controller with one namespace, for a partition and a character device whose
   device number could not be read, for another user than root, for another PID namespace, for another user
-  namespace and for a root without `CAP_SYS_PTRACE`. The refusal of a root that holds `CAP_SYS_PTRACE` and
+  namespace and for a root without `CAP_SYS_PTRACE`. (The session reports a separate run as an unprivileged user on
+  one aarch64 host running Linux 6.12: when the case moved its block and class trees at the first device-number read,
+  the script exited 2 with empty standard output and one line on standard error:
+  `bind-holders.sh: no node of nvme7n1 and nvme7 has a device number that could be read`.)
+  The refusal of a root that holds `CAP_SYS_PTRACE` and
   neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, and the refusal by the mount table, came behind those
   runs: their rows stand in the cases and have run on neither host. From the host's
   own `/proc` it printed a
   process that held `/dev/zero` by a descriptor, one that had mapped a regular file named as the namespace and
   closed its descriptor, and one whose ring held that file registered; on the x86-64 host one process, the
   case's own, held all three, and the read printed each for that process's first thread. No case opened a
-  block device. Before
+  block device. The mark at the start of a holder's line came behind those runs as well. The cases as they
+  stand, the rows of those two refusals among them, ran on one aarch64 host (Linux 6.12) as an unprivileged
+  user, in a user namespace and a PID namespace of that user's session, whose `/proc` lists that session's
+  processes alone. Over the trees the read printed the line of a descriptor and of a mapping by device number
+  behind `device confirmed: `, the line of a mapping by name and of a ring's registered file behind
+  `name match only: `, and a scan's error with no mark. A `maps` line whose name was linked to a node of a
+  looked-for number printed behind `name match only: `, and one whose name held a carriage return and an
+  escape character printed with `?` in their places. A `maps` line and a ring's listing whose name held
+  runs of 200 and 201 blanks and the words of both marks printed with one blank for each run and with
+  `name?match?only:` and `device?confirmed:` for those words. In a tree, beside one process's entry with a descriptor
+  on the node whose number the tree's sysfs gives the namespace's character device and a second's whose
+  `maps` named a file of the namespace's name on another
+  device it printed one line of each mark and exited 1, and it exited 1 beside either entry alone. From
+  that session's `/proc` it printed the case's own process by its descriptor on `/dev/zero` behind
+  `device confirmed: `, and by its mapping and by its ring's registered file behind `name match only: `.
+  Before
   the script refused another user than root, it ran once for an NVMe namespace, the root volume of that host,
   as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.
   As it stands it ran once for that namespace as that user and exited 2 with `must run as root`. It ran 0 times
@@ -240,6 +264,55 @@ statements, and what does not:
   on another file system, and 0 times on a file system that lists its locks under another device number.
   The reads of a client ran 0 times: no run has read a parked client's journal, a unit's `Result` behind a
   stop, or a client's two records behind one.
+- The reads of a name match (step 2's Deviation): `stat -c '%F %t:%T'` ran 8 times on one aarch64
+  host (Linux 6.12), as an unprivileged user. On the node of that host's own NVMe namespace, whose `dev` in
+  sysfs reads `259:0`, it printed `block special file 103:0`, the entry the script's second heading holds for
+  such a node, and on a loop device's node `block special file 7:0`. On `/dev/zero` and on `/dev/full` it
+  printed `character special file 1:5` and `character special file 1:7`, on a regular file named as a
+  namespace, by a relative path and by a path from `/`, `regular file 0:0`, on a link `symbolic link 0:0`,
+  and on a path that leads to no file an error, with exit 1. It ran 0 times as root, 0
+  times on a path taken from a line of the read, and 0 times for a file that a process in another mount
+  namespace holds. The read of a mapping itself, `stat -L -c '%F %t:%T'` on an entry of `map_files`, ran
+  once on that host, as that user, on a mapping of a process of that user: the kernel refused it with
+  `Operation not permitted`, as it refuses a caller without `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`,
+  and the entry's name was the range as `maps` printed it. It ran 0 times as root. Those reads carried no
+  `LC_ALL=C`. With it, in a shell whose locale was German, `LC_ALL=C stat -c '%F %t:%T'` ran 5 times on an
+  aarch64 host (Linux 6.12), as an unprivileged user. On that host's own NVMe namespace node, on
+  `/dev/zero` and on a regular file it printed `block special file 103:0`, `character special file 1:5`
+  and `regular file 0:0`, where the same three reads without it printed each type in German words. On a
+  path whose directory was a link to another directory it printed `regular file 0:0`, the type of the
+  file under that other directory, and on that link itself `symbolic link 0:0`: the read follows a link
+  in a directory above the path's last name, and none at the last name. In that
+  shell `LC_ALL=C stat -L -c '%F %t:%T'` on an entry of `map_files` ran once, on a mapping of a process of
+  that user: the kernel refused it, and the error ended `Operation not permitted`. The read of a task's
+  mount namespace ran on that host, as that user: for two tasks of
+  that user's session each `readlink` of the task's `ns/mnt` printed the value that
+  `readlink /proc/self/ns/mnt` printed, for one task in a mount namespace that `unshare` made for that user
+  it printed another value, and for a task that had ended it printed nothing and exited 1. It ran 0 times
+  as root. The read of whether a task stands ran on an aarch64 host (Linux 6.12), as an unprivileged user:
+  for a task that had ended, whose `readlink` printed nothing, `ls -d` of its directory printed an error
+  that ends `No such file or directory`, and for a task that stood it printed the directory. No run has
+  read a task that stands and whose `ns/mnt` the kernel refused. The read of a wrapped line from a file of the step's output ran 0 times.
+  The read of `/run`'s owner and mode ahead of it, `LC_ALL=C stat -c '%u %a' /run`, ran once on an
+  aarch64 host (Linux 6.12), as an unprivileged user in a user namespace of that user's session, where
+  it printed `65534 755`. It ran 0 times as root.
+- The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
+  the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
+  as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
+  read on a host. The `readlink` of a controller's driver link ran once on that aarch64 host, as that user,
+  for the host's own NVMe controller, and printed a link that ends in `/nvme`. The read of the entry's
+  type, `LC_ALL=C stat -c %F`, ran 4 times on an aarch64 host (Linux 6.12), as an unprivileged user, on
+  scratch entries: it printed `regular file`, `fifo` and `symbolic link` for a file, a FIFO and a link to
+  a file, and an error for a name with no entry. It ran 0 times on the record of a state directory. The
+  four counts ran on that host, as that user, over scratch files in the writer's form. Over a file with
+  one line of each key and the looked-for values each count was `1`. With the address line twice both
+  counts of the address were `2`, and with a second address line of another value the count of address
+  lines was `2`. With a carriage return, a blank, or a NUL and more bytes behind the address the count of
+  whole lines was `0`, where the same count without `-a` over the file with the NUL was `1`;
+  with no address line both counts of the address were `0`, with another volume the count of whole lines
+  of the volume was `0`, and over the record of an ENI alone all four were `0`. Over such a file `cat -v`
+  printed a carriage return as `^M` and an escape character as `^[`. The counts and the `cat -v` ran 0
+  times on a record that a bind wrote and 0 times as root, and no release has run behind a compare.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -291,9 +364,22 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   the device numbers it looks for. Behind its two headings it
   prints one line for each descriptor and each memory mapping that is open on one of those devices, by device
   number, with the process it belongs to; one line for each mapping of a file of one of those names, for each
-  thread; and one line for each file of one of those names that a ring holds registered. Behind those it prints
-  one line for each error of a scan, which starts with the name of the program that failed (`find:`, `stat:`,
-  `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which ended during the read
+  thread; and one line for each file of one of those names that a ring holds registered. Each of those lines
+  starts with a mark, by the scan that printed it. A line of the scan by device number starts
+  `device confirmed: `: the descriptor or the mapping is open on one of the device numbers of the second
+  heading. A line of the two scans by name, of a thread's mappings and of a ring's registered files, starts
+  `name match only: `: in `maps` the line ends in a name of the first heading behind a `/` or a space,
+  with or without ` (deleted)` behind it. In a ring's slot the path is that name alone or ends in `/`
+  and that name, with or without `\040(deleted)` behind it. Both scans compare text, not link state
+  or device number, so a file of that name on another device can print with the same mark. Behind its mark,
+  each byte outside printable ASCII prints as `?`; each run of spaces is first reduced to one space,
+  then `device confirmed:` and `name match only:` print as `device?confirmed:` and `name?match?only:`.
+  A process can choose a file's name. The
+  script makes
+  no read of its own to confirm a name match, and a line of either mark ends it with exit 1. Behind those it
+  prints one line for each error of a scan, which carries no mark and starts with the name of the program that
+  failed (`find:`, `stat:`, `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which
+  ended during the read
   produces under its own `/proc/PID`: no such file or directory, and no such process. No scan opens a
   directory named `net`: no scan reads one, and the kernel refuses the listing of the `net` directory of a
   process that has ended and is not yet reaped, and of one whose first thread has exited. The script exits 0
@@ -307,8 +393,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   the mount table of `/proc/self/mounts` cannot be read, does not name `/proc` once and as procfs with no
   `hidepid` or `/sys` once and as sysfs, or names a mount at or inside a process's directory or the `block`,
   `class` or `devices` tree of `/sys`, where
-  the name it was given is no controller of this host with exactly one namespace, or where sysfs lists the
-  namespace, a partition of it or one of the two character devices and its device number could not be read.
+  the name it was given is no controller of this host with exactly one namespace, where the namespace's or
+  controller's `dev` is not readable, or where the counts of names and device numbers read from sysfs for
+  the namespace, its partitions and the two character devices differ or are both zero.
   The five refusals for the access and the refusal by the mount table stand ahead of every scan. In another
   PID namespace the kernel lists that
   namespace's processes alone, and on a `/proc` mounted to hide processes it lists no entry for a process the
@@ -324,12 +411,88 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   its own mount table, by its own rules.
 - **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
   exits 0.
-- **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
-- **Deviation:** a line: a holder stands, or a scan could not read. Do not bind. A holder's line names the
-  process by its path (`/proc/PID/task/TID/...`). Stop that process by the procedure of the service it belongs
+- **Timeout:** none for the script. Each
+  read the Deviation asks for a line by name has `{bind_wait}`: one that does not return within it is a
+  read that cannot be made.
+- **Deviation:** a line behind the two headings: a scan by device number matched, a scan by name matched,
+  or the error filter kept a line. Do not
+  bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
+  `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
+  script's output alone, and a terminal can wrap a line that is longer than its row. No file's name puts a
+  mark at the start of a wrapped row: behind its own mark, a line of the two scans by name holds the words
+  of a mark with `?` in the place of each space between them, as `device?confirmed:`, and no two spaces
+  in a row. Where a line wraps, first read the owner and mode of `/run`:
+  `LC_ALL=C stat -c '%u %a' /run`. Where it succeeds and prints `0 755` and you can keep `/run`
+  the same directory and the new file private to root, with nothing outside the capture changing its entry
+  or contents from creation through the read, run this step again with its output written to a new file there,
+  first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then, if that succeeds,
+  `{ date -u; sh scripts/bind-holders.sh "$ctrl"; echo "exit $?"; } >| "$out" 2>&1`, and read that file
+  with wrapping off, `less -S "$out"`. Otherwise, make no capture: keep the bind
+  blocked and escalate to `{escalation_owner}` with this step's output and any output of that read. The file is new and root's alone: the capture opens no name that
+  stood before it and writes over no earlier read's output. Its first line is the read's time, and its
+  last line is `exit` and the script's own exit status, behind every line the script printed on either
+  stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, the capture is
+  not whole: route nothing from the file, and run the commands once more. Where the second capture
+  ends the same way, make no third: keep the bind blocked and escalate to `{escalation_owner}` with
+  this step's output. A
+  stop is asked of a confirmed
+  holder alone. A
+  line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its device
+  number. Stop that process by the procedure of the service it belongs
   to, or wait for it to end, then run this step again from its start. A holder that looks idle is no exception:
   what a miss costs falls on writes the holder has already made. A holder that cannot be stopped: escalate to
   `{escalation_owner}`.
+  A line that starts `name match only: ` shows a mapping or a ring's registered file by a name alone: in
+  `maps` the line ends in a looked-for name behind a `/` or a space, with or without ` (deleted)` behind
+  it. In a ring's slot the path is the name alone or ends in `/` and the name, with or without
+  `\040(deleted)` behind it. The scan compared no device number. A file of that name on another device
+  can print with the same mark, and in `maps` so can a file whose own name ends in a looked-for name
+  behind a space. The
+  line alone shows neither that its process holds a device of the namespace nor that it holds none, and
+  another holder's line of the same process is read by its own mark. Stop nothing on that line alone. The line names a task, the
+  `/proc/PID/task/TID` behind its mark, and a path, which runs up to the line's end. In a line of `maps` the
+  path stands behind the blank that follows the fifth field behind `maps:` (the range, the permissions, the
+  offset, the device and the inode). In a line of a ring's `fdinfo`, behind `fdinfo/<descriptor>:` stand
+  zero or one blank, the slot's number, a colon and one blank, and the path is the text behind that blank. The path is
+  the kernel's text for the file of that mapping or slot as the script printed it, and a process can
+  choose a file's name. Where `readlink /proc/PID/task/TID/ns/mnt` prints nothing, look for the
+  task's directory: `LC_ALL=C ls -d /proc/PID/task/TID`. Where that prints an error that ends `No such file or directory`,
+  the directory was not found: run this step again from its start. Where it prints the directory or another error, the task's mount
+  namespace was not read: make no read of that line's path, as below. For a line of `maps`, first read the mapping itself, as root
+  in the same shell: `LC_ALL=C stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
+  `maps:`, each of its two numbers without leading zeros. The `LC_ALL=C` of this read and of the read of a
+  path has `stat` print a block or character device's type in the words of the script's second heading,
+  whatever the shell's locale. Where that read prints a type and a number, they
+  are those of the file the task holds, and no read of the path is made. Where it prints one of the
+  entries of the script's second heading, as `block special file 103:7`, the file of the mapping at that
+  read has the listed type and device number: treat the line as confirmed for that mapping, and stop its
+  process only if it can still be identified as that holder. Where it cannot, stop nothing on this line,
+  keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads' output. Only
+  this read confirms a line. Where it prints another type or number, the file of the mapping at that read
+  does not match an entry of the second heading. Where it prints an error, the line stays unconfirmed: the read shows neither the file
+  the task holds nor that the task still maps one, and no read of a path stands in for it. A ring's line
+  has no read of this kind and stays unconfirmed as well. For a line that stays unconfirmed, any read of
+  its path is evidence for the escalation and asks no stop. Make no read of the path where one of these holds: the read of the mapping printed a type and a
+  number; the path does not start with `/`; the path holds a character other than a letter, a digit,
+  `/`, `.`, `_` or `-`, as a path ending in ` (deleted)` or `\040(deleted)` does, and as a path with
+  a blank, a `?` or a backslash does; or `readlink /proc/PID/task/TID/ns/mnt` and
+  `readlink /proc/self/ns/mnt` do not both succeed and print the same nonempty value. A path with
+  such a character is typed into no shell, and the path of a task in another mount namespace is a path of
+  that namespace's tree, where the shell's tree can hold another file or none. Otherwise read the device
+  type and number of the entry at the path, as root in the same shell, with the path between single
+  quotes: `LC_ALL=C stat -c '%F %t:%T' '<path>'`. That read follows links above the path's last name, but not a link at the last name, and shows the
+  entry found there at that instant: a file opened in another mount namespace and then handed to the
+  task, an entry replaced or mounted over since the task opened its file, or a directory above it
+  replaced by a link can leave that path naming another file than the one the task holds, and the read
+  does not show which file the task holds. So where the read of a path prints one of the entries of the second heading, the entry at that path
+  has a type and number the script listed for the namespace and is not shown to be the file the task
+  holds: stop nothing on it. Where it prints another type or number, the entry matches no device in the second heading; a path
+  that reads `symbolic link` has a link at its last name at the time of the read. Where no read printed a type and a number, because the task's
+  mount namespace was not read, one of
+  the conditions above rules the read of the path out, a read prints an error, or a read does
+  not return within `{bind_wait}`, the read cannot be made. For every line by name that the read of its
+  mapping did not confirm, whatever a read of its path printed: stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output
+  and the reads' output.
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
@@ -356,7 +519,11 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
   stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** each read's output, exit status and time.
+- **Evidence:** each read's output, exit status and time. For a line by name, also each read the Deviation
+  asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the path: the command
+  as run, its output, its exit status where it returned, or the time it was given up where it did not
+  return within `{bind_wait}`, and the line it was made for, kept in `{evidence_store}` ahead of a
+  stop or an escalation.
 
 ```sh
 sh scripts/bind-holders.sh "$ctrl"
@@ -425,10 +592,14 @@ What the read does not see:
   not show. The controller is still on `nvme`, no driver attribute was written, the tool's record is removed
   and the device has the block size the tool found. The refusal is not without effect on that holder: the
   tool set the block size twice, and a store the holder made through a mapping meanwhile can be lost with no
-  error (What the count costs a holder). Run step 2 again and stop what it prints, and have the data of each
-  holder it names checked by the procedure of the service that holder belongs to before the service uses the
+  error (What the count costs a holder). Run step 2 again and stop what its Deviation asks a stop of, and have
+  the data of each confirmed
+  holder checked by the procedure of the service that holder belongs to before the service uses the
   volume again; for a holder whose service has no such procedure, escalate to `{escalation_owner}` with the
-  output. Where it prints no
+  output. A name match that step 2's Deviation sends to escalation goes there with this refusal as well: the
+  kernel counted an open file, and that match can be its holder. That Deviation asks no stop of it here
+  either, and the escalation carries the request that its data be checked by the procedure of the service
+  it belongs to. Where step 2 prints no
   line behind its headings, the open file is one the read does not see, a program that opened the device
   for that moment, as a probe of the device manager does, or a file the kernel has yet to release behind a
   process that ended a moment ago, as it releases a ring's registered files: run step 2 and this step again,
@@ -539,8 +710,10 @@ What the read does not see:
   Where the holder is a bind or a release, wait for its return, then run step 2 and this step again.
   Where it is a client, stop no process as a way to this bind. A hosted client keeps this directory's
   lock only where the directory's mappings file stands: a start that finds none ends at once and gives
-  the lock back. And a bind of a directory whose mappings file stands refuses with
-  `kestrike-bind: AlreadyBound`, whoever holds the lock. So behind a stopped client this step would
+  the lock back. And a bind refuses with a line that starts
+  `kestrike-bind: AlreadyBound: a mappings record exists in`, if it holds the directory's lock and
+  finds an entry named `mappings` that is not a symbolic link. So behind a stopped
+  client this step would
   refuse all the same: the directory records a bound device, and a new bind there follows a release of
   that binding, whose retry behind a client the Rollback states. Leave the client as it is and escalate
   to `{escalation_owner}` with the line, the reads
@@ -601,7 +774,102 @@ What the read does not see:
   under which the kernel shows every user that the shell's user namespace does not map, and the tool
   opened no lock file. For each of the
   five, do not remove, replace or give away `bind.lock`: escalate to `{escalation_owner}` with the output
-  and that of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`. Any other refusal, or a failed driver
+  and that of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`.
+  `kestrike-bind: AlreadyBound: a mappings record exists in "<directory>"; the requested bind of volume "<volume>" was not performed`:
+  the state directory holds a mappings record, its file `mappings`, and the tool refused ahead of its
+  checks of the devices and of every driver write (`Binder::bind` in `bind/binder.rs`). `<directory>` is
+  the `--state-dir` this command named and `<volume>` its `--volume`; the line of a bind of an ENI alone
+  names no volume. The refusal shows that a record stands there and that this bind was not made. The tool
+  read no record for it, so the refusal does not show which device the record names, which driver that
+  device is on, or that the bind which wrote the record ran to its end. Where this entry may be from a
+  bind that ended with no line, follow the no-line instructions above instead. Otherwise compare the
+  recorded device and its driver with step 1's evidence, and release nothing without that compare: if
+  its checks pass, a release attempts to restore the
+  devices its record names, whichever they are. As root in step 1's shell, before the first type read, put the exclusion in force: the release reads
+  under its own lock, not from this compare. Keep the record unchanged and exclude another bind, release
+  or client start in this directory until the release takes its lock. Keep the directory, its mappings
+  entry and step 1's controller driver free of other changes
+  and of other root or directory-owner commands on them through release. Otherwise release nothing and
+  escalate. Then set
+  `source='{bind_state_dir}/mappings'`, giving the path as one shell-quoted word. On each compare,
+  including a retry, require that this path can be kept naming the same unchanged entry from the first
+  type read through the copy. Read its type and byte size, following no link at its last name:
+  `LC_ALL=C stat -c '%F %s' -- "$source"`. Require `regular file` and a size at most 3276766.
+  For the copy and byte check below, every repeated compare follows the retry instructions.
+  On a retry first save the previous private copy's name: `prior=$record`. Require `/run` to be outside
+  the state directory and `LC_ALL=C stat -c '%u %a' /run` to print `0 755`. Take one new private copy
+  for this print and all its counts, and keep it unchanged for comparison on a retry. Proceed from each
+  copy command to the next only on success within `{bind_wait}`: first `record=$(mktemp -p /run mappings.XXXXXX)`, then
+  `dd if="$source" of="$record" bs=64K count=3276767 iflag=nofollow,nonblock,fullblock,count_bytes status=none`.
+  Require the byte size from `LC_ALL=C stat -c %s -- "$record"` on that private copy to equal
+  the admitted size. On failure of any requirement take no record, release nothing, start no bind and
+  escalate with any available type/size result or error and bind output, without entry contents. Where the type is `regular file`, first require the NVMe and applicable ENI counts below to pass.
+  On a retry also require `cmp -s -- "$prior" "$record"` to exit 0 against the previous private byte
+  copy. Then make the record print in private, afresh for each compare: with `/run` checked as in step 2,
+  `shown=$(mktemp -p /run bind-print.XXXXXX)` and, on success, `LC_ALL=C cat -v -- "$record" >| "$shown"`.
+  Do not display, send or put the entry or this print in `{evidence_store}`. For evidence from the compare
+  keep or send the type read, available counts, step 1's line, the
+  driver-link result if available and the bind's refusal. If any requirement fails, including a missing
+  previous copy, a failed print or a read overdue by `{bind_wait}`, release nothing, start no bind
+  there and escalate with those items. In a record of a volume the lines `nvme.volume=` and `nvme.bdf=`
+  name the recorded volume and its PCI address. Type no text
+  of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
+  Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye: the
+  tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's
+  end (`Mappings::encoded`). `LC_ALL=C grep -a -c -- '^nvme\.volume=' "$record"` and
+  `LC_ALL=C grep -a -c -- '^nvme\.bdf=' "$record"` count the lines that start with the respective key
+  and `=`, and `LC_ALL=C grep -a -c -x -F -- 'nvme.volume={volume_id}' "$record"` and
+  `LC_ALL=C grep -a -c -x -F -- "nvme.bdf=$bdf" "$record"` count the whole lines equal to those
+  strings, byte for byte: with `-a` and under the C locale, `grep` supplies a line feed after a
+  nonempty final line that lacks one and takes every other byte, a NUL among them, as data on the line. The lines for `{volume_id}` and step 1's address pass this byte comparison where each of the four
+  counts on the same record is `1`, and with any other count they do not: either of those lines missing,
+  either key and `=` repeated at the start of another line, or another byte behind either value, as a
+  blank, a carriage return or a NUL, gives another count. Read
+  the driver by step 1's own variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the
+  target of the driver link at that address if it can read the link. A release that reaches restore with a recorded ENI attempts to restore its driver. If that succeeds
+  and the leader-network check passes, it attempts to restore the recorded network state.
+  For each ENI judgment below, count `LC_ALL=C grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1
+  passes. For a positive count with exit 0, require the refused command's `--eni` argument;
+  set `eni` to that argument, not to text from the entry. This case passes if
+  `LC_ALL=C grep -a -c -- '^eni\.id=' "$record"` and `LC_ALL=C grep -a -c -x -F -- "eni.id=$eni" "$record"`
+  each print `1` and exit 0. On any other result or a required argument missing or unknown, take
+  the failed-compare stop below. Where the four NVMe counts each print `1` and exit 0, the ENI comparison
+  passes, and the driver link reads as it did in step 1's line and ends in `/nvme`, keep the type read,
+  the counts with their statuses and the link's output in
+  `{evidence_store}`, run the release of this step's Rollback with the same `--other-state-dir`
+  arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
+  The compare stands for the record as it was printed and counted, and for no later one, if it stood
+  unchanged through those reads: a release takes the directory and any `--other-state-dir` arguments,
+  reads the record under the directory's lock and, if its checks pass, attempts to restore the devices
+  it names, compared or not. No read of this step holds the record between the compare and that lock. So run that
+  release right behind the compare where the operator who makes both can keep the record unchanged
+  and exclude another bind, release or start of a client of `{bind_state_dir}` from the first read of
+  the record's type until the release takes the directory's lock, with nothing else changing that
+  directory, its entry `mappings` or the driver of the controller at step 1's address and no other
+  command of root or of the directory's owner on one of the three from that first read through the
+  release; otherwise release nothing and escalate. Ahead of each
+  retry of it, the retries the Rollback states among them, and wherever another command touched one of
+  the three since the first type read of that compare, start the same exclusion anew before the repeated type read. If it cannot be kept for both intervals
+  stated above, release nothing and escalate. Otherwise repeat the type read from the original name
+  and, where the fresh entry passes the same checks and a new private copy has been made as above, make the four NVMe counts, repeat the ENI comparison for the same refused command, make the fresh
+  private print after those checks and read the driver link again. A record that then cannot be read
+  or reads otherwise, or a driver link that then cannot be read, differs from the target in step 1's
+  line or does not end in `/nvme`, licenses no release: release nothing, start no bind in that
+  directory, and escalate to `{escalation_owner}` with the available type reads and counts, step 1's
+  line, the driver-link results if available and the bind's refusal. Where it cannot be told whether
+  the record has stood unchanged since the first read of its type, with `{bind_state_dir}`, its entry
+  `mappings` and the driver of the controller at step 1's address also unchanged, or whether another
+  bind, release or start of a client of that directory ran in that time or another command touched one
+  of the three in that time, release nothing and escalate the same way.
+  A release that ends any other way, with another print or another exit status, follows the Rollback,
+  and where the Rollback states no path for that result, or the result is not known, run no release
+  again, start no bind in that directory, and escalate to `{escalation_owner}` with the output. Where a count reports an error, prints no number or does not return within `{bind_wait}`, or one of
+  the four NVMe counts is not `1`, as for a record that names another volume or another address, that
+  names one twice, or that holds no `nvme.` line; where the ENI comparison fails or the record cannot
+  be read; or where the driver link cannot be read or reads otherwise than in step 1's line: release
+  nothing, start no bind in that directory, and escalate to `{escalation_owner}` with the type read,
+  available counts, step 1's line, the driver-link result if available and the bind's refusal.
+  Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
