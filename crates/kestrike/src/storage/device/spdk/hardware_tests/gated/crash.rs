@@ -740,6 +740,15 @@ pub(super) fn filling_with<C: Call>(
     }
 }
 
+/// Whether `record` names a range that the watch of its start did not write: a watch takes the ranges of a fill
+/// in flight only while it is armed with a held instant, and `instant` is what the start was armed with, `None`
+/// for a start with no armed record. `check` refuses such a record of an interrupted start
+/// ([`Interrupted::read`]), and `settle` refuses it of the start it runs behind, which was armed with `late`,
+/// so the two commands agree on it.
+pub(super) fn ranged_unheld(record: &Record, instant: Option<Instant>) -> bool {
+    !record.ranges.is_empty() && !instant.is_some_and(Instant::held)
+}
+
 /// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
 /// the record its owner left, and, for `check` behind a start that was armed with `late`, the record of the
 /// `settle` that ran behind it.
@@ -822,8 +831,8 @@ impl Interrupted {
             }
         }
         let ranged = record.as_ref().filter(|record| !record.ranges.is_empty());
-        let held = armed.as_ref().is_some_and(|armed| armed.instant.held());
-        if !held && ranged.is_some() {
+        let instant = armed.as_ref().map(|armed| armed.instant);
+        if (record.as_ref()).is_some_and(|record| ranged_unheld(record, instant)) {
             return Err(format!(
                 "{name} names a range, and start {ordinal} holds no armed record of a held instant"
             ));

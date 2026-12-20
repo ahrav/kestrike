@@ -2297,6 +2297,69 @@ fn settle_in_either_form_refuses_a_record_that_holds_no_counts_of_late() {
     }
 }
 
+/// Answers the pending ask for start 1 with a record that keeps the counts of `late`, names no command
+/// outstanding and states `ranges` and `unlisted_rise`.
+fn answered_with(dir: &Path, ranges: &[[u64; 2]], unlisted_rise: u64) {
+    let Some(text) = state::read(dir, &record_name("ask", 1)).unwrap() else {
+        return;
+    };
+    let ask: Value = serde_json::from_str(text.trim_end()).unwrap();
+    let mut record = asked_record(ask["ask"].as_u64(), 0, Some(counted_late(1, 1, false)));
+    (record.ranges, record.unlisted_rise) = (ranges.to_vec(), unlisted_rise);
+    let name = record_name("instant", 1);
+    state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+}
+
+#[test]
+fn settle_in_either_form_refuses_a_late_record_that_names_a_range_and_takes_one_that_states_an_unlisted_rise()
+ {
+    for (form, tag) in [(Form::Settled, "SETTLED"), (Form::Killed, "ASKED")] {
+        // A range is a claim of a watch armed with a held instant, which `check` refuses of a start armed
+        // with `late`; an unlisted rise is read by no rule of `check`.
+        let rows: [(&[[u64; 2]], u64, bool); 2] = [(&[[0, 4096]], 0, false), (&[], 3, true)];
+        for (ranges, unlisted_rise, taken) in rows {
+            let cycle = Cycle::new();
+            let (dir, base) = (cycle.dir(), cycle.base());
+            cycle.started(1, &late(TIMEOUT_US));
+            opened(&cycle, 1, SESSION);
+            let end_us = STATED_US + 2_000_000;
+            delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+            let owner = Answering::of(dir, &[]);
+            let waited = scripted(&owner, &[end_us], 1_000, |waiting, out| {
+                let mut clock = || {
+                    answered_with(dir, ranges, unlisted_rise);
+                    (waiting.clock)()
+                };
+                let mut waiting = Waiting {
+                    wall: &mut *waiting.wall,
+                    clock: &mut clock,
+                    pause: &mut *waiting.pause,
+                };
+                settling(base, own_euid(), form, &mut waiting, out)
+            });
+            let record = Record::read(dir, base, 1).unwrap().unwrap();
+            assert_eq!(
+                (
+                    record.ask,
+                    record.late.is_some(),
+                    record.ranges.len(),
+                    record.unlisted_rise
+                ),
+                (Some(1), true, ranges.len(), unlisted_rise),
+                "{form:?}: the record answers the one ask with its counts of late"
+            );
+            let settled = Settled::read(dir, base, 1).unwrap();
+            assert_eq!(
+                (waited.exit, settled.is_some(), waited.out.contains(tag)),
+                (i32::from(!taken), taken, taken),
+                "{form:?}, {} ranges and an unlisted rise of {unlisted_rise}: {}",
+                ranges.len(),
+                waited.out
+            );
+        }
+    }
+}
+
 #[test]
 fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask() {
     let cycle = Cycle::new();
