@@ -440,6 +440,34 @@ evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match.
 
+### The sealed status's schema
+
+`status.sealed` starts with the four bytes `RSTS` and, in the two bytes
+behind them, its schema as a big-endian number:
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+build seals one schema, the `schema` of the
+`crates/kestrike/src/failover/report/status_contract.json` it ships, and a
+reader built for one schema accepts that schema alone: it refuses a status
+of another by name, `Schema { found: <n> }`, ahead of the key lookup and
+the tag. The status line and `status.json` carry the same fields under
+every schema, and the `format` of `status.json` numbers that document
+alone.
+
+A start on a build that seals another schema than the evaluator's reader
+accepts runs as every other start: the unit starts, prints its line at
+every tick and writes a fresh and complete `status.json`. The evaluator
+accepts no status of the zone from that start on, so `status-absent` fires
+after its window and every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. Before you
+start another build on a reconciler host, compare the `schema` of that
+build's contract with the two bytes the running service seals. Where they
+differ, see first that the evaluator holds a reader for the schema the new
+build seals, built from that build's contract, beside its reader for the
+schema the running service seals, and keep the earlier reader while a
+reconciler still seals its schema. The deploy gate compares the same number
+between the builds of a wave (`Family::Status`; the paragraph on the status
+schema in `docs/runbooks/failover/RB-rollback.md`).
+
 ## Deployment
 
 `crates/kestrike-reconciler/kestrike-reconciler.service` runs `run`
