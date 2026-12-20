@@ -213,8 +213,9 @@ block device.
   that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. Every run records a signal
-  that reaches the command from its first read of the checkout on, the
-  read of `HEAD`'s commit: a run that a signal interrupts there is an
+  that reaches the command from its read of `HEAD`'s commit on, which
+  stands ahead of every read of the checkout's files: a run that a signal
+  interrupts there is an
   incomplete one,
   but for a signal that
   ends a Git child of an opening read or of a scratch copy, or that the
@@ -246,7 +247,8 @@ block device.
   selection that holds a library's test it builds the workspace's library
   tests as the lane does, by the two selections that the judged commit's
   `scripts/rust-lane.sh` states in its arrays `library` and
-  `tools_library`, so that the two largest compilers of the workspace never
+  `tools_library`, so that the kernel library's test compiler and the tools
+  library's never
   run in one build; a commit whose script states no such array, and a
   build that fails, are exit 2. A rerun holds
   `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
@@ -255,8 +257,9 @@ block device.
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. The judged commit holds the root
   manifest, the lock file, the census's declaration and the lane's declared
-  inputs as regular files, and for a row of every lane each file that the
-  admission reads for a checker job that a record of its catalog names or
+  inputs as regular files, and for a row of every lane each file of the
+  declaration that the admission reads for a checker job that a record of
+  its catalog names or
   that its workflow credits by profiles: the job's declaration under
   `verification/`, and for `kani` the Verus lane's declaration and trust
   inventory as well. The admission runs on the checkout and reads the
@@ -265,6 +268,9 @@ block device.
   that directory's name, at the package's or at `crates`, is exit 2: commit
   the entry or take it out of the checkout. An untracked entry elsewhere
   refuses nothing, but for a file at one of those checker jobs' paths. A
+  model under `quint/` that the admission's listing of the Quint cases
+  reads is not held so: where the judged commit lacks one, a copy that Git
+  does not track feeds that listing. A
   judged commit that lists a link whose target is
   absolute, passes above the top or names no regular file or directory of
   that commit is exit 2 as well: a copy holds a link by its text and not by

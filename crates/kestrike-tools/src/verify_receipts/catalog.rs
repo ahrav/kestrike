@@ -188,13 +188,16 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
-/// `checker_files` names each file that the judgment of `catalog` under the workflow's `jobs`
-/// reads by its path in the checkout for a checker job, each once and in the order of
+/// `checker_files` names each file of a checker job's declaration that the judgment of
+/// `catalog` under the workflow's `jobs` reads by its path in the checkout, each once and in the order of
 /// [`CHECKERS`]: the files of [`Checker::admission_files`] for a job that a record of the
 /// catalog names, whose tests and modules the judgment holds to the job's declaration, and for
 /// a profiled job that the workflow credits, whose profiles the judgment holds to the records.
 /// A record that the judgment passes over, a malformed one among them, names its job here as
 /// well, so the list holds each such file the judgment opens and may hold one it does not.
+/// It holds no model under `quint/`: the listing of the Quint runner's cases, which the
+/// judgment starts for a control of a Quint record, reads the lane's models by their paths
+/// in the checkout as well.
 ///
 /// # Errors
 ///

@@ -614,7 +614,7 @@ esac
 /// `ROW_STANDIN=cut-listing` does what `cut-closing` does at the second listing of the
 /// entries that Git does not track, which is the closing one.
 /// With `ROW_STANDIN=interrupt-opening` it sends the SIGTERM where the command reads the commit
-/// that `HEAD` names, which is the first read of the checkout in a run, and
+/// that `HEAD` names, ahead of every read of the checkout's files in a run, and
 /// `ROW_STANDIN=cut-opening` sends it there to the command and then to the stand-in itself.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
@@ -2218,11 +2218,11 @@ const CASES: &[Case] = &[
     Case { name: "a replaced object of the judged commit",
         shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
         standin: "replace", said: CREDITED, ..GOOD },
-    Case { name: "a signal at the run's first read of the checkout",
+    Case { name: "a signal at the run's read of the commit that HEAD names",
         shows: "an interrupted run: a signal that reaches the command while its first Git child reads the commit that HEAD names is recorded, where a command with no handler yet ends by the signal with no report; the run goes on to its end and ends as incomplete and not as the verdict it would give; exit 3 with an incomplete report and receipt",
         standin: "interrupt-opening", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
-    Case { name: "a signal that also ends the Git child of the run's first read of the checkout",
+    Case { name: "a signal that also ends the Git child of the run's read of the commit that HEAD names",
         shows: "a step's failure under a signal: the signal reaches the command and the Git child that reads the commit that HEAD names, as a terminal's interrupt reaches both, so the command reads no commit and ends by that step's failure with its report, where a command with no handler yet ends by the signal with none; exit 2 and no receipt",
         standin: "cut-opening", said: "git rev-parse --verify HEAD^{commit} failed", ..REFUSED },
     Case { name: "a signal inside the closing comparison of the checkout",
@@ -2708,7 +2708,7 @@ const SCRATCH: &[Case] = &[
         mutant: [OLD, "fetch_add(7, Ordering::Relaxed)"],
         said: "the build of the lane's selection library of library tests gave no test executables: exit 101", ..UNJUDGED },
     Case { name: "a mutant of a library's test at a commit whose lane script states no selection of library tests",
-        shows: "the mutant's build is the lane's: a rerun of a library's test that builds every member's library tests in one call of Cargo, where the lane builds them by two selections so that its two largest compilers never run in one build: the judged commit's script holds its first array under another name, so the command reads no selection and runs no build; exit 2 and no receipt",
+        shows: "the mutant's build is the lane's: a rerun of a library's test that builds every member's library tests in one call of Cargo, where the lane builds them by two selections so that the kernel library's test compiler and the tools library's never run in one build: the judged commit's script holds its first array under another name, so the command reads no selection and runs no build; exit 2 and no receipt",
         committed: &[("scripts/rust-lane.sh", "\nlibrary=(", "\nlibraries=(")],
         said: "scripts/rust-lane.sh of the judged commit states no array library of --exclude and a member's name", ..UNJUDGED },
     Case { name: "a cancelled lane run under --mutant",

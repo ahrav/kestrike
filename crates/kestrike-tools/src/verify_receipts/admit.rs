@@ -221,7 +221,7 @@ impl<'a> Checkout<'a> {
         workflow_jobs(&read_text(&path(self.top, WORKFLOW))?)
     }
 
-    /// `checker_files` names the files of the checker jobs that [`Checkout::admission`] reads
+    /// `checker_files` names the files of the checker jobs' declarations that [`Checkout::admission`] reads
     /// by their paths in the checkout, by [`checker_files`] over the checkout's catalog and
     /// its workflow's jobs.
     ///

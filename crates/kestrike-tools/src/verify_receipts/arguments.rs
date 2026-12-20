@@ -36,8 +36,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     HEAD by the line - commit ID that the lane writes into its pins.txt: a run that records\n\
     another commit, or none, is exit 2. HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files, and for a row\n\
-    of every lane each file that the admission reads for a checker job that a record of its\n\
-    catalog names or that its workflow credits by profiles. The admission\n\
+    of every lane each file of the declaration that the admission reads for a checker job that\n\
+    a record of its catalog names or that its workflow credits by profiles. The admission\n\
     reads a package's sources in the checkout, so an entry that Git does not track, an\n\
     ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
     it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
@@ -77,8 +77,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     package and target; a build that names no one such executable is exit 2. Ahead of the\n\
     reruns of a selection that holds a library's test, row builds the workspace's library tests\n\
     by the lane's two selections, the arrays library and tools_library of HEAD's\n\
-    scripts/rust-lane.sh, so that the workspace's two largest compilers never run in one build;\n\
-    a script that states no such array, and a build that fails, are exit 2. A rerun holds\n\
+    scripts/rust-lane.sh, so that the kernel library's test compiler and the tools library's\n\
+    never run in one build; a script that states no such array, and a build that fails, are\n\
+    exit 2. A rerun holds\n\
     KESTRIKE_REQUIRE_BODY=1, under which a case whose body cannot run on the host fails, so such a\n\
     case gives no verdict. Exit 0 is credited, or a surviving mutant, 1 a mismatch, or a mutant\n\
     the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
@@ -92,10 +93,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
     option, an ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
-    TMPDIR. Every run records a signal that reaches the command from its first read of the\n\
-    checkout on, the read of HEAD's commit: a run that a signal interrupts there is exit 3, but\n\
-    for a signal that ends a Git child of an opening read or of a scratch copy, or that the\n\
-    admission's census takes, which is exit 2; where its closing comparison of the\n\
+    TMPDIR. Every run records a signal that reaches the command from its read of HEAD's commit\n\
+    on, ahead of every read of the checkout's files: a run that a signal interrupts there is\n\
+    exit 3, but for a signal that ends a Git child of an opening read or of a scratch copy, or\n\
+    that the admission's census takes, which is exit 2; where its closing comparison of the\n\
     checkout then fails, as under a signal that also ends that comparison's Git, it is exit 3\n\
     still and leaves no receipt. Ahead of that point a signal ends the command as it ends any\n\
     process. Every run stages files of its own under TMPDIR,\n\

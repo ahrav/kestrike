@@ -21,7 +21,7 @@
 //! holds them; each declared input that the run reads by its path in the checkout, the
 //! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
 //! regular file of that commit, and so are the manifest at its top, the census's
-//! declaration and each file of a checker job that the admission reads there, whatever lane
+//! declaration and each file of a checker job's declaration that the admission reads there, whatever lane
 //! the row is of; the one write of a run is the receipt at the place `--receipt`
 //! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
@@ -416,7 +416,9 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// output among them, is none that the listed readers open. What still passes is a file
 /// outside those directories that the judged commit's own text leads a reader to: a source
 /// that the census names by a path outside a package's [`SOURCES`], a module that a tracked
-/// source places elsewhere by a `path` attribute, and an entry named `.git`, which no
+/// source places elsewhere by a `path` attribute, a model under `quint/` that the listing of
+/// the Quint runner's cases reads for the admission, where the judged commit lacks it and
+/// the checkout holds a copy that Git does not track, and an entry named `.git`, which no
 /// listing of Git names. A file that
 /// enters and leaves between two calls is not seen either.
 ///
@@ -955,7 +957,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// unknown option and an ambiguous prefix among them, reach no step here, so no place is
 /// known and no file is touched, and a receipt of an earlier run stays where it stood. Every
 /// run installs the signal handlers behind its reading of the receipt's place and of its
-/// words and ahead of its first reading of the checkout: so ahead of the opening comparison,
+/// words and ahead of its read of the commit that `HEAD` names: so ahead of the opening comparison,
 /// of the admission's census, of each scratch copy and of the closing comparison. Ahead of
 /// the handlers a signal ends the command as it ends any process. A signal that the command
 /// records and that ends none of its children leaves the run to its end, where it ends as
@@ -1080,7 +1082,8 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
         return Err(refusal(unset));
     }
-    // Every run holds the handlers from here, ahead of its first reading of the checkout: the
+    // Every run holds the handlers from here, ahead of its read of the commit that `HEAD`
+    // names and of every read of the checkout's files behind it: the
     // opening comparison of the checkout with its commit, the listing of the sources that Git
     // does not track and the admission's census each take the time in which a signal can
     // arrive, as the closing comparison does. The census holds a guard of its own over its

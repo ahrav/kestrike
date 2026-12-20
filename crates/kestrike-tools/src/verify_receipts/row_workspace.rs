@@ -1280,8 +1280,8 @@ fn step(
 /// # Errors
 ///
 /// The script holds no such array, or its words are not pairs of `--exclude` and a member's
-/// name: the build of a selection that the lane does not state would leave the two largest
-/// compilers in one build.
+/// name: the build of a selection that the lane does not state would leave the kernel
+/// library's test compiler and the tools library's in one build.
 fn excluded<'a>(script: &'a str, name: &str) -> Result<Vec<&'a str>, Fault> {
     let opening = format!("{name}=(");
     let stated = script.match_indices(&opening).find_map(|(at, _)| {
@@ -1311,8 +1311,8 @@ fn excluded<'a>(script: &'a str, name: &str) -> Result<Vec<&'a str>, Fault> {
 /// reads of the judged commit's script. The first holds the kernel library's test target and
 /// leaves the tools library's out; the second finds the first's targets built. The
 /// reproducer's own build of a library's test, one Cargo call over every member, then
-/// compiles what both selections leave out and never the two largest compilers of the
-/// workspace together, which pass a build runner's memory. The reproducer's call is the
+/// compiles what both selections leave out and never the kernel library's test compiler and
+/// the tools library's together, which pass a build runner's memory. The reproducer's call is the
 /// build that a rerun's verdict rests on, and it is as it was. It returns the verdict of a
 /// build that a signal stopped.
 ///

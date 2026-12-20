@@ -58,8 +58,8 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
 /// write or flush error on either nonempty stream takes precedence and returns 120. The return
 /// code alone reports a delivery error.
 ///
-/// A `row` run takes the process's signals from its first read of the checkout on, the read
-/// of the commit that `HEAD` names: it installs handlers of SIGINT, SIGTERM and SIGHUP there, leaves them
+/// A `row` run takes the process's signals from its read of the commit that `HEAD` names on,
+/// ahead of every read of the checkout's files: it installs handlers of SIGINT, SIGTERM and SIGHUP there, leaves them
 /// installed, and a signal it recorded stays recorded. A run that ends ahead of that point
 /// installs none. A `row` run belongs in a process of its own, as the tool's executable gives
 /// it; a caller that goes on in the same process inherits the handlers and the recorded
