@@ -1,8 +1,6 @@
 use std::fs;
-use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
@@ -10,7 +8,7 @@ use super::{
     unlisted,
 };
 use crate::ownership::{PathError, SHARED, real_uid, shared_directories};
-use crate::paths::tests::{Scratch, private_dir};
+use crate::paths::tests::Scratch;
 
 const USER: u32 = 1000;
 const GROUP: u32 = 100;
@@ -333,7 +331,6 @@ impl Layout {
     }
 
     fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
         for tried in candidates {
             let Ok(parent) = tried.canonicalize() else {
                 continue;
@@ -341,17 +338,8 @@ impl Layout {
             if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
                 continue;
             }
-            for _ in 0..64 {
-                let at = NEXT.fetch_add(1, Ordering::Relaxed);
-                let path = parent.join(format!(
-                    "kestrike-tools-{label}-{}-secluded-{at}",
-                    std::process::id()
-                ));
-                match private_dir(&path) {
-                    Ok(()) => return Self::on(Scratch(path)),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(_) => break,
-                }
+            if let Ok(scratch) = Scratch::made(&parent, &format!("{label}-secluded")) {
+                return Self::on(scratch);
             }
         }
         panic!(

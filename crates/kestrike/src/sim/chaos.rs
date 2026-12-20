@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 41] = [
+pub(crate) const DECLINED: [Candidate; 42] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -366,7 +366,7 @@ pub(crate) const DECLINED: [Candidate; 41] = [
                   at once, or `BudgetExhausted` when the budget cannot pay a try",
         disposition: Disposition::Declined(
             "runs the closure its caller passes as `try_lock`: the gate try of `take_gate`, \
-             and `Pool::capture_membership_lock` and `Pool::try_lock_quiet` for a fill's \
+             and `Pool::capture_membership_guard` and `Pool::try_lock_quiet` for a fill's \
              publication; each is a cataloged attempt or calls one",
         ),
     },
@@ -444,6 +444,19 @@ pub(crate) const DECLINED: [Candidate; 41] = [
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` while another process holds the file lock",
         disposition: Disposition::Declined(NO_PROFILE),
+    },
+    Candidate {
+        function: "Locked::of",
+        file: "soak/store.rs",
+        kind: Attempt::TryLock,
+        outcome: "`WouldBlock` with the directory's path while another store value holds \
+                  the store directory's lock",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `LocalStore::over` calls it, once for a store value, and only the soak run's \
+             store open, the measure build's shared store and the crate's tests call that; \
+             no profile's plan runs them",
+        ),
     },
     Candidate {
         function: "try_hold",

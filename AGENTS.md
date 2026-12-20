@@ -40,7 +40,26 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  code point above U+007E as an escape, and one final line feed. It holds
+  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  change to the catalog, or a merge that touched it, run `check` on the
+  changed file first. `check` holds the order and the layout byte for byte:
+  it names the first record out of order or the first line that differs, and
+  its refusal prints one line of `jq`,
+  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+  Run that line only where the refusal of that same file prints it: write its
+  output into a separate new file that takes the catalog's place once `jq` has
+  exited 0, never onto its own input and with no option that sorts keys, and
+  run `check` again behind the replacement. Where `check` refuses a value
+  with no line (a member that a record holds twice, a number, or a lone
+  surrogate), repair it by hand in the changed text and run no `jq` on it:
+  `jq` keeps the last of two members of one name and exits 0. Beyond such a
+  repair, lay no part of the file out by hand.
+  Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
@@ -131,21 +150,81 @@ block device.
   validator's where its `intent.ref` does not name the catalog and its `check`
   has no lane's form; one that does either is refused. A verification ledger
   is read with the `project.yaml` beside
-  it, whose `frozen_paths` both of the list's readers must give alike. The
+  it, whose `frozen_paths` both of the list's readers must give alike, and
+  with each project file that a row's judge names with `--project`, whatever
+  the row's status: a named file whose list the rule cannot read is refused
+  as `ledger-project`, by the file's name. The
+  comparison of frozen paths reads the `project.yaml` beside the ledger and
+  each project file that the judge of a `credited` row names with
+  `--project`. A row whose `assumptions` name a record the catalog lacks,
+  name one on a row of another strength than `sampled`, or
+  are no list of texts, is refused by name, and under a standing credit a
+  `credited` row keeps each record its `assumptions` name as the base has
+  it. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the
   admission for no change to a ledger or to the list alone, so run it
   yourself.
+- Judge a row of a verification ledger with
+  `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
+  add no second one: a further lane is one arm of that command. Its words
+  are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
+  --job <lane>` and a selection, `--record <record id>` or, for the
+  `workspace` lane, `--package <package> --target <target>` with
+  `--test <test id>` once or more. It reads the lane run whose evidence
+  directory `EVIDENCE` names, with the receipt the lane's receipt step saved
+  there, through the read-only path of `credit`; with no `EVIDENCE` it runs
+  the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
+  lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+  directory that the caller alone controls: one that another user owns or
+  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
+  lane's pins that are values from the judged commit's workflow, over what
+  the caller's environment holds under their names: the toolchains `STABLE`
+  and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
+  `DPDK_COMMIT` of the native install; a workflow that states one of them in
+  no form the reader takes is exit 2. The pins that are places of a host stay
+  the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
+  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  file it writes, outside the tree and in a directory that the caller alone
+  controls, by the rule of `TMPDIR`: a receipt in or below a directory that
+  another user owns or can write is exit 2. `--mutant` first judges the same
+  evidence live, then applies the row's
+  one-line mutant in a scratch copy and reruns the selection's tests through
+  `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
+  with the row's expected text, and exit 0 a surviving mutant. The head, the
+  evidence and each scratch copy name one commit, the checkout holds no
+  tracked change, and the ledger, the project file and the row's two files
+  are read as that commit holds them. An exact test is held to an `ok`
+  outcome in the lane's receipt and under the judge's own target in the
+  lane's run, which the command reads of the judged commit from Cargo's
+  metadata: `lib` is the package's library, whatever its name, and every
+  other word the package's target of that literal name. A name that passed
+  in another target credits no row, and a target that the judged commit's
+  package does not hold, or whose test executable's name a second tested
+  target of the package bears, or that `scripts/test-inventory.json` does
+  not list for the package, or lists for another as well, is exit 2. A run
+  of exact tests, stored or live, reads those targets in a scratch copy of
+  `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
+  from a clean tree does. The mutant
+  run takes a test by its package and target, the library as `lib` or an
+  integration test of the package: a target of another kind, a binary's
+  among them, is exit 2 ahead of the lane's judgment. A run removes its
+  scratch copies; a run the
+  system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
+  `git worktree remove --force --force <directory>/tree` and the directory's
+  removal clear. `bash scripts/tool.sh verify-receipts -h` states the
+  command.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
-  not Linux the hook prints the row's line and runs no reconcile, so run the
-  command on a Linux host before the push.
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
+  tools through the launcher, which builds on Linux alone: on a host without
+  `/proc`, macOS among them, the hook refuses the push, so run the command and
+  push on a Linux host.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
@@ -220,10 +299,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. On a host that is not Linux the hook
-  prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
-  host before the push.
+  without the hook, run them yourself. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run
+  `bash scripts/tool.sh model-links check` and the cases' command, and push, on
+  a Linux host.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
@@ -244,6 +323,14 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change under
+  `crates/kestrike-tools/tests/cell_start_scan/` or
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
+  `crates/kestrike/src/exact_child.rs`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on Linux on the pushed tips that need
+  them. Where the hook skips them, as on a host other than Linux, and the tip
+  holds the cases, run the command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
@@ -265,6 +352,17 @@ block device.
   and `field_span`. No hook row starts either command, and the cases are
   compiled on Linux alone: on another host the commands select no case, so
   run them on a Linux host before the push.
+- Before pushing a change to `docs/durability-guarantees.md` or
+  `docs/storage-assumptions.md`, run
+  `bash scripts/tool.sh record-places pinned`, which must exit 0, and
+  `bash scripts/tool.sh record-places moved`.
+  [The tool record-places](docs/agents/tools.md#the-tool-record-places)
+  states what each reading holds and how a record is brought to a changed
+  line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
+  the test target `tools` runs `pinned` on the checkout and is compiled on
+  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
+  is the check. The `workspace` job's suite holds the case once that job's
+  workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many
@@ -308,7 +406,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
 
 ## Documentation
 

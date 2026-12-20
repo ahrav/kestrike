@@ -39,10 +39,10 @@ use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
-    self, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed, Prebind,
-    READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under, Unpublished,
-    Untaken, Wait, alike, compared, compared_with, direct, launched, node, observed, refusal,
-    replay, replay_within, replayed, standing, standing_within, timed,
+    self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
+    Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
+    Unpublished, Untaken, Wait, alike, compared, compared_with, direct, launched, node, observed,
+    refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -1573,7 +1573,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
 }
 
 /// A directory of the case's own under the temporary base that no user but root and the case's own can rename
-/// an entry of, removed with its entries at the drop.
+/// an entry of, removed with its entries at the drop. This `Scratch` stays apart from the tools crate's checked
+/// helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -7959,8 +7960,14 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
         let gated = include_str!("commands.rs");
         assert!(
-            gated.contains(" = commands::owned("),
+            gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
+        );
+        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &held[..held.find("\n}\n").unwrap()];
+        assert!(
+            held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
+            "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
         let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];
@@ -10620,7 +10627,10 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
         let text = String::from_utf8(stated).unwrap();
         let landed = text.replace(HELD.name(), Instant::SuffixLanded.name());
         let stood = replay(landed.as_bytes()).unwrap().stood;
-        let digest = |image: Option<Settled>| image.map(|image| image.sha256);
+        let digest = |image: Beneath| match image {
+            Beneath::Image(image) => Some(image.sha256),
+            _ => None,
+        };
         stood.into_iter().map(digest).collect::<Vec<_>>()
     };
     let kept = vec![Some(sha256_of(&old))];
@@ -10823,6 +10833,53 @@ fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passe
         let fact = reused.then_some(UNHELD);
         assert_eq!(fact_of(dir, &report), fact, "reused: {reused}");
     }
+}
+
+/// The replay states, for each piece of a landed hold's write, what the writes ahead of that write left
+/// there. Under a held write of three pieces these are: the piece of a completed write of the held
+/// piece's length; the piece of a completed write of 512 bytes, which is shorter than the held piece
+/// and stated at its own length; and fresh space, of which the record states no image. A completed
+/// write of 512 bytes under a write with no recorded terminal that states other bytes is no piece of
+/// the second kind: the record states no one image of a piece under such a write, whatever stands
+/// under that. The hold is a header's, which completed writes under its unit do not contradict, and
+/// the record states the regions its hold was armed by.
+#[test]
+fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hold() {
+    let (landed, at, short) = (Instant::HeaderLanded, FILL, [5; 512]);
+    // What the replay states under the landed hold of `len` bytes at `at` that ends the record of `lines`.
+    let stood = |lines: &[Value], len: usize| {
+        let held = json!({ "held": {
+            "instant": landed.name(), "kept": false, "start": at, "len": len,
+            "status": { "kernel": len },
+        } });
+        let stated = record_under(PAYLOAD_AT_FILL, &[lines, &[held]].concat());
+        let text = String::from_utf8(stated).unwrap();
+        let record = text.replace(HELD.name(), landed.name());
+        replay(record.as_bytes()).unwrap().stood
+    };
+    let three = [
+        write(0, at, &piece(5)),
+        completed(0, true),
+        write(1, at + UNIT, &short),
+        completed(1, true),
+        write(2, at, &pieces_of(7, 3)),
+    ];
+    let whole = Beneath::Image(stated_as(0, at, &piece(5)));
+    assert_eq!(
+        stood(&three, 3 * PIECE),
+        [
+            whole,
+            Beneath::Image(stated_as(1, at + UNIT, &short)),
+            Beneath::Unstated
+        ]
+    );
+    let unresolved = [
+        write(0, at, &short),
+        completed(0, true),
+        write(1, at, &piece(9)),
+        write(2, at, &piece(7)),
+    ];
+    assert_eq!(stood(&unresolved, PIECE), [Beneath::Unstated]);
 }
 
 /// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`

@@ -25,8 +25,9 @@ pub const REPO: &str = "ahrav/kestrike";
 pub const NUMBER: &str = "574";
 pub const HEAD_SHA: &str = "414eae0afb864a912c79455ca4c85341214c507e";
 pub const HEAD_SHA_EXPR: &str = "${{ github.event.pull_request.head.sha }}";
-pub const BASE_SHA: &str = "bd835fdb85c6521a5a1558c7209c5fe6360d8575";
-pub const BASE_SHA_EXPR: &str = "${{ github.event.pull_request.base.sha }}";
+#[cfg(target_os = "linux")]
+pub const BASE_REF: &str = "main";
+pub const BASE_REF_EXPR: &str = "${{ github.event.pull_request.base.ref }}";
 pub const STABLE: &str = "1.99.0";
 pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
 pub const ACTION: &str = "anthropics/claude-code-action@";
@@ -77,7 +78,7 @@ pub const FRAME: [&str; 54] = [
     "      - name: Diff of the reviewed commits",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-    "          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+    "          BASE_REF: ${{ github.event.pull_request.base.ref }}",
     "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
     "        run: |",
     "      - name: Existing review comments",
@@ -148,7 +149,6 @@ pub fn render(text: &str) -> String {
     text.replace("${{ github.repository }}", REPO)
         .replace("${{ github.event.pull_request.number }}", NUMBER)
         .replace(HEAD_SHA_EXPR, HEAD_SHA)
-        .replace(BASE_SHA_EXPR, BASE_SHA)
         .replace("${{ env.STABLE }}", STABLE)
         .replace("${{ runner.temp }}", RUNNER_TEMP)
         .replace("${{ github.event.action }}", "synchronize")
@@ -300,57 +300,59 @@ impl Workflow {
         }
     }
 
-    /// `prompt_block` returns the indices of the lines under the one line `          prompt: |`: each
-    /// line behind it up to the first nonblank line indented by ten spaces or fewer.
+    /// `prompt_block` returns the indices of the lines under the one line `          prompt: |`: the
+    /// lines of that line's [`scalar`].
     ///
     /// # Panics
     ///
     /// The count of lines that are `          prompt: |`, trailing white space ignored, differs
     /// from one.
     pub fn prompt_block(&self) -> std::ops::Range<usize> {
-        let start = only(&self.lines, "          prompt: |") + 1;
-        let written = self.lines[start..]
-            .iter()
-            .take_while(|line| strip_str(line).is_empty() || indent(line) > 10);
-        start..start + written.count()
+        scalar(&self.lines, only(&self.lines, "          prompt: |"))
     }
 
     /// `frame` skips blank lines and comments and trims trailing spaces. It returns every other line
     /// ahead of `jobs:`, at any indentation: the keys under `on:` with their values and the entries
     /// of `concurrency:` stand there. From `jobs:` on it returns unindented lines and lines indented
-    /// one to nine spaces. A six-space line under the job's `if: >-`, `permissions:` or `env:` line
-    /// enters the frame only if it starts with `      - `. [`Self::condition`] reads the condition;
-    /// [`Self::job_mapping`] reads the mapping entries.
+    /// one to nine spaces. A six-space line under the job's `permissions:` or `env:` line, or under
+    /// its `if: >-` line while that line's scalar is open, enters the frame only if it starts with
+    /// `      - `. [`Self::condition`] reads the condition; [`Self::job_mapping`] reads the mapping
+    /// entries.
     ///
     /// From `jobs:` on, a line of the frame that ends `: |` or `: >-` opens a block scalar, which
-    /// holds the lines indented deeper than it. A line indented ten spaces or more enters the frame
-    /// unless it stands in such a scalar: an entry of a step's `env` or `with`, or a line that YAML
-    /// joins to the plain value of the key above it.
+    /// holds the lines that [`scalar`] gives for it: a blank line stays in the scalar, and the first
+    /// nonblank line shallower than the scalar's content ends it, a comment as any other line, so a
+    /// line behind such a comment stands outside the scalar. A line indented ten spaces or more
+    /// enters the frame unless it stands in such a scalar: an entry of a step's `env` or `with`, or
+    /// a line that YAML joins to the plain value of the key above it.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
         let mut job_key = "";
-        let mut scalar = None;
+        let mut open = 0..0;
         let mut frame = Vec::new();
         for (at, line) in self.lines.iter().enumerate() {
             if passed_over(line) {
                 continue;
             }
-            let (depth, line) = (indent(line), rstrip(line));
-            if scalar.is_some_and(|key| depth <= key) {
-                scalar = None;
-            }
-            let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
+            let depth = indent(line);
+            let line = rstrip(line);
+            let inside = open.contains(&at);
+            let read = match job_key {
+                "    if: >-" => inside,
+                "    permissions:" | "    env:" => true,
+                _ => false,
+            };
             let framed = match depth {
                 0 => true,
                 _ if at < jobs => true,
                 6 => line.starts_with("      - ") || !read,
-                depth => depth <= 9 || scalar.is_none(),
+                depth => depth <= 9 || !inside,
             };
             if framed {
                 frame.push(line);
             }
             if framed && (line.ends_with(": |") || line.ends_with(": >-")) {
-                scalar = Some(depth);
+                open = scalar(&self.lines, at);
             }
             if depth <= 4 {
                 job_key = line;
@@ -382,15 +384,11 @@ impl Workflow {
     }
 
     /// `condition` returns the job's condition with each run of white space as one space: the lines
-    /// under the job's line `    if: >-`, up to the first nonblank line indented by four spaces or
-    /// fewer.
+    /// of the [`scalar`] under the job's line `    if: >-`.
     pub fn condition(&self) -> String {
         let job = self.job();
-        let start = only(job, "    if: >-") + 1;
-        let folded = job[start..]
-            .iter()
-            .take_while(|line| lstrip(line).is_empty() || indent(line) > 4);
-        spaced(&folded.cloned().collect::<Vec<String>>().join(" "))
+        let folded = &job[scalar(job, only(job, "    if: >-"))];
+        spaced(&folded.join(" "))
     }
 
     /// `steps` returns the lines of each step of the job, in order. A step runs from a line that
@@ -508,9 +506,9 @@ impl Workflow {
     }
 
     /// `arguments` reads the block under the line `          claude_args: |` of the review action's
-    /// `with:` mapping: each nonblank line up to the first one indented by ten spaces or fewer, with
-    /// its indentation cut. The action reads the block as one text of shell words, and a word outside
-    /// the block's seven lines can add to a list or replace a value.
+    /// `with:` mapping: each nonblank line of that line's [`scalar`], with its indentation cut. The
+    /// action reads the block as one text of shell words, and a word outside the block's seven lines
+    /// can add to a list or replace a value.
     ///
     /// # Panics
     ///
@@ -524,9 +522,8 @@ impl Workflow {
         );
         let inputs = self.action_with();
         let header = only(&inputs, "          claude_args: |");
-        let arguments: Vec<Argument> = inputs[header + 1..]
+        let arguments: Vec<Argument> = inputs[scalar(&inputs, header)]
             .iter()
-            .take_while(|line| lstrip(line).is_empty() || indent(line) > 10)
             .map(|line| lstrip(line))
             .filter(|line| !line.is_empty())
             .map(Argument::of)
@@ -640,8 +637,25 @@ fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
         .unwrap_or(lines.len())
 }
 
-/// `block_after` returns the block under the first line whose stripped text is `header`: each line behind
-/// it, stripped, up to the first nonblank line indented no deeper than the header, joined with `\n`.
+/// `scalar` returns the indices of the lines of the block scalar under the key line
+/// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the indentation
+/// of the first nonblank line behind the header, and at least one space more than the header's. The
+/// scalar holds each line behind the header up to the first nonblank line indented by fewer spaces
+/// than that depth, a comment as any other line, or up to the end of `lines`; a blank line ends no
+/// scalar. Where the first nonblank line behind the header is indented no deeper than the header,
+/// the scalar holds the blank lines ahead of it and no content.
+pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
+    let start = header + 1;
+    let filled = |at: &usize| !lstrip(&lines[*at]).is_empty();
+    let first = (start..lines.len()).find(filled);
+    let content = first.map_or(0, |at| indent(&lines[at]));
+    let depth = content.max(indent(&lines[header]) + 1);
+    let end = (start..lines.len()).find(|at| filled(at) && indent(&lines[*at]) < depth);
+    start..end.unwrap_or(lines.len())
+}
+
+/// `block_after` returns the block under the first line whose stripped text is `header`: each line
+/// of that line's [`scalar`], stripped, joined with `\n`.
 ///
 /// # Panics
 ///
@@ -649,13 +663,9 @@ fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
 fn block_after(lines: &[String], header: &str) -> String {
     let start = lines.iter().position(|line| strip_str(line) == header);
     let start = start.unwrap_or_else(|| panic!("no line is {header:?}"));
-    let depth = indent(&lines[start]);
-    let mut body = Vec::new();
-    for line in &lines[start + 1..] {
-        if !strip_str(line).is_empty() && indent(line) <= depth {
-            break;
-        }
-        body.push(strip_str(line));
-    }
+    let body: Vec<&str> = lines[scalar(lines, start)]
+        .iter()
+        .map(|line| strip_str(line))
+        .collect();
     body.join("\n")
 }

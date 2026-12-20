@@ -120,6 +120,10 @@
 //!   completed write of the held piece's length is held to the trip record's old image of the piece, and
 //!   a shorter one to the digest the trip record states of the piece's first bytes at that length
 //!   ([`Trip::prefixes`]). A
+//!   piece under which they state one completed write longer than the held piece, under no
+//!   unresolved write, is held to nothing: the record's digest of that write and the trip record's old
+//!   image are of two lengths. The check judges no such write and gives its cycle no pass: it reads
+//!   `check:completed-length` where no other fact fails ([`Report::verdict`]). A
 //!   piece the record states no one image of is held to none. The check derives the classes
 //!   again, from the reads the report keeps of the unit and the trip record it finds, and takes the line's
 //!   word for none.
@@ -167,6 +171,9 @@ pub(crate) const UNREAD: &str = "check:reading";
 pub(crate) const UNSTORED: &str = "check:completed-write";
 /// The code of a held unit that reads as other than its state requires, and of a cycle that held none.
 pub(crate) const UNHELD: &str = "check:held-unit";
+/// The code of a completed write under a landed hold that the check did not judge: the record states that
+/// write at a greater length than the held piece.
+pub(crate) const UNCOMPARED: &str = "check:completed-length";
 /// The classes a piece of a held unit reads as: as it stood at the hold, as the held write's, or as neither.
 pub(crate) const CLASSES: [&str; 3] = ["old", "new", "torn"];
 const FORM: u64 = 2;
@@ -1255,37 +1262,67 @@ pub(crate) fn replay_within(
     })
 }
 
+/// What the writes ahead of a landed hold's write left at one piece of that write, as the record states
+/// it ([`stood_under`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Beneath {
+    /// One completed write stands there, no longer than the held piece and under no unresolved write but
+    /// qualified ones that state its image again: its
+    /// piece, whose bytes the range held at the hold.
+    Image(Settled),
+    /// One completed write stands there under no unresolved write, longer than the held piece.
+    /// The record states that write's digest at the write's length and the trip record states the piece's
+    /// old image at the held piece's, so the read at the hold is held to that write by nothing.
+    OtherLength,
+    /// The record states no one image of the piece: fresh space, a piece under an unresolved write that is
+    /// not qualified, which may leave any bytes, or that states another image, and a piece whose remaining
+    /// bytes lie under no digest ([`Stood::unheld`]).
+    Unstated,
+}
+
 /// `stood_under` is what the writes `ahead` of a landed hold's write left at each piece of that write, `held`,
-/// in the device's order, where the record states it as one image: the piece of the one completed write
-/// that stands there, no longer than the held piece and under no unresolved write but qualified ones that
-/// each state that same image, by its length and its digest. The profile gives a qualified write as whole
-/// or absent, so a failed or unanswered rewrite of the settled image leaves that image either way. The
-/// wrapper read the range at the hold with no earlier write over it still with a driver, so such a piece
-/// held that write's bytes then, over that write's length, and the trip record's digest of the read at
-/// the hold at that length is held to it ([`Replay::lost`]). `None`
-/// for a piece the record states no one image of: fresh space, a piece under an unresolved write that is
-/// not qualified, which may leave any bytes, or that states another image, a piece whose completed write
-/// is longer than the held piece, and a piece whose remaining bytes lie under no digest
-/// ([`Stood::unheld`]).
+/// in the device's order, as the record states it. Where one completed write stands at a piece, no
+/// longer than the held piece and under no unresolved write but qualified ones that state its image
+/// again, the piece held that write's bytes at the hold: the
+/// wrapper read the range then with no earlier write over it still with a driver, and the trip record's
+/// old image is held to that write's piece ([`Replay::lost`]). Where the one completed write is
+/// longer than the held piece, the record holds no digest of the bytes the wrapper read there:
+/// the piece is stated apart, and the check passes no cycle whose landed hold has one
+/// ([`Report::verdict`]). Every other piece is one the record states no one image of.
+///
+/// The profile gives a qualified write as whole or absent, so a failed or unanswered rewrite of the
+/// settled image leaves that image either way. The piece held the completed write's bytes at the hold
+/// over that write's length, and the trip record's digest of the read at the hold at that length is
+/// held to it: the piece's old image for a write of the held piece's length, and for a shorter one the
+/// digest of the piece's first bytes at that length ([`Trip::prefixes`]). No one image is stated of a
+/// piece under an unresolved write that is not qualified, which may leave any bytes, or that states
+/// another image, and of a piece whose remaining bytes lie under no digest ([`Stood::unheld`]).
 ///
 /// Each piece is read from the fold of the writes ahead ([`folded`]), and from no plan of them: those
 /// writes are a part of a record, which [`settled`] holds whole, and what they left at another piece
 /// says nothing of the held one. A piece elsewhere that a write behind the held write's line settles
 /// again, a shorter write there or a qualified write whose unit a later write cut, so takes no held
 /// piece's image away.
-fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
+fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
     let (pieces, _) = folded(ahead);
     let piece = |at: usize| {
         let offset = (at * PIECE) as u64;
         let len = (held.len - offset).min(PIECE as u64) as u32;
-        let under = pieces.get(&(held.start + offset))?;
+        let under = pieces.get(&(held.start + offset));
         let again = |later: &Settled, old: &Settled| {
             let qualified = ahead[later.write as usize].qualified;
             qualified && (later.len, &later.sha256) == (old.len, &old.sha256)
         };
-        let one = (under.settled.as_ref())
-            .filter(|old| !under.unheld && under.later.iter().all(|later| again(later, old)));
-        one.filter(|image| image.len <= len).cloned()
+        let one = under.and_then(|under| {
+            (under.settled.as_ref())
+                .filter(|old| !under.unheld && under.later.iter().all(|later| again(later, old)))
+        });
+        match one {
+            Some(image) if image.len == len => Beneath::Image(image.clone()),
+            Some(image) if image.len < len => Beneath::Image(image.clone()),
+            Some(_) => Beneath::OtherLength,
+            None => Beneath::Unstated,
+        }
     };
     (0..held.digests.len()).map(piece).collect()
 }
@@ -2250,7 +2287,8 @@ impl Report {
 
     /// `verdict` is the first fact that fails this report for the gated check of the start `checked`,
     /// over `replay`, the check's own replay of the writes record the report states, and the trip record
-    /// of `dir`, or `None` where the reading stands whole and the held unit read as its hold requires.
+    /// of `dir`, or `None` where the reading stands whole, the held unit read as its hold requires and
+    /// no completed write under a landed hold stayed unjudged.
     /// It is the one composition of the check's codes for a report whose record replays: the check
     /// prints what it gives. It reads the trip record once and runs the comparison of the plan with the
     /// kept reads once.
@@ -2269,6 +2307,13 @@ impl Report {
     /// as neither image is such a failure. A completed write that was lost under the unit ahead of the
     /// hold, a failed piece that the unit covers in part, and a failure that a piece outside the unit
     /// has a part in each keep [`UNSTORED`].
+    ///
+    /// Where each of those facts passes, the verdict is [`UNCOMPARED`] for a record whose landed hold has
+    /// a piece over one completed write longer than that piece, under no unresolved write
+    /// ([`Beneath::OtherLength`]). The record's digest of that write and the trip record's old image of
+    /// the piece are of two lengths, so nothing shows whether the write's bytes stood at the hold, and
+    /// the held write then landed over them: the check did not judge that write, and passes no such
+    /// cycle. A kept hold and a record that states no hold have no such piece.
     pub(crate) fn verdict(
         &self,
         checked: &Start,
@@ -2289,11 +2334,13 @@ impl Report {
             return read;
         }
         let unit = self.unit(&trip);
-        match (read, unit, trip) {
+        let fact = match (read, unit, trip) {
             (None, unit, _) => unit,
             (Some(_), Some(UNHELD), Ok(Some(trip))) if self.fails_by(&trip, replay, &shown) => unit,
             (read, ..) => read,
-        }
+        };
+        let uncompared = replay.stood.contains(&Beneath::OtherLength);
+        fact.or(uncompared.then_some(UNCOMPARED))
     }
 
     /// Whether the comparison of the completed writes, which `shown` is over the reads the report
@@ -2491,10 +2538,11 @@ pub(crate) struct Replay {
     /// and for a record that states no hold.
     pub(crate) landed: Option<Vec<String>>,
     /// For a landed hold, what the writes ahead of the held write left at each piece of its range, in the
-    /// device's order, where the record states it as one image ([`stood_under`]); `None` at a piece it
-    /// states no one image of. Empty for a kept hold and for a record that states no hold.
+    /// device's order, as the record states it ([`stood_under`]): one completed write's piece no longer
+    /// than the held piece, one completed write longer than it, or no one image. Empty for a kept hold and
+    /// for a record that states no hold.
     /// An image has at most the held piece's length, and [`Replay::lost`] compares it over its own length.
-    pub(crate) stood: Vec<Option<Settled>>,
+    pub(crate) stood: Vec<Beneath>,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper
@@ -2532,35 +2580,42 @@ impl Replay {
     /// medium gives the held write's bytes and shows nothing of the loss; the trip record's old image
     /// is what keeps it. The piece is stated as one that read whole with other bytes. `None` for a kept
     /// hold, whose unit the medium still holds as it stood and the plan's comparison judges, and where
-    /// each piece the record states one image of read as that image at the hold.
+    /// each piece the record states one image of read as that image at the hold. A piece over a completed
+    /// write longer than the piece ([`Beneath::OtherLength`]) is compared with nothing, so `None`
+    /// says nothing of that write's bytes at the hold: [`Report::verdict`] passes no report of such a
+    /// record.
     ///
     /// `lost` compares an image of the held piece's length with `trip.old` at the piece's place, and a
     /// shorter image with the entry of `trip.prefixes` at the piece's offset and the image's length.
     /// `lost` compares a shorter image only when `trip.prefixes` contains the matching entry. The failed
     /// piece carries the completed write's number, start and length.
     fn lost(&self, trip: &Trip) -> Option<Failed> {
-        let differs = |(at, (stood, old)): (usize, (&Option<Settled>, &String))| {
-            let stood = stood.as_ref()?;
-            let offset = at * PIECE;
-            let held = (trip.len as usize - offset).min(PIECE);
-            // `lost` compares each image's digest with the digest of the same byte range read at the hold.
-            let read = if stood.len as usize == held {
-                old
-            } else {
-                let place = (offset as u64, stood.len);
-                let mut prefixes = trip.prefixes.iter();
-                let prefix = prefixes.find(|prefix| (prefix.offset, prefix.len) == place)?;
-                &prefix.sha256
-            };
-            (stood.sha256 != *read).then_some(Failed {
+        let differs = |(stood, old): (&Beneath, &String)| match stood {
+            Beneath::Image(stood) if stood.sha256 != *old => Some(Failed {
                 write: stood.write,
                 start: stood.start,
                 len: stood.len,
                 given: stood.len,
-            })
+            }),
+            _ => None,
         };
-        let mut pieces = self.stood.iter().zip(&trip.old).enumerate();
-        pieces.find_map(differs)
+        let pieces = self.stood.iter().zip(&trip.old).enumerate();
+        // `lost` compares each image's digest with the digest of the same byte range read at the hold.
+        let mut read = pieces.filter_map(|(at, (stood, old))| {
+            let Beneath::Image(image) = stood else {
+                return Some((stood, old));
+            };
+            let offset = at * PIECE;
+            let held = (trip.len as usize - offset).min(PIECE);
+            if image.len as usize == held {
+                return Some((stood, old));
+            }
+            let place = (offset as u64, image.len);
+            let mut prefixes = trip.prefixes.iter();
+            let prefix = prefixes.find(|prefix| (prefix.offset, prefix.len) == place)?;
+            Some((stood, &prefix.sha256))
+        });
+        read.find_map(differs)
     }
 }
 

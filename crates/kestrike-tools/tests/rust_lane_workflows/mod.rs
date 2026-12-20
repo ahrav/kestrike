@@ -378,15 +378,15 @@ pub(crate) fn revision_bound(job: &str) -> i128 {
     )
 }
 
-/// A stand-in `rustup`: it records an install's words in the file `INSTALLS` names and gives every
-/// other command line to the `rustup` of `REAL_PATH`.
+/// For commands other than `toolchain install`, the stand-in resolves `rustup` on the test process's
+/// `PATH`, which [`device_lane`] substitutes for `@REAL_PATH@`.
 #[cfg(target_os = "linux")]
 const RECORDING_RUSTUP: &str = r#"#!/bin/sh
 if [ "$1 $2" = "toolchain install" ]; then
   printf '%s\n' "$*" >> "$INSTALLS"
   exit 0
 fi
-PATH=$REAL_PATH
+PATH=@REAL_PATH@
 export PATH
 exec rustup "$@"
 "#;
@@ -410,7 +410,15 @@ struct Stepped {
 #[cfg(target_os = "linux")]
 fn device_lane() -> crate::rust_lane::Lane {
     let lane = crate::rust_lane::Lane::new();
-    crate::restart::executable(&lane.bin().join("rustup"), RECORDING_RUSTUP);
+    let path = crate::rust_lane::own_path();
+    let path = path
+        .to_str()
+        .expect("the test process's PATH reads as UTF-8");
+    let path = crate::restart::shell_word(std::path::Path::new(path));
+    crate::restart::executable(
+        &lane.bin().join("rustup"),
+        &RECORDING_RUSTUP.replace("@REAL_PATH@", &path),
+    );
     lane
 }
 
@@ -475,7 +483,6 @@ fn revision_step(
         .env("GITHUB_OUTPUT", files.join("output"))
         .env("NATIVE_SPDK", "")
         .env("INSTALLS", files.join("installs"))
-        .env("REAL_PATH", crate::rust_lane::own_path())
         .env("REAL_CARGO", own_cargo())
         .env("GATE_CARGO", files.join("cargo"))
         .envs(set.iter().copied());

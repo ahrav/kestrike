@@ -236,7 +236,8 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         Machine::issued(bounds, &session, own()),
         clock(Rc::clone(&time)),
         session,
-    );
+    )
+    .laid_out(default_prefix_layout());
     let buffers = arena();
     let storage = super::gate_fixture::storage();
     let (mut volume, control, _registry) = attach_reserving(&storage, &buffers, authority);
@@ -416,7 +417,8 @@ fn a_sealed_suffix_block(arrival: Arrival) {
         Machine::issued(bounds, &session, own()),
         Box::new(Reading(Rc::clone(&time))),
         session,
-    );
+    )
+    .laid_out(layout());
     let own_suffix = Suffix {
         session: authority.session().get(),
         start: 0,

@@ -166,6 +166,38 @@ fn a_replaced_lost_standby_is_ended_dropped_detached_and_released_after_two_sett
 }
 
 #[test]
+fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
+    use crate::failover::zone_loop::reclaim::Sent;
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    run(&mut cell, 200, |cell| !detaches(cell).is_empty());
+    let config = cell.bounds.config();
+    let settle = config.detach_settle_us;
+    let later = cell.now_us + settle / 2;
+    while cell.now_us < later {
+        cell.tick();
+    }
+    let pair = (volume(1), instance(lost.get()));
+    let resent = cell.now_us;
+    let sent = Sent {
+        at_us: resent,
+        returned_us: None,
+    };
+    cell.zone.detached.insert(pair, sent);
+    cell.zone.clean.retain(|(held, _), _| *held != volume(1));
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
+    let reclaims = reclaims_of(&seen, lost);
+    let released = reclaims.last().map(|(at, _)| *at);
+    assert!(
+        released.is_some_and(|at| at >= resent + 2 * settle),
+        "{released:?} {resent} {reclaims:?}"
+    );
+    cell.clean();
+}
+
+#[test]
 fn a_lost_named_standby_is_replaced_at_the_pair_cap_floor_of_three() {
     let mut config = config_of(8);
     config.owner.registrant_max = 3;
@@ -2374,6 +2406,32 @@ fn a_sighting_in_a_survey_with_no_actuation_restarts_the_release_pair() {
     let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
     let released = reclaims_of(&seen, lost).last().unwrap().0;
     assert!(released - cleared >= settle, "{released} {cleared}");
+    cell.clean();
+}
+
+/// A survey whose directory omits the shard drops reclaim's kept listing of the shard's ended entry, also where the
+/// loop actuates no survey of the gap: once the shard returns, the entry stays live until two settled listings
+/// taken behind the return.
+#[test]
+fn a_directory_that_omits_the_shard_drops_the_kept_listing_and_the_release_waits_behind_the_return()
+{
+    use super::replace::list_shard_1;
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    cell.run_until(300, |cell| !cell.zone.clean.is_empty());
+    let settle = cell.bounds.config().detach_settle_us;
+    list_shard_1(&mut cell, false);
+    drop(cell.survey());
+    assert!(cell.zone.clean.is_empty(), "the omitting survey");
+    assert!(!gone(&cell, 1, lost));
+    cell.now_us += 10 * S;
+    list_shard_1(&mut cell, true);
+    let returned = cell.now_us;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
+    let released = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(released - returned >= settle, "{released} {returned}");
     cell.clean();
 }
 

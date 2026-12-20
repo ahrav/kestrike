@@ -348,7 +348,7 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
         .try_for_each(|field| number(field).map(drop))?;
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
-        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error"),
+        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
         "fill" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };
@@ -2149,6 +2149,10 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     let ready = super::tools::limits_as_errors().and_then(|()| writable(libc::STDOUT_FILENO));
     if let Err(why) = ready {

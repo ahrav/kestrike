@@ -1,0 +1,101 @@
+//! What the tool refuses of its caller's environment and what its children start with.
+//!
+//! A child of the tool, Git, Cargo with the compiler it starts, `cp` and the built executable alike,
+//! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
+//! and `LANG` and `GIT_NO_REPLACE_OBJECTS` as the tool sets them. The build adds [`TICK`]. So no
+//! variable of the caller's reaches a build but those three, whatever [`refused`] names.
+
+use std::ffi::OsString;
+
+use crate::environ::{Environ, get};
+use crate::git::git;
+
+/// The variables a child takes from the caller's environment, each where the caller holds it.
+const KEPT: [&str; 2] = ["PATH", "HOME"];
+
+/// The variable and the value that make a test build compile the install tick a shipped build
+/// compiles.
+pub(super) const TICK: (&str, &str) = ("KESTRIKE_MEASURE_INSTALL_RUN", "shipped");
+
+/// The build variables the tool refuses in its caller's environment by their whole names.
+const BUILD: [&str; 17] = [
+    TICK.0,
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+    "CARGO_INCREMENTAL",
+    "CARGO_BUILD_INCREMENTAL",
+    "CARGO_BUILD_TARGET",
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_TARGET_DIR",
+    "CARGO_BUILD_BUILD_DIR",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "RUSTUP_TOOLCHAIN",
+];
+
+/// The build variables the tool refuses by an opening and an ending, with any text between the two.
+const BUILD_FAMILIES: [(&str, &str); 4] = [
+    ("CARGO_PROFILE_", ""),
+    ("CARGO_TARGET_", "_RUSTFLAGS"),
+    ("CARGO_TARGET_", "_LINKER"),
+    ("CARGO_TARGET_", "_RUNNER"),
+];
+
+/// `children` returns the environment each child of the tool starts with: `PATH` and `HOME` where
+/// `caller` holds them, `TMPDIR` as `caller` holds it or `/tmp` where it holds none or an empty one,
+/// `LANG=C.UTF-8` and `GIT_NO_REPLACE_OBJECTS=1`.
+pub(super) fn children(caller: &Environ) -> Environ {
+    let mut environ: Environ = KEPT
+        .iter()
+        .filter_map(|name| Some((OsString::from(name), get(caller, name)?.clone())))
+        .collect();
+    let scratch = get(caller, "TMPDIR").filter(|value| !value.is_empty());
+    environ.push((
+        "TMPDIR".into(),
+        scratch.cloned().unwrap_or_else(|| "/tmp".into()),
+    ));
+    environ.push(("LANG".into(), "C.UTF-8".into()));
+    environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
+    environ
+}
+
+fn is_build_variable(name: &str) -> bool {
+    BUILD.contains(&name)
+        || BUILD_FAMILIES.iter().any(|(opening, ending)| {
+            name.len() >= opening.len() + ending.len()
+                && name.starts_with(opening)
+                && name.ends_with(ending)
+        })
+}
+
+/// `refused` returns the refusal of the first variable of `caller`, in its order, that is a build
+/// variable, and then of the first variable that `git rev-parse --local-env-vars` lists and `caller`
+/// holds. It starts Git in `children` and reads no repository.
+///
+/// # Errors
+///
+/// `the environment holds NAME` for such a variable, and `git's local variables cannot be listed`
+/// where Git does not start, fails or lists no name.
+pub(super) fn refused(caller: &Environ, children: &Environ) -> Result<(), String> {
+    let held = |name: &str| format!("the environment holds {name}");
+    let build = caller
+        .iter()
+        .filter_map(|(name, _)| name.to_str())
+        .find(|name| is_build_variable(name));
+    if let Some(name) = build {
+        return Err(held(name));
+    }
+    let listed = git(children, &["rev-parse", "--local-env-vars"]).unwrap_or_default();
+    if listed.trim().is_empty() {
+        return Err("git's local variables cannot be listed".to_owned());
+    }
+    match listed.lines().find(|name| get(caller, name).is_some()) {
+        Some(name) => Err(held(name)),
+        None => Ok(()),
+    }
+}

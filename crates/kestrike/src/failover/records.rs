@@ -6316,11 +6316,22 @@ mod verification {
         })
     }
 
+    /// The four words of a suffix in wire order. Two such tuples compare word by word, with no loop and no call
+    /// of the equality `Suffix` derives.
+    fn words(suffix: &Suffix) -> (u64, u64, u64, u64) {
+        (suffix.session, suffix.start, suffix.certified, suffix.end)
+    }
+
     /// Over a symbolic ancestry field with a symbolic `g`, `E` at most `ATTEMPTS_MAX` and cut: the decoder admits
-    /// exactly the chains the predicate admits, with a count above the cap refusing `Length` and a nonzero tail
-    /// refusing `Flag`, and every admitted chain re-encodes to its count byte and suffix fields. Field-wise
-    /// comparison keeps the suffix loops within four iterations; the encoder's eight-byte extends need eight, so the
-    /// unwind bound is ten.
+    /// exactly the 129-byte fields whose count is at most four, whose counted suffixes satisfy the predicate and
+    /// whose unused bytes are zero, with a count above the cap refusing `Length` and a nonzero unused byte behind
+    /// admitted suffixes refusing `Flag`, and each successful decode re-encodes through the vector sink to its 129
+    /// input bytes. The decoder judges the unused slots by the equality of `Suffix`, so no assertion here calls
+    /// it: the unused bytes are read as the four words of each slot past the count, the decoded chain is compared
+    /// with the parsed suffixes word by word, and the encoder's output is compared with the input at one symbolic
+    /// index below the wire length, which stands for every byte and needs no loop. The suffix loops stay within
+    /// four iterations; each encoder write extends the vector by one or eight bytes, and the harness sets its
+    /// unwind bound to ten.
     #[kani::proof]
     #[kani::unwind(10)]
     fn ancestry_codec_admits_exactly_ordered_bounded_chains() {
@@ -6331,24 +6342,33 @@ mod verification {
         let suffixes = fields(&bytes);
         let decoded = Reader(&bytes).ancestry(generation, attempts, cut);
         if len > MAX_CHAIN {
-            assert_eq!(decoded, Err(CodecError::Length));
+            assert!(matches!(decoded, Err(CodecError::Length)));
             kani::cover!(true);
             return;
         }
-        let tail_zero = suffixes[len..].iter().all(|s| *s == Suffix::default());
+        let tail_zero = suffixes[len..]
+            .iter()
+            .all(|slot| words(slot) == (0, 0, 0, 0));
         let admitted = admitted(&suffixes[..len], generation, attempts, cut);
         match decoded {
             Ok(chain) => {
                 assert!(admitted && tail_zero);
-                assert_eq!(chain.as_slice(), &suffixes[..len]);
+                assert_eq!(chain.as_slice().len(), len);
+                for (held, parsed) in chain.as_slice().iter().zip(&suffixes[..len]) {
+                    assert_eq!(words(held), words(parsed));
+                }
                 let mut out = Vec::with_capacity(ANCESTRY);
                 put_ancestry(&mut out, &chain);
                 assert_eq!(out.len(), ANCESTRY);
-                assert_eq!(out[0], bytes[0]);
-                assert_eq!(fields(&out), suffixes);
-                kani::cover!(len == MAX_CHAIN);
+                let at: usize = kani::any();
+                kani::assume(at < ANCESTRY);
+                assert_eq!(out[at], bytes[at]);
+                kani::cover!(len == MAX_CHAIN && at == ANCESTRY - 1);
             }
-            Err(CodecError::Flag) => assert!(admitted && !tail_zero),
+            Err(CodecError::Flag) => {
+                assert!(admitted && !tail_zero);
+                kani::cover!(true);
+            }
             Err(CodecError::Field) => assert!(!admitted),
             Err(error) => panic!("ancestry decode returned {error:?}"),
         }

@@ -276,7 +276,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --read-only judges an imported receipt: it needs credit --receipt\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: --read-only judges an imported receipt: it needs credit --receipt\n",
      "stdout": "",
      "written": {}
     }

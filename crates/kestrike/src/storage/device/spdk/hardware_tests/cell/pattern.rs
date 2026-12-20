@@ -1,6 +1,8 @@
 //! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
 
-use super::ops::{Class, Op, content};
+#[cfg(test)]
+use super::ops::content;
+use super::ops::{Class, Op};
 use crate::storage::seeded::SplitMix64;
 
 pub(crate) const DEFAULT_KEYS: u64 = 2048;
@@ -106,6 +108,7 @@ impl Pattern {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn issued(&self, key: u64) -> u64 {
         match self.fate(key) {
             Fate::Twice => self.base + 1,
@@ -123,6 +126,7 @@ impl Pattern {
             && super::ops::Pattern::new(self.seed, key, version).matches(bytes)
     }
 
+    #[cfg(test)]
     pub(crate) fn content(&self, key: u64, version: u64) -> Vec<u8> {
         content(self.seed, key, version, self.length(key))
     }

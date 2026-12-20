@@ -1018,6 +1018,7 @@ the case prints `ok` false with that fact as `reason_code`:
 | `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; the report's file holds no line of kept reads, or the report keeps fewer reads than the pieces the replay has the reading read, or reads that are not of the replay's pieces in their order; its line's counts of the pieces read or its failed piece are not what the comparison of the kept reads with the replay gives, a failed piece that the trip record shows as a completed write lost ahead of a landed hold apart, which reads `check:completed-write`; a kept read is not what a read of its piece leaves, by its digests; a `held` line of the record stands beside no trip record; the report's unit keeps fewer reads than the unit has pieces, or a read that is not what a read of its piece leaves; the kept reads and the unit's reads state other reads of one piece; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
 | `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged. And by the trip record the check finds, held to its own replay, whatever the report states: what the read at the hold gave of a piece of a landed unit, at the length of the one completed write that the record states under that piece ahead of the held write, is not that write's digest |
 | `check:held-unit` | no `cell-trip` stands, the record states no hold and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; a landed unit did not read whole as the held write's; or the unit's two images are one in every piece, as where the write's range already held the write's bytes, and so can show neither a kept write nor a landed one: a cycle whose pattern repeats an earlier cycle's bytes over a device that was not cleared between them reads so. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
+| `check:completed-length` | no other fact fails, and a piece of a landed unit stands over one completed write, under no write with no recorded terminal and no failed qualified one, that the record states at a greater length than that piece: the record's digest of that write and the trip record's old image of the piece are of two lengths, so the check did not judge whether that write's bytes stood at the hold, and passes no such cell |
 
 The facts are judged in that order, except that a completed write that the read at a landed hold found lost
 is stated ahead of the reading's other facts, where the report is the checked start's and the record replays
@@ -1047,7 +1048,12 @@ the digest is another, the write was lost ahead of the hold: the reading states 
 check reads `check:completed-write`, also where the unit reads whole as the held write's. A piece under
 which the record states no such one image, fresh space, a piece under an unresolved write that is not
 qualified or that states another image, and a piece
-whose completed write is longer than the unit's piece, is held to no old image. Each piece's old image is told by
+whose completed write is longer than the unit's piece, is held to no old image.
+The check does not pass the cell of a piece whose one completed write is longer than the piece: the
+record states that write's digest at the write's length and the trip record states no digest of the
+read at the hold at that length, so the check did not judge that write, and reads
+`check:completed-length` where no other fact fails.
+Each piece's old image is told by
 what the writes ahead of the held write left at that piece alone: what they left at another piece says
 nothing of it, so a fault elsewhere that a write behind the held write's line repairs, as a whole write
 over a unit that a shorter write left in part, takes no held piece's image away. The check reads `check:reading` as well where the trip record is none the reading takes, as
@@ -1056,3 +1062,27 @@ report's unit is not of the trip record that stands or states other classes than
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
 Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+## The crash exercise's cases
+
+A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
+started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
+to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+`kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+`reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
+bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
+`reuse`. Two cases are named `check`.
+`storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
+cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's
+verdict under `control` and with no instant.
+`storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
+cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
+`cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
+`gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
+exit 0 and that invocation's `RESULT`. The row of `KESTRIKE_CELL_INSTANT` above, the usage text of
+`gated/instant.rs`, and the doc of `judging` and the refusal `CRASH_AT_CHECK` in `gated/commands.rs` still
+say that a crash exercise's check runs with the word unset or under `control`: that is the rule of
+`gated::commands::check`, and `gated::crash::check` reads no instant's word and takes each start's instant
+from its `cell-armed.<ordinal>` record under either arm. The crash exercise's `fill`
+calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
+"The two words" states for such a command.

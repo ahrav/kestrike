@@ -13,7 +13,8 @@ use super::super::{
     PoolSpec, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
 use super::disk::{CanaryError, SpdkDisk};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, limits};
+use super::limits::{Limits, NamespaceFacts};
 use crate::native::{DeviceStopped, Environment, registration_tests};
 
 const LEN: u32 = 4096;
@@ -951,18 +952,34 @@ pub(crate) fn scripted_silent(
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
 ) -> SpdkDisk<'static, Scripted> {
-    scripted_silent_at(address, registration, polls, 2)
+    scripted_silent_from(address, registration, polls, limits(2))
 }
 
-/// [`scripted_silent`] over a device of queue depth `depth`.
-pub(crate) fn scripted_silent_at(
+/// The namespace advertises `entries` as its maximum I/O queue size and `max_transfer` as its largest transfer, and
+/// the driver asks for `requested` commands.
+pub(crate) fn scripted_silent_over(
     address: &str,
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
-    depth: u32,
+    (requested, entries, max_transfer): (u32, u32, u32),
+) -> SpdkDisk<'static, Scripted> {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        max_transfer,
+        ..facts()
+    };
+    let limits = facts.limits(requested).expect("limits the driver accepts");
+    scripted_silent_from(address, registration, polls, limits)
+}
+
+fn scripted_silent_from(
+    address: &str,
+    registration: &mut crate::native::ArenaRegistration<'_>,
+    polls: usize,
+    limits: Limits,
 ) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
-    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(depth), registration);
+    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits, registration);
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), polls)));
     disk
 }

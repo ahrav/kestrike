@@ -148,7 +148,7 @@ const QUOTIENT_PROOF_BYTES: u64 = 1 << 24;
 
 /// Bounded proofs over the production geometry arithmetic.
 ///
-/// Each harness runs with `cargo kani -p kestrike --exact --harness
+/// Each harness runs with `cargo kani -p kestrike --lib --exact --harness
 /// <name>`; its cover statements prove the assumptions leave the boundary
 /// cases reachable, and Kani's default unwind, overflow and arithmetic checks
 /// stay enabled.
