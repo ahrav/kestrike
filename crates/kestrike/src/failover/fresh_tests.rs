@@ -1411,12 +1411,7 @@ fn cases() -> Vec<Case> {
                 page_cap: std::num::NonZeroU32::new(1).unwrap(),
                 ..shard_record(0)
             },
-            ..case(
-                "page cap",
-                Check::Fencing(FencingRefusal::PageCap),
-                Flip::None,
-                0,
-            )
+            ..case("page cap", Check::PageCap, Flip::None, 0)
         },
         Case {
             arms: vec![

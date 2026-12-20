@@ -1551,8 +1551,10 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 
 /// Each refusal class maps to the one exit the host's table names, independently of the sequence's own split: a
 /// later tenure's page fence deposes, a failed read and an unreadable host-local record rerun, a page whose record
-/// or entries do not decode and a `C_page` below the encoded empty page park, an unresolved page and a failed page
-/// read hold or rerun, and a fresh refusal whose retention release failed takes the exit of the refusal it wraps.
+/// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
+/// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
+/// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
+/// release failed takes the exit of the refusal it wraps.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1639,9 +1641,10 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        Check::Named,
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_))).then_some(at);
+        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1714,6 +1717,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::Fence(absent),
         wrapped(wrapped(fresh::Check::Fence(malformed))),
         fresh::Check::Fencing(page_cap),
+        fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
     ];

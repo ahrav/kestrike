@@ -1218,6 +1218,8 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
+        // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
+        F::PageCap => fenced(FenceRefused::Fencing(FencingRefusal::PageCap)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),
         F::Unobserved
         | F::Volume(_)

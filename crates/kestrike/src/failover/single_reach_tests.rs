@@ -2061,7 +2061,11 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
             "{at}: no bump of the reservation restart"
         );
         let refused = reserved.expect_err(&at);
-        assert_eq!((refused.flip, refused.recovery), (None, None), "{at}");
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (restart::Check::Named, None, None),
+            "{at}"
+        );
     }
     let (slot, units) = (layout.slots - 1, layout.slot_units);
     let store = restart_store(named(base, slot, units));

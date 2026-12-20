@@ -3358,9 +3358,9 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
 }
 
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
-/// does not hold, refuses at step 1: no compare-and-swap, no device command and no page write, with no recovery
-/// hint, so the predecessor keeps its tenure and its reservation. The fixture's own checkpoint, one slot lower, is
-/// the warm source of the takeovers that complete.
+/// does not hold, refuses `Named` at step 1: no compare-and-swap, no device command and no page write, with no
+/// recovery hint, so the predecessor keeps its tenure and its reservation. The fixture's own checkpoint, one slot
+/// lower, is the warm source of the takeovers that complete.
 #[test]
 fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_compare_and_swap()
  {
@@ -3382,7 +3382,7 @@ fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_i
         "no compare-and-swap and no page write"
     );
     let refused = result.expect_err("the layout holds no slot of that number");
-    assert_eq!(refused.recovery, None);
+    assert_eq!((refused.check, refused.recovery), (Check::Named, None));
 }
 
 /// C's live entry in `volume` set to `kind`.

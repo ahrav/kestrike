@@ -61,13 +61,16 @@
 //!   `tests::negative_control_a_restart_that_ignores_the_hold`,
 //!   `tests::negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold`).
 //! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
-//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
-//!   the refusal before any write or device call
+//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page, by the fencing's own
+//!   judgment (`Fencing::page_bytes`), which the first step of the takeover and of the shared-reach restart and fresh
+//!   sequences makes as well. Both sequences return the refusal before any write or device call
 //!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
-//!   checkpoint on any of seven grounds: a slot outside the volume record's layout, a capture of zero, a unit count
-//!   of zero or above the layout's slot units, a byte range the layout cannot address, a session of another
-//!   generation, an odd epoch, or an epoch outside `2..=2E`
+//!   checkpoint on any of seven grounds. Three rest on the volume record's layout and stand in
+//!   `restart::layout_holds`, which the first step of the takeover and of the shared-reach restart calls as well: a
+//!   slot outside the layout, a unit count of zero or above the layout's slot units, and a byte range the layout
+//!   cannot address. Four rest on the capture and the session and stand here alone: a capture of zero, a session of
+//!   another generation, an odd epoch, and an epoch outside `2..=2E`
 //!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
 //!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
 
@@ -81,8 +84,8 @@ use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, NamedCheckpoint, Reach,
-    Record, ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, Reach, Record, ShardRecord,
+    SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -90,7 +93,6 @@ use crate::failover::restart::{
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
 use crate::net::ownership::Shard;
-use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{
     Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
@@ -372,32 +374,16 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
+/// The layout's grounds (`restart::layout_holds`), then the grounds on the capture and the session.
 fn possible(record: &ShardRecord, layout: &Layout) -> bool {
-    record.checkpoint.is_none_or(|named| {
-        let epoch = u64::from(named.session as u32);
-        named.slot < layout.slots
-            && named.capture != 0
-            && (1..=layout.slot_units).contains(&named.units)
-            && addressable(&named, layout)
-            && named.session >> 32 == record.generation.get()
-            && epoch % 2 == 0
-            && (2..=2 * u64::from(record.attempts)).contains(&epoch)
-    })
-}
-
-/// `addressable` returns true exactly when `layout.check_floor()` succeeds and both the named checkpoint's end byte
-/// offset and the layout's end byte offset are at most `u64::MAX - READ_LEN`.
-fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
-    let unit = crate::storage::IO_UNIT as u64;
-    let fits = |units: u64| {
-        units
-            .checked_mul(unit)
-            .is_some_and(|end| end.checked_add(READ_LEN).is_some())
-    };
-    let end = layout
-        .prefix_unit(named.slot, 0)
-        .and_then(|first| first.checked_add(u64::from(named.units)));
-    layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
+    restart::layout_holds(record, layout)
+        && record.checkpoint.is_none_or(|named| {
+            let epoch = u64::from(named.session as u32);
+            named.capture != 0
+                && named.session >> 32 == record.generation.get()
+                && epoch % 2 == 0
+                && (2..=2 * u64::from(record.attempts)).contains(&epoch)
+        })
 }
 
 /// A page-cap refusal stops the record step before the bump.

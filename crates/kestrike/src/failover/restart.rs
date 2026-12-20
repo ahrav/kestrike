@@ -5,7 +5,10 @@
 //!    this volume with `E > 0`, the volume is active under it, its record's events pass the poll's OWNER-EVENTS rule
 //!    over `peers`, the volume is unmodified with a layout that `Layout::check_floor` admits, and
 //!    the shard record names a checkpoint whenever it names suffixes and admits one more session, with
-//!    `g < 2^32 - 1` and `E < ATTEMPTS_MAX`. At `E = 0` the volume belongs to the fresh first acquisition.
+//!    `g < 2^32 - 1` and `E < ATTEMPTS_MAX`. At `E = 0` the volume belongs to the fresh first acquisition. The step
+//!    ends with the two checks of a record the sequence could not complete on: the volume's layout holds the
+//!    checkpoint the shard record names ([`layout_holds`]), and the record's page cap holds an empty coverage page
+//!    (`Fencing::page_bytes`, the judgment step 9's fencing makes).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance
 //!    or none (INSTANCE-BOUND). The live attach event stands in for the attachment ID, which only the signed
@@ -91,8 +94,8 @@
 //!   it as stale after a racing bump. A step-1 refusal whose records show another owner or another active volume, `E = 0`, or whose reads
 //!   returned no value, requests nothing, so a stale restart never retires a successor or a fresh volume. A record
 //!   read that failed outside the lineage arm ([`Check::Records`]), a deposition ([`Check::Deposed`]), a suffix-only
-//!   record ([`Check::SuffixOnly`]) and every [`Check::Local`] refusal but a retained one request no flip and carry no
-//!   recovery hint.
+//!   record ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold ([`Check::Named`]) and every
+//!   [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint.
 //! - DEVICE-FAILURE-HOLD: a driver refusal ([`Check::Driver`]), a device step that ends without success, whatever
 //!   its status, a Report that is no observation ([`NotSole::Unreadable`], [`Check::Unobserved`]) and a bump without
 //!   an acknowledged success ([`Check::Bump`]) request no flip and carry a target in [`Refused::recovery`], as a
@@ -153,9 +156,12 @@ use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
-use crate::failover::records::{ATTEMPTS_MAX, Layout, Reach, ShardRecord, VolumeRecord};
+use crate::failover::records::{
+    ATTEMPTS_MAX, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
+};
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
+use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{AboveBound, parse_above_bound};
@@ -322,6 +328,13 @@ pub enum Check {
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
     /// operator rewrites the record or its volume is replaced.
     SuffixOnly,
+    /// Step 1: the shard record names a checkpoint the volume's layout cannot hold ([`layout_holds`]): a slot at or
+    /// past the layout's slots, a unit count outside one slot's units, or a byte range the layout cannot address.
+    /// The warm load would refuse the slot behind the bump and the fence, so the restart refuses before any write
+    /// with no flip, no recovery hint and the record unchanged; a volume record keeps its layout, so every restart
+    /// and takeover of the record refuses the same way until an operator rewrites the record or its volume is
+    /// replaced.
+    Named,
     /// Step 1, or a volume record reread in `admit` or in the lineage arm's `attached`, that ends this host's own
     /// entry (`Local::Ended`); step 2, or at step 5 or 8 the volume record reread in `admit`: the record's entry for
     /// this host's live attach binds an instance other than the holder's (`Local::Binding`), or the record enrolls no
@@ -363,10 +376,13 @@ pub enum Check {
     /// Step 8: Report #2 refuses the own pair as the holder among recorded registrants. An observed refusal requests
     /// the flip; [`NotSole::Unreadable`] holds (DEVICE-FAILURE-HOLD).
     NotSole(NotSole),
-    /// Step 9: `Fencing::fenced` refused to fence the coverage pages under the new session. Every coverage refusal
-    /// leaves `flip` `None` and carries the bumped target in [`Refused::recovery`]. A newer fence belongs to a later tenure and an unresolved page to contention. A malformed
-    /// page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume reads
-    /// unchanged; the shard stays unavailable until an operator rewrites the page or the record.
+    /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`), which step 9's
+    /// fencing would refuse behind the bump and every device step; the restart refuses before any write and any
+    /// device command, and [`Refused::recovery`] names the step-1 target. Step 9: `Fencing::fenced` refused to fence
+    /// the coverage pages under the new session, and [`Refused::recovery`] names the bumped target. Every coverage
+    /// refusal leaves `flip` `None`. A newer fence belongs to a later tenure and an unresolved page to contention. A
+    /// malformed page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume
+    /// reads unchanged; the shard stays unavailable until an operator rewrites the page or the record.
     Coverage(FenceRefused),
 }
 
@@ -576,6 +592,7 @@ impl Restart<'_> {
         let refuse = |check: Check| Refused::at(check, read);
 
         self.judge(shard.value(), &volume, None).map_err(refuse)?;
+        completable(shard.value(), &volume.layout).map_err(refuse)?;
         let own = bound(&self.holder, local, &volume);
         #[cfg(test)]
         let own = tests::step_two(own, &self.holder, local, &volume);
@@ -1036,6 +1053,52 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
     Ok(())
 }
 
+/// Whether `layout` can hold the checkpoint `shard` names: the slot lies below the layout's slots, the unit count
+/// lies between one and the units of one slot, and the layout addresses the checkpoint's bytes ([`addressable`]). A
+/// record that names no checkpoint passes. The takeover and the shared-reach restart refuse a record that fails it
+/// in their step 1, and the single-reach restart's rule on a named checkpoint adds its grounds on the capture and
+/// the session to these three.
+pub(crate) fn layout_holds(shard: &ShardRecord, layout: &Layout) -> bool {
+    shard.checkpoint.is_none_or(|named| {
+        named.slot < layout.slots
+            && (1..=layout.slot_units).contains(&named.units)
+            && addressable(&named, layout)
+    })
+}
+
+/// `addressable` returns true exactly when `layout.check_floor()` succeeds and both the named checkpoint's end byte
+/// offset and the layout's end byte offset are at most `u64::MAX - READ_LEN`.
+fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
+    let unit = crate::storage::IO_UNIT as u64;
+    let fits = |units: u64| {
+        units
+            .checked_mul(unit)
+            .is_some_and(|end| end.checked_add(READ_LEN).is_some())
+    };
+    let end = layout
+        .prefix_unit(named.slot, 0)
+        .and_then(|first| first.checked_add(u64::from(named.units)));
+    layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
+}
+
+/// Step 1's last two checks, of a record the restart could not complete on: `layout` must hold the checkpoint
+/// `shard` names ([`layout_holds`]), which the warm load would otherwise refuse behind the bump and the fence, and
+/// the record's page cap must hold an empty coverage page (`Fencing::page_bytes`), which step 9's fencing would
+/// otherwise refuse behind the bump and every device step. Both judge the step-1 shard record, and a volume record
+/// keeps its layout, so no later volume read repeats them.
+fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::NoPreflight) {
+        return Ok(());
+    }
+    if !layout_holds(shard, layout) {
+        return Err(Check::Named);
+    }
+    Fencing::page_bytes(shard)
+        .map(drop)
+        .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))
+}
+
 /// The preempt a restart issues after its acknowledged bump: the self preempt, or the lineage arm's preempt of a
 /// recorded holder, after a Register when Report #1 listed no record of the own pair.
 enum Fence {
@@ -1145,7 +1208,8 @@ pub(crate) enum Disposition {
     /// holder.
     Hold,
     /// HOST-LOSS-KEEPS-VOLUME: host-local state, a failed read, a deposition, or a step-1 record this host starts no
-    /// tenure from (`E = 0`, a suffix-only history) requests nothing and carries no hint.
+    /// tenure from (`E = 0`, a suffix-only history, a checkpoint the layout cannot hold) requests nothing and
+    /// carries no hint.
     Neither,
 }
 
@@ -1174,6 +1238,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::Fresh
         | Check::Reach(_)
         | Check::SuffixOnly
+        | Check::Named
         | Check::Local(_) => Disposition::Neither,
     }
 }
