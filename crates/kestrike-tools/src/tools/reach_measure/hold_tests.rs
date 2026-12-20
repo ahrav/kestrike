@@ -1,12 +1,13 @@
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{ended_by, identified, mounted, scanned, whole};
+use super::{Proc, ended_by, identified, scanned, whole};
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::mkfifo;
 
 const ROOT: &str = "25 1 0:24 / / rw,relatime - xfs /dev/root rw";
 
@@ -14,10 +15,27 @@ fn at_proc(id: u64, parent: u64, kind: &str, options: &str) -> String {
     format!("{id} {parent} 0:{id} / /proc rw,nosuid - {kind} {kind} {options}")
 }
 
+/// `planted` makes the directory `name` of `scratch` in the shape of the root of a procfs: its
+/// `self/mountinfo` holds `table`.
+fn planted(scratch: &Scratch, name: &str, table: &[u8]) -> PathBuf {
+    let root = scratch.0.join(name);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(root.join("self"))
+        .expect("the root is made");
+    std::fs::write(root.join("self/mountinfo"), table).expect("the table is written");
+    root
+}
+
+/// `read` returns the answer of `whole` for the table that `root` holds.
+fn read(root: &Path, mount: u64) -> io::Result<()> {
+    whole(&Proc::opened(root)?, mount)
+}
+
 fn judged(scratch: &Scratch, name: &str, lines: &[String], mount: u64) -> io::Result<()> {
-    let table = scratch.0.join(name);
-    std::fs::write(&table, lines.join("\n") + "\n").expect("the table is written");
-    whole(&table, mount)
+    let table = lines.join("\n") + "\n";
+    read(&planted(scratch, name, table.as_bytes()), mount)
 }
 
 /// The worker thread confines the `waitid` filter to one `ended_by` read.
@@ -76,8 +94,14 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
         let read = judged(&scratch, &format!("mountinfo-{at}"), lines, 26);
         assert_eq!(read.is_ok(), *accepted, "{lines:?}: {read:?}");
     }
-    let absent = whole(&scratch.0.join("absent"), 26);
-    assert!(absent.is_err(), "an absent table: {absent:?}");
+    let absent = read(&scratch.0.join("absent"), 26).expect_err("an absent root");
+    assert_eq!(absent.kind(), io::ErrorKind::NotFound, "{absent}");
+    let bare = planted(&scratch, "bare", b"");
+    std::fs::remove_file(bare.join("self/mountinfo")).expect("the table is removed");
+    let absent = read(&bare, 26).expect_err("a root with no table");
+    assert_eq!(absent.kind(), io::ErrorKind::NotFound, "{absent}");
+    let named = format!("{}: ", bare.join("self/mountinfo").display());
+    assert!(absent.to_string().starts_with(&named), "{absent}");
 }
 
 /// Each stack holds a covered mount and the mount over it, whose parent ID is the covered
@@ -157,11 +181,7 @@ fn a_table_without_exactly_one_entry_to_judge_at_proc_is_refused() {
 #[test]
 fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
     let scratch = Scratch::new("reach-hold-raw");
-    let raw = |name: &str, bytes: &[u8]| {
-        let table = scratch.0.join(name);
-        std::fs::write(&table, bytes).expect("the table is written");
-        whole(&table, 26)
-    };
+    let raw = |name: &str, bytes: &[u8]| read(&planted(&scratch, name, bytes), 26);
     let passed = |read: &io::Result<()>| read.is_ok();
     let entry = &b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=noaccess\n"[..];
     let read = raw("mountinfo-raw-entry", entry);
@@ -283,13 +303,12 @@ fn a_mount_at_or_below_the_directory_of_a_process_is_refused() {
 #[test]
 fn a_mount_table_that_ends_inside_an_entry_is_refused() {
     let scratch = Scratch::new("reach-hold-cut");
-    let table = scratch.0.join("mountinfo");
     let entry = at_proc(26, 25, "proc", "rw");
-    std::fs::write(&table, format!("{entry}\n")).expect("the table is written");
-    let read = whole(&table, 26);
-    assert!(read.is_ok(), "premise: the whole entry: {read:?}");
-    std::fs::write(&table, &entry).expect("the table is written");
-    let error = whole(&table, 26).expect_err("an entry with no line feed");
+    let ended = planted(&scratch, "ended", format!("{entry}\n").as_bytes());
+    let ended = read(&ended, 26);
+    assert!(ended.is_ok(), "premise: the whole entry: {ended:?}");
+    let cut = planted(&scratch, "cut", entry.as_bytes());
+    let error = read(&cut, 26).expect_err("an entry with no line feed");
     assert!(
         error.to_string().contains("ends inside an entry"),
         "{error}"
@@ -312,28 +331,31 @@ fn sized(length: usize) -> Vec<u8> {
 #[test]
 fn a_mount_table_of_1_mib_is_read_and_one_byte_more_is_refused_for_its_length() {
     let scratch = Scratch::new("reach-hold-bound");
-    let full = scratch.0.join("mountinfo-full");
-    std::fs::write(&full, sized(1 << 20)).expect("the table is written");
-    let read = whole(&full, 26);
-    assert!(read.is_ok(), "a table of 1,048,576 bytes: {read:?}");
-    let over = scratch.0.join("mountinfo-over");
-    std::fs::write(&over, sized((1 << 20) + 1)).expect("the table is written");
-    let error = whole(&over, 26).expect_err("a table of 1,048,577 bytes");
+    let full = read(&planted(&scratch, "full", &sized(1 << 20)), 26);
+    assert!(full.is_ok(), "a table of 1,048,576 bytes: {full:?}");
+    let over = planted(&scratch, "over", &sized((1 << 20) + 1));
+    let error = read(&over, 26).expect_err("a table of 1,048,577 bytes");
     assert!(
         error.to_string().contains("holds more than 1048576 bytes"),
         "the refusal names the bound: {error}"
     );
 }
 
-/// `mounted` obtains the mount ID for `/proc` from `statx`; `/proc/self/mountinfo` must expose
-/// that ID in the first field of exactly one entry, whose fifth field (the mount point) must
-/// equal `/proc`.
+/// One descriptor of `/proc` gives the mount ID, through `statx`, and the mount table, which
+/// must hold that ID in the first field of exactly one entry, whose fifth field (the mount
+/// point) must equal `/proc`.
 #[test]
 fn the_mount_id_of_proc_is_the_first_field_of_one_entry_at_proc_in_the_mount_table() {
-    let id = mounted(Path::new("/proc"))
+    let proc = Proc::opened(Path::new("/proc")).expect("/proc opens");
+    let id = proc
+        .mount()
         .expect("statx answers for /proc with a mount ID")
         .to_string();
-    let table = std::fs::read("/proc/self/mountinfo").expect("the mount table is read");
+    let mut table = Vec::new();
+    let mut opened = proc.table().expect("the mount table opens");
+    opened
+        .read_to_end(&mut table)
+        .expect("the mount table is read");
     let points: Vec<&[u8]> = table
         .split(|byte| *byte == b'\n')
         .filter_map(|line| {
@@ -348,52 +370,107 @@ fn the_mount_id_of_proc_is_the_first_field_of_one_entry_at_proc_in_the_mount_tab
         "the mount points of the entries with the mount ID {id}"
     );
     let scratch = Scratch::new("reach-hold-mount");
-    let error = mounted(&scratch.0.join("absent")).expect_err("a root that names no entry");
+    let absent = scratch.0.join("absent");
+    let error = Proc::opened(&absent)
+        .err()
+        .expect("a root that names no entry");
     assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-    assert!(error.to_string().contains("the mount of"), "{error}");
+    let named = format!("{}: ", absent.display());
+    assert!(error.to_string().starts_with(&named), "{error}");
+}
+
+/// `rooted` makes a root in the shape of a procfs whose `self/status` names this process alone
+/// and whose mount table holds one procfs at `/proc` with the mount ID that `statx` gives for
+/// the root, plus `skew`. A scan of the root with `skew` 0 finds no member of group 7.
+fn rooted(scratch: &Scratch, skew: u64) -> PathBuf {
+    let root = planted(scratch, "proc", b"");
+    let own = std::process::id();
+    std::fs::write(root.join("self/status"), format!("NStgid:\t{own}\n"))
+        .expect("the status is written");
+    let id = Proc::opened(&root)
+        .and_then(|proc| proc.mount())
+        .expect("statx answers for the root with a mount ID");
+    let table = at_proc(id + skew, 25, "proc", "rw") + "\n";
+    std::fs::write(root.join("self/mountinfo"), table).expect("the table is written");
+    root
+}
+
+/// `within` returns the answer of a scan of `root` for group 7, which a worker thread takes
+/// behind `first`, with each error as its kind and its text. It panics where the scan runs for
+/// 10 seconds.
+fn within(
+    root: &Path,
+    first: impl FnOnce() + Send + 'static,
+) -> Result<bool, (io::ErrorKind, String)> {
+    let (root, own) = (root.to_owned(), std::process::id());
+    let (sent, taken) = mpsc::channel();
+    thread::spawn(move || {
+        first();
+        let read = scanned(&root, own, 7);
+        let _ = sent.send(read.map_err(|error| (error.kind(), error.to_string())));
+    });
+    taken
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the scan returns inside 10 seconds")
 }
 
 /// The worker thread confines the `statx` filter to one scan.
 #[test]
 fn a_scan_is_refused_where_statx_fails_for_its_root() {
     let scratch = Scratch::new("reach-hold-scan");
-    let root = scratch.0.join("proc");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(root.join("self"))
-        .expect("the root is made");
-    let own = std::process::id();
-    std::fs::write(root.join("self/status"), format!("NStgid:\t{own}\n"))
-        .expect("the status is written");
-    let id = mounted(&root).expect("statx answers for the root with a mount ID");
-    let table = scratch.0.join("mountinfo");
-    let tabled = |id: u64| {
-        std::fs::write(&table, at_proc(id, 25, "proc", "rw") + "\n").expect("the table is written");
-    };
-    let scanning = (root.clone(), table.clone());
-    let scan = move || {
-        let (root, table) = &scanning;
-        scanned(root, table, own, 7).map_err(|error| (error.kind(), error.to_string()))
-    };
-    tabled(id + 1);
-    let (kind, text) = scan().expect_err("a table whose entry holds another mount ID");
+    let root = rooted(&scratch, 0);
+    let read = within(&root, || {});
+    assert_eq!(read, Ok(false), "premise: the scan where statx answers");
+    let read = within(&root, || {
+        crate::process_support::call_answered(libc::SYS_statx, libc::EPERM);
+    });
+    let (kind, text) = read.expect_err("a scan whose statx fails");
+    assert_eq!(kind, io::ErrorKind::PermissionDenied, "{text}");
+    assert!(text.contains("the mount of"), "{text}");
+}
+
+#[test]
+fn a_scan_is_refused_where_the_table_holds_another_mount_id_at_proc_than_statx_gives() {
+    let scratch = Scratch::new("reach-hold-id");
+    let root = rooted(&scratch, 1);
+    let id = Proc::opened(&root)
+        .and_then(|proc| proc.mount())
+        .expect("statx answers for the root with a mount ID");
+    let (kind, text) = within(&root, || {}).expect_err("a table with another mount ID");
     assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
     let reason = format!("no entry at /proc with the mount ID {id}");
     assert!(text.contains(&reason), "{text}");
-    tabled(id);
-    assert_eq!(scan(), Ok(false), "premise: the scan where statx answers");
-    let (sent, taken) = mpsc::channel();
-    thread::spawn(move || {
-        crate::process_support::call_answered(libc::SYS_statx, libc::EPERM);
-        let _ = sent.send(scan());
-    });
-    let answer = taken
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the scan returns");
-    let (kind, text) = answer.expect_err("a scan whose statx fails");
-    assert_eq!(kind, io::ErrorKind::PermissionDenied, "{text}");
-    assert!(text.contains("the mount of"), "{text}");
+}
+
+/// A blocking open of a FIFO waits for a writer, and this FIFO has none.
+#[test]
+fn a_fifo_at_the_mount_table_s_name_fails_a_scan_inside_its_bound() {
+    let scratch = Scratch::new("reach-hold-fifo");
+    let root = rooted(&scratch, 0);
+    let table = root.join("self/mountinfo");
+    std::fs::remove_file(&table).expect("the table is removed");
+    mkfifo(&table);
+    let (kind, text) = within(&root, || {}).expect_err("a FIFO is no mount table");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
+    let refusal = format!("{}: the table is no regular file", table.display());
+    assert_eq!(text, refusal);
+}
+
+/// A lookup by path follows a symbolic link to the root, where the scan's own open refuses it.
+#[test]
+fn a_scan_is_refused_where_its_root_is_a_symbolic_link_or_no_directory() {
+    let scratch = Scratch::new("reach-hold-link");
+    let root = rooted(&scratch, 0);
+    let read = within(&root, || {});
+    assert_eq!(read, Ok(false), "premise: the scan of the root itself");
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&root, &link).expect("the link is made");
+    let file = root.join("self/mountinfo");
+    for other in [link, file] {
+        let (_, text) = within(&other, || {}).expect_err("a root that is no directory itself");
+        let named = format!("{}: ", other.display());
+        assert!(text.starts_with(&named), "{text}");
+    }
 }
 
 /// `answered` returns a `statx` answer with the mount ID 26, whose mask holds `mask`.

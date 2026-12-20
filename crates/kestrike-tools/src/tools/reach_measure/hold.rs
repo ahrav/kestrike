@@ -23,11 +23,12 @@
 //! write failed. A thread writes each diagnostic line, and the tool waits up to one second for the
 //! thread to finish.
 
-use std::ffi::{CString, OsString};
-use std::fs::File;
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -676,7 +677,7 @@ fn swept(pid: u32, name: &str, deadline: Instant) -> bool {
 fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     let own = std::process::id();
     loop {
-        let read = scanned(Path::new("/proc"), Path::new(MOUNTS), own, pid);
+        let read = scanned(Path::new("/proc"), own, pid);
         if matches!(read, Ok(false)) {
             return Ok(());
         }
@@ -688,26 +689,82 @@ fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     }
 }
 
-const MOUNTS: &str = "/proc/self/mountinfo";
+/// `MOUNTS` names the mount table below the root of a procfs.
+const MOUNTS: &CStr = c"self/mountinfo";
 
 /// `TABLE` is the most bytes of a mount table that [`whole`] accepts, 1 MiB.
 /// `whole` uses the extra byte to distinguish a table of exactly `TABLE` bytes from a longer one.
 const TABLE: u64 = 1 << 20;
 
-/// `scanned` returns [`live`]'s result for `root`.
+/// `scanned` returns [`live`]'s result for `root`. The mount ID and the mount table that
+/// [`whole`] judges come through one descriptor of `root`, so both describe the directory that
+/// the one open reached.
 ///
 /// # Errors
 ///
-/// `scanned` propagates the errors of [`mounted`], [`whole`] and `live`.
-fn scanned(root: &Path, table: &Path, own: u32, leader: u32) -> io::Result<bool> {
-    whole(table, mounted(root)?)?;
+/// `scanned` propagates the errors of [`Proc::opened`], [`Proc::mount`], [`whole`] and `live`.
+fn scanned(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
+    let proc = Proc::opened(root)?;
+    whole(&proc, proc.mount()?)?;
     live(root, own, leader)
 }
 
-fn mounted(root: &Path) -> io::Result<u64> {
-    let name = CString::new(root.as_os_str().as_bytes())?;
-    let found = statx(libc::AT_FDCWD, Some(&name), 0, libc::STATX_MNT_ID);
-    identified(root, found)
+/// `at` names `path` in `error` and keeps the error's kind.
+fn at(path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// `Proc` holds one descriptor of the directory `root`, the root of a procfs. `root` names that
+/// directory in each error.
+struct Proc<'a> {
+    root: &'a Path,
+    directory: File,
+}
+
+impl<'a> Proc<'a> {
+    /// `O_NOFOLLOW` refuses a symbolic link at `root`, and `O_DIRECTORY` refuses each entry there
+    /// that is no directory.
+    fn opened(root: &'a Path) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let opened = OpenOptions::new().read(true).custom_flags(flags).open(root);
+        let directory = opened.map_err(|error| at(root, &error))?;
+        Ok(Self { root, directory })
+    }
+
+    /// `mount` returns the mount ID that `statx` reports for the held directory, as
+    /// [`identified`] reads it.
+    fn mount(&self) -> io::Result<u64> {
+        let held = self.directory.as_raw_fd();
+        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+        identified(self.root, found)
+    }
+
+    /// `table` opens [`MOUNTS`] below the held directory. With `O_NONBLOCK`, the open of a FIFO
+    /// returns while the FIFO has no writer. With `O_NOCTTY`, opening a terminal preserves the
+    /// process's controlling terminal.
+    ///
+    /// # Errors
+    ///
+    /// `table` propagates open and metadata errors. It returns `InvalidData` when the
+    /// descriptor refers to a nonregular file.
+    fn table(&self) -> io::Result<File> {
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+        // SAFETY: `openat` reads the NUL-terminated `MOUNTS` and takes the flags and the
+        // descriptor of the held directory by value. `self` keeps that descriptor open across
+        // the call.
+        let opened = unsafe { libc::openat(self.directory.as_raw_fd(), MOUNTS.as_ptr(), flags) };
+        if opened < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `opened` is the descriptor that `openat` just returned, and the file alone
+        // owns it.
+        let table = File::from(unsafe { OwnedFd::from_raw_fd(opened) });
+        if !table.metadata()?.is_file() {
+            let text = "the table is no regular file";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+        }
+        Ok(table)
+    }
 }
 
 /// `identified` returns the mount ID in `found`, the answer of `statx` for `root`. Kernels
@@ -762,14 +819,19 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// `whole` validates `/proc` mount visibility before [`scanned`] calls [`live`].
-fn whole(table: &Path, mount: u64) -> io::Result<()> {
+/// `whole` validates the mount visibility of `proc` before [`scanned`] calls [`live`]. Each
+/// error names the mount table.
+fn whole(proc: &Proc<'_>, mount: u64) -> io::Result<()> {
+    let table = proc.root.join(OsStr::from_bytes(MOUNTS.to_bytes()));
+    let failed = |error: io::Error| at(&table, &error);
     let refused = |reason: String| {
         let text = format!("{}: {reason}", table.display());
         io::Error::new(io::ErrorKind::InvalidData, text)
     };
     let mut bytes = Vec::new();
-    File::open(table)?.take(TABLE + 1).read_to_end(&mut bytes)?;
+    let opened = proc.table().map_err(failed)?;
+    let read = opened.take(TABLE + 1).read_to_end(&mut bytes);
+    read.map_err(failed)?;
     if bytes.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
         return Err(refused(format!("the table holds more than {TABLE} bytes")));
     }
