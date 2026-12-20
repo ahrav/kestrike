@@ -5803,6 +5803,43 @@ fn a_file_named_rs_is_a_source_file_of_each_reader_that_lists_them() {
     );
 }
 
+/// A name is read behind a keyword at the text's start or behind a character that is no letter,
+/// no number and no `_`, across white space of each kind, and a keyword inside the match before
+/// opens none. U+00E9 is a letter and U+00B2 a number; U+00B7 is punctuation and U+0345 a mark,
+/// which the standard library counts as alphabetic; U+001C and U+00A0 are white space.
+#[test]
+fn a_name_is_read_behind_a_mod_or_fn_keyword_that_no_word_character_precedes() {
+    let text = [
+        "fn first() {}",
+        "mod\n\tsecond;",
+        "xfn joined() {}",
+        "_mod under;",
+        "\u{e9}fn lettered() {}",
+        "\u{b2}mod numbered;",
+        "\u{b7}fn dotted() {}",
+        "\u{345}fn marked() {}",
+        "fn fn twice() {}",
+        "(fn\u{1c}separated)",
+        "fn\u{e9}t\u{e9}() {}",
+        "model fn\u{a0}spaced",
+        "fn",
+    ]
+    .join("\n");
+    assert_eq!(
+        super::keyword_names(&text),
+        [
+            "first",
+            "second",
+            "dotted",
+            "marked",
+            "fn",
+            "separated",
+            "spaced"
+        ]
+    );
+    assert_eq!(super::keyword_names("mod fn mod"), ["fn"]);
+}
+
 #[test]
 fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() {
     type Written = &'static [(&'static str, &'static str)];

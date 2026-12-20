@@ -26,7 +26,7 @@ use super::inventory::check_catalog;
 use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
-use crate::classes::{SPACE, WORD, compiled};
+use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{self, Value};
 use crate::python;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
@@ -788,11 +788,40 @@ fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
     members(at(value, path)).unwrap_or_default()
 }
 
-static MOD_OR_FN: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:\A|[^\p{{L}}\p{{N}}_])(?:mod|fn){SPACE}+({WORD}+)"
-    ))
-});
+/// A `mod` or `fn` keyword at a text's start, the white space behind it and the name behind that.
+static MOD_OR_FN: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\A(?:mod|fn){SPACE}+({WORD}+)")));
+
+/// `keyword_names` is each name `text` holds behind a `mod` or `fn` keyword and white space, in
+/// order. The keyword stands at the text's start or behind one character that is no word
+/// character, and that character and the keyword lie behind the end of the name before: the
+/// captures of the pattern `(?:\A|[^WORD])(?:mod|fn)SPACE+(WORD+)` over the text, each search
+/// from the end of the match before. The keywords are found as plain text and the pattern runs
+/// from each one alone, so the read passes over the text between them without the pattern.
+fn keyword_names(text: &str) -> Vec<&str> {
+    let mut keywords: Vec<usize> = (text.match_indices("fn"))
+        .chain(text.match_indices("mod"))
+        .map(|(at, _)| at)
+        .collect();
+    keywords.sort_unstable();
+    let (mut names, mut end) = (Vec::new(), 0);
+    for keyword in keywords {
+        let opens = match text[..keyword].chars().next_back() {
+            None => true,
+            Some(ahead) => !is_word(ahead) && keyword - ahead.len_utf8() >= end,
+        };
+        if !opens {
+            continue;
+        }
+        if let Some(found) = MOD_OR_FN.captures(&text[keyword..])
+            && let (Some(whole), Some(name)) = (found.get(0), found.get(1))
+        {
+            names.push(name.as_str());
+            end = keyword + whole.end();
+        }
+    }
+    names
+}
 
 fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
     let root = top.join("crates").join(krate).join("src");
@@ -814,11 +843,7 @@ fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
                     .map(|part| part.to_string_lossy().into_owned()),
             );
             let text = source(&path)?;
-            names.extend(
-                MOD_OR_FN
-                    .captures_iter(&text)
-                    .map(|found| found[1].to_owned()),
-            );
+            names.extend(keyword_names(&text).into_iter().map(str::to_owned));
         }
     }
     Ok(names)
