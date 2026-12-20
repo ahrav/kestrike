@@ -9,7 +9,7 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2, the right to read the owner, group and mode of `{config}`, of `{directory_file}` and of the status key file, with no read of their content; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -32,6 +32,11 @@
 - The service exits 0 on a stop, 1 on an open or clock failure, 2 on a refused configuration, 3 on a withdrawn
   store client and 4 on a refused state directory. The unit restarts it after 30 s on every exit but 2, 3 and 4
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
+- The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
+  nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or
+  configuration and 1 on a boot clock that fails to read; a run that exits 2 or 1 prints no line on standard
+  output and names its cause on standard error
+  ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1.
 
@@ -78,9 +83,12 @@
   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --include-all-instances --filters Name=availability-zone,Values={zone_name}`,
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} --page-size 100` and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
-  The loop also stops at `pages` pages a listing and at the listing's deadline
+  The loop also stops at `pages` pages of each describe action and at the listing's deadline
   ([the reconciler guide](../../agents/reconciler.md)): compare the number of volumes and instances listed with
-  what `pages` of `{config}` covers. A first-item probe shows less: it can pass while a later page fails. The
+  what `pages` of `{config}` covers for each action (the loop asks for 100 volumes a page of `DescribeVolumes`
+  and 1000 statuses a page of `DescribeVolumeStatus`). That comparison reads `pages` of `{config}` as the file
+  stands at the read; the unit lists with the `pages` it loaded at its start. A first-item probe shows less: it
+  can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.
   These run under the read profile and show the provider's side. They do not show the reconciler role's or an
@@ -90,6 +98,57 @@
   the status line's `complete=` and false under `complete`. For `enumeration-unlisted` read the owner's
   `entries.enumeration` ([reading a host report](README.md#reading-a-host-report)), which names no cause
   either. The read of a principal's failed or denied calls is `TBD - BLOCKS EXECUTION`.
+  For the volume listing alone, the service's read can be made once by hand, by a process of its own under the
+  service's role, with the binary at the path the shipped unit's `ExecStart` names:
+  `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config}` on
+  `{reconciler_host}`. The read role cannot make this run: its one sudo rule allows the read of `status.json`
+  alone ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the command reads the
+  directory file and the status key file as `{reconciler_user}`, neither of which it prints. It needs the sudo
+  rule the Required access row names for it; where that rule is not at hand, leave the run out, and the step's
+  other reads stand without it. The command builds the volume listing with the service's constructor, from
+  `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
+  deadline for both. It calls the listing once and prints the result on standard output. The run is not the
+  unit's own read. The unit keeps the `pages`, the zone name and the `loss_ticks` it loaded at its start, and it
+  may sign with credentials it holds; a run holds none at its start and reads them from the instance's metadata
+  service inside its one read. The wait of at most 500 ms bounds each credential refresh and not that read,
+  which the listing's deadline bounds. Where `time` stands ahead of the command, a run shorter
+  than the listing's deadline (10 s) did not end there only where the host's clock did not step inside the run:
+  `time` reads the wall clock, and the deadline runs on the monotonic one. A longer run rules nothing out. The
+  command writes
+  nothing: it opens neither `{state_dir}` nor the store table and takes no lock, so it runs beside the running
+  unit, and it sends `DescribeVolumes` and `DescribeVolumeStatus` alone (the reconciler guide's
+  [commands](../../agents/reconciler.md#commands) and [deployment](../../agents/reconciler.md#deployment)). Its
+  first line reads `volumes=complete` with `listed=<n>`, and the command exits 0, where both actions answered
+  whole and the merged listing named each volume in one form, which is the loop's own test of a volume read: each
+  row the listing holds for one volume states the same state, status, attachment entries in any order, capacity
+  and layout. A listed volume needs no row of the status listing (the second limit below). The first line reads
+  `volumes=incomplete` with no volume line, and the command exits 5, where the listing failed or two rows of one
+  volume differed, which names it in two forms; as in the journal, no cause is kept, and nothing goes to
+  standard error.
+  A run that exits 2 or 1 prints no line on standard output; on standard error it prints one line, and for a
+  refused command line that line and the usage. A run whose standard output refuses a line can print nothing
+  there as well, whatever its exit status, so a missing first line alone shows no exit 2 or 1. An exit 2 is a
+  refused command line or configuration: the line names the file and the failed check as the journal's line of
+  a refused start does, and step 3's branch for exit 2 lists those lines. A refusal that the run alone shows
+  authorizes no repair: this step repairs nothing and leaves the unit running, and its Deviation says where
+  the line goes. Where the unit's own journal or documents show that its loop refuses the directory file,
+  step 1's directory branch and step 3's repair for a running unit apply, with their approval and target proof
+  as they stand. An exit 1 whose line reads
+  `kestrike-reconciler: the boot clock: ...` is a boot clock that failed to read. `sudo` exits 1 as well where it
+  refuses the command or cannot start it, with a line of its own: that run did not start. Behind a complete
+  first line each listed volume has a line
+  `volume=<id> state=<state> status=<status> verdict=<verdict>`, the verdict being the loop's for that volume at
+  one observation: `Available`, `Impaired` or `none`
+  ([the reconciler guide](../../agents/reconciler.md#verdict-output)). The lines name every volume
+  `DescribeVolumes` lists for the account in the zone, the cache's and any other; a status row for a volume that
+  listing does not hold adds no line. The command has two limits. First, one run is one observation: the loop
+  reads a volume lost only behind at least two consecutive complete observations of state `error` with a status
+  value (`loss_run` of the first line, from the `loss_ticks` of `{config}` at the run, `zone_loop/evidence.rs`)
+  and the command keeps no count between runs, so a volume in state `error` prints `Impaired`, or `none` under
+  `InsufficientData`, and no run prints `Lost`.
+  Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
+  listing left out, and the verdict is `none` for both. The command reads no instance, no host report and no
+  store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
   whose plan needs none keeps its state, such as `Protected` for a live owner with a named standby
@@ -97,20 +156,65 @@
 - **Timeout:** `{control_plane_wait}`.
 - **Deviation:** a describe call fails with an access denial: the principal lost an action; escalate to
   `{escalation_owner}` with the error and the principal. The three full listings pass under the read profile
-  while the reconciler or an owner still cannot list: the cause lies on that principal's side, a denial, a failed
-  credential read or connection, the `pages` stop or the listing's deadline, and neither the journal nor
-  `status.json` tells one from another, except that the tick's duration can rule the deadline out for the
+  while the reconciler, an owner or a run of `verdict` still cannot list: a passing CLI listing shows the
+  provider's side for the read profile and nothing of that principal's own read. That read can have met a
+  denial, a failed credential read or connection, the `pages` stop, the listing's deadline, a reply the loop
+  cannot use, or two rows of one volume or of one instance that differ, which for a volume names it in two
+  forms. The unit and the run list through one adapter, which refuses the last two with every call allowed,
+  and a CLI listing that passes can hold them as well. Neither the journal, `status.json` nor the run's first
+  line tells one cause from another, except that the tick's duration can rule the deadline out for the
   reconciler's own listings: `status.json` reads it as `ended_us - observed_us`
   ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a listing that ended at its deadline ran
   for the whole of it (10 s) inside its tick, and so a tick shorter than that deadline did not end a listing
-  there. A longer tick rules nothing out. A denial means the principal lost an action. A listing that ran past
-  `pages` or its deadline rests on the setting or the provider's pace: EC2 may return fewer items a page than it
-  is asked for, and slow pages spend the listing's one deadline, so the loop can fail where the CLI's listing and
-  its counts pass. Compare the counts with what `pages` covers, name no cause they do not show, and escalate to
-  `{escalation_owner}` with the counts and the status lines.
+  there. A longer tick rules nothing out. Name a denial only where a call's error shows one: it means the
+  principal lost an action. A listing that ran past
+  `pages` in one of its describe actions, or past its deadline, rests on the setting or the provider's pace: EC2
+  may return fewer items a page than it is asked for, and slow pages spend the listing's one deadline, so the
+  loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers, name no
+  cause they do not show, and escalate to `{escalation_owner}` with the counts and the status lines. A run of
+  `verdict` that exits 5 shows one read of the volume listing that was incomplete, and tells no cause among
+  those above, as the unit's incomplete listing tells none. It does not show that the run signed as the unit's
+  role, or that a signed request was sent: a credential read that fails ends the read ahead of its first
+  request. Escalate the same way, with its
+  first line; where the unit's
+  documents read `complete.volumes` true beside it, say so, since the run's failure is then the run's own and not
+  the unit's listing. A run that exits 0 while `complete.volumes` of the document read before the run reads false
+  shows one volume read that completed after that tick's, and nothing of the unit's own listing. In each
+  document this comparison uses, the one read before the run and the next one, read the directory's admission
+  first: where `directory_version` reads null, or the shard rows read `Unobserved` with source `Directory` or
+  `Succession`, that tick refused its directory file and made no listing, so its false `complete.volumes` shows
+  no failed volume listing, and step 1's directory branch applies. The wait and the escalation that follow are
+  for a tick that admitted its directory. Where that
+  incomplete volume listing is this step's only finding, read the next document the unit publishes, inside this
+  step's timeout, before escalating it: where it reads `complete.volumes` true, the unit's listing completed
+  again; where it still reads false, or the unit publishes none inside the timeout, escalate as above with the
+  documents and the run's first line. A denial, a failed instance listing and an owner's failed listing are
+  escalated as above without that wait. Where `{config}` changed after the unit's start, the run read another
+  configuration than the unit's: escalate on the unit's documents and record the run apart. A run that prints no
+  first line and exits 2 or 1 made no volume read: keep its line of standard error, change nothing and leave the
+  unit running. A failed clock goes to `{escalation_owner}` with the line. An exit 2 goes by the file and the
+  check its line names, and the run's refusal alone authorizes none of step 3's repairs. Where the unit's own
+  journal prints a line `directory file {directory_file}: ...` at each tick, or its documents read `Unobserved`
+  with source `Directory` or `Succession`, the unit shows the refusal as well: step 1's directory branch
+  applies, with step 3's repair for a running unit, its approval and its target proof. Where the unit shows
+  none, route the run's line. A refused command line and a refused `{config}` (`configuration file: ...`,
+  `configuration field ...` or `zone configuration refused: ...`) go to `{escalation_owner}` with the line; a
+  `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
+  well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). For a
+  `directory file: ...` or a `status key file: ...` line, read the file's owner, group, mode, type and size with
+  the same `stat`, which shows no content, and read, print or copy no part of the file. A file that its group
+  or others could read was open to them: the report that step 3's case of a readable key file owes goes to
+  `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. Every other line of those
+  two files goes to the parties step 3 names for it, or to `{escalation_owner}` where step 3 names a repair
+  and no party, with the line and that reading.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the documents, the status lines and the CLI call's error.
+- **Evidence:** the documents, the status lines and the CLI call's error; for a run of `verdict`, the document
+  read before it, its exit status, its duration where taken, and its first line or, where it printed none, its
+  line of standard error; for a run that exits 2 over `{config}`, the directory file or the status key file,
+  the file's owner, group, mode, type and size as found, and for a key file found readable by its group or
+  others the report to `{escalation_security}` and `{key_custodian}`. No part of a key file's content reaches
+  `{evidence_store}`.
 
 ### Step 3: Restart a stopped service
 

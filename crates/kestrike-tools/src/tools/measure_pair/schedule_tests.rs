@@ -59,13 +59,13 @@ fn started_later(lines: &[String], at: usize, add: u64) -> Vec<String> {
     })
 }
 
-/// The last load row of `lines`, at `last`, again, started behind the end of every other load
-/// row, so the phase holds no more requests in flight with it.
+/// The last load row of `lines`, at `last`, again, started and ended at that row's end, where
+/// the phase closes and every other load row has ended, so the phase holds no more requests in
+/// flight with it.
 fn spare_fill(lines: &[String], last: usize) -> String {
-    let stamps = [(0, 700), (1, 700), (2, 740), (8, 700)].into_iter();
-    stamps.fold(lines[last].clone(), |row, (place, stamp)| {
-        with(&row, place, stamp)
-    })
+    let closes = number(&lines[last], 2);
+    let stamps = [0, 1, 2, 8].into_iter();
+    stamps.fold(lines[last].clone(), |row, place| with(&row, place, closes))
 }
 
 /// The place of the first steady hit of `lines` that was first tried behind its intended send,

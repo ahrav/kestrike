@@ -10,14 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness as rd;
-use kestrike_tools::temp_dir::make_temp_dir;
 
 use super::scans::{
     GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands, committed,
@@ -26,6 +25,7 @@ use super::scans::{
     reads_a_state_field, root, step_reads_undeclared, string, text_at, undeclared, unescalated,
     unprofiled,
 };
+use crate::paths::tests::Scratch;
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
 const STATUS_CONTRACT: &str = "crates/kestrike/src/failover/report/status_contract.json";
@@ -62,25 +62,11 @@ fn a_committed_runbook_passes_its_read_profile_first_to_every_aws_command() {
     }
 }
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `markdown_files` compares the bytes of each name with `.md`, so a name outside UTF-8 that ends
 /// in `.md` is listed and read.
 #[test]
 fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
-    let parent = crate::scratch_support::scratch_root();
-    let scratch = Scratch(
-        make_temp_dir("kestrike-tools-readiness-access-", parent)
-            .expect("the scratch directory is made"),
-    );
-    fs::set_permissions(&scratch.0, Permissions::from_mode(0o700))
-        .expect("the scratch directory takes mode 0700");
+    let scratch = Scratch::within(crate::scratch_support::scratch_root(), "readiness-access");
     let command = b"`aws ec2 describe-volumes`\n";
     for name in [
         &b"README.md"[..],
