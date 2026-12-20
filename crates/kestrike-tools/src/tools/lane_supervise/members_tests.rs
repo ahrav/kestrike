@@ -3,9 +3,13 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use super::{grouped, member, pass};
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::mkfifo;
 
 /// Each entry pairs a PID with its `getpgid` result: `Ok` holds the process group ID; `Err` holds
 /// the raw OS error number.
@@ -135,12 +139,61 @@ fn a_pass_fails_at_a_record_it_cannot_judge() {
         pass(&root.0, 4, 7, &scripted(&[(8, Ok(7))])).expect_err("a cut record is no answer");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("/8/stat"), "{error}");
+}
 
+/// `bounded` returns the answer of `read`, which a worker thread runs, with each error as its
+/// kind, its raw OS code and its text. It panics where `read` runs for 10 seconds.
+fn bounded(
+    read: impl FnOnce() -> io::Result<bool> + Send + 'static,
+) -> Result<bool, (io::ErrorKind, Option<i32>, String)> {
+    let (sent, taken) = mpsc::channel();
+    thread::spawn(move || {
+        let shown = |error: io::Error| (error.kind(), error.raw_os_error(), error.to_string());
+        let _ = sent.send(read().map_err(shown));
+    });
+    taken
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the pass returns inside 10 seconds")
+}
+
+/// The worker thread's filter answers `getdents64` with `EIO`, so the pass reads the status of
+/// its root and fails at the listing.
+#[test]
+fn a_pass_fails_where_the_listing_of_its_root_fails() {
     let root = planted();
-    let missing = root.0.join("absent");
+    record(&root.0, "8", &stat(8, "left", 'S', 7, 1));
+    let listed = |path: std::path::PathBuf| move || pass(&path, 4, 7, &|_| Ok(7));
+    assert_eq!(
+        bounded(listed(root.0.clone())),
+        Ok(true),
+        "premise: the pass where the listing answers"
+    );
+    let path = root.0.clone();
+    let read = bounded(move || {
+        crate::process_support::call_answered(libc::SYS_getdents64, libc::EIO);
+        listed(path)()
+    });
+    let code = read.map_err(|(_, code, _)| code);
+    assert_eq!(code, Err(Some(libc::EIO)), "the listing's error");
+}
+
+/// A blocking open of a FIFO waits for a writer, and this FIFO has none.
+#[test]
+fn a_fifo_at_a_member_s_record_fails_a_pass_inside_its_bound() {
+    let root = planted();
+    let entry = root.0.join("9");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&entry)
+        .expect("the entry is made");
+    mkfifo(&entry.join("stat"));
+    let path = root.0.clone();
+    let read = bounded(move || pass(&path, 4, 7, &|_| Ok(7)));
+    let (kind, _, text) = read.expect_err("a FIFO is no record");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
     assert!(
-        pass(&missing, 4, 7, &scripted(&[])).is_err(),
-        "a root that does not list is no answer"
+        text.contains("/9/stat: the record is no regular file"),
+        "{text}"
     );
 }
 

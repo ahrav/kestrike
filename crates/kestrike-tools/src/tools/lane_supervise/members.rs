@@ -1,7 +1,8 @@
 //! `live` scans a procfs for the running members of a process group.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::process::own_view;
@@ -41,19 +42,41 @@ fn grouped(pid: u32) -> io::Result<u32> {
     u32::try_from(group).map_err(|_| io::Error::last_os_error())
 }
 
+/// `record` checks the file type and reads the `stat` bytes through the same descriptor. With
+/// `O_NONBLOCK`, the open of a FIFO returns while the FIFO has no writer. With `O_NOCTTY`,
+/// opening a terminal preserves the process's controlling terminal.
+///
+/// # Errors
+///
+/// `record` propagates open, metadata and read errors. It returns `InvalidData` when the
+/// descriptor refers to a nonregular file.
+fn record(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        let text = "the record is no regular file";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+    }
+    let mut stat = Vec::new();
+    file.read_to_end(&mut stat)?;
+    Ok(stat)
+}
+
 /// `live` returns whether a process other than `leader` runs in the process group `leader` leads,
 /// by one pass over the numeric entries of `root`, where the `NStgid` line of `<root>/self/status`
-/// holds only `own`. `live` reads `<root>/<pid>/stat` when `getpgid` names `leader`'s group for a
-/// nonleader PID, and skips the PID when `getpgid` reports `ESRCH` or names another group. When
-/// the `stat` read fails with `ENOENT` or `ESRCH`, `live` calls `getpgid` again and skips the PID
-/// only on `ESRCH` or another group.
+/// holds only `own`. `live` reads `<root>/<pid>/stat` through [`record`] when `getpgid` names
+/// `leader`'s group for a nonleader PID, and skips the PID when `getpgid` reports `ESRCH` or names
+/// another group. When the `stat` read fails with `ENOENT` or `ESRCH`, `live` calls `getpgid` again
+/// and skips the PID only on `ESRCH` or another group.
 ///
 /// # Errors
 ///
 /// `live` returns an error if `own_view(root, own)` fails, listing `root` fails, `getpgid` fails
 /// other than with `ESRCH`, a `stat` file is missing while `getpgid` still names `leader`'s
-/// group, a `stat` read fails other than with `ENOENT` or `ESRCH`, or a `stat` file does not
-/// parse.
+/// group, or a `stat` file does not parse. `live` propagates every [`record`] error except
+/// `ENOENT` and `ESRCH`.
 pub(crate) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
     pass(root, own, leader, &grouped)
 }
@@ -82,7 +105,7 @@ fn pass(
             continue;
         }
         let path = root.join(&name).join("stat");
-        let stat = match fs::read(&path) {
+        let stat = match record(&path) {
             Ok(stat) => stat,
             Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
                 if joined(pid)? {
