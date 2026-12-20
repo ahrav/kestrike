@@ -136,11 +136,14 @@ fn opened_under(dir: &std::path::Path, base: &Base, last: u64) -> Result<u64, St
     opened.ok_or_else(|| format!("the open record of start {last} names no session"))
 }
 
-/// The reason `settle` takes no record of start `last`'s owner, where the record is at odds with itself: it
-/// counts more acts owed than acknowledged. `check` refuses such a record as well, so `settle` states no form
-/// over one. A record of another session than the open record's is refused where it is asked for, by
-/// [`answer`].
+/// The reason `settle` takes no record of start `last`'s owner, where it takes none: the owner kept no counts
+/// of `late`, or the record is at odds with itself, since it counts more acts owed than acknowledged. `check`
+/// names a cycle over either record no result, so `settle` states no form over one. A record of another
+/// session than the open record's is refused where it is asked for, by [`answer`].
 fn disagreeing(last: u64, record: &Record) -> Option<String> {
+    if record.late.is_none() {
+        return Some(format!("the owner of start {last} kept no counts"));
+    }
     (record.owed > record.acked).then(|| {
         format!(
             "the record of start {last} counts {} acts owed of {} acknowledged",
@@ -166,7 +169,8 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// and, in the form `settled`, where the delay's record is refused. In either form it exits 1 where the cell's
 /// clock is unreadable, where the last start's open record names no session, where the ask cannot be placed or
 /// the owner states no record that can be read inside the command's limit, where a record answers the ask under
-/// another session than the open record's, where the record it took is at odds with itself ([`disagreeing`]),
+/// another session than the open record's, where the record it took holds no counts of `late` or is at odds
+/// with itself ([`disagreeing`]),
 /// and where the settle record or the line cannot be written. In the form `settled` alone it also exits 1 where
 /// the wall clock is unreadable, where that clock still reads short of the delay's end at the command's limit,
 /// and where a command stays outstanding at that limit; the form `killed` reads no wall clock and exits 0 over a

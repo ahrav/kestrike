@@ -1982,6 +1982,70 @@ fn settle_in_either_form_refuses_a_record_of_another_session_and_one_with_more_a
     }
 }
 
+/// `uncounted` answers the pending ask for start 1 with `record.late` set to `None`.
+fn uncounted(dir: &Path) {
+    let Some(text) = state::read(dir, &record_name("ask", 1)).unwrap() else {
+        return;
+    };
+    let ask: Value = serde_json::from_str(text.trim_end()).unwrap();
+    let record = asked_record(ask["ask"].as_u64(), 0, None);
+    let name = record_name("instant", 1);
+    state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+}
+
+#[test]
+fn settle_in_either_form_refuses_a_record_that_holds_no_counts_of_late() {
+    for (form, tag) in [(Form::Settled, "SETTLED"), (Form::Killed, "ASKED")] {
+        for counted in [true, false] {
+            let cycle = Cycle::new();
+            let (dir, base) = (cycle.dir(), cycle.base());
+            cycle.started(1, &late(TIMEOUT_US));
+            opened(&cycle, 1, SESSION);
+            let end_us = STATED_US + 2_000_000;
+            delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+            // `Answering` supplies the answer with `late` counts; `uncounted` supplies the answer with
+            // `record.late` set to `None`.
+            let answers: &[u64] = if counted { &[0] } else { &[] };
+            let owner = Answering::of(dir, answers);
+            let waited = scripted(&owner, &[end_us], 1_000, |waiting, out| {
+                let mut clock = || {
+                    if !counted {
+                        uncounted(dir);
+                    }
+                    (waiting.clock)()
+                };
+                let mut waiting = Waiting {
+                    wall: &mut *waiting.wall,
+                    clock: &mut clock,
+                    pause: &mut *waiting.pause,
+                };
+                settling(base, own_euid(), form, &mut waiting, out)
+            });
+            let record = Record::read(dir, base, 1).unwrap().unwrap();
+            let stated = (record.ask, record.session, record.outstanding.total());
+            assert_eq!(
+                (stated, (record.acked, record.owed), record.late.is_some()),
+                ((Some(1), SESSION, 0), (4, 4), counted),
+                "{form:?}: the record answers the one ask under the open record's session, names no command \
+                 outstanding and counts each acknowledged act as owed"
+            );
+            let paces: Vec<Duration> = waited.pauses.iter().map(|(pace, _)| *pace).collect();
+            assert_eq!(
+                paces,
+                [10 * MS],
+                "{form:?}: settle ends behind its one wait for the answer"
+            );
+            let settled = Settled::read(dir, base, 1).unwrap();
+            assert_eq!(
+                (waited.exit, settled.is_some(), waited.out.contains(tag)),
+                (i32::from(!counted), counted, counted),
+                "{form:?}, counts of late {counted}: {}",
+                waited.out
+            );
+        }
+    }
+}
+
 #[test]
 fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask() {
     let cycle = Cycle::new();
