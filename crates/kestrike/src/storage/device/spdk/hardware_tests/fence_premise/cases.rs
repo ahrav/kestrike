@@ -1,10 +1,15 @@
-//! The case on the bound volume. It attaches its driver, runs its trials through the steps of `session`, quiesces
-//! its table through `session`, so that the last trial holds each terminal the stop returns, writes its record's
-//! end and its `RESULT`, ends the driver through the shared proven stop, and only then reports its status. A
-//! quiesce that stays unproven within the stop's patience parks the case behind its `RESULT`, with the table,
-//! its buffers and its registration held. A bring-up that fails starts no trial: an attach that failed and kept
-//! its controller parks, a driver that had attached goes through the shared proven stop, and the case then ends
-//! its record behind its header and fails.
+//! The cases on the bound volume. Each attaches its drivers, runs the trials of its form through the steps of
+//! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
+//! stop, and only then reports its status. Behind each trial the issuer records, it hands the holder its word,
+//! and fences no further trial behind a word it did not hand. The holder's loop starts a trial behind its
+//! first, and goes on to its stop behind its last, only behind
+//! that word or the end of its look for it. The holder quiesces its table
+//! through `session` ahead of its record's
+//! end, so that its last trial holds each terminal the stop returns; a quiesce that stays unproven within the
+//! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
+//! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
+//! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
+//! `restart_form` holds the restart's form.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -13,7 +18,10 @@ use std::time::{Duration, Instant};
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
-use super::super::{AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound};
+use super::super::{
+    AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound, stop_released,
+};
+use super::issue::issuing;
 use super::pace::Wall;
 use super::record::standard_output;
 use super::reserve::Steps;
@@ -24,6 +32,10 @@ use crate::failover::evidence::Pair;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
+
+mod restart_form;
+
+pub(super) use restart_form::{ended, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;
@@ -136,7 +148,7 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     drop(guard);
     assert!(
         clean,
-        "the side ends with a landing, a failure or a refused line"
+        "the side ends with a landing, a failure, a refused line or a word that did not come or was not handed"
     );
 }
 
@@ -173,4 +185,46 @@ pub(super) fn holder() {
         let _ = writeln!(std::io::stderr(), "{refused}");
     }
     finish(env, guard, clean);
+}
+
+pub(super) fn issuer() {
+    let (lock, env) = bound();
+    assert!(
+        connect::file_size_signal_blocked(),
+        "the case blocks the file size signal on its thread"
+    );
+    let (pace, own, holder) = (Wall(Instant::now()), pair(2), pair(1));
+    let pairs = [("issuer", own), ("holder", holder)];
+    let mut side = open((Form::OtherKeys, "issuer"), (own, limits()), &pace, &pairs);
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let attached = attach_as(
+        &lock,
+        &env,
+        &arena,
+        (CONFIG, POLICY),
+        (own, limits()),
+        Refused::Stops(STOP),
+    );
+    let (registration, disk) = attached.unwrap_or_else(|unready| {
+        // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
+        side.end();
+        panic!("the issuer's bring-up failed: {unready}")
+    });
+    // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
+    let guard = AbortOnUnwind;
+    // SAFETY: `guard` aborts the process on an unwind; the driver comes from its attach, so it holds no command; and what the trials hand back ends through the proven stop below.
+    let held = unsafe { issuing(&mut side, disk, &arena, holder) };
+    let clean = side.end();
+    let refused = side.record.refused().map(str::to_owned);
+    drop(stop_released(held, registration, STOP).unwrap());
+    say_refused(refused);
+    finish(env, guard, clean);
+}
+
+/// Says the line a side's record refused on standard error, behind the case's proven stop; it is dropped where
+/// standard error refuses it too.
+fn say_refused(refused: Option<String>) {
+    if let Some(refused) = refused {
+        let _ = writeln!(std::io::stderr(), "{refused}");
+    }
 }
