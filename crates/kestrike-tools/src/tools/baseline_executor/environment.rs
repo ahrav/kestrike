@@ -6,9 +6,13 @@
 //! the tool sets them. The build adds [`TICK`]. So no variable of the caller's reaches a build but
 //! those three, whatever [`refused`] names. The tool refuses a Git older than 2.32 ([`supported`]),
 //! the first release that reads each of those settings, ahead of its first read of the repository,
-//! so every Git child it starts reads them: it reads no configuration and no attributes file of the
-//! system's or under the caller's home, it runs no hook of a hooks' directory, and a `status` read
-//! takes no optional lock and so writes no index. The checkout's own configuration, attributes and
+//! so every Git child it starts behind that check reads them: it reads no configuration and no
+//! attributes file of the system's or under the caller's home, it runs no hook of a hooks'
+//! directory, and a `status` read takes no optional lock and so writes no index. Two probes run
+//! ahead of that check, in the same environment with the caller's home: the listing of Git's local
+//! variables ([`refused`]) and `git version`. Under a Git older than 2.32 those two read the
+//! caller's Git configuration; the tool then refuses and builds nothing. The checkout's own
+//! configuration, attributes and
 //! filters are read as they stand, so the settings promise no tree equal byte for byte to the
 //! start commit's blobs where the checkout itself converts a file.
 
@@ -61,14 +65,18 @@ pub(super) const UNLOCKED: (&str, &str) = ("GIT_OPTIONAL_LOCKS", "0");
 /// compiles.
 pub(super) const TICK: (&str, &str) = ("KESTRIKE_MEASURE_INSTALL_RUN", "shipped");
 
-/// The lowest release of Git the tool starts a child of, as its major and its minor number: the
+/// The lowest release of Git the tool starts a child of behind its release check ([`supported`]),
+/// as its major and its minor number: the
 /// first release that reads every setting the children's environment keeps a Git apart by. Git
 /// reads `GIT_CONFIG_GLOBAL` from 2.32 on, the three variables of a configuration value of the
 /// environment, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, from 2.31 on,
 /// `GIT_OPTIONAL_LOCKS` from 2.15 on and the key `core.hooksPath` from 2.9 on, and each other
 /// setting of [`children`] is older still. A Git that does not know a variable or a key ignores it
 /// with no word, so under an older Git the tool would start children that read the caller's home
-/// configuration, or run the checkout's hooks, with nothing to show it.
+/// configuration, or run the checkout's hooks, with nothing to show it. The two probes ahead of
+/// the check, the listing of Git's local variables and `git version`, are such children: under a
+/// Git older than this release they read the caller's Git configuration, and the tool then refuses
+/// and builds nothing.
 pub(super) const GIT_FLOOR: (u32, u32) = (2, 32);
 
 /// The build variables the tool refuses in its caller's environment by their whole names.
@@ -172,7 +180,9 @@ fn release(printed: &str) -> Option<(u32, u32)> {
 
 /// `supported` reads the release of the Git that the tool's children start, by `git version` in
 /// `children`, and refuses one below [`GIT_FLOOR`]. It reads no repository and writes nothing, and
-/// the tool calls it behind [`refused`] and ahead of its first read of the repository.
+/// the tool calls it behind [`refused`] and ahead of its first read of the repository. Its own
+/// `git version`, and the listing of [`refused`] ahead of it, run before the release is known:
+/// under a Git older than the floor those two read the caller's Git configuration.
 ///
 /// # Errors
 ///

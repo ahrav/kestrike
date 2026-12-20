@@ -184,10 +184,12 @@ pub(super) fn checked(
 
 /// `laid` makes `tree` as a worktree of the checkout at `top`, at the kind's start commit, lays the
 /// overlay of `head` over it ([`overlaid`]) and holds the tree to the four checks of [`checked`]. `tree` names no
-/// entry, which the caller has read. The worktree is made with the hooks' path at `/dev/null` on
+/// entry, which the caller has read, and stays the caller's alone, with each directory above it,
+/// until the tool returns. The worktree is made with the hooks' path at `/dev/null` on
 /// Git's command line, beside the same value in the environment of every child, so no hook of a
 /// hooks' directory, the checkout's or the caller's, runs at its checkout and writes into the tree.
-/// The tool starts no Git older than the release that reads the environment's value
+/// Behind its release check the tool starts no Git older than the release that reads the
+/// environment's value
 /// (`environment::supported`), and the command line states the same value once more.
 ///
 /// # Errors

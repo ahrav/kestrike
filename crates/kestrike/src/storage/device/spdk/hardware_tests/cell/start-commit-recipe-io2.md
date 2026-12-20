@@ -155,7 +155,10 @@ in this file or beside it.
   2.32 on and a configuration value of the environment from 2.31 on. So behind its refusals of the
   caller's variables and ahead of its first read of the repository the tool reads the release of the Git
   it starts, by `git version` in the children's environment, and refuses one older than 2.32 and one
-  whose version it cannot read. The tool makes the start tree with
+  whose version it cannot read. The settings bind every Git the tool starts behind that check. Two
+  probes run ahead of it with the caller's home, the listing of Git's local variables and
+  `git version`: under a Git older than 2.32 those two read the caller's Git configuration, and the
+  tool then refuses and builds nothing. The tool makes the start tree with
   `-c core.hooksPath=/dev/null` as well, and the second configuration value turns the hooks of a hooks'
   directory off for every Git the tool starts: a `diff` or a
   `status` that refreshes an index entry writes the index, and Git would then run the checkout's
@@ -202,13 +205,15 @@ in this file or beside it.
   across them, and the characterization run's `workload_sha256` to the digest of the workload file the
   first seal holds.
 - The tool refuses, with exit 1 and one line on its standard error that opens `baseline-executor: ` and
-  names the step, where `tree` or `into` is empty or relative, where `tree` stands or `into` is no
+  names the step, where `tree` or `into` is empty or relative, where `tree` stands or its lookup fails
+  otherwise than as absent, or `into` is no
   directory, where `into` holds a character outside the set above, where the environment holds one of the
   build variables the tool names or one of the variables Git lists, or Git's list of its local variables
   cannot be read, where the Git it would start is older than 2.32 (`git MAJOR.MINOR is older than 2.32,
   the first release that reads every setting the tool keeps its Git children apart by`) or prints no
   version the tool can read (`git's version cannot be read`), where the launcher's top level is no checkout's root, where `HEAD` names no commit,
-  where the copy's name stands in `into`, a link included, where the checkout is not clean, where Git
+  where the copy's name stands in `into`, a link included, or its lookup fails otherwise than as absent,
+  where the checkout is not clean or Git warns beside its status of it, where Git
   makes no start tree, where the start tree's root is a link or no directory, where the start tree holds
   an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with

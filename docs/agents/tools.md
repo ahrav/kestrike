@@ -3131,7 +3131,9 @@ bash scripts/tool.sh baseline-executor KIND TREE INTO
 
 The tool builds the executor that the baseline of a device kind is measured with. KIND is `io2`, the one
 kind the tool holds; TREE is an absolute path that names no entry, where the tool makes the start tree as
-a worktree of the checkout; INTO is an absolute path of a directory, of letters, digits, `/`, `.`, `_` and
+a worktree of the checkout, under a directory that only the caller writes: no other process changes
+that path or a directory above it, or writes into the tree, from before the tool starts until it
+returns; INTO is an absolute path of a directory, of letters, digits, `/`, `.`, `_` and
 `-` alone, that receives the copy. The kind's recipe,
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md`, gives the one
 command line and states each step, each refusal and what the tool leaves to its caller, and it is the
@@ -3173,7 +3175,10 @@ and the build's Cargo with the tick's variable beside them (`children`, `UNLOCKE
 those settings from its release 2.32 on and ignores one it does not know with no word, so behind its
 refusals of the caller's variables and ahead of its first read of the repository the tool reads
 `git version` in the children's environment and refuses a Git older than 2.32 and a version it cannot
-read (`supported` and `GIT_FLOOR` of `environment.rs`). The checkout's own configuration,
+read (`supported` and `GIT_FLOOR` of `environment.rs`). The settings bind every Git the tool starts
+behind that check. Two probes run ahead of it with the caller's home, the listing of Git's local
+variables and `git version`: under a Git older than 2.32 those two read the caller's Git
+configuration, and the tool then refuses and builds nothing. The checkout's own configuration,
 attributes and exclude rules are read as they stand, a filter that converts a tracked file among them,
 and the recipe states what of them is the
 operator's. The test selector's check (`bash scripts/tool.sh select-tests check`) holds the tracked

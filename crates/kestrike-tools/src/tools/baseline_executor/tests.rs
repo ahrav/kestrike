@@ -451,6 +451,19 @@ fn a_tree_or_an_into_the_tool_cannot_take_is_refused_ahead_of_any_write() {
             .is_symlink()
     );
     assert_eq!(names_in(&into), [""; 0]);
+    // A path that leads through a regular file: its lookup fails otherwise than as absent, so the
+    // path is not shown to name no entry and is refused by itself, ahead of every write.
+    let regular = fixture.root.join("regular");
+    fs::write(&regular, "a regular file\n").unwrap();
+    fixture.tree = regular.join("tree");
+    let unread = format!("{}: NotADirectory", fixture.tree.display());
+    let (result, said) = fixture.run();
+    assert_eq!(
+        (result, said.as_str()),
+        (Err(unread), ""),
+        "a tree's path through a regular file"
+    );
+    assert_eq!(names_in(&into), [""; 0]);
     fixture.tree = tree;
 
     for absent in [
@@ -494,6 +507,17 @@ fn a_standing_copy_or_a_checkout_that_is_not_clean_or_no_root_is_refused_ahead_o
         "no start tree"
     );
     fs::remove_file(&copy).unwrap();
+    // The copy's name is read by the same lookup: a name that leads through a regular file is not
+    // shown to be absent, and an absent name is.
+    fs::write(&copy, "a file at the copy's name\n").unwrap();
+    let below = copy.join("below");
+    assert_eq!(
+        super::executor::stands(&below),
+        Err(format!("{}: NotADirectory", below.display())),
+        "a name through a regular file"
+    );
+    fs::remove_file(&copy).unwrap();
+    assert_eq!(super::executor::stands(&copy), Ok(false), "an absent name");
 
     let unclean = format!("the checkout of {} is not clean", fixture.head);
     fixture.write("untracked.rs", "a file Git does not track\n");
@@ -502,6 +526,36 @@ fn a_standing_copy_or_a_checkout_that_is_not_clean_or_no_root_is_refused_ahead_o
     fixture.write("src/cell.rs", "a change outside a commit\n");
     fixture.unwritten(&unclean);
     fixture.git(&["checkout", "--quiet", "--", "src/cell.rs"]);
+
+    // A directory of the checkout that the status read can search and cannot list: Git warns, lists
+    // nothing of it and exits with success, so the status is not the whole checkout's.
+    let unlisted = fixture.top.join("unlisted");
+    fs::create_dir(&unlisted).unwrap();
+    fs::write(
+        unlisted.join("untracked.rs"),
+        "a file the status cannot list\n",
+    )
+    .unwrap();
+    fs::set_permissions(&unlisted, Permissions::from_mode(0o111)).unwrap();
+    let listable = fs::read_dir(&unlisted).is_ok();
+    let (warned, said) = fixture.run();
+    fs::set_permissions(&unlisted, Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&unlisted).unwrap();
+    assert_eq!(said, "");
+    // A process that lists every directory, root among them, meets no warning and lists the file.
+    match listable {
+        true => assert_eq!(warned, Err(unclean.clone()), "a listed file more"),
+        false => {
+            let warning = warned.expect_err("a status of the checkout that warns is refused");
+            let named = warning.contains("status") && warning.contains("unlisted");
+            assert!(named && warning != unclean, "{warning}");
+        }
+    }
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+    assert_eq!(names_in(&fixture.into), [""; 0], "nothing is received");
 
     let top = fixture.top.clone();
     for below in [top.join("src"), fixture.root.join("home")] {
