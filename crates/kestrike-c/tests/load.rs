@@ -25,7 +25,7 @@ use std::process::{self, Command};
 
 /// What a probe prints where it loaded the library, read 1 from the version
 /// call and found no shared SPDK or DPDK library in its map.
-const LOADED: &str = "version 1\nmapped 0\n";
+const LOADED: &str = "version 1\nmapped 0\ncaught SIGBUS\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
@@ -205,6 +205,9 @@ mod library {
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages finds the library in a
     /// message that names it and in no other.
+    ///
+    /// A probe compiled with `PROBE_HANDLER` prints both `SIGBUS` and the
+    /// signal number for `SIGUSR1` on its `caught` line.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let library = shipped::library();
@@ -234,12 +237,26 @@ mod library {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
             let mapped = named
                 .strip_prefix("version 1\nmapped ")
-                .and_then(|count| count.trim_end().parse::<u32>().ok());
+                .and_then(|rest| rest.split_once('\n'))
+                .and_then(|(count, _)| count.parse::<u32>().ok());
             assert!(
                 mapped.is_some_and(|count| count > 0),
                 "a probe whose file name opens with `{opening}` printed {named:?}"
             );
         }
+
+        let handled = probe(
+            library,
+            "probe-handler",
+            &["-DPROBE_HANDLER", "-lkestrike_c"],
+        );
+        let own = handled
+            .strip_prefix("version 1\nmapped 0\ncaught SIGBUS ")
+            .and_then(|signal| signal.trim_end().parse::<u32>().ok());
+        assert!(
+            own.is_some(),
+            "a probe that sets a handler for SIGUSR1 printed {handled:?}"
+        );
 
         let named = format!(
             "{{\"reason\":\"compiler-artifact\",\"filenames\":[\"{}\"]}}",
