@@ -1,0 +1,65 @@
+//! The proofs of the boundary's checks, each over every value of the words and the address a C caller can pass.
+//!
+//! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the three enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise.
+//!
+//! Bounds: none; each check is a function of at most three words. The proofs read no memory behind an address: the reads the checks admit are the interpreter lane's cases.
+
+use super::abi::{self, Config, CountersRecord, Pool, VERSION};
+use super::checks::{counted, head_words, placed, sized};
+use crate::storage::{HugepageSize, PoolKind};
+
+#[kani::proof]
+fn one_size_and_one_version_are_admitted_the_library_s_own() {
+    let (size, version, other_size, other_version): (u32, u32, u32, u32) = kani::any();
+    assert!(head_words(size_of::<Config>() as u32, VERSION));
+    assert!(sized::<CountersRecord>(size_of::<CountersRecord>() as u32));
+    if head_words(size, version) && head_words(other_size, other_version) {
+        assert!(size == other_size && version == other_version);
+    }
+    if sized::<CountersRecord>(size) && sized::<CountersRecord>(other_size) {
+        assert!(size == other_size);
+    }
+    kani::cover!(!head_words(size, VERSION), "another size is refused");
+    kani::cover!(
+        !head_words(size_of::<Config>() as u32, version),
+        "another version is refused"
+    );
+}
+
+#[kani::proof]
+fn an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing() {
+    let word: u32 = kani::any();
+    if let Some(kind) = abi::pool_kind_of(word) {
+        assert!(abi::pool_kind(kind) == word && word != 0);
+    }
+    if let Some(size) = abi::page_of(word) {
+        assert!(abi::page(size) == word && word != 0);
+    }
+    if let Some(allowed) = abi::no_iommu_of(word) {
+        assert!(abi::no_iommu(allowed) == word && word != 0);
+    }
+    for kind in PoolKind::ALL {
+        assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
+    }
+    for size in [HugepageSize::TwoMiB, HugepageSize::OneGiB] {
+        assert!(abi::page_of(abi::page(size)) == Some(size));
+    }
+    let present: bool = kani::any();
+    assert!(abi::no_iommu_of(abi::no_iommu(present)) == Some(present));
+    assert!(abi::presence(present) != 0 && abi::presence(present) != abi::presence(!present));
+    kani::cover!(abi::pool_kind_of(word).is_none(), "a word numbers no kind");
+}
+
+#[kani::proof]
+fn a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any() {
+    let (address, count, cap): (usize, u32, u32) = kani::any();
+    let pointer = address as *const Pool;
+    let whole = address != 0 && address % align_of::<Pool>() == 0;
+    assert!(placed(pointer) == whole);
+    match counted(pointer, count, cap) {
+        Some(read) => assert!(read == count as usize && (count == 0 || (count <= cap && whole))),
+        None => assert!(count != 0 && (count > cap || !whole)),
+    }
+    kani::cover!(count > 0 && counted(pointer, count, cap).is_some());
+    kani::cover!(count > cap && address == 0);
+}
