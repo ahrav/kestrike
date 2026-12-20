@@ -53,7 +53,7 @@ impl Locked<'_> {
     /// `open_receipt` reports these errors when checking the store directory or publishing the receipt:
     ///
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
-    ///   when the scanned and held store directories differ in device or inode, or only one exists.
+    ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
     /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
     ///   exists at publication.
@@ -547,12 +547,18 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         let mount = (directory.place())
             .map_err(|error| spelled_lookup(spelling, error))?
             .mount;
+        if mount != above {
+            return Err(format!(
+                "receipt: {}: {MOUNTED}",
+                shown.join(spelling).display()
+            ));
+        }
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
         }
         for name in names {
-            if same(directory, mount, &shown.join(spelling), &name, true)? {
+            if same(directory, above, &shown.join(spelling), &name, true)? {
                 return Err(format!(
                     "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
                     spelling.to_string_lossy(),
