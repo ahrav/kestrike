@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::samples::{Op, Outcome, Phase, Row, Samples};
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"caller":"polling","debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0]
 {"phase":"load","end_us":50}
@@ -66,7 +66,8 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     assert!(lines.iter().all(Result::is_ok), "{lines:?}");
     assert_eq!(String::from_utf8(out).expect("UTF-8"), FIXTURE);
     // A header with members, written by a driver built with debug assertions, and a row that no
-    // owner answered, which the fixture leaves out.
+    // owner answered, which the fixture leaves out. Under either word on the build the header
+    // states the caller's form, `polling`, ahead of it.
     let mut out = Vec::new();
     let mut samples = Samples::new(&mut out, true);
     let members = BTreeMap::from([("window".to_owned(), 8), ("a \"b\"".to_owned(), 7)]);
@@ -78,7 +79,7 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     assert!(lines.iter().all(Result::is_ok), "{lines:?}");
     let text = String::from_utf8(out).expect("UTF-8");
     let (header, row) = text.split_once('\n').expect("two lines");
-    let members = r#""run":"r-1","members":{"a \"b\"":7,"window":8},"zero_unix_us":1797300000000000,"debug_assertions":true}"#;
+    let members = r#""run":"r-1","members":{"a \"b\"":7,"window":8},"zero_unix_us":1797300000000000,"caller":"polling","debug_assertions":true}"#;
     assert!(header.ends_with(members), "{header}");
     assert_eq!(row, "[5,6,7,\"get\",3,8192,\"refused\",null,5,null]\n");
 }

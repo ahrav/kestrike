@@ -68,7 +68,7 @@ impl Request {
 /// Which form of a samples file a run was read from, with what only that form states.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// A measuring driver's file, form 2, with two things its header states.
+    /// A measuring driver's file, form 2, with three things its header states.
     Driven {
         /// The name of the run that its header states as `run`. The record names it, and no
         /// figure reads it.
@@ -78,6 +78,10 @@ pub(super) enum Form {
         /// hit's bytes as it drives and generates the content it compares with, a development
         /// build slows that work, and no figure of such a run is a figure of the kind.
         debug_assertions: bool,
+        /// How the driver takes the client's decisions, as its header's `caller` states it,
+        /// and `None` where the header holds no such member. The record states it as the
+        /// header does, and no figure and no note reads it.
+        caller: Option<String>,
     },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.

@@ -250,6 +250,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
         form: Form::Driven {
             name: String::new(),
             debug_assertions,
+            caller: None,
         },
         seed: SEED,
         zero_unix_us: 0,

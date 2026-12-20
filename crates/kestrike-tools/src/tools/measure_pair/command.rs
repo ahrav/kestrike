@@ -54,6 +54,9 @@ throughput line, and one note: the driver ran with debug assertions, and its lin
 of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
 --record still states the file's counts. A driver's file
 whose header holds no member debug_assertions is refused, and the refusal names the member.
+A driver's header may state, as caller, how the driver takes the client's decisions, which a
+measuring driver states as polling: the command holds the member to a text and decides nothing
+on it, and a header without it is read.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -120,7 +123,9 @@ lines, with one JSON object of the run's counts, its table by object size, the t
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
 count of requests in flight, under held_share the share of each such phase's slot time that its
 requests of another outcome held, a number of at most three decimals rounded up, written also
-where the phase's throughput row gives no line, and the header's debug_assertions; an entry at
+where the phase's throughput row gives no line, the header's debug_assertions and, where the
+header states one, its caller as the header states it, so a record without that member states
+nothing of the caller's form; an entry at
 FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its

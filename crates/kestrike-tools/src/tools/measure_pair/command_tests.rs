@@ -223,6 +223,52 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     desk.unrecorded(&text(&bare), &ended);
 }
 
+/// The record states the caller's form as the header states it, and the command decides
+/// nothing on it. The fixture's header holds no member `caller`: its record holds none, so
+/// silence states no `polling`. With `"caller":"polling"` ahead of the header's last member
+/// the command prints the fixture's lines and notes, and the record is the fixture's with the
+/// member `caller` behind its last and the digest of the file's own bytes. A header that
+/// states another word gives that word the same way. A `caller` that is no text is refused at
+/// line 1 and creates no record.
+///
+/// The case rejects a record that writes `polling` whatever the header holds, and a command
+/// that withholds or changes a line by the member.
+#[test]
+fn the_record_states_the_caller_s_form_as_the_header_states_it() {
+    let desk = Desk::new();
+    let driver = driver();
+    let stated = ",\"debug_assertions\":false}";
+    let headed = |caller: &str| {
+        let mut lines = driver.clone();
+        lines[0] = driver[0].replace(stated, &format!(",\"caller\":{caller}{stated}"));
+        assert_ne!(lines[0], driver[0]);
+        lines
+    };
+    let (silent, kept) = recorded(&desk, &driver, "silent.json");
+    let Value::Object(members) = &kept else {
+        panic!("{kept:?} is no object");
+    };
+    assert_eq!(members.get("caller"), None, "a silent header's record");
+    for word in ["polling", "waiting"] {
+        let quoted = format!("\"{word}\"");
+        let lines = headed(&quoted);
+        let (ended, record) = recorded(&desk, &lines, &format!("{word}.json"));
+        assert_eq!(ended, silent, "{word} moves no line and no note");
+        let mut expected = members.clone();
+        let digest = format!("\"{}\"", sha256(text(&lines)));
+        *expected.get_mut("samples_sha256").expect("the member") =
+            json::parse(&digest).expect("a JSON text");
+        expected.insert("caller", json::parse(&quoted).expect("a JSON text"));
+        assert_eq!(record, Value::Object(expected), "the record under {word}");
+    }
+    let numbered = headed("7");
+    let ended = desk.lines(&numbered, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "line 1: is no header of form 2";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    desk.unrecorded(&text(&numbered), &ended);
+}
+
 /// With a targets file of two rows the command prints those two lines, as it prints them with
 /// no targets file, and a note for each of the five others; with a targets file of no row it
 /// prints no line, notes all seven and exits 0. Beside the hit gate's file, which gives four

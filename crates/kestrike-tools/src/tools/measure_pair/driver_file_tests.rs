@@ -29,7 +29,7 @@ const WORKLOAD: &str = r#"{
 /// assertions, and the command takes the file it wrote: exit 0, with both throughput lines.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
-/// 4 for both.
+/// 4 for both. The record states the caller's form that the driver's header states, `polling`.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
@@ -66,4 +66,5 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
+    assert_eq!(held(&record, &["caller"]), "\"polling\"");
 }

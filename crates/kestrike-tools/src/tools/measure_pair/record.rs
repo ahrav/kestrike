@@ -62,7 +62,10 @@
 //! row is held to, as `rows` states, written also where the row gives no line, and rounded
 //! up so that a share above the twentieth a line allows never reads at it; for a driver's
 //! file `debug_assertions`, the header's
-//! word on the driver's build, which is `true` for a rehearsal that gives no line; and, for
+//! word on the driver's build, which is `true` for a rehearsal that gives no line, and behind
+//! it, where the header states one, `caller`, the header's word on how the driver takes the
+//! client's decisions, as the header states it: a record without the member is of a header
+//! without it and states nothing of the caller's form; and, for
 //! the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
@@ -236,15 +239,20 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         ("rates".to_owned(), object(rates)),
         ("in_flight".to_owned(), by_stage(&flown)),
     ]);
-    match run.form {
+    match &run.form {
         Form::Driven {
-            debug_assertions, ..
+            debug_assertions,
+            caller,
+            ..
         } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
             members.push(("in_flight_mean".to_owned(), object(means)));
             members.push(("held_share".to_owned(), object(shares)));
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
+            if let Some(caller) = caller {
+                members.push(("caller".to_owned(), quoted(caller)));
+            }
         }
         Form::Gate { slots } => {
             members.push(("slots".to_owned(), slots.to_string()));

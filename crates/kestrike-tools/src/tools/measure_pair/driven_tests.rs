@@ -63,6 +63,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         name: "fixture".to_owned(),
         members: Vec::new(),
         zero_unix_us: 0,
+        caller: None,
         debug_assertions: false,
         spans: vec![
             span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Outcome::Acked)]),
@@ -92,6 +93,14 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let debug = fixture().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
     let debug = read(debug.as_bytes()).expect("a header of a driver with debug assertions reads");
     assert!(debug.debug_assertions);
+    // The fixture's header holds no member `caller`; a header that states one reads with its
+    // word, whatever the word.
+    for word in ["polling", "waiting"] {
+        let stated = format!("\"caller\":\"{word}\",\"debug_assertions\":false}}");
+        let stated = fixture().replace("\"debug_assertions\":false}", &stated);
+        let stated = read(stated.as_bytes()).expect("a header that states its caller reads");
+        assert_eq!(stated.caller.as_deref(), Some(word));
+    }
     let unowned = fixture().replace(",1800,0]", ",1800,null]");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
@@ -122,7 +131,8 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
 /// whose phase or cause is outside the form's words or whose key or offset is no whole number,
 /// a header whose digest is no SHA-256 or whose `run` is no text, a header that holds no member
-/// `debug_assertions`, under that name, or holds it as another value than a boolean, and a file
+/// `debug_assertions`, under that name, or holds it as another value than a boolean, a header
+/// whose `caller` is no text or that holds a ninth member beside it, and a file
 /// with
 /// no final line feed. A file that ends ahead of its closing line is refused with no line
 /// number.
@@ -264,6 +274,16 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         (
             "\"debug_assertions\":false}",
             "\"debug_assertions\":\"false\"}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"caller\":7,\"debug_assertions\":false}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"caller\":\"polling\",\"debug_assertions\":false,\"spare\":0}",
             "line 1: is no header of form 2".to_owned(),
         ),
         (
