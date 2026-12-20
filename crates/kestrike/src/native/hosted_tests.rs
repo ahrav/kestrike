@@ -22,17 +22,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{Native, ReleaseStage, Stage};
+use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Start, StartError, Step, Stream,
+    Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::{HugepageSize, PoolKind};
+use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
@@ -3000,6 +3000,65 @@ fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log()
         !Native::default().keeps_log(),
         "the premise: the plain form keeps no log"
     );
+}
+
+/// The program's start places its polling thread as the library's start
+/// does. On a thread allowed a CPU on each side of a limit, the bench of a
+/// start over the native stages binds the thread to the one below the
+/// limit ahead of its stages, so the core those stages then read for the
+/// environment is one the environment can name. On a thread allowed no CPU
+/// below the limit the bench holds the placement's refusal, at the
+/// thread's stage with an unreadable core's cause, and the thread keeps
+/// its CPUs. The limit is the case's own, the higher of two CPUs the
+/// kernel allows its thread, so the case needs no host of more CPUs than
+/// the environment's limit.
+///
+/// The case rejects a bench that places no thread, which hands the
+/// environment whatever CPU the scheduler put the polling thread on, and
+/// one that drops the placement's refusal.
+#[test]
+fn the_program_s_native_bench_binds_its_thread_below_the_limit_ahead_of_the_core_s_read() {
+    // The bindings are a thread's own and end with it.
+    let ran = std::thread::spawn(|| {
+        let now = || -> Vec<usize> {
+            let allowed = CpuSet::current().expect("this thread's affinity reads");
+            allowed.cpus().collect()
+        };
+        let allowed = now();
+        let (Some(&low), Some(&high)) = (allowed.first(), allowed.last()) else {
+            panic!("a thread is allowed a CPU");
+        };
+        if low == high {
+            return crate::bind::fixture::not_run("the case needs two CPUs its thread is allowed");
+        }
+        let bind = |cpus: &[usize]| {
+            let set = CpuSet::from_cpus(cpus).expect("CPUs the kernel named");
+            set.apply_current().expect("the thread's own allowed CPUs");
+        };
+        let limit = u32::try_from(high).expect("a CPU number");
+
+        bind(&[low, high]);
+        let mut bench = super::hosted::native_bench(limit);
+        assert_eq!(bench.placed, Ok(()), "a CPU below the limit is allowed");
+        assert_eq!(now(), [low], "bound to its one allowed CPU below the limit");
+        let core = Stages::<LinuxPlatform>::core(&mut bench.stages);
+        let read = core.map(|core| core as usize);
+        assert_eq!(read, Some(low), "the core the native stages read");
+
+        bind(&[high]);
+        let Err(StartError::Stage(refusal)) = super::hosted::native_bench(limit).placed else {
+            panic!("a thread with no allowed CPU below the limit is refused at a stage");
+        };
+        let core = Failure::Dataplane(super::bringup::StartError::Core);
+        assert_eq!(
+            (refusal.stage, refusal.cause),
+            (super::hosted::Stage::Thread, core)
+        );
+        assert_eq!(now(), [high], "a refused thread keeps its CPUs");
+    });
+    if let Err(panic) = ran.join() {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 /// The program's `serve` opens no session on an owner: its rig lends the

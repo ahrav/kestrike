@@ -1349,10 +1349,16 @@ pub(crate) struct Given<'a> {
     pub(crate) mappings: &'a Mappings,
 }
 
-/// What a start's polling thread builds for itself, on that thread: the
-/// bring-up's stages, the arena's platform and the supervisor. A case adds
-/// what it runs between two turns and what it reads where the body ends.
+/// What a start's polling thread builds for itself, on that thread: its
+/// placement, the bring-up's stages, the arena's platform and the
+/// supervisor. A case adds what it runs between two turns and what it
+/// reads where the body ends.
 pub(crate) struct Bench<S, P> {
+    /// What holding the thread to a CPU the native environment can name
+    /// answered, ahead of the stages: [`runtime::placed`]'s answer for the
+    /// native bench, and `Ok` for a bench that places no thread. A refusal
+    /// ends the start at the thread's stage, with no stage called.
+    pub(crate) placed: Result<(), StartError>,
     pub(crate) stages: S,
     pub(crate) platform: P,
     pub(crate) supervisor: Arc<dyn Supervisor>,
@@ -1432,6 +1438,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let mappings = mappings.clone();
     let rig = move |_: &Config| {
         let bench = bench();
+        bench.placed?;
         Ok(Rig {
             stages: bench.stages,
             platform: bench.platform,
@@ -1858,7 +1865,7 @@ pub(crate) fn native(
     guarded(
         locked,
         Environment::reserve,
-        native_bench,
+        || native_bench(spdk_sys::RTE_MAX_LCORE),
         counts,
         notify,
         streams,
@@ -1866,10 +1873,14 @@ pub(crate) fn native(
 }
 
 /// What the polling thread of a start over the process's native stages
-/// builds for itself: [`native_stages`], the running host's platform and
-/// the parking supervisor.
-fn native_bench() -> Bench<Native, LinuxPlatform> {
+/// builds for itself: its own placement on a CPU below `limit`, the native
+/// environment's bound on a core's number, as the library's start places
+/// its polling thread, then [`native_stages`], the running host's platform
+/// and the parking supervisor. The placement stands first, ahead of the
+/// bring-up's read of the thread's CPU.
+pub(crate) fn native_bench(limit: u32) -> Bench<Native, LinuxPlatform> {
     Bench {
+        placed: runtime::placed(limit),
         stages: native_stages(),
         platform: LinuxPlatform,
         supervisor: Arc::new(Parked),
