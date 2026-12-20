@@ -58,8 +58,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   unknown bump, which reads `RestartHeld` while its host reads live, nor an entry that reads `entries.metadata`
   `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final entry of a
   bring-up held on such a load (`entries.phase` held, owner role, activated tenure, `entries.ended` held, zero
-  served, retention present, no load cause, recovery other than restart/refused/bump/hold with store unknown or
-  refused, all remaining fields as in an unobserved entry for this shard and volume), which raises no
+  served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is not `refused` (`null`
+  is allowed) and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are all
+  `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
   `DeviceFailureHold`.
   For every other host the planner reads any entry
   of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure: the
