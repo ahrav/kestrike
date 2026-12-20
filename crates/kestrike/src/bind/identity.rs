@@ -3858,8 +3858,9 @@ fn position(of: &[usize]) -> impl Fn(usize) -> Option<usize> {
 /// mount point and options, then optional fields that the field `-` ends,
 /// then the file system type, the source and the superblock options, each
 /// field between single spaces. The kernel escapes a space inside a field,
-/// so the first ` - ` ends the optional fields. `records` yields `None`
-/// when a line lacks the ` - ` separator.
+/// so the first ` - ` ends the optional fields. Adjacent spaces delimit an
+/// empty source field. `records` yields `None` when a line lacks the
+/// ` - ` separator or holds a field after the superblock options.
 pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
     mounts.lines().map(|record| {
         let (head, tail) = record.split_once(" - ")?;
@@ -3874,6 +3875,9 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
             .all(|part| !part.is_empty() && digits(part));
         let mut tail = tail.split(' ');
         let (kind, source, superblock) = (tail.next()?, tail.next()?, tail.next()?);
+        if tail.next().is_some() {
+            return None;
+        }
         let flagged = |options: &str| matches!(options.split(',').next(), Some("rw" | "ro"));
         let fields = paired && !root.is_empty() && at.starts_with('/') && !kind.is_empty();
         let placed = unescaped(at).is_some_and(|point| beneath_root(&point).is_some());
