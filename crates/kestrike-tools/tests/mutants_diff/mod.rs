@@ -1583,9 +1583,9 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
     crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
-    // The tool and the stand-in name the invoking directory by its resolved path, which differs from
-    // the fixture's own where a symbolic link stands on the way to the scratch directory.
-    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
+    // The tool and the stand-in name the invoking directory by its resolved path, which the
+    // fixture's own is: its state directory stands under the resolved scratch root.
+    let repo = fx.repo.clone();
     let path = fx
         .env
         .iter()

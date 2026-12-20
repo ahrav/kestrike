@@ -846,8 +846,9 @@ impl Fixture {
 
     /// `hashed` builds the fixture of [`Fixture::new`] in a repository of the object format `format`.
     /// The state directory stands under the scratch root as the test support's `judged` returns it,
-    /// with every link resolved, so the lineage that the runner judges for an artifacts directory
-    /// below it is the one the fixture judged.
+    /// with every link resolved, so the fixture's repository and stand-ins start under the lineage
+    /// the fixture judged; the runner resolves an artifacts directory below it and judges that
+    /// lineage with the directories made below the root.
     pub fn hashed(name: &str, format: &str) -> Self {
         let real_git = prepare_host();
         let prefix = format!("mutants-diff-{name}-");
