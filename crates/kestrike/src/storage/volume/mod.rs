@@ -55,6 +55,10 @@ pub use authority::{
 #[cfg(test)]
 mod bootstrap_deadline_tests;
 #[cfg(test)]
+pub(crate) use bootstrap_deadline_tests::{
+    COUNT as REMOVAL_TENURE_OBJECTS, REMOVED as REMOVAL_TENURE_REMOVED, removal_tenure,
+};
+#[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
 mod clock;
@@ -93,7 +97,7 @@ pub(crate) use fence::gated;
 mod fenced_invalidation_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
@@ -226,7 +230,7 @@ mod volume_tests;
 mod waiting_cursor_tests;
 mod warm;
 pub use warm::WarmSource;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
@@ -262,10 +266,9 @@ pub use config::{
     AttachError, GeometryRefusal, TickConfig, VolumeConfig, VolumeGeometry, VolumeWatermarks,
 };
 #[cfg(test)]
-pub(crate) use config::{
-    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_on,
-    test_volume_with,
-};
+pub(crate) use config::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use config::{test_volume_on, test_volume_with};
 pub use cpus::{CpuSet, MAX_CPUS};
 pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]

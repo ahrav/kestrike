@@ -51,9 +51,15 @@
 //! shard, so [`check_clients`] first judges the client's acceptances over the whole recorded history. The oracle
 //! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
 //! many objects, every group beside the activations, the damage rows and the cut records, and the accounts of one
-//! activation are summed over the groups; each object is in exactly one group. Each tenure that serves looks up
-//! every object it knows, so a key's own first lookup, which bounds the damage that excuses it, is in its group.
-//! `World::judged` asserts that premise for every tenure that read before a damage row.
+//! activation are summed over the groups; each object is in exactly one group. The groups are cut from the objects
+//! the World lists, so no group's history holds a row of an object it does not list. `World::judged_history`
+//! refuses a history in which an event other than a read names such an object, or in which a read of it found a
+//! label: the history records that read as a hit, whether it was served bytes or none, and no group would judge
+//! the hit. A read of an unlisted object that missed or was refused passes that refusal. The client judgment
+//! reads its row in the whole history, and the scan for a use of a dropped cut takes the miss as a use by its
+//! tenure in every group. Each tenure that serves looks up every object it knows, so a key's own first lookup,
+//! which bounds the damage that excuses it, is in its group. `World::judged` asserts that premise for every tenure
+//! that read before a damage row.
 //!
 //! A cut the history records holds the entries its capture found, which can be no key of a group and can be no
 //! entry at all. The World therefore writes one cut record, the row of the cut's existence, where it records a
@@ -70,11 +76,18 @@
 //! points are those between the earliest start of the pass and the observation, and a cut that is the tenure's
 //! entries at none of them joins [`World::off_walk`], which the fleet's retention check reads.
 //!
-//! When the client judgment and every group's judgment pass, `World::judged` returns the ownership monitor's verdict
-//! over the volume's steps: each takeover and restart that returns its capability emits `Fenced`, each owner turn
+//! When the client judgment and every group's judgment pass, `World::judged` runs the ownership monitor over the
+//! volume's steps and returns its verdict where it fails: each takeover and restart that returns its capability
+//! emits `Fenced`, each owner turn
 //! emits `Commands`, the first turn whose authority reads `Withdrawn` emits `Withdrawn`, as does a stale-owner
 //! history after a coverage call that withdrew the tenure between turns, and each activation emits
 //! `Recovered`.
+//!
+//! When the monitor passes as well, `World::judged` holds each load's own report to the rows by the two legs of
+//! [`report_match`]: the `installed` count against the tenure's `Restore` rows, and `failed_units` against the
+//! damaged units the load read of its checkpoint. [`activate`] notes each load with its report for them. The legs run in
+//! `World::judged` alone, so a history judged by `World::judged_history` or `World::judged_group` is not held to
+//! them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -135,6 +148,7 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
+mod report_match;
 mod second_load;
 mod stale_owner;
 
@@ -425,7 +439,7 @@ struct World {
     /// walked, in observation order ([`World::note_capture`]).
     off_walk: Vec<CutId>,
     /// When each checkpoint slot of the media last took new bytes, which every tenure of the volume samples after
-    /// each turn of its serving duties ([`Serving::note_units`]).
+    /// each turn of its serving duties ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
     /// Each cut the history recorded with its capture's time: the store version the shard record stood at when the
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
@@ -439,10 +453,34 @@ struct World {
     /// tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
-    /// device, and the unit's bytes on the media at the arming ([`World::lies_spent`]).
-    lied: Vec<(u32, u64, Vec<u8>)>,
+    /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
+    lied: Vec<(u32, u64, Kept)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
+    /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
+    /// [`report_match`].
+    loads: Vec<report_match::Load>,
+    /// Each repair the harness made: a unit that a landing of [`World::land_again`], or a flip of
+    /// [`World::corrupt`] that put the first bytes back, left with the bytes of the world's image
+    /// ([`World::image`]), and the number of
+    /// damage rows of that unit the history held then, so the repair stands behind that many of the unit's damage
+    /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
+    /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
+    /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
+    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy and stops a
+    /// tenure whose world gained a repair since.
+    repairs: Vec<(u32, usize)>,
+    /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
+    /// every write of A's volume and ahead of every flip, tear, lie and landing the world makes. A unit is
+    /// repaired where its bytes on the media equal the image's whole ([`World::as_written`]), so an attempt that
+    /// a history adds to A's list is no reference for its own bytes. A block that a suffix history lands behind
+    /// the build stands on a delta unit and is not in the image.
+    image: Vec<u8>,
+    /// The bound a history lowers the device capture of each later successor that [`open`] starts to, ahead of
+    /// the successor's bootstrap; `None` leaves each such device its own bound. The bound reaches the tenures
+    /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
+    /// its device's own bound.
+    capture_bound: Option<usize>,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -458,6 +496,10 @@ enum Lie {
     /// range.
     Misdirected { from: u32 },
 }
+
+/// The bytes that stood on the media where a lie was armed, each with its device unit: the lied unit's and, for a
+/// misdirected read, those of the copy's unit, which the read delivers ([`World::arm_lies`]).
+type Kept = Vec<(u32, Vec<u8>)>;
 
 /// When each checkpoint slot of a volume's media last took new bytes, on the clock of the shard record's store
 /// versions: the measure of a capture's time. A sample compares the slots' bytes with the bytes of the sample before
@@ -597,10 +639,10 @@ impl Members {
 #[derive(Default)]
 struct Steps {
     list: Vec<Step>,
-    /// Set in each deposed turn, whose success list reads the capture, when each tenure's `serve` call returns and
-    /// when a torn-down tenure's drain ends.
-    /// A judgment inside a tenure sees that tenure's overflow only from a deposed turn it follows; no later tenure
-    /// clears the flag.
+    /// Set when [`activate`] notes a tenure's load, in each deposed turn, whose success list reads the capture,
+    /// when each tenure's `serve` call returns and when a torn-down tenure's drain ends.
+    /// A judgment inside a tenure sees that tenure's overflow from its activation and from a deposed turn it
+    /// follows; no later tenure clears the flag.
     overflowed: bool,
     /// The length of `World::events` at the previous `Fenced` step, zero before the first, which bounds the events
     /// a fence scans for a recorded whole-volume loss.
@@ -650,7 +692,8 @@ impl World {
     /// clients share `routes`. Its history starts with a publication of each object of `a`'s checkpoint under the
     /// object's first label, the cut record of the seeded cut and that cut's capture of each object; `later` gives
     /// an object its later label and that label's payload
-    /// unit. The caller seeds the records and fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
+    /// unit. The world takes its image of the media here ([`World::image`]). The caller seeds the records and
+    /// fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
     /// `takeover`, `restart_of_a` and `evidence` serve only a world `over` built.
     fn assemble(
         a: TenureA,
@@ -692,6 +735,7 @@ impl World {
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
         let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
+        let image = a.media.borrow().clone();
         Self {
             shard,
             fixture: false,
@@ -718,6 +762,10 @@ impl World {
             lies: Vec::new(),
             lied: Vec::new(),
             lie_taken: None,
+            loads: Vec::new(),
+            repairs: Vec::new(),
+            image,
+            capture_bound: None,
         }
     }
 
@@ -730,6 +778,7 @@ impl World {
     }
 
     /// Gives the world the media `media` in place of its own, as a replacement volume: no slot of it has landed.
+    /// The world's image stays that of the first volume.
     fn replace_media(&mut self, media: crate::storage::device::sim::Media) {
         self.landed = Rc::new(RefCell::new(Landed::over(&media)));
         self.a.media = media;
@@ -871,10 +920,29 @@ impl World {
             .collect()
     }
 
-    /// Flips every byte of device unit `unit` and records the damage.
+    /// Flips every byte of device unit `unit` and records the damage. A flip that leaves the unit with the bytes
+    /// of the world's image, as the second of two flips of a unit that held them does, leaves the unit whole
+    /// behind its damage row, and the
+    /// world records that as a repair ([`World::repairs`]).
     fn corrupt(&mut self, unit: u32) {
         self.flip(unit);
         self.events.push(Event::Damaged { unit });
+        if self.as_written(u64::from(unit)) {
+            self.repairs.push((unit, self.damage_rows(unit)));
+        }
+    }
+
+    /// The number of damage rows of device unit `unit` the history holds.
+    fn damage_rows(&self, unit: u32) -> usize {
+        self.damaged().filter(|named| *named == unit).count()
+    }
+
+    /// The units the history's damage rows name, in row order.
+    fn damaged(&self) -> impl Iterator<Item = u32> + '_ {
+        self.events.iter().filter_map(|event| match event {
+            Event::Damaged { unit } => Some(*unit),
+            _ => None,
+        })
     }
 
     /// Tears checkpoint row unit `unit` at rest and records the damage. In the one counted row whose key field holds
@@ -993,7 +1061,10 @@ impl World {
     }
 
     /// Arms each listed lie whose unit a read that waits on `serving`'s device covers, and keeps the arming's
-    /// witness for [`World::lies_spent`]. The lie's damage row is [`activate`]'s to record, once the lie is checked
+    /// witness for [`World::lies_spent`]: the bytes of the lied unit and, for a misdirected read, the bytes of the
+    /// copy's unit, which are the ones the read delivers. Those must fail the lied unit's chunk checksum: the
+    /// history counts the lied unit as failed whatever else its rows show, and a read that delivered whole bytes
+    /// would fail no unit. The lie's damage row is [`activate`]'s to record, once the lie is checked
     /// spent, behind the activation of the tenure that took it.
     /// [`serve`] calls it ahead of each round of a bootstrap, when the reads the owner submitted in the round before
     /// wait unexecuted.
@@ -1001,8 +1072,9 @@ impl World {
     /// # Panics
     ///
     /// When the read does not start at the listed unit or is not one unit long, when a tenure other than the one
-    /// that took a lie takes another, when a misdirected read's copy equals the unit, and when the device refuses
-    /// the fault.
+    /// that took a lie takes another, when `claim_header` rejects the lied unit's header or the bytes on a
+    /// misdirected read's copy unit pass the lied unit's chunk checksum, as the unit's own bytes put there behind
+    /// the copy's preparation do, and when the device refuses the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
         if self.lies.is_empty() {
             return;
@@ -1033,25 +1105,36 @@ impl World {
                 "a lie is listed for a history's last successor alone"
             );
             self.lie_taken = Some(serving.tenure);
+            let mut kept = vec![(unit, self.unit(unit))];
             let fault = match lie {
                 Lie::Corrupt => Fault::CorruptSuccess,
                 Lie::Misdirected { from } => {
-                    let differs = self.unit(from) != self.unit(unit);
-                    assert!(differs, "the copy of unit {unit} on unit {from} equals it");
+                    let copy = self.unit(from);
+                    let (header, chunk_crc) = checked_unit(unit, &kept[0].1);
+                    let fails = Crc32c::detect().checksum(&copy[header..]) != chunk_crc;
+                    assert!(
+                        fails,
+                        "the copy of unit {unit} on unit {from} fails the unit's chunk checksum"
+                    );
+                    kept.push((from, copy));
                     let source = u64::from(from) * IO_UNIT as u64;
                     Fault::MisdirectedRead { source }
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, self.unit(unit)));
+            self.lied.push((unit, ordinal, kept));
         }
     }
 
     /// Asserts behind `serving`'s bootstrap that no lie is left listed, as one is that no read of the bootstrap
     /// took armed, and that each armed lie is spent, with the lie's witness: the device delivered the armed read
-    /// with success, which it does only for a read that executed and so took its fault, and the unit's bytes on the
-    /// media are the ones the arming found. Returns the units of the lies it checked, in arming order, for the
-    /// damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
+    /// with success, which it does only for a read that executed and so took its fault, and the bytes on the
+    /// media of the lied unit and, for a misdirected read, of the copy's unit are the ones the arming found. So the
+    /// bytes a misdirected read delivered are the ones the arming held to fail the lied unit's chunk checksum. The
+    /// delivery is read from the device's capture, so it is asked for
+    /// only of a capture that held every event: one that passed its bound shows no delivery behind the bound, and
+    /// the lie is then held by its bytes on the media alone. Returns the units of the lies it checked, in arming
+    /// order, for the damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
         let unread = &self.lies;
         assert!(
@@ -1061,32 +1144,84 @@ impl World {
         if self.lied.is_empty() {
             return Vec::new();
         }
-        let delivered = successes(&serving.control.capture());
-        for (unit, ordinal, media) in &self.lied {
-            let succeeded = delivered.contains(ordinal);
+        let capture = serving.control.capture();
+        let delivered = successes(&capture);
+        for (unit, ordinal, kept) in &self.lied {
+            // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
+            // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
+            // `Truncated`.
+            let succeeded = capture.overflow || delivered.contains(ordinal);
             assert!(
                 succeeded,
                 "the lied read of unit {unit} was delivered with success"
             );
-            assert!(
-                self.unit(*unit) == *media,
-                "unit {unit} keeps its bytes on the media"
-            );
+            for (of, bytes) in kept {
+                assert!(
+                    self.unit(*of) == *bytes,
+                    "unit {of} keeps its bytes on the media"
+                );
+            }
         }
         let checked = std::mem::take(&mut self.lied).into_iter();
         checked.map(|(unit, ..)| unit).collect()
     }
 
-    /// Lands again every write attempt of A that wrote device unit `unit`, in A's order.
-    fn land_again(&self, unit: u32) -> usize {
+    /// Lands again every write attempt of A that wrote device unit `unit`, in A's order, and returns their number.
+    /// An attempt lands whole, on each unit it covers. The world records a repair, with the number of the unit's
+    /// damage rows the history holds, for each unit the landing covered that holds the bytes of the world's image
+    /// whole ([`World::as_written`], [`World::repairs`]). The attempts are what lands and no reference: a unit
+    /// that an attempt a history added to A's list leaves with other bytes than the image's is not repaired. A
+    /// covered unit that held the image's bytes ahead of the landing and
+    /// holds other bytes behind it, as a unit does whose own later write the landing left out, is left stale: the
+    /// world records a damage row for it, which also stands behind each earlier repair of the unit.
+    ///
+    /// # Panics
+    ///
+    /// When a unit that the landing repaired or left stale has a number no `u32` holds, with that number: a
+    /// repair and a damage row name their unit in a `u32`, and a narrowed number would name another unit.
+    fn land_again(&mut self, unit: u32) -> usize {
+        let size = IO_UNIT as u64;
+        let landing =
+            |attempt: &&crate::storage::device::sim::Attempt| attempt.covers(u64::from(unit));
+        let mut covered = BTreeSet::new();
+        for attempt in self.a.attempts.iter().filter(landing) {
+            let end = attempt.start + attempt.bytes.len() as u64;
+            covered.extend(attempt.start / size..end.div_ceil(size));
+        }
+        let whole = covered.iter().filter(|of| self.as_written(**of));
+        let whole: Vec<u64> = whole.copied().collect();
         let mut landed = 0;
-        for attempt in &self.a.attempts {
-            if attempt.covers(u64::from(unit)) {
-                attempt.land(&self.a.media);
-                landed += 1;
+        for attempt in self.a.attempts.iter().filter(landing) {
+            attempt.land(&self.a.media);
+            landed += 1;
+        }
+        for of in covered {
+            // A repair and a damage row name their unit in a `u32`.
+            let named = || match u32::try_from(of) {
+                Ok(unit) => unit,
+                Err(_) => panic!("the landing covered unit {of}, which no u32 names"),
+            };
+            if self.as_written(of) {
+                let unit = named();
+                self.repairs.push((unit, self.damage_rows(unit)));
+            } else if whole.contains(&of) {
+                self.events.push(Event::Damaged { unit: named() });
             }
         }
         landed
+    }
+
+    /// Whether device unit `unit` holds the bytes A's tenure left: its bytes on the media equal the unit's bytes
+    /// of the world's image whole ([`World::image`]). The unit is read by a bounded read, and a unit that the
+    /// media or the image do not hold whole holds none of them.
+    fn as_written(&self, unit: u64) -> bool {
+        let first = usize::try_from(unit).ok();
+        let first = first.and_then(|unit| unit.checked_mul(IO_UNIT));
+        let bytes = first.and_then(|first| Some(first..first.checked_add(IO_UNIT)?));
+        let media = self.a.media.borrow();
+        let held =
+            bytes.and_then(|bytes| Some((media.get(bytes.clone())?, self.image.get(bytes)?)));
+        held.is_some_and(|(now, left)| now == left)
     }
 
     /// A's acknowledged INVALIDATE of object `n`: its coverage page write and its row.
@@ -1161,7 +1296,7 @@ impl World {
     }
 
     /// The ownership monitor's verdict over the volume's steps; `Truncated` when a device capture passed its bound, as
-    /// sampled at a deposed turn or at a tenure's end.
+    /// sampled at an activation, at a deposed turn or at a tenure's end.
     fn ownership(&self) -> Result<(), Verdict> {
         let steps = self.steps.borrow();
         if steps.overflowed {
@@ -1372,6 +1507,58 @@ impl World {
         }
     }
 
+    /// Asserts the premise under which the key groups hold every row the judgment reads for an object: an event
+    /// names an object the world does not list only as a read that missed or was refused. The groups are cut from
+    /// the listed objects, so no group's history holds a row of an unlisted object: the summed accounts would lack
+    /// each entry a cut captured of it, and no group would hold a hit of it to a publication. The premise
+    /// therefore refuses a publication, a capture, an invalidation, an eviction or a restore of such an object,
+    /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
+    /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
+    /// readers outside the groups still read it: the client judgment over the whole history, and
+    /// [`World::unused`], which takes a miss as a use by its tenure in every group.
+    fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
+        let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
+        let mut unlisted: Vec<String> = Vec::new();
+        for event in &self.events {
+            let (n, kind) = match event {
+                Event::Publish { n, .. } => (*n, "a publication"),
+                Event::Captured { n, .. } => (*n, "a capture"),
+                Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::Evict { n, .. } => (*n, "an eviction"),
+                Event::Restore { n, .. } => (*n, "a restore"),
+                Event::Read { n, answer, .. } => match answer {
+                    Answer::Hit(_, bytes) | Answer::Cut(_, bytes) if !bytes.is_empty() => {
+                        (*n, "a read that was served bytes")
+                    }
+                    Answer::Hit(..) | Answer::Unreadable(_) | Answer::Cut(..) => {
+                        (*n, "a hit that was served no byte")
+                    }
+                    Answer::Missing | Answer::Refused => continue,
+                },
+                // A witness names the object of its next `Publish`, and that row is refused above where the
+                // world does not list the object.
+                Event::Untrusted { .. } => continue,
+                Event::Cut { .. }
+                | Event::Damaged { .. }
+                | Event::VolumeLost
+                | Event::Activate { .. }
+                | Event::Dropped { .. } => continue,
+            };
+            if listed(n) {
+                continue;
+            }
+            let named = format!("{kind} of object {n}");
+            if !unlisted.contains(&named) {
+                unlisted.push(named);
+            }
+        }
+        assert!(
+            unlisted.is_empty(),
+            "the history names objects the world does not list, which no key group holds: {}",
+            unlisted.join(", ")
+        );
+    }
+
     /// The verdict of the history of `group` beside the activations, the damage rows and the cut records.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
@@ -1381,11 +1568,37 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
+    /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
+    /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
+    /// the load's `Activate` row in the world's events.
     /// A pass returns the summed accounts.
     /// Call `judged` after all tenures end so `world` holds their guard records.
+    ///
+    /// # Panics
+    ///
+    /// In the order the checks run:
+    ///
+    /// - Ahead of every verdict and of every other check of this list, when an event other than a read names an
+    ///   object the world does not list, or a read of such an object found a label
+    ///   ([`World::only_missed_or_refused_reads_name_unlisted_objects`], which [`World::judged_history`] runs
+    ///   first).
+    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
+    ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
+    ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
+    ///   witness ahead of that `Publish`.
+    /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
+    ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
+    ///   groups' accounts.
+    /// - Behind the verdicts of the oracle and of the ownership monitor, when a noted load lacks what the legs
+    ///   judge it by, with the sentence that names the lack ([`report_match::judge`]).
+    /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
+    ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let total = self.judged_history()?;
         self.ownership()?;
+        report_match::judge(&self.events, &self.loads)?;
         assert!(
             !write_guard::armed(),
             "a history is judged after its tenures end, when their guard records are in the world"
@@ -1398,15 +1611,39 @@ impl World {
         Ok(total)
     }
 
-    /// The history rows' verdict: the client acceptances over the whole history, then for each group of `MAX_KEYS`
-    /// objects the checker's verdict and the positive-preservation judgment of each activation, summed over the
-    /// groups. A failing client judgment gives the verdict, then the first group's violation, then the first group's
-    /// other failure.
+    /// The key groups of the whole-history judgment: the objects the world lists, in listed order, at most
+    /// `MAX_KEYS` objects a group, and one group of no key for a world that lists no object.
+    /// [`World::judged_history`] judges one history for each. The group of no key gives a world of no object its
+    /// one history, of the rows that name no key: the activations, the drop rows, the damage rows and the cut
+    /// records. The retention rules that need no key are judged there.
+    fn key_groups(&self) -> Vec<Vec<u8>> {
+        let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
+        if numbers.is_empty() {
+            return vec![Vec::new()];
+        }
+        numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
+    }
+
+    /// The history rows' verdict: the client acceptances over the whole history, then for each key group
+    /// ([`World::key_groups`]) the verdict of [`preserved`] on the group's history. The checker judges every
+    /// activation of that history, one that names no cut included. The positive-preservation judgment returns
+    /// one account for each activation that names a cut, in activation order, and none for an activation that
+    /// names no cut. A pass returns those accounts, each summed over the groups. A failing client judgment gives
+    /// the verdict, then the first group's violation, then the first group's other failure.
+    ///
+    /// # Panics
+    ///
+    /// In the order the checks run. When an event other than a read names an object the world does not list, or a
+    /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
+    /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
+    /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When
+    /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
+        self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
-        let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
-        let judged: Vec<_> = (numbers.chunks(MAX_KEYS))
+        let judged: Vec<_> = (self.key_groups().iter())
             .map(|group| self.judged_group(group))
             .collect();
         let violation = judged
@@ -1431,11 +1668,20 @@ impl World {
 /// Adds `account`, one group's account of an activation, to `sum`, the account of the same activation over the
 /// groups judged before it.
 fn add_account(sum: &mut Preserved, account: Preserved) {
-    assert_eq!(sum.tenure, account.tenure, "one activation's accounts");
-    sum.members += account.members;
-    sum.served += account.served;
-    sum.served_bytes += account.served_bytes;
-    sum.excused.extend(account.excused);
+    let Preserved {
+        tenure,
+        members,
+        served,
+        served_bytes,
+        excused,
+        dropped,
+    } = account;
+    assert_eq!(sum.tenure, tenure, "one activation's accounts");
+    sum.members += members;
+    sum.served += served;
+    sum.served_bytes += served_bytes;
+    sum.excused.extend(excused);
+    sum.dropped += dropped;
 }
 
 /// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
@@ -1520,6 +1766,317 @@ fn a_volume_loss_row_between_two_reads_of_one_tenure_is_refused() {
     world.events.push(Event::VolumeLost);
     world.events.push(missed(1, tenure));
     world.damage_outside_reads();
+}
+
+/// `tenure` activates the seeded cut of `world` and drops it behind a refused read of object `refused`.
+fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
+    let cut = Some(CUT);
+    world.events.push(Event::Activate { tenure, cut });
+    world.events.push(Event::Read {
+        n: refused,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Refused,
+    });
+    world.events.push(Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    });
+}
+
+/// The rows of unlisted objects that the whole-history judgment refuses `world` for, as its refusal lists them.
+///
+/// # Panics
+///
+/// When the judgment returns, and when it panics with another message than that refusal.
+fn unlisted_rows(world: &World) -> String {
+    let message = refusal(|| {
+        let _ = world.judged_history();
+    });
+    let opening = "the history names objects the world does not list, which no key group holds: ";
+    let rows = message.strip_prefix(opening);
+    rows.unwrap_or_else(|| panic!("another refusal: {message}"))
+        .to_owned()
+}
+
+/// The whole-history judgment refuses a history in which an event other than a read names an object the world does
+/// not list. The world lists object 1 alone; the history publishes object 200, the seeded cut captures it ahead of
+/// the activation, and the activating tenure drops the cut behind a refused read of object 1. The whole history
+/// holds two keys, so [`preserved`] judges it as it stands and reads both entries dropped, where the one key group
+/// reads one: a sum over the key groups would leave the entry of object 200 out. The refusal names the
+/// publication and the capture, and the panic the case takes as the refusal is that of the judgment's one call.
+#[test]
+fn a_whole_history_that_names_an_unlisted_object_is_refused() {
+    let mut world = World::new(1, false);
+    let (n, label) = (200, first(200));
+    world.events.push(Event::Publish {
+        n,
+        label,
+        tenure: None,
+    });
+    let (row, payload) = world.units(1);
+    let units = (row + 64, payload + 64);
+    world.events.push(Event::Captured {
+        n,
+        label,
+        units,
+        cut: CUT,
+    });
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+    assert_eq!(world.key_groups(), [[1]]);
+    let whole = account(preserved(&world.history(None)));
+    let listed = account(world.judged_group(&[1]));
+    assert_eq!((whole.dropped, listed.dropped), (2, 1));
+    assert_eq!(
+        unlisted_rows(&world),
+        "a publication of object 200, a capture of object 200"
+    );
+}
+
+/// The rule the oracle fails a hit of a label by that no publication of the judged history names.
+const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
+
+/// The whole-history judgment refuses a history in which a read that was served bytes names an object the world
+/// does not list: no key group judges the bytes. The world lists object 1 alone. Its first tenure drops the seeded
+/// cut behind a refused read of object 1, and a second tenure starts cold and reads object 200 whole. [`preserved`]
+/// fails the whole history by the hit, whose label no publication names, and passes the one key group, whose
+/// history lacks the read.
+#[test]
+fn a_whole_history_with_a_served_read_of_an_unlisted_object_is_refused() {
+    let mut world = World::new(1, false);
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+    let (n, label) = (200, first(200));
+    read_cold(&mut world, n, Answer::Hit(label, content(n, label)));
+    let whole = violated(preserved(&world.history(None)));
+    assert_eq!(whole, (Obligation::History, UNPUBLISHED_HIT));
+    assert_eq!(account(world.judged_group(&[1])).dropped, 1);
+    assert_eq!(
+        unlisted_rows(&world),
+        "a read that was served bytes of object 200"
+    );
+}
+
+/// A tenure behind the seeded cut's tenures activates from no cut in `world` and reads object `n` with `answer`.
+fn read_cold(world: &mut World, n: u8, answer: Answer) {
+    let tenure = Tenure { g: 3, a: 12 };
+    world.events.push(Event::Activate { tenure, cut: None });
+    world.events.push(Event::Read {
+        n,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer,
+    });
+}
+
+/// The whole-history judgment refuses a read of an unlisted object that found a label and was served no byte: a
+/// read whose header check failed, a complete read of no byte and a read cut short before its first byte. The
+/// history records each as a hit of the label, so [`preserved`] fails the whole history by the hit, whose label
+/// no publication names, while the one key group, whose history lacks the read, passes with its dropped entry.
+#[test]
+fn a_whole_history_with_a_hit_of_an_unlisted_object_that_was_served_no_byte_is_refused() {
+    let (n, label) = (200, first(200));
+    let answers = [
+        Answer::Unreadable(label),
+        Answer::Hit(label, Vec::new()),
+        Answer::Cut(label, Vec::new()),
+    ];
+    for (at, answer) in answers.into_iter().enumerate() {
+        let mut world = World::new(1, false);
+        drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+        read_cold(&mut world, n, answer);
+        let whole = violated(preserved(&world.history(None)));
+        assert_eq!(whole, (Obligation::History, UNPUBLISHED_HIT), "answer {at}");
+        assert_eq!(account(world.judged_group(&[1])).dropped, 1, "answer {at}");
+        assert_eq!(
+            unlisted_rows(&world),
+            "a hit that was served no byte of object 200",
+            "answer {at}"
+        );
+    }
+}
+
+/// The whole-history judgment refuses each kind of row that names an unlisted object, and its refusal names the
+/// row's kind and the object's number: a publication, an invalidation, an eviction, a restore, and a read cut
+/// short behind a prefix of the content. Each row stands alone in a world of its own that lists object 1.
+#[test]
+fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object() {
+    let tenure = Tenure { g: 3, a: 10 };
+    let prefix = content(205, first(205))[..8].to_vec();
+    let rows = [
+        (
+            Event::Publish {
+                n: 201,
+                label: first(201),
+                tenure: None,
+            },
+            "a publication of object 201",
+        ),
+        (
+            Event::Invalidate {
+                n: 202,
+                tenure: None,
+            },
+            "an invalidation of object 202",
+        ),
+        (
+            Event::Evict {
+                n: 203,
+                label: first(203),
+                durable: true,
+            },
+            "an eviction of object 203",
+        ),
+        (
+            Event::Restore {
+                n: 204,
+                label: first(204),
+                tenure,
+                cut: CUT,
+            },
+            "a restore of object 204",
+        ),
+        (
+            Event::Read {
+                n: 205,
+                tenure,
+                high_water: Some(tenure),
+                accepted: true,
+                answer: Answer::Cut(first(205), prefix),
+            },
+            "a read that was served bytes of object 205",
+        ),
+    ];
+    for (row, named) in rows {
+        let mut world = World::new(1, false);
+        world.events.push(row);
+        assert_eq!(unlisted_rows(&world), named);
+    }
+}
+
+/// A refused read of an unlisted object passes the premise of the whole-history judgment. No key group's history
+/// holds its row, and the client judgment over the whole history reads it. The world lists objects 1 and 2, one
+/// key group, and the activating tenure drops the seeded cut behind a refused read of object 200. The whole
+/// history holds the read's row and with it three keys, one more than the oracle judges in a history, so
+/// [`preserved`] refuses it for its keys; the group's history lacks the row and passes with 0 members and 2
+/// dropped, which the judgment returns. A second refused read of object 200, which records no high-water where
+/// the first recorded its tenure, leaves the group's account as it was and fails the whole-history judgment by
+/// the client's high-water rule.
+#[test]
+fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_group() {
+    let mut world = World::new(2, false);
+    let tenure = Tenure { g: 3, a: 10 };
+    drop_behind_a_refused_read(&mut world, tenure, 200);
+    assert_eq!(world.key_groups(), [[1, 2]]);
+    let rows_of_the_read = |history: crate::oracle::History| {
+        let rows = history.rows().iter();
+        rows.filter(|row| row.key() == Some(KeyId(200))).count()
+    };
+    assert_eq!(rows_of_the_read(world.history(None)), 1);
+    assert_eq!(rows_of_the_read(world.history(Some(&[1, 2]))), 0);
+    let keys = Inconclusive::DomainBound {
+        dimension: "keys",
+        limit: MAX_KEYS,
+        observed: 3,
+    };
+    assert_eq!(
+        preserved(&world.history(None)),
+        Err(Verdict::Inconclusive(keys))
+    );
+    let figures = |account: Preserved| (account.members, account.served, account.dropped);
+    let summed = figures(account(world.judged_history()));
+    assert_eq!(summed, (0, 0, 2));
+    assert_eq!(summed, figures(account(world.judged_group(&[1, 2]))));
+    world.events.push(Event::Read {
+        n: 200,
+        tenure,
+        high_water: None,
+        accepted: true,
+        answer: Answer::Refused,
+    });
+    assert_eq!(summed, figures(account(world.judged_group(&[1, 2]))));
+    let fell = "a client's recorded high-water fell";
+    assert_eq!(
+        violated(world.judged_history()),
+        (Obligation::History, fell)
+    );
+}
+
+/// The whole-history judgment judges the keys of a key group together, in one history, and not one key at a time.
+/// The world lists objects 1 and 2, one key group. The seeded cut captures each object 64 times, and the
+/// activating tenure drops the cut behind a refused read of object 1. The history of either object alone fits the
+/// oracle's bound on the rows of a history and reads 1 dropped, the object's one entry however many capture rows
+/// name it. The history of the two together passes that bound, so [`preserved`] refuses it for its rows, and the
+/// whole-history judgment returns that refusal. A judgment of one key at a time would return the two accounts
+/// summed, 2 dropped.
+#[test]
+fn the_whole_history_judgment_judges_the_keys_of_a_group_in_one_history() {
+    let mut world = World::new(2, false);
+    for n in [1, 2] {
+        let units = world.units(n);
+        for _ in 1..64 {
+            world.events.push(Event::Captured {
+                n,
+                label: first(n),
+                units,
+                cut: CUT,
+            });
+        }
+    }
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+    assert_eq!(world.key_groups(), [[1, 2]]);
+    let together = world.judged_group(&[1, 2]);
+    let Err(Verdict::Inconclusive(Inconclusive::HistoryBound { limit, rows })) = together else {
+        panic!("the two keys together: {together:?}");
+    };
+    assert_eq!(rows, world.history(Some(&[1, 2])).rows().len());
+    for n in [1, 2] {
+        let alone = world.history(Some(&[n])).rows().len();
+        assert!(alone <= limit && limit < rows, "object {n}: {alone} rows");
+        let single = account(world.judged_group(&[n]));
+        assert_eq!((single.members, single.dropped), (0, 1), "object {n}");
+    }
+    assert_eq!(world.judged_history(), together);
+}
+
+/// A world that lists no object is judged in one key group of no key, whose history holds the rows that name no
+/// key, so a retention rule that needs no key is judged. The world's seeded cut is recorded and captured nothing.
+/// Its first tenure activates the cut and drops it. Where the second tenure starts cold, the history passes and
+/// the first activation's account reads no member and no dropped entry. Where the second tenure activates the
+/// dropped cut again, the oracle fails the whole history by the activation of a cut no capture recorded, and the
+/// whole-history judgment returns that failure.
+#[test]
+fn a_world_of_no_object_is_judged_in_one_key_group_of_no_key() {
+    let retired = "host loss activated a cut no capture recorded";
+    let dropping = Tenure { g: 3, a: 10 };
+    for again in [Some(CUT), None] {
+        let mut world = World::new(1, false);
+        world.objects.clear();
+        world.events.retain(|event| event.object().is_none());
+        let cut = Some(CUT);
+        let tenure = dropping;
+        world.events.push(Event::Activate { tenure, cut });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        let (tenure, cut) = (Tenure { g: 3, a: 12 }, again);
+        world.events.push(Event::Activate { tenure, cut });
+        let whole = preserved(&world.history(None));
+        let judged = world.judged_history();
+        if again.is_some() {
+            assert_eq!(violated(whole), (Obligation::Restart, retired));
+            assert_eq!(violated(judged), (Obligation::Restart, retired));
+        } else {
+            let kept = account(judged);
+            assert_eq!((kept.tenure, kept.members, kept.dropped), (dropping, 0, 0));
+            assert_eq!(kept, account(whole));
+        }
+        assert_eq!(world.key_groups(), vec![Vec::<u8>::new()]);
+    }
 }
 
 /// A published cut is judged against its tenure's entries at each point its pass can have walked
@@ -1699,24 +2256,26 @@ struct Serving<'w> {
     recovery_line: Option<String>,
     /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
     members: Rc<RefCell<Members>>,
-    /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
+    /// The world's record of when each checkpoint slot of the media last took new bytes ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
+    /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
+    /// every read of the tenure's load. [`activate`] notes the load with these and stops a tenure whose world
+    /// gained a repair since: a landing made while the bootstrap is open, or behind its end and ahead of the
+    /// activation, is not ordered against the load's read of the unit by any row.
+    repairs: Vec<(u32, usize)>,
+    /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
+    /// stops a tenure whose history gained one since.
+    damaged: usize,
+    /// The highest count of medium commands the tenure has read its device to have accepted over its life
+    /// ([`accepted_by`]): the count where the tenure started and the count of each `Commands` step a turn of the
+    /// tenure emitted since.
+    accepted: u64,
+    /// Whether a turn's `Commands` step read a lower count than `accepted` held then, as it does behind a rebase
+    /// of the device ([`Serving::rebased`]).
+    fell: bool,
 }
 
 impl<'w> Serving<'w> {
-    /// Samples the checkpoint slots of the tenure's media at the store version the shard record stands at, read with
-    /// no store request ([`Landed::sample`]). The fleet's actors call it after each turn of the tenure's serving
-    /// duties, so a unit the device wrote in a turn's round lands at the record's version as that turn left it: at
-    /// or past a Publish the same turn committed.
-    fn note_units(&self) {
-        let version = {
-            let store = self.records.0.borrow();
-            let item = store.current(&crate::storage::store::Key::Shard(self.shard));
-            item.map_or(0, |item| item.version.get())
-        };
-        self.landed.borrow_mut().sample(version);
-    }
-
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
@@ -1736,11 +2295,7 @@ impl<'w> Serving<'w> {
 
     /// Whether a takeover's preempt removed the tenure's registration.
     fn deposed(&self) -> bool {
-        let reservation = self.reservation.borrow();
-        !reservation
-            .entries
-            .iter()
-            .any(|entry| entry.pair == self.own)
+        deposed_in(&self.reservation, self.own)
     }
 
     /// The device's round ([`device_round`]), fenced once the tenure is `deposed` while `scripts_conflict` holds.
@@ -1749,9 +2304,10 @@ impl<'w> Serving<'w> {
         device_round(&self.control, &mut self.conflicted, fenced);
     }
 
-    /// The owner's turn at the current time. Once the tenure is deposed, its Report table first takes the shared
-    /// reservation's registrants, so a Report the device answers from then on shows the successor holding.
-    fn turn_owner(&mut self) {
+    /// The device's part of the owner's turn at the current time: once the tenure is deposed, its Report table
+    /// first takes the shared reservation's registrants, so a Report the device answers from then on shows the
+    /// successor holding; then the device's round. Returns whether the tenure is deposed.
+    fn round_device(&mut self) -> bool {
         let deposed = self.deposed();
         // A tenure whose device answers Reports from the volume's shared table already reads its registrants.
         if deposed && !Rc::ptr_eq(&self.registry, &self.reservation) {
@@ -1759,6 +2315,12 @@ impl<'w> Serving<'w> {
             (self.registry.borrow_mut().entries).clone_from(&reservation.entries);
         }
         self.device_round(deposed);
+        deposed
+    }
+
+    /// The owner's turn at the current time, behind the device's part of it ([`Serving::round_device`]).
+    fn turn_owner(&mut self) {
+        let deposed = self.round_device();
         match self.rising {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
@@ -1804,11 +2366,25 @@ impl<'w> Serving<'w> {
         now
     }
 
-    /// Emits the turn's `Commands` step ([`commands_step`]), then `Withdrawn` in the first turn whose authority report
+    /// Emits the turn's `Commands` step ([`commands_step`]) and holds its accepted count against the highest the
+    /// tenure has read ([`Serving::rebased`]), then `Withdrawn` in the first turn whose authority report
     /// reads `Withdrawn`, unless a history emitted it already.
     fn record_turn(&mut self, deposed: bool) {
-        commands_step(&self.steps, &self.control, self.tenure, deposed);
+        let accepted = commands_step(&self.steps, &self.control, self.tenure, deposed);
+        self.fell |= accepted < self.accepted;
+        self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+    }
+
+    /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
+    /// `Commands` step, or as the device reads now against the highest count the tenure has read. The count
+    /// falls where the device was rebased (`SimControl::rebase`), which sets it to zero and empties the capture
+    /// with it: the emptied capture then agrees with the device's own counts, and the tenure's count is the one
+    /// the rebase does not reset. [`report_match::Load::noted`] takes the capture of such a device as not whole.
+    /// A rebase behind which the device accepts, ahead of the tenure's next read of the count, as many commands
+    /// as the tenure had read of it leaves no lower count to read.
+    fn rebased(&self) -> bool {
+        self.fell || accepted_by(&self.control) < self.accepted
     }
 
     /// Emits the tenure's `Withdrawn` step, once, when its authority report reads `Withdrawn`. Each owner turn calls
@@ -1816,12 +2392,7 @@ impl<'w> Serving<'w> {
     /// between turns.
     fn note_withdrawal(&mut self) {
         let state = self.owner.authority_report().state;
-        if !self.withdrawn && state == crate::failover::serving::State::Withdrawn {
-            self.withdrawn = true;
-            self.steps.borrow_mut().list.push(Step::Withdrawn {
-                tenure: self.tenure,
-            });
-        }
+        withdrawal_step(&self.steps, &mut self.withdrawn, self.tenure, state);
     }
 
     /// Emits a `Commands` step and then the tenure's `Withdrawn` step when its authority reads `Withdrawn` and no
@@ -1850,10 +2421,59 @@ impl<'w> Serving<'w> {
         now
     }
 
+    /// One serving turn of the tenure's owner and duties at `now` through `host::incarnation::turn`, the body of
+    /// the serving loop: the owner's poll, the duties' turn, the tenure's one attempt at its recovery line, which
+    /// `recovery_line` keeps, and the exit the owner's state names ahead of the duties' own. `rounded` holds
+    /// whether the tenure is deposed where the poll is the owner's turn of a device round: the turn then emits
+    /// that round's `Commands` step and the tenure's `Withdrawn` step behind its poll and ahead of its duties, as
+    /// [`Serving::turn_owner`] does behind its own poll. With `None` the turn stands between two rounds and emits
+    /// neither. Behind its duties the turn samples the checkpoint slots ([`sample_units`]) and, where the
+    /// duties withdrew the authority, emits the tenure's `Commands` and `Withdrawn` steps at once
+    /// ([`Serving::note_late_withdrawal`]). The turn reads no stop request. Returns the turn's exit.
+    ///
+    /// # Panics
+    ///
+    /// When the tenure holds no serving duties or its bring-up still rises: a serving turn advances no bring-up.
+    fn serve_turn(&mut self, now: u64, rounded: Option<bool>) -> Option<crate::host::Exit> {
+        assert!(self.rising.is_none(), "a serving turn of a rising tenure");
+        let gate = crate::host::HostGate::qualified();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut recorded = self.recovery_line.is_some();
+        let mut line = Vec::new();
+        let (steps, control, tenure) = (&*self.steps, &self.control, self.tenure);
+        let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
+        let (reservation, own) = (&*self.reservation, self.own);
+        let withdrawn = &mut self.withdrawn;
+        let duties = self.duties.as_mut().expect("the tenure's serving duties");
+        let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
+            if let Some(deposed) = rounded {
+                commands_step(steps, control, tenure, deposed);
+                withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
+            }
+            let named = duties.turn(owner, at);
+            sample_units(records, shard, landed);
+            let state = owner.authority_report().state;
+            if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
+                commands_step(steps, control, tenure, deposed_in(reservation, own));
+                withdrawal_step(steps, withdrawn, tenure, state);
+            }
+            named
+        };
+        let writing = (&mut recorded, &mut line as &mut dyn std::io::Write);
+        let exit =
+            crate::host::incarnation::turn(&gate, &mut self.owner, &stop, now, &mut duty, writing);
+        if let Ok(mut line) = String::from_utf8(line)
+            && line.ends_with('\n')
+        {
+            line.pop();
+            self.recovery_line = Some(line);
+        }
+        exit
+    }
+
     /// Ends the tenure as `serve` ends it: `serve::teardown` closes the owner and drains it for at most `rounds`
-    /// rounds past the close. Each clock read of the drain is one further round of the tenure's true-time cell and
-    /// device alone: the cell takes the round's time and the device runs its round, fenced as in a serving turn,
-    /// before the close or the poll that the read gates. Once the drain ends, the tenure's last `Commands` step and
+    /// rounds past the close, on the tenure's release clock ([`release_clock`]), whose device round is fenced as
+    /// in a serving turn. Once the drain ends, the tenure's last `Commands` step and
     /// the overflow of its capture are sampled, so the ownership monitor judges the commands the device accepted
     /// while the owner closed. Returns whether the owner shut down with its parts returned.
     fn tear_down(self, rounds: u64) -> bool {
@@ -1866,16 +2486,10 @@ impl<'w> Serving<'w> {
             steps,
             now,
             tenure,
-            mut turn,
+            turn,
             ..
         } = self;
-        let clock = || {
-            let at = turn * ROUND_US;
-            now.set(at);
-            device_round(&control, &mut conflicted, fenced);
-            turn += 1;
-            at
-        };
+        let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
         let gate = crate::host::HostGate::qualified();
         let shut = crate::host::serve::teardown(&gate, owner, clock, rounds * ROUND_US).is_ok();
         commands_step(&steps, &control, tenure, deposed);
@@ -2175,6 +2789,39 @@ impl<'w> Serving<'w> {
     }
 }
 
+/// Samples the checkpoint slots of a tenure's media at the store version the shard record of `shard` stands at in
+/// `records`, read with no store request ([`Landed::sample`]). A serving turn of the fleet calls it behind the
+/// tenure's duties (`Serving::serve_turn`), so a unit the device wrote in a turn's round lands at the record's
+/// version as that turn left it: at or past a Publish the same turn committed.
+fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &RefCell<Landed>) {
+    let version = {
+        let store = records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Shard(shard));
+        item.map_or(0, |item| item.version.get())
+    };
+    landed.borrow_mut().sample(version);
+}
+
+/// Whether no entry of `reservation` is `own`'s: a takeover's preempt removed the tenure's registration.
+fn deposed_in(reservation: &RefCell<Reservation>, own: Pair) -> bool {
+    let reservation = reservation.borrow();
+    !reservation.entries.iter().any(|entry| entry.pair == own)
+}
+
+/// Emits `tenure`'s `Withdrawn` step, once, when its authority's `state` reads `Withdrawn`: `withdrawn` holds
+/// whether the step was emitted.
+fn withdrawal_step(
+    steps: &RefCell<Steps>,
+    withdrawn: &mut bool,
+    tenure: Tenure,
+    state: crate::failover::serving::State,
+) {
+    if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
+        *withdrawn = true;
+        steps.borrow_mut().list.push(Step::Withdrawn { tenure });
+    }
+}
+
 /// One round of a tenure's device. While `fenced`, each medium command the device has not executed completes with
 /// Reservation Conflict; a command an earlier round already gave that conflict keeps it, and any other refusal of
 /// the fault, a command carrying another fault included, fails the test. Then the device ticks.
@@ -2195,14 +2842,38 @@ fn device_round(device: &SimControl, conflicted: &mut Vec<CommandToken>, fenced:
     device.tick(64);
 }
 
+/// The clock a tenure's release reads, from the tenure's round `turn` on. Each read is one further round of the
+/// tenure's true-time cell and device alone: the cell `now` takes the round's time and the device runs its round
+/// ([`device_round`]), ahead of the close or the poll that the read gates.
+fn release_clock<'t>(
+    (now, device): (&'t Cell<u64>, &'t SimControl),
+    conflicted: &'t mut Vec<CommandToken>,
+    mut turn: u64,
+    fenced: bool,
+) -> impl FnMut() -> u64 + 't {
+    move || {
+        let at = turn * ROUND_US;
+        now.set(at);
+        device_round(device, conflicted, fenced);
+        turn += 1;
+        at
+    }
+}
+
 /// The medium commands `device` has accepted over its life, reads and writes.
 fn accepted_by(device: &SimControl) -> u64 {
     (device.accepted(Operation::Read) + device.accepted(Operation::Write)) as u64
 }
 
 /// Emits `tenure`'s `Commands` step from `device`: the medium commands it accepted over its life and, only while
-/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`.
-fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, deposed: bool) {
+/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`. Returns the
+/// accepted count it emitted.
+fn commands_step(
+    steps: &RefCell<Steps>,
+    device: &SimControl,
+    tenure: Tenure,
+    deposed: bool,
+) -> u64 {
     let accepted = accepted_by(device);
     let mut steps = steps.borrow_mut();
     let mut succeeded = Vec::new();
@@ -2216,6 +2887,7 @@ fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, de
         accepted,
         succeeded,
     });
+    accepted
 }
 
 /// Marks `steps` overflowed when `device`'s capture passed its bound.
@@ -2458,6 +3130,9 @@ fn open<'w>(
     let storage = &grounds.storage;
     let (volume, control, registry) =
         attach_successor(storage, &grounds.buffers, &world.a.media, authority, own);
+    if let Some(bound) = world.capture_bound {
+        control.set_capture_bound(bound);
+    }
     let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -2515,7 +3190,9 @@ fn boot_nonce(
 impl<'w> Serving<'w> {
     /// The tenure of `owner`, started over `grounds` with its coverage installed, with one client on the link whose
     /// other end the owner serves. Its round counter and true-time cell start at round `turn`. The client takes its
-    /// boot nonce from the world's count of successors served, which the caller has counted.
+    /// boot nonce from the world's count of successors served, which the caller has counted. The tenure's bootstrap
+    /// starts here: the tenure takes its copy of the world's repairs, its count of the history's unit damage
+    /// rows and its first count of the commands its device accepted, as they stand.
     ///
     /// # Panics
     ///
@@ -2551,6 +3228,7 @@ impl<'w> Serving<'w> {
             boot_nonce(world.served, 2),
             Arc::clone(&world.routes),
         );
+        let accepted = accepted_by(&control);
         Serving {
             owner,
             duties: None,
@@ -2580,6 +3258,10 @@ impl<'w> Serving<'w> {
             recovery_line: None,
             members: Rc::clone(&world.members),
             landed: Rc::clone(&world.landed),
+            repairs: world.repairs.clone(),
+            damaged: world.damaged().count(),
+            accepted,
+            fell: false,
         }
     }
 }
@@ -2592,6 +3274,11 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
+/// Every load, a refused one included, is noted with a copy of the owner's recovery report and with the repairs
+/// the world had made when the tenure's bootstrap started ([`Serving::repairs`]), for the legs of
+/// [`report_match`], which `World::judged` runs; the note judges nothing here. The overflow of the tenure's
+/// capture is sampled as the load is noted, so the world's ownership verdict reads `Truncated` from the
+/// activation on.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
 /// A lie that the bootstrap took is checked spent ahead of the activation ([`World::lies_spent`]), and its damage
@@ -2607,8 +3294,19 @@ impl<'w> Serving<'w> {
 ///
 /// # Panics
 ///
-/// When a tenure activates behind another whose bootstrap took a lie, when the bootstrap left a lie listed or an
-/// armed lie unspent, and when the device's write count contradicts `source`. A warm bootstrap commits with
+/// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
+/// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
+/// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
+/// found, and the rows do not tell whether the load read the unit ahead of it. A repair recorded in that time
+/// is not ordered against the load's reads either: the load read the unit whole where the landing came ahead
+/// of its read and as it stood before where the landing came behind, and the rows do not tell which, so the
+/// tenure is stopped and no load is noted. An armed lie is unspent where the
+/// device's capture held every event and shows no delivery of the lied read with success, or where the bytes on
+/// the media of the lied unit or of a misdirected read's copy changed. The overflow of the capture is sampled
+/// ahead of that check: under a capture that
+/// passed its bound the delivery is not asked for, nothing panics for want of it, and the world's verdict reads
+/// `Truncated`. A warm bootstrap commits with
 /// no root write, so an attach
 /// from a named source that wrote is the attach of a tenure with no warm source, one whose shard record names no
 /// checkpoint: it attached cold under a named source. A cold bootstrap persists both RESET roots before it opens,
@@ -2620,6 +3318,21 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         world.lie_taken.is_none_or(|taken| taken == tenure),
         "tenure {tenure:?} activates behind a lie its predecessor's bootstrap took"
     );
+    let late: Vec<u32> = world.damaged().skip(serving.damaged).collect();
+    assert!(
+        late.is_empty(),
+        "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
+    );
+    let landed = world.repairs.iter().skip(serving.repairs.len());
+    let landed: Vec<(u32, usize)> = landed.copied().collect();
+    assert!(
+        landed.is_empty(),
+        "the world gained the repairs {landed:?} while the bootstrap of tenure {tenure:?} was open"
+    );
+    // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
+    // here, ahead of the check of the lies, which reads their deliveries from the capture: a judgment made while
+    // the tenure is live reads `Truncated` ahead of the legs, and the note holds that its capture is not whole.
+    sample_overflow(&world.steps, &serving.control);
     let lied = world.lies_spent(serving);
     let outcome = serving.owner.volume_metadata_outcome();
     let warm = serving.control.accepted(Operation::Write) == 0;
@@ -2634,6 +3347,15 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         ),
     }
     let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
+    // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
+    // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
+    let retired = 0;
+    let rows = (world.events.len(), lied.as_slice());
+    // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
+    let seeded = serving.restores == Some(world.a.named);
+    let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    world.loads.push(note);
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
@@ -2830,6 +3552,10 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
 /// observation). C's load opens with no device write and serves every object; its `Recovered` step and each
 /// `Restore` row name the second cut, as its `Fenced` step does; the ownership monitor passes and the history
 /// accounts the four retained members served.
+///
+/// The seeded slot's first unit is flipped and landed again behind the cut's record. The load reads the unit whole
+/// and counts no failed unit, and the history passes the legs of [`report_match`]: the world's repair counts for
+/// the load of the seeded checkpoint under the second cut's number.
 #[test]
 fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     let mut world = World::new(4, false);
@@ -2862,6 +3588,13 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     }
     world.record_cut(seeded, second);
     world.events.extend(captures);
+    let first_unit = row_unit(world.a.named, 0) - 1;
+    world.corrupt(first_unit);
+    assert!(
+        world.land_again(first_unit) > 0,
+        "A wrote unit {first_unit}"
+    );
+    assert_eq!(world.repairs, [(first_unit, 1)], "the landing's repair");
     serve(
         &mut world,
         taken,
@@ -2870,6 +3603,8 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
             assert_eq!(outcome, MetadataOutcome::Open);
             assert_eq!(serving.read_all(world), [1, 2, 3, 4]);
             assert_eq!(serving.control.accepted(Operation::Write), 0);
+            let failed_units = serving.owner.recovery_report().warm.failed_units;
+            assert_eq!(failed_units, 0, "the landed unit reads whole");
         },
     );
     let cut = Some(second);
@@ -3530,9 +4265,9 @@ fn a_high_water_that_falls_across_key_groups_fails_the_client_judgment() {
         serve_taken(&mut world, c_host(), |world, serving, _| {
             assert_eq!(serving.read_all(world).len(), 4);
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        let groups = world.key_groups();
         if fallen {
-            let second = numbers[MAX_KEYS];
+            let second = groups[1][0];
             let read = (world.events.iter_mut())
                 .find(|event| matches!(event, Event::Read { n, .. } if *n == second));
             let Some(Event::Read { high_water, .. }) = read else {
@@ -3540,7 +4275,7 @@ fn a_high_water_that_falls_across_key_groups_fails_the_client_judgment() {
             };
             *high_water = None;
         }
-        for group in numbers.chunks(MAX_KEYS) {
+        for group in &groups {
             let judged = world.judged_group(group);
             assert!(judged.is_ok(), "{fallen}: {group:?}: {judged:?}");
         }
@@ -3590,28 +4325,39 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
 fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     let tenure = Tenure { g: 3, a: 10 };
-    let refused = || {
-        let mut world = World::new(4, false);
+    let refused = |objects| {
+        let mut world = World::new(objects, false);
         let cut = Some(CUT);
         world.events.push(Event::Activate { tenure, cut });
         world
     };
-    let dropped = Event::Dropped {
-        tenure,
-        cut: CUT,
-        cause: LoadCause::Saved,
-    };
-    let mut unused = refused();
-    unused.events.push(Event::Read {
-        n: 1,
-        tenure,
-        high_water: Some(tenure),
-        accepted: true,
-        answer: Answer::Refused,
-    });
-    unused.events.push(dropped);
-    let accounts = unused.judged_history().expect("a counted drop");
-    assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+    // The seeded cut holds one entry of each object. Three objects make key groups of two and one, four make two
+    // groups of two; the account of the one activation sums the dropped count over the groups. The sizes are
+    // those `World::key_groups` returns. That the whole-history judgment judges the keys of a returned group
+    // together is held by the case of a group whose keys together pass the oracle's row bound.
+    for (objects, groups, entries) in [(3, [2, 1], 3), (4, [2, 2], 4)] {
+        let mut unused = refused(objects);
+        let sizes: Vec<usize> = unused.key_groups().iter().map(Vec::len).collect();
+        assert_eq!(sizes, groups, "the key groups of {objects} objects");
+        unused.events.push(Event::Read {
+            n: 1,
+            tenure,
+            high_water: Some(tenure),
+            accepted: true,
+            answer: Answer::Refused,
+        });
+        unused.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        let summed = account(unused.judged_history());
+        assert_eq!(
+            (summed.members, summed.dropped),
+            (0, entries),
+            "{objects} objects"
+        );
+    }
     let restore = Event::Restore {
         n: 1,
         label: first(1),
@@ -3637,8 +4383,23 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         published(Some(tenure)),
         published(None),
     ];
-    for used in uses {
-        let mut world = refused();
+    // Each use keeps the retained set of every group. The pairs `[1, 2]` and `[3, 4]` are projections this case
+    // makes on purpose, the second of objects that no use names; the world's own key groups follow its listed
+    // order, and the whole-history judgment, which judges those, returns the first violation of a group. A
+    // publication by the refusing tenure is of object 200, which the world lists as a fill lists its object:
+    // behind the four seeded objects, in a key group of its own, whose history holds no captured entry and
+    // passes.
+    for (at, used) in uses.into_iter().enumerate() {
+        let mut world = refused(4);
+        let published = match used {
+            Event::Publish { n, .. } => Some(n),
+            _ => None,
+        };
+        world.objects.extend(published.map(|n| Object {
+            n,
+            units: None,
+            later: None,
+        }));
         world.events.push(used);
         world.events.push(Event::Dropped {
             tenure,
@@ -3649,15 +4410,25 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             assert_eq!(
                 violated(world.judged_group(&group)),
                 (Obligation::Restart, lost),
-                "{group:?}"
+                "use {at}: {group:?}"
             );
         }
+        if let Some(n) = published {
+            assert_eq!(world.key_groups().last(), Some(&vec![n]), "use {at}");
+            let own = account(world.judged_group(&[n]));
+            assert_eq!((own.members, own.dropped), (0, 0), "use {at}");
+        }
+        assert_eq!(
+            violated(world.judged_history()),
+            (Obligation::Restart, lost),
+            "use {at}"
+        );
     }
     // A durable eviction of object 1 by the refusing tenure is a use in every group. A nondurable eviction leaves
     // the drop counted.
     let stale = "a recovery-time stale refusal stood in for a recorded eviction";
     for durable in [true, false] {
-        let mut world = refused();
+        let mut world = refused(4);
         world.events.push(Event::Evict {
             n: 1,
             label: first(1),
@@ -3673,8 +4444,8 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             if durable {
                 assert_eq!(violated(judged), (Obligation::Restart, rule), "{group:?}");
             } else {
-                let accounts = judged.expect("a counted drop");
-                assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+                let counted = account(judged);
+                assert_eq!((counted.members, counted.dropped), (0, 2), "{group:?}");
             }
         }
     }
@@ -3698,8 +4469,7 @@ fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_his
             units: None,
             later: None,
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
-        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        assert_eq!(world.key_groups().last(), Some(&vec![n]));
         let cut = Some(CUT);
         world.events.push(Event::Activate { tenure, cut });
         world.events.push(Event::Read {
@@ -3745,8 +4515,7 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
             units: None,
             later: None,
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
-        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        assert_eq!(world.key_groups().last(), Some(&vec![n]));
         let seeded = world.checkpoint_named().expect("the seeded checkpoint");
         let other = NamedCheckpoint {
             capture: seeded.capture + 1,
@@ -5438,7 +6207,7 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, world.unit(unit)));
+    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -5502,28 +6271,44 @@ fn a_later_tenure_takes_no_lie_behind_a_lie_an_earlier_bootstrap_took() {
 /// No tenure activates over a lie that its bootstrap left listed or over an armed lie that is not spent, whichever
 /// driver ran the bootstrap: `attached_from` arms no lie and runs C's bootstrap with every read honest. With a lie
 /// listed on the checkpoint data unit, which that bootstrap reads, the activation stops, so the lie waits for no
-/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness.
+/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness. With
+/// a witness whose read the device delivered and whose kept bytes of a copy's unit are not the ones on the media,
+/// it stops at the copy's unit.
 #[test]
 fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
-    for armed in [false, true] {
+    for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        if armed {
-            world.lied.push((unit, u64::MAX, world.unit(unit)));
-        } else {
-            world.lies.push((unit, Lie::Corrupt));
+        let kept = (unit, world.unit(unit));
+        match arm {
+            "listed" => world.lies.push((unit, Lie::Corrupt)),
+            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            _ => {}
         }
         let grounds = Grounds::over(storage(1));
         let pools = Pools::new(&grounds);
         let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        let copy = unit + 1;
+        if arm == "changed" {
+            // The first command the device delivered with success stands for the lie's read, and the kept bytes
+            // of the copy's unit differ from the media's in their first byte.
+            let delivered = successes(&serving.control.capture())[0];
+            let mut other = world.unit(copy);
+            other[0] ^= 0xFF;
+            world
+                .lied
+                .push((unit, delivered, vec![kept, (copy, other)]));
+        }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);
         });
-        let expected = if armed {
-            format!("the lied read of unit {unit} was delivered with success")
-        } else {
-            format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+        let expected = match arm {
+            "listed" => {
+                format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+            }
+            "undelivered" => format!("the lied read of unit {unit} was delivered with success"),
+            _ => format!("unit {copy} keeps its bytes on the media"),
         };
-        assert!(stopped.contains(&expected), "armed {armed}: {stopped}");
+        assert!(stopped.contains(&expected), "{arm}: {stopped}");
     }
 }

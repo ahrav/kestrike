@@ -211,14 +211,17 @@ impl Samples {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn text_capacity(&self) -> usize {
         self.text.capacity()
     }
 
+    #[cfg(test)]
     pub(crate) fn staged_bytes(&self) -> usize {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
 
+    #[cfg(test)]
     pub(crate) fn kept_keys_capacity(&self) -> usize {
         self.flushed.capacity()
     }

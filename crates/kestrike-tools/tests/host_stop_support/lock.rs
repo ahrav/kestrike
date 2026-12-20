@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{Disk, Files, Links, Lock, LockError, lock};
 
-use super::{Scratch, bounded};
+use super::{bounded, scratch};
 
 const PAUSE: Duration = Duration::from_millis(10);
 /// How long after its first attempt [`free_lock`] answers a taken lock with another attempt.
@@ -94,7 +94,7 @@ impl Files for Counted {
 /// [`bounded`] fails the case when the deadline check is lost and the call never returns.
 #[test]
 fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed() {
-    let scratch = Scratch::new("lock-held");
+    let scratch = scratch("lock-held");
     let held = lock(&Disk, &scratch.0).expect("the holder locks");
     let (directory, limit) = (scratch.0.clone(), PAUSE * 3);
     let (waited, ended) = bounded("the wait for a held lock", move || {
@@ -115,7 +115,7 @@ fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed() {
 /// attempt.
 #[test]
 fn a_lock_dropped_after_a_refusal_is_taken_by_a_later_attempt() {
-    let scratch = Scratch::new("lock-dropped");
+    let scratch = scratch("lock-dropped");
     let files = Counted::default();
     *files.held.borrow_mut() = Some(lock(&Disk, &scratch.0).expect("the holder locks"));
     let taken = lock_within(&files, &scratch.0, LIMIT).expect("a later attempt takes the lock");
@@ -129,7 +129,7 @@ fn a_lock_dropped_after_a_refusal_is_taken_by_a_later_attempt() {
 /// the missing directory would increment `opens` again even though the open fails with `ENOENT`.
 #[test]
 fn an_error_other_than_a_taken_lock_ends_the_wait_at_its_first_attempt() {
-    let scratch = Scratch::new("lock-errors");
+    let scratch = scratch("lock-errors");
     let files = Counted::default();
     files.planted.set(Some(libc::ENOLCK));
     match lock_within(&files, &scratch.0, LIMIT) {
@@ -147,7 +147,7 @@ fn an_error_other_than_a_taken_lock_ends_the_wait_at_its_first_attempt() {
 
 #[test]
 fn a_refusal_panics_with_the_directory_the_limit_and_the_error() {
-    let scratch = Scratch::new("lock-missing");
+    let scratch = scratch("lock-missing");
     let missing = scratch.0.join("missing");
     let payload = std::panic::catch_unwind(|| free_lock(&missing)).expect_err("the open fails");
     let message = payload

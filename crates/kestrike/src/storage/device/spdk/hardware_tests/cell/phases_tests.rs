@@ -28,7 +28,7 @@ use super::timed::Sample;
 use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
 
@@ -4478,4 +4478,15 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
 
     assert_eq!(written, "load\nsteady\nsaturation\n");
     assert_eq!(ran.opens.len(), 1);
+}
+
+#[test]
+fn a_loop_s_processor_time_is_the_rise_between_its_two_readings_or_none() {
+    use super::phases::spent;
+    assert_eq!(
+        spent([Some(5), Some(7)], [Some(9), Some(7)]),
+        [Some(4), Some(0)]
+    );
+    assert_eq!(spent([None, Some(7)], [Some(9), None]), [None, None]);
+    assert_eq!(spent([Some(9), Some(8)], [Some(5), Some(7)]), [None, None]);
 }

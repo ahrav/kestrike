@@ -503,7 +503,8 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
     }
 }
 
-/// The service's sources open no deploy phase and call no actuation step: the binary surveys only.
+/// The service's sources and the `verdict` command's open no deploy phase and call no actuation step: the binary
+/// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
     let sources = [
@@ -514,6 +515,7 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
         include_str!("sources.rs"),
         include_str!("status.rs"),
         include_str!("state.rs"),
+        include_str!("verdict.rs"),
     ];
     for source in sources {
         for call in [

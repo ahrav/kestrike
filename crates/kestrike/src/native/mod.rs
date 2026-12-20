@@ -129,7 +129,7 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
-mod hosted;
+pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
 mod mempool;

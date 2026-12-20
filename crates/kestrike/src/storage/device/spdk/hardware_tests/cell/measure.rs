@@ -19,7 +19,9 @@ use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
-use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
+use super::record::{
+    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, ended, identity,
+};
 use super::samples::Samples;
 use super::shape::{Record, arena_pages};
 use super::state;
@@ -29,7 +31,7 @@ use super::tools::{
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
@@ -40,6 +42,7 @@ const ATTRIBUTE_BYTES: usize = 4096;
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
+#[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
 const UNPUBLISHED: &str = "the samples file was not published";
 
@@ -80,6 +83,7 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
+#[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
@@ -186,6 +190,7 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -928,6 +933,7 @@ fn linked_claim(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
     admitted_by(state, line, step, || claimed(state, line))
 }
@@ -1735,6 +1741,7 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
     same_node_within(sys, rdev, serial, expected, NO_END)
 }
@@ -2468,6 +2475,7 @@ fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
 }
 
 /// `pinned` returns the pinned tools of `inputs`, or either refusal of [`tools_of`] as its text.
+#[cfg(test)]
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
     tools_of(inputs).and_then(|image| image)
 }
@@ -2499,6 +2507,7 @@ pub(crate) struct Checked {
 
 impl Checked {
     /// `targets_sha256` returns the sealed copy's digest where `inputs.targets` names a file and `None` otherwise.
+    #[cfg(test)]
     pub(crate) fn targets_sha256(&self) -> Option<&str> {
         self.targets.as_ref().map(Pinned::sha256)
     }
@@ -3026,6 +3035,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     );
     let locked = sealing.is_some();
     drop(copy);
+    let ended = busy_relayed(ended, ran.as_ref().ok());
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     // When custody remains, the stop mark belongs in the directory where the driver ran under that lock.
     let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
@@ -3046,6 +3056,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }
@@ -3063,4 +3077,5 @@ pub(crate) fn built_at_the_shipped_tick() {
     );
 }
 
+#[cfg(test)]
 mod recovery_tests;

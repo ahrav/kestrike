@@ -17,7 +17,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, forward, run};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
@@ -52,13 +52,47 @@ pub(crate) struct Ran {
     pub(crate) opens: Vec<OpenRecord>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
+    pub(crate) busy: Vec<(&'static str, Busy)>,
     pub(crate) cut: Option<Cut>,
+}
+
+/// `Busy` records one phase's timed loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Busy {
+    pub(crate) turns: Turns,
+    /// `span_us` is the phase's `end_us - begin_us`, clamped at zero.
+    pub(crate) span_us: u64,
+    /// `cpu_ns` measures `CLOCK_PROCESS_CPUTIME_ID` elapsed across the timed loop. A failed reading or a decrease yields `None`.
+    pub(crate) cpu_ns: Option<u64>,
+    /// `owner_cpu_ns` measures `CLOCK_THREAD_CPUTIME_ID` elapsed across the same loop, on the thread that runs it.
+    pub(crate) owner_cpu_ns: Option<u64>,
+}
+
+fn processor() -> [Option<u64>; 2] {
+    let clocks = [
+        libc::CLOCK_PROCESS_CPUTIME_ID,
+        libc::CLOCK_THREAD_CPUTIME_ID,
+    ];
+    clocks.map(crate::storage::os::clock_ticks)
+}
+
+pub(crate) fn spent(ahead: [Option<u64>; 2], behind: [Option<u64>; 2]) -> [Option<u64>; 2] {
+    std::array::from_fn(|clock| {
+        let read = behind[clock].zip(ahead[clock]);
+        read.and_then(|(behind, ahead)| behind.checked_sub(ahead))
+    })
 }
 
 impl Ran {
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn busy_in(&self, phase: &str) -> Option<Busy> {
+        let ran = self.busy.iter().find(|(name, _)| *name == phase);
+        ran.map(|&(_, busy)| busy)
     }
 
     pub(crate) fn drained_hit(&self) -> Option<Cut> {
@@ -131,6 +165,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    busy: Vec<(&'static str, Busy)>,
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -588,7 +623,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
-        let ran = run(
+        let ahead = processor();
+        let ran = counted(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
@@ -596,15 +632,25 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut |sample| samples.take(sample),
         );
+        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         drop(ops);
         self.drained.push((span.phase, drained));
         let ended = match ran {
-            Ok(end_us) => {
+            Ok((end_us, turns)) => {
                 let closed = match span.phase {
                     "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
                     _ => samples.end(end_us),
                 };
+                if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
+                    let busy = Busy {
+                        turns,
+                        span_us: spanned.end_us.saturating_sub(spanned.begin_us),
+                        cpu_ns,
+                        owner_cpu_ns,
+                    };
+                    self.busy.push((span.phase, busy));
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             Err(cut) => Err(unwritten(cut, samples.rows())),
@@ -808,6 +854,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
 }
 
 /// `five_phases` checks `tape` against `plan`, then runs load, steady, saturation, restart and refill in order over `bench`, with a zeroing and a session draw ahead of the load and ahead of the refill. `Ran.cut` names the step that ended the run early, and `Ran.opens` holds every open record in order, refusals included.
+#[cfg(test)]
 pub(crate) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -834,6 +881,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             samples,
             opens,
             drained: Vec::new(),
+            busy: Vec::new(),
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -847,6 +895,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         opens,
         step,
         drained: Vec::new(),
+        busy: Vec::new(),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -855,6 +904,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         samples: runner.samples,
         opens: runner.opens,
         drained: runner.drained,
+        busy: runner.busy,
         cut,
     }
 }
