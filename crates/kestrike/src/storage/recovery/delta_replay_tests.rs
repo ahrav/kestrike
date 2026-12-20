@@ -935,6 +935,68 @@ fn a_superseded_entry_bars_its_units_and_slot_from_earlier_levels() {
     assert_eq!(load.report.superseded, ids(&[moved]));
 }
 
+/// The report sums the units of the entries the replay superseded, each by its whole extent slice, and of no other
+/// entry. Of the first suffix's inserts, one is superseded by a later insert of its key, one by a later level's entry
+/// on its slot alone and one, of two extents, by a later level's entry on a unit of its second extent: one, two and
+/// five units. The insert a removal excludes, the two inserts of the second suffix that share a unit and withhold
+/// each other, and the live inserts add none, so the suffix-only replay sums eight units. The batch replay resolves
+/// a checkpoint entry of three units with them, which a later level supersedes on a unit, and sums eleven; the patch
+/// gives that entry the fate `Superseded`, whose units the slot's classification sums.
+#[test]
+fn the_report_sums_the_units_of_the_superseded_entries_and_of_no_other() {
+    let by_key = owner(0, &[(0, 1)]);
+    let by_slot = owner(1, &[(10, 2)]);
+    let by_unit = owner(2, &[(20, 2), (30, 3)]);
+    let gone = owner(3, &[(40, 4)]);
+    let kept = owner(4, &[(50, 1)]);
+    let mut later_key = owner(5, &[(60, 1)]);
+    later_key.key = by_key.key;
+    let mut slot_bar = owner(1, &[(70, 1)]);
+    slot_bar.allocation += 1;
+    let unit_bar = owner(6, &[(31, 1)]);
+    let pair = [owner(7, &[(80, 1)]), owner(8, &[(79, 2)])];
+    let base = owner(9, &[(90, 3)]);
+    let base_bar = owner(10, &[(92, 1)]);
+    let first = [&by_key, &by_slot, &by_unit, &gone, &kept];
+    let second = [
+        &later_key, &slot_bar, &unit_bar, &pair[0], &pair[1], &base_bar,
+    ];
+    let inserts = |level: &[&CaptureEntry]| -> Vec<Record> {
+        (level.iter().map(|&entry| Record::Insert(entry.clone()))).collect()
+    };
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &inserts(&first)));
+    let mut records = inserts(&second);
+    records.push(remove(&gone, Cause::Invalidate));
+    let end = medium.write(head, packed(head, &records));
+    let chain = [suffix(0, head, head), suffix(head, end, end)];
+    let (live, report, patch) = medium.patch(0, &chain);
+    let mut superseded = report.superseded.clone();
+    superseded.sort_by_key(|id| id.key);
+    assert_eq!(
+        superseded,
+        ids(&[by_key.clone(), by_slot.clone(), by_unit.clone()])
+    );
+    assert_eq!(
+        (report.superseded_units, report.withheld.len()),
+        (1 + 2 + 5, 2),
+        "the suffix-only replay sums the units of its three superseded inserts and of no excluded, withheld or \
+         live one"
+    );
+    assert_eq!(
+        (report.excluded.as_slice(), live.len()),
+        (&ids(std::slice::from_ref(&gone))[..], 5),
+        "premise: the removal excludes its insert, and five inserts stay live"
+    );
+    assert_eq!(patch.fate_of(&base), Fate::Superseded);
+    let load = medium.replay(std::slice::from_ref(&base), 0, &chain);
+    assert_eq!(
+        (load.report.superseded.len(), load.report.superseded_units),
+        (4, 1 + 2 + 5 + 3),
+        "the batch replay sums the checkpoint entry's three units beside the suffix's eight"
+    );
+}
+
 /// A record whose body fails to decode resets the assembler at that record alone: a REPLACE opened later in the
 /// same block, and completed in the next, still excludes its old identity, and its new one is dropped behind the hole.
 #[test]
@@ -1203,6 +1265,15 @@ fn the_patch_fate_of_a_base_entry_equals_its_batch_resolve_fate() {
         };
         let mut own = batch.report.clone();
         own.superseded.retain(|id| !ids(&base).contains(id));
+        // The batch replay sums the units of the base entries it superseded with the suffix's; the suffix-only
+        // report holds the suffix's alone.
+        let spanned = |entry: &CaptureEntry| {
+            let lens =
+                (entry.extents.iter()).map(|&bits| ExtentLocator::from_bits(bits).len_units());
+            lens.map(u64::from).sum::<u64>()
+        };
+        let gone = |entry: &&CaptureEntry| batch.report.superseded.contains(&identity_of(entry));
+        own.superseded_units -= base.iter().filter(gone).map(spanned).sum::<u64>();
         assert_eq!(report, own);
         let superseded = batch
             .report

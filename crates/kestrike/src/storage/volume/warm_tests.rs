@@ -1400,6 +1400,39 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
     );
 }
 
+/// The warm state's sum, which the installs hand to the suffix log, starts at the units of the entries the load
+/// found superseded and takes the conversions' omitted units beside them. A load is handed with five units for
+/// the slot's superseded entries and three for the suffix's, and the tenure's coverage holds key 2, an entry of
+/// one unit: behind the load the sum reads nine, and the count of omitted entries reads one, the conversion's
+/// alone, as it does for the same load with no superseded unit, whose sum reads one. The case reads the warm
+/// state alone; the histories of the unit capacity hold the hand-over to the log, by the fills that log refuses.
+#[test]
+fn the_warm_states_sum_starts_at_the_superseded_units_and_takes_the_conversions_omitted_units() {
+    let (store, entries, _) = written(3);
+    for (slot, suffix) in [(5, 3), (0, 0)] {
+        relaunch_covered(
+            &store,
+            &[key(2)],
+            |storage, _| {
+                let mut load = handed(storage, entries.clone());
+                (load.slot_superseded_units, load.suffix.superseded_units) = (slot, suffix);
+                load
+            },
+            |_, volume, control| {
+                settle(volume, control);
+                assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                let warm = volume.metadata.warm.as_ref().unwrap();
+                assert_eq!(
+                    (warm.omitted, warm.omitted_units),
+                    (1, slot + suffix + 1),
+                    "the sum holds the slot's {slot} superseded units, the suffix's {suffix} and the one unit \
+                     of the entry the conversion omitted, and the omission count holds that entry alone"
+                );
+            },
+        );
+    }
+}
+
 /// A chunk that dropped its first entry, as a seal drops a superseded one, names each entry it holds by the entry's
 /// place in the run: the places skip the dropped one and each reads its own entry back. The load installs the held
 /// entries from those places, so the dropped key misses at `Live` and each held key serves its own bytes.

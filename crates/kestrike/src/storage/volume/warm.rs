@@ -1171,8 +1171,10 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
-    /// The units of the entries the conversions omitted, which the installs hand to the tenure's suffix log
-    /// (`SuffixLog::omits`).
+    /// The units the installs hand to the tenure's suffix log (`SuffixLog::omits`). The stage starts the sum at the
+    /// units of the entries the load found superseded, the slot's and the suffix's, since a later load counts them
+    /// again once no unexcluded suffix entry supersedes their entries, and each landed conversion adds the units of
+    /// the entries it omitted. The count `omitted` holds the conversions' entries alone.
     omitted_units: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
@@ -1325,6 +1327,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             false => Stage::Convert,
         };
         let destinations = load.shards.len();
+        let superseded_units = load.slot_superseded_units + load.suffix.superseded_units;
         let queued = pieces(load.shards, lanes);
         let runs = 2 * queued.len();
         self.metadata.warm = Some(Box::new(Warm {
@@ -1342,7 +1345,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
-            omitted_units: 0,
+            omitted_units: superseded_units,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1863,10 +1866,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         pool.replaced();
         // The restored membership is recoverable from the named checkpoint and the suffixes over it, so every change
         // to it is recorded in the tenure's suffix or refused. The stored record also names the entries the
-        // conversion omitted, so the log charges their units to each recorded fill publication until a store step
-        // or suffix opening updates the log from a record naming this tenure's checkpoint and no foreign suffix
-        // while the tenure's set has no slot still fenced from the tenure's start
-        // (REFUSE-BEFORE-ACK of `storage::recovery::suffix`).
+        // conversion omitted and the entries the load found superseded, so the log charges the units of both to each
+        // recorded fill publication until a store step or suffix opening updates the log from a record naming this
+        // tenure's checkpoint and no foreign suffix while the tenure's set has no slot still fenced from the
+        // tenure's start (REFUSE-BEFORE-ACK of `storage::recovery::suffix`).
         capture.suffix.require();
         capture.suffix.omits(warm.omitted_units);
         let split = warm.split;

@@ -995,6 +995,11 @@ pub struct SlotLoad {
     pub suffix: SuffixReport,
     /// The slot's entries a suffix entry superseded.
     pub slot_superseded: u64,
+    /// The in-bounds units of those superseded entries, as the final unit rule counts a kept entry's. A later load
+    /// counts them again once no unexcluded suffix entry supersedes their entries, so the warm install starts the
+    /// units it hands the tenure's suffix log from them (`SuffixLog::omits`). The entries a record excluded and the
+    /// withheld entries add no unit here.
+    pub slot_superseded_units: u64,
     /// The slot's entries withheld because the reader does not admit their session.
     pub slot_withheld: u64,
     /// The slot's whole entries the decode found on its intact units, before the suffix.
@@ -1016,6 +1021,7 @@ impl SlotLoad {
             damage: None,
             suffix: SuffixReport::default(),
             slot_superseded: 0,
+            slot_superseded_units: 0,
             slot_withheld: 0,
             slot_found: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
@@ -1238,12 +1244,14 @@ impl DestGuard {
 }
 
 /// What dropped entries take from a destination's kept entries: their in-bounds units, their count, and among them
-/// the entries a patch superseded and the entries withheld for a session the reader does not admit.
+/// the entries a patch superseded, with the in-bounds units of those alone, and the entries withheld for a session
+/// the reader does not admit.
 #[derive(Debug, Default, Clone, Copy)]
 struct Gone {
     units: u64,
     dropped: u64,
     superseded: u64,
+    superseded_units: u64,
     withheld: u64,
 }
 
@@ -1252,6 +1260,7 @@ impl Gone {
         self.units += more.units;
         self.dropped += more.dropped;
         self.superseded += more.superseded;
+        self.superseded_units += more.superseded_units;
         self.withheld += more.withheld;
     }
 }
@@ -1269,8 +1278,9 @@ fn bit(bits: &[u64], at: usize) -> bool {
 }
 
 /// Drops from `chunk` each entry it still holds of a session the reader of `context` does not admit and, under a
-/// `patch`, each one the patch excludes or supersedes, and returns what the drops take. A chunk that drops no entry
-/// keeps an empty mask.
+/// `patch`, each one the patch excludes or supersedes, and returns what the drops take. The units of the entries the
+/// patch supersedes are summed apart from the other drops': an excluded entry and a withheld one add none to that
+/// sum. A chunk that drops no entry keeps an empty mask.
 fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone {
     let patch = patch.filter(|patch| !patch.is_empty());
     let (mut gone, mut dropped) = (Gone::default(), std::mem::take(&mut chunk.dropped));
@@ -1295,10 +1305,13 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
         if misfit || fate != Fate::Kept {
             dropped.resize(chunk.entries.len().div_ceil(64), 0);
             dropped[at / 64] |= 1 << (at % 64);
+            let units = units_of(extents, &context.limits);
+            let superseded = u64::from(fate == Fate::Superseded);
             gone.add(Gone {
-                units: units_of(extents, &context.limits),
+                units,
                 dropped: 1,
-                superseded: u64::from(fate == Fate::Superseded),
+                superseded,
+                superseded_units: superseded * units,
                 withheld: u64::from(misfit),
             });
         }
@@ -2406,6 +2419,7 @@ impl SlotDecode {
             };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
+        let slot_superseded_units = sum(|g| g.gone.superseded_units);
         let other = !failed.is_empty() && !self.tally.damaged;
         // Each destination's chunk list takes the suffix's chunk in place, so the load allocates no new list.
         let shards = (guards.into_iter().zip(chunks))
@@ -2428,6 +2442,7 @@ impl SlotDecode {
             }),
             suffix: report,
             slot_superseded,
+            slot_superseded_units,
             slot_withheld,
             slot_found: found,
             patch,

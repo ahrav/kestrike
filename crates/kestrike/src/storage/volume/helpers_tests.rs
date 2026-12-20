@@ -889,6 +889,19 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
         let mut report = batch.report.clone();
         report.superseded.retain(|id| !identities.contains(id));
         report.withheld.retain(|id| !identities.contains(id));
+        // The units of the checkpoint entries the batch replay superseded: the slot's sum holds them, and the
+        // suffix's report, which the batch replay's sum includes them in, leaves them out.
+        let spanned = |entry: &crate::storage::recovery::CaptureEntry| {
+            let lens = entry
+                .extents
+                .iter()
+                .map(|&bits| crate::storage::extent::ExtentLocator::from_bits(bits).len_units());
+            lens.map(u64::from).sum::<u64>()
+        };
+        let gone = (entries.iter().zip(&identities))
+            .filter(|(_, id)| batch.report.superseded.contains(id));
+        let slot_units: u64 = gone.map(|(entry, _)| spanned(entry)).sum();
+        report.superseded_units -= slot_units;
         let counts = (
             (batch.report.superseded.len() - report.superseded.len()) as u64,
             (batch.report.withheld.len() - report.withheld.len()) as u64,
@@ -910,6 +923,7 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
                     assert_eq!(&slot.load(), load, "{what}");
                     let slot_counts = (slot.slot_superseded, slot.slot_withheld);
                     assert_eq!((&slot.suffix, slot_counts), (&report, counts), "{what}");
+                    assert_eq!(slot.slot_superseded_units, slot_units, "{what}");
                     warm += 1;
                     (superseded, withheld) = (superseded + counts.0, withheld + counts.1);
                 }

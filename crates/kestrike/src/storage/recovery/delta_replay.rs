@@ -58,6 +58,12 @@ pub struct SuffixReport {
     pub excluded: Vec<Identity>,
     /// Identities a later entry of their key, or of a later level sharing a unit or slot, superseded.
     pub superseded: Vec<Identity>,
+    /// The payload units of the superseded entries, the sum over each one's extents. Each extent lies inside the
+    /// payload area, since a replay admits an insert only where it fits the reader's limits, so the sum counts an
+    /// entry as the slot reader's final unit rule counts a kept one. A later replay counts these units again once no
+    /// unexcluded entry supersedes their entries, so the warm install adds them to the units it hands the tenure's
+    /// suffix log (`SuffixLog::omits`).
+    pub superseded_units: u64,
     /// Identities withheld because an entry of their level shares a unit or slot.
     pub withheld: Vec<Identity>,
     /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
@@ -733,7 +739,8 @@ fn keys(entries: &[CaptureEntry], excluded: &[Identity]) -> Vec<u8> {
 /// Keeps at most one owner per key, payload unit and slot among the `entries` [`keys`] did not exclude, by ONE-OWNER,
 /// and returns the live ones. `entries` are shaped and in replay order with `levels[k]` entries through level `k`, and
 /// `fate` is their key fate. An entry conflicts with the latest entry of its slot and with every entry whose span
-/// overlaps one of its own.
+/// overlaps one of its own. The report takes the withheld and the superseded identities, and the units the superseded
+/// entries' extents span.
 fn resolve(
     mut entries: Vec<CaptureEntry>,
     mut fate: Vec<u8>,
@@ -785,6 +792,9 @@ fn resolve(
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
+    let units = |at: usize| claims(at).map(|(start, end)| end - start).sum::<u64>();
+    let superseded = (0..entries.len()).filter(|&at| fate[at] == 2);
+    load.superseded_units += superseded.map(units).sum::<u64>();
     let mut fates = fate.iter();
     entries.retain(|_| fates.next() == Some(&0));
     entries

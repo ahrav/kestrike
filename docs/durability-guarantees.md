@@ -191,8 +191,9 @@ So does ONE-UNIT-CAPACITY beside the list of every cell whose recovery loads ent
 - A cell whose recovery loads entries rests on ONE-UNIT-CAPACITY as well, which no cell's list names: before
   conversion the slot reader's final unit rule, when reached, refuses `Units` on a surviving total above its
   pool's unit capacity. When a recorded fill of a tenure that inherits reaches the unit check with the log open
-  and the charge for its conversion omissions positive, the check refuses the fill if the projected membership
-  unit count (an upper bound for sequences) and the outstanding charge together pass that capacity or overflow
+  and its omitted units positive, the units of the entries its warm load's conversion omitted and of the entries
+  that load found superseded, the check refuses the fill if the projected membership
+  unit count (an upper bound for sequences) and those units together pass that capacity or overflow
   (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK). This code passage came after the cited
   commit, so it is named without quotation. ONE-UNIT-CAPACITY of `docs/storage-assumptions.md` requires that every
   "tenure that can write or read a volume's retained history runs one unit capacity: the payload units of its pool less its reserve."
@@ -338,22 +339,41 @@ so an append or a publication that the suffix refuses was never acknowledged and
 
 A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, refuses one
 fill more under that rule: a fill that would take a later load of its record past the unit capacity, a pool's
-payload units less its reserve, by the entries its own warm load omitted. This is the risk the unit check addresses, not a measurement of the next load. When a recorded fill reaches
-the check with an open log and a positive charge for this tenure's conversion omissions, REFUSE-BEFORE-ACK adds
-the charge to the projected membership unit count (an upper bound for sequences) and refuses on overflow or a
-sum above capacity. A later replay may keep the omitted entries, so this check can refuse a fill the allocator
-could place; it does not refuse removals or invalidations. The refused fill is no loss: it was
+payload units less its reserve, by the entries its own warm load left out of its membership: the entries its
+conversion omitted and the entries it found superseded. This is the risk the unit check addresses, not a measurement of the next load. When a recorded fill reaches
+the check with an open log and positive omitted units, REFUSE-BEFORE-ACK adds
+them to the projected membership unit count (an upper bound for sequences) and refuses on overflow or a
+sum above capacity. The omitted units are two sums that the load's install hands to the log as one: the units of
+the entries the load's conversion omitted, and the units of the entries the load found superseded, which never
+reach the conversion: the checkpoint entries that its classification dropped and the suffix entries that its
+replay left superseded. The superseded units are charged whole from the tenure's first recorded fill; they are
+not netted against the units of the entry that supersedes theirs and not held back until that entry is
+removed. A later replay may keep the omitted entries, and it keeps a superseded entry once no unexcluded suffix
+entry supersedes it, as behind a recorded removal of the entry that superseded it, so this check can refuse a fill
+the allocator
+could place; it does not refuse removals or invalidations. Whom it can refuse: only a tenure that inherits whose
+omitted units are positive, and among those one whose conversion omitted nothing and whose load found an entry
+superseded. While the superseding entry stands unexcluded in the stored record, a later load would not count the
+superseded entry, so such a tenure can refuse a fill that a later load would have held. That is the cost of
+charging the entry ahead of its return; the charge is taken there because no removal is refused and a removal can
+return an entry of more units than it frees. Where the superseding entry is itself one the load left out, omitted
+by the conversion or superseded in its turn, no record of the tenure excludes it, and each of the entries is
+charged whole, though they named one range of units in turn. The slot reader's final rule holds the kept entries
+alone, so a load can install with membership units and omitted units that together pass the capacity, as over a
+record whose writer ran no such charge; the tenure then refuses every recorded fill, a refill of equal units among
+them. An
+entry that a record excluded is charged nothing, so a refill of a standing member, whose record names its
+incumbent, charges nothing for that incumbent. The refused fill is no loss: it was
 never acknowledged, nothing of it is recorded or published, and its claims return. The omitted units stay charged
 until, with no checkpoint slot still held from the tenure's start, a store step or suffix opening updates the
 log from a record naming that tenure's checkpoint and no foreign suffix, so a tenure that publishes no
 checkpoint of its own keeps the bound until it ends. The bound rests on
 ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure that can write or read a volume's retained
 history runs one unit capacity. It charges
-the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
+the entries that the load's conversion omitted and the entries that the load found superseded, and nothing else.
+An entry in a suffix block that the load read
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
 a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
-An entry that an earlier tenure's load omitted and that the tenure's own load found superseded by a later fill
-stands outside it as well: in the registered history that tenure records the fill's removal, runs its pool's service and then acknowledges another key's fill clear of the earlier entry's slot and units. The next load reads the earlier entry from the same checkpoint and the whole removal from the suffix. With no record excluding the earlier entry and no other insert superseding it, its units count before conversion and the load refuses `Units` with the cause `Limit`.
 The entry of 2026-12-18 in `docs/DECISIONS.md` names the evidence for the bound and its class.
 
 | Loss | What is lost | Recorded cause | Stating places |

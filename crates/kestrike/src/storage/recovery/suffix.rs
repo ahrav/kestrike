@@ -35,28 +35,41 @@
 //!   covers the pool's slots refuses no publication of members of one extent under this rule.
 //!   A tenure that inherits also keeps a unit bound for a recorded fill publication
 //!   ([`past_unit_capacity`](SuffixLog::past_unit_capacity)): the fill is refused where the units of the membership it
-//!   leaves and the units of the entries the tenure's warm load omitted ([`omits`](SuffixLog::omits)) together pass
-//!   the unit capacity, a pool's payload units less its reserve, or overflow. Conversion leaves the omitted
-//!   entries' units free. The log charges them because a later replay may keep them. Before conversion the reader's
-//!   final unit rule, when reached, refuses `Units` on a surviving unit total above capacity. A sum equal to the capacity is
-//!   admitted, as that load admits it. The omitted units return to zero only where, with no checkpoint slot still
-//!   held from the tenure's start, a store step or suffix opening updates the log from a record naming this tenure's
-//!   checkpoint and no foreign suffix: its replay rebuilds none of the omitted entries; a tenure whose log gets no
-//!   such update keeps them until it ends. The unit bound reaches a recorded fill publication alone: no
-//!   removal and no invalidation is refused under it, a tenure whose load omitted nothing is refused nothing, and a
-//!   tenure that inherits can refuse a fill that its allocator could place. The comparison stands ahead of the
+//!   leaves and the omitted units ([`omits`](SuffixLog::omits)) together pass the unit capacity, a pool's payload
+//!   units less its reserve, or overflow. The omitted units are the units of the entries that the stored record
+//!   names and the tenure's warm load left out of its membership, in two sums. One is of the entries its conversion
+//!   omitted, whose units the conversion leaves free. The other is of the entries its replay found superseded, which
+//!   never reach the conversion: the checkpoint's, which the load's classification drops, and the suffix's, which
+//!   the replay's resolution drops. The log charges both because a later replay may keep them: it keeps an omitted
+//!   entry as it stands, and a superseded one once no unexcluded suffix entry supersedes it, as behind a recorded
+//!   removal of the entry that superseded it. Before conversion the reader's final unit rule, when reached, refuses
+//!   `Units` on a surviving
+//!   unit total above capacity. A sum equal to the capacity is admitted, as that load admits it. The omitted units
+//!   return to zero only where, with no checkpoint slot still held from the tenure's start, a store step or suffix
+//!   opening updates the log from a record naming this tenure's checkpoint and no foreign suffix: its replay
+//!   rebuilds none of the entries the load left out; a tenure whose log gets no such update keeps them until it
+//!   ends. The unit bound reaches a recorded fill publication alone: no removal and no invalidation is refused under
+//!   it. It can refuse only a tenure whose omitted units are positive, and among those one whose conversion omitted
+//!   nothing and whose load found an entry superseded. The superseded units are charged whole from the tenure's
+//!   first recorded fill, neither netted against the units of the entry that supersedes theirs nor held back until
+//!   that entry is removed: no removal is refused, and a removal can return an entry of more units than it frees.
+//!   So while the superseding entry stands unexcluded in the stored record, such a tenure can refuse a fill that a
+//!   later load of its record would have held, until the omitted units return to zero as above or the tenure ends.
+//!   Where the superseding entry is itself one the load left out, omitted by the conversion or superseded in its
+//!   turn, no record of the tenure excludes it: each of the entries is charged whole, though they named one range
+//!   of units in turn, and stays charged until the omitted units return to zero. The reader's final rule holds the
+//!   kept entries alone, so a load can install with membership units and omitted units that together pass the
+//!   capacity, as over a record whose writer ran no such charge; the tenure then refuses every recorded fill, a
+//!   refill of equal units among them, until the omitted units return to zero. A tenure that inherits can so
+//!   refuse a fill that its allocator could place. The comparison stands ahead of the
 //!   publication's suffix record, its index publication and its acknowledgment; the payload's writes and the bind of
 //!   the slot's record come before it, and a refused fill returns its claims as every refused publication does.
-//!   The unit check adds the outstanding charge for this tenure's conversion omissions to the unit count the
-//!   recorded fill would leave in the membership (an upper bound for sequences). It evaluates that sum only with
-//!   the log open and the charge positive. An entry in a suffix
-//!   block that the load took for the unflushed tail, an entry of a checkpoint unit that failed its checks, and an
-//!   entry that an earlier tenure's load omitted and this tenure's replay found superseded by a later fill stand
-//!   outside the extra charge: in each case a tenure can acknowledge a fill and a later load of its record can
-//!   refuse `Units`. In the registered superseded-entry history the tenure that saw supersession records the
-//!   superseding fill's removal, services its pool and acknowledges another key's fill clear of the earlier slot
-//!   and units. The next load reads the earlier entry from the same checkpoint and the whole removal from the suffix;
-//!   no replayed removal excludes the earlier identity and no unexcluded insert claims its key, slot or units.
+//!   The unit check adds the omitted units to the unit count the recorded fill would leave in the membership (an
+//!   upper bound for sequences). It evaluates that sum only with the log open and the omitted units positive. An
+//!   entry that a record excludes joins neither sum, so the incumbent that a refill's replacement names is charged
+//!   nothing, and neither does an entry withheld for its session. An entry in a suffix block that the load took for
+//!   the unflushed tail and an entry of a checkpoint unit that failed its checks stand outside the charge: behind
+//!   either a tenure can acknowledge a fill and a later load of its record can refuse `Units`.
 //! - ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests: Every tenure that
 //!   can write or read a volume's retained history runs one effective pool slot count, and that count is at most the
 //!   volume layout's entry cap. No code enforces either half. With pools of different counts a successor can
@@ -193,7 +206,9 @@ pub struct SuffixLog {
     /// Whether the store's record names a checkpoint or a suffix of another tenure, whose replay this tenure cannot
     /// count: set by [`inherits`](Self::inherits).
     inherited: bool,
-    /// The charge for the units this tenure's warm conversion omitted, set by [`omits`](Self::omits) without
+    /// The omitted units, the charge for the entries this tenure's warm load left out of its membership: the units
+    /// of the entries its conversion omitted and of the entries its replay found superseded. Set by
+    /// [`omits`](Self::omits) without
     /// tracking which entries a later replay keeps, and cleared by [`inherits`](Self::inherits) when told of a
     /// named checkpoint and no checkpoint or suffix of another tenure while the tenure's set has no slot
     /// still fenced from the tenure's start.
@@ -333,8 +348,9 @@ impl SuffixLog {
     /// that names a checkpoint and suffixes of this tenure alone the bound is the membership: a replay of it keeps
     /// only entries that were members, and the tenure's next checkpoint holds every member at its cut. Such a
     /// record, `replaced` and not `inherited`, also returns the omitted units of [`omits`](Self::omits) to zero,
-    /// since its replay rebuilds no entry the tenure's load omitted; a record that names no checkpoint leaves
-    /// them, and so does a record read while the set still fences the slot it fenced at the tenure's start.
+    /// since its replay rebuilds no entry the tenure's load omitted or found superseded; a record that names no
+    /// checkpoint leaves them, and so does a record read while the set still fences the slot it fenced at the
+    /// tenure's start.
     pub fn inherits(&mut self, inherited: bool, replaced: bool) {
         self.inherited = inherited;
         if replaced && !inherited {
@@ -342,8 +358,10 @@ impl SuffixLog {
         }
     }
 
-    /// Records the units of the entries this tenure's warm load omitted, `units`, the sum over each omitted entry's
-    /// extents. The load left those units free, but the log keeps their charge for [`past_unit_capacity`](Self::past_unit_capacity)
+    /// Records the omitted units, `units`: the units of the entries this tenure's warm load left out of its
+    /// membership though the stored record names them. The load's install hands their sum over the extents of each
+    /// entry its conversion omitted and of each entry its replay found superseded. The membership holds none of
+    /// those entries, but the log keeps their charge for [`past_unit_capacity`](Self::past_unit_capacity)
     /// until [`inherits`](Self::inherits) clears it, whether or not a later replay keeps the entries.
     pub fn omits(&mut self, units: u64) {
         self.omitted_units = units;
@@ -352,10 +370,11 @@ impl SuffixLog {
     /// Whether the units a replay of the stored record could rebuild, after a recorded fill publication that leaves
     /// a membership of `units()` units, pass `capacity`, the unit capacity of the pool: its payload units less its
     /// reserve, the bound a warm load's final rule holds the units of its set to. Those units are `units()` and the
-    /// units of the entries the tenure's warm load omitted ([`omits`](Self::omits)). A sum equal to `capacity` is
-    /// within it, as that rule admits it, and a sum that overflows is past it. False while admission is not open,
-    /// when `record` refuses every change, and while the load omitted no unit, so a tenure with nothing omitted is
-    /// refused nothing under this bound; `units` is called in neither case.
+    /// omitted units ([`omits`](Self::omits)), the units of the entries the tenure's warm load omitted or found
+    /// superseded. A sum equal to `capacity` is within it, as that rule admits it, and a sum that overflows is past
+    /// it. False while admission is not open, when `record` refuses every change, and while the omitted units read
+    /// zero, when the bound refuses nothing; `units` is called in neither case. The omitted units can be positive
+    /// for a tenure whose conversion omitted no entry, where its load found an entry superseded.
     pub fn past_unit_capacity(&self, units: impl FnOnce() -> u64, capacity: u64) -> bool {
         self.open.is_some()
             && self.omitted_units > 0

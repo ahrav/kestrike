@@ -4223,7 +4223,11 @@ fn in_one_window(range: DeviceRange) -> bool {
 /// random read and job orders, get the verdict of the guard over the checkpoint and, once it passes, of the batch
 /// replay of the suffixes over the checkpoint followed by the batch guard over its live entries: the same final
 /// entries, the same report of the suffix's entries, and the counts of checkpoint entries the suffix superseded and of
-/// checkpoint entries both paths withhold for a session the reader does not admit. The cases reach such entries,
+/// checkpoint entries both paths withhold for a session the reader does not admit. The units of the superseded entries
+/// are held to a count of their own: for each identity the batch replay names superseded, the units of its extents,
+/// read from the checkpoint's rows for the slot's sum and from the records that insert the entry for the suffix's, so
+/// an entry that a record excluded or that either path withheld adds none; a case reaches a superseded checkpoint
+/// entry of more than one unit, which tells that sum from a count of entries. The cases reach such entries,
 /// exclusion and supersession of checkpoint entries, withheld pairs, damage and tails, every rule the final set can
 /// fail, a slot torn in its last unit beside a suffix that changes its kept entries, suffixes that wrap the delta region
 /// and a cut inside a suffix. The reader issues its suffix reads first, each inside one window and the delta region.
@@ -4233,6 +4237,8 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     let mut rng = SplitMix64::new(0x1445B);
     let (mut refusals, mut reach, mut keep_superseded) =
         (std::collections::BTreeSet::new(), [0; 10], false);
+    let mut reached_units = false;
+    let mut reached_wide = false;
     for case in 0..300 {
         let (mut entries, mut limits) = match case % 3 {
             0 => generated(&mut rng),
@@ -4342,11 +4348,34 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
         report.withheld.retain(|id| !identities.contains(id));
         let superseded = batch.report.superseded.len() - report.superseded.len();
         let withheld = batch.report.withheld.len() - report.withheld.len();
+        // The units of each entry the batch replay names superseded, by the extents the entry holds.
+        let spanned = |held: &CaptureEntry| {
+            let id = crate::storage::recovery::delta::identity_of(held);
+            let named = batch.report.superseded.contains(&id);
+            let lens =
+                (held.extents.iter()).map(|&bits| ExtentLocator::from_bits(bits).len_units());
+            u64::from(named) * lens.map(u64::from).sum::<u64>()
+        };
+        let slot_units: u64 = entries.iter().map(spanned).sum();
+        let inserted = levels.iter().flatten().filter_map(|record| match record {
+            Record::Insert(new) | Record::Replace { new, .. } => Some(new),
+            Record::Remove { .. } => None,
+        });
+        let suffix_units: u64 = inserted.map(spanned).sum();
+        report.superseded_units = suffix_units;
         assert_eq!(
             (&slot.suffix, slot.slot_superseded, slot.slot_withheld),
             (&report, superseded as u64, withheld as u64),
             "case {case}"
         );
+        assert_eq!(
+            (slot.slot_superseded_units, batch.report.superseded_units),
+            (slot_units, slot_units + suffix_units),
+            "case {case}: the slot's sum holds the units of the checkpoint entries the suffix superseded, and \
+             the batch replay's the units of every superseded entry"
+        );
+        reached_units |= slot_units > 0 && suffix_units > 0;
+        reached_wide |= slot_units > superseded as u64;
         let excluded = identities
             .iter()
             .filter(|id| report.excluded.contains(id))
@@ -4382,6 +4411,11 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     assert!(
         reach.iter().all(|&count| count > 0),
         "every case kind is reached: {reach:?}"
+    );
+    assert!(
+        reached_units && reached_wide,
+        "a case holds superseded units in its slot and in its suffix at once, and a case holds a superseded \
+         checkpoint entry of more than one unit"
     );
     for refusal in ["Entries", "Units"] {
         assert!(

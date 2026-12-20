@@ -68,10 +68,11 @@ pub enum FillPublishError {
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
     /// (`SuffixLog::past_entry_cap`); nothing was recorded or published.
-    /// At the unit check a tenure can also refuse a fill that requires recording. If its log is open and the
-    /// charge for its conversion omissions is positive, the check adds the charge to the projected membership
+    /// At the unit check a tenure can also refuse a fill that requires recording. If its log is open and its
+    /// omitted units are positive, the units of the entries its warm load's conversion omitted and of the entries
+    /// that load found superseded, the check adds them to the projected membership
     /// unit count and refuses on overflow or a sum above the pool's payload units less its reserve
-    /// (`SuffixLog::past_unit_capacity`). A later replay may keep the omitted entries. The log can still charge
+    /// (`SuffixLog::past_unit_capacity`). A later replay may keep those entries. The log can still charge
     /// them after the tenure publishes its own checkpoint, until it learns of a record naming a checkpoint
     /// of this tenure and no foreign suffix while the tenure's set has no slot still fenced from the
     /// tenure's start. The bound assumes every tenure that can write or read a volume's retained history
@@ -548,11 +549,11 @@ fn install<'s, P: Platform>(
         if recording && capture.suffix.past_entry_cap(rows(), slots) {
             return Err(FillPublishError::History);
         }
-        // The unit bound charges the units this tenure's conversion omitted even when a later insert
-        // supersedes one of those entries in replay. The membership the publication
-        // leaves adds the candidate's units and loses its incumbent's when the incumbent is a member; the log asks
-        // for it only while it charges omitted units. The capacity is the one that load holds its set to: the
-        // pool's payload units less its reserve.
+        // The unit bound charges the log's omitted units, the units of the entries this tenure's conversion omitted
+        // and of the entries its load found superseded, whether or not a later replay keeps them. The membership
+        // the publication leaves adds the candidate's units and loses its incumbent's when the incumbent is a
+        // member; the log asks for it only while it charges omitted units. The capacity is the one that load holds
+        // its set to: the pool's payload units less its reserve.
         let units = || {
             let leaving = incumbent
                 .filter(|&old| member(old))

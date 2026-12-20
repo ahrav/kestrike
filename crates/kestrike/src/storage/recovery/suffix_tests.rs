@@ -108,12 +108,14 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert!(!log.needs_extension(1));
 }
 
-/// The unit bound of an open log, row by row: a log whose load omitted no unit is past no capacity; the units a
+/// The unit bound of an open log, row by row: a log whose omitted units read zero is past no capacity; the units a
 /// publication leaves and the omitted units together are within the capacity up to equality, past it one unit
 /// later, and past it where their sum overflows, also at the largest capacity, where a sum that saturated would
 /// equal the capacity; a log that is not open is past no capacity. A log that charges
 /// no omitted unit does not ask for the units the publication leaves. The omitted units
 /// return to zero when `inherited` is false and `replaced` is true, and stay charged for the other three pairs.
+/// The log takes the omitted units as one sum from the load's install: the table tells nothing of how many of them
+/// a conversion omitted and how many the load found superseded.
 #[test]
 fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
     const CAPACITY: u64 = 64;
@@ -148,8 +150,8 @@ fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
     widest.omits(1);
     assert!(!widest.past_unit_capacity(|| u64::MAX - 1, u64::MAX));
     assert!(widest.past_unit_capacity(|| u64::MAX, u64::MAX));
-    // A log that charges nothing asks for no membership: one that is not open, and an open one whose load omitted
-    // no unit.
+    // A log that charges nothing asks for no membership: one that is not open, and an open one whose omitted units
+    // read zero.
     let unasked =
         || -> u64 { panic!("a log that charges no omitted unit asked for the membership's units") };
     let mut closed = SuffixLog::default();

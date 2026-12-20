@@ -891,14 +891,14 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
 }
 
-/// Whether a read of `record` under the set `possible` may return the units the tenure's warm load omitted to zero
-/// (`SuffixLog::inherits`): `record` names a checkpoint and `possible` holds no starting fence. The set fences the
+/// Whether a read of `record` under the set `possible` may return the omitted units of the tenure's suffix log to
+/// zero (`SuffixLog::inherits`): `record` names a checkpoint and `possible` holds no starting fence. The set fences the
 /// slot named at the tenure's start until that slot first leaves it, which it does only where the acknowledged
 /// success of an own write that does not name it settles the set, as a Publish of the tenure does; the set takes no
 /// fence again, also where a later reservation names that slot, and a set whose tenure started over no named
 /// checkpoint fences none. While the fence stands, the checkpoint the load read, whose
-/// replay rebuilds the omitted entries, may be the one a later load reads, so a read returns no unit, whatever
-/// session its record's checkpoint carries.
+/// replay rebuilds the entries the load omitted or found superseded, may be the one a later load reads, so a read
+/// returns no unit, whatever session its record's checkpoint carries.
 fn replaced(possible: &PossiblyNamed, record: &ShardRecord) -> bool {
     record.checkpoint.is_some() && possible.fenced.is_none()
 }
@@ -1142,7 +1142,8 @@ struct Sampled {
 }
 
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
-/// checkpoint or a suffix of another tenure and whether it may return the units the tenure's warm load omitted
+/// checkpoint or a suffix of another tenure and whether it may return the log's omitted units, those of the
+/// entries the tenure's warm load omitted or found superseded
 /// (`SuffixLog::inherits`, `replaced`), so a read that names a checkpoint and suffixes of this tenure alone, under a
 /// set that holds no starting fence, returns those units to zero,
 /// raises the log's capacity to the floor `read`
