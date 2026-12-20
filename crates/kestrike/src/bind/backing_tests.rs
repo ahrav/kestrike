@@ -717,21 +717,37 @@ fn both_gates_decode_the_escapes_of_a_mount_point_and_a_root_that_hold_a_space()
     };
     let root = record_on("0:65", first, "/", &volatile);
     let own = record_on("8:65", state_id, "/shown here/kestrike", &point);
+    let above = record_on("8:65", state_id, "/shown", &scratch.base.join("srv"));
     let below = |root: &str| record_on("8:65", first + 1, root, &volatile.join("held here"));
     let rows = [
         (
             "a mount below the root that shows a directory above the state directory's place",
+            &own,
             below("/shown here"),
             Ok(true),
         ),
         (
             "a mount below the root that shows a directory whose name the place's first name extends",
+            &own,
             below("/shown"),
+            Ok(false),
+        ),
+        (
+            "a mount below the root whose root spells as an escape the space that the directory's place \
+             takes from its path below its mount point",
+            &above,
+            below("/shown/held here"),
+            Ok(true),
+        ),
+        (
+            "a mount below the root that shows a directory whose name that name of the place extends",
+            &above,
+            below("/shown/held"),
             Ok(false),
         ),
     ];
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
-    for (row, below, reading) in rows {
+    for (row, own, below, reading) in rows {
         let mounts = Mounts::shown(format!("{real}{root}{below}{own}"), &shown);
         seen.push((row, read()));
         drop(mounts);
@@ -749,9 +765,13 @@ fn both_gates_decode_the_escapes_of_a_mount_point_and_a_root_that_hold_a_space()
         "the premise: the record of the directory's mount spells the space in its root and in its mount \
          point as an escape: {own}"
     );
+    assert!(
+        !above.contains("\\040"),
+        "the premise: the record of the directory's mount above its path's space holds no escape: {above}"
+    );
     assert_eq!(
         seen, wanted,
         "(the mount below the root, (the held directory's reading, the path's gate, the lock's gate)): the \
-         second row is the control, which both gates admit"
+         second and the fourth row are the controls, which both gates admit"
     );
 }
