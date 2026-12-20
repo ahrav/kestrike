@@ -18,6 +18,7 @@ use crate::host::incarnation::{Early, Parking};
 use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
 use crate::host::wait_tests::keyed;
+use crate::storage::HolderRefusal;
 use crate::storage::gate_fixture::bounds_of;
 
 /// C's local record, the named standby's.
@@ -327,13 +328,16 @@ fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_o
         (
             left.recovery.kind,
             left.recovery.outcome,
-            left.recovery.attempts
+            left.recovery.attempts,
+            left.recovery.age_us
         ),
         (
             Some(RecoveryKind::Takeover),
             Some(RecoveryOutcome::Completed),
-            Some(1)
-        )
+            Some(1),
+            Some(AGE_US)
+        ),
+        "the attempt is dated on the witness clock, which reads 999 where the turn clock reads 0"
     );
 }
 
@@ -834,9 +838,10 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
     let Opening::Refused(Cause::Takeover(check)) = &ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
-    assert!(
-        matches!(check, crate::failover::takeover::Check::Holder(_)),
-        "{check:?}"
+    let unresolved = crate::failover::takeover::Check::Holder(HolderRefusal::Unresolved);
+    assert_eq!(
+        *check, unresolved,
+        "nobody holds the reservation of this table"
     );
     assert_eq!(
         class_of(ending.refusal),
@@ -1031,11 +1036,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
         assert_eq!((&ends[0].3, &ends[0].4), (stopped, custody), "{refused}");
         if refused {
             assert_eq!(*quiet, Exit::Rerun(Rerun::Takeover));
-            let holder = |check: &_| matches!(check, crate::failover::takeover::Check::Holder(_));
-            assert!(
-                matches!(open, Opening::Refused(Cause::Takeover(check)) if holder(check)),
-                "{open:?}"
-            );
+            let unresolved = crate::failover::takeover::Check::Holder(HolderRefusal::Unresolved);
+            assert_eq!(*open, Opening::Refused(Cause::Takeover(unresolved)));
             assert_eq!(*events, ["park", "told", "stop"]);
             assert_eq!(
                 (stopped, custody),
@@ -1052,8 +1054,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
 
 /// The caller's code that a standby's wait calls runs outside the wait's unwind boundary, while the fencer
 /// holds no disk. An unwind of the lookup of a peer's instance, which a takeover asks ahead of its write, and
-/// an unwind of the witness clock leave through the driver as they are, with no exit and no report of an open:
-/// nothing was written, and no device command ran.
+/// an unwind of the witness clock leave through the driver as they are: no connect ran, nothing was written,
+/// and no device command ran.
 #[test]
 fn an_unwind_of_the_caller_s_code_inside_a_standby_s_wait_leaves_through_the_driver_with_no_disk() {
     for (unwinding, text) in [
@@ -1065,8 +1067,11 @@ fn an_unwind_of_the_caller_s_code_inside_a_standby_s_wait_leaves_through_the_dri
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
         };
+        let connected = Rc::new(Cell::new(false));
+        let connects = Rc::clone(&connected);
         let drive = Drive {
             lookup_unwinds: unwinding == "lookup",
+            connecting: Box::new(move || connects.set(true)),
             ..nominated(&mut deliver)
         };
         let drive = match unwinding {
@@ -1086,6 +1091,59 @@ fn an_unwind_of_the_caller_s_code_inside_a_standby_s_wait_leaves_through_the_dri
             "{unwinding}: the unwind leaves as it is"
         );
         assert_eq!(shard_now(&world.store), before, "{unwinding}: no write");
+        assert!(!connected.get(), "{unwinding}: no connect");
         assert!(commands(&world.registry).is_empty(), "{unwinding}");
     }
+}
+
+/// A serving clock whose drop unwinds, as the authority of a tenure that is not brought up drops it.
+struct SourClock;
+
+impl ServingClock for SourClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for SourClock {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+        }
+    }
+}
+
+/// Behind a takeover's tenure whose uncalled vetting step unwound as it dropped, the driver takes the tenure's
+/// driver into the custody for the caller's stop ahead of the drop of what else the tenure held. Where that
+/// drop unwinds too, here through the serving clock its authority holds, no unwind leaves through the driver
+/// and the caller's stop still runs once, with the driver.
+#[test]
+fn a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still_reaches_the_stop()
+{
+    let (world, link) = (World::standby(), Link::default());
+    let witness = witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let drive = Drive {
+        vet: capturing_step(&calls, &drops, true),
+        clock: Box::new(SourClock),
+        ..nominated(&mut deliver)
+    };
+    let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+    let ran = std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+    let ending = ran.ending.expect("an incarnation that ended");
+    assert_eq!((calls.get(), drops.get()), (0, 1));
+    assert_eq!(
+        shard_now(&world.store).owner,
+        c_host(),
+        "the takeover committed"
+    );
+    assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(ran.events, ["park", "told", "stop"]);
+    assert_eq!(
+        (ending.stopped, ran.custody),
+        (Stopped::Custody(Ok(())), Some(Handed::Driver))
+    );
 }

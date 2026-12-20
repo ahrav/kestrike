@@ -822,9 +822,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     super::TWICE.set(twice);
     let _planted = Planted;
     // A park that outlasts its second period ends at the stop. The driver bounds each call of a park by a status
-    // period, and a standby's wait bounds each call of its view period by half the window the drive tells it,
-    // which is a status period under a plain drive's window.
-    let bound = STATUS_US.min(window_us / 2);
+    // period, and a standby's wait bounds each call of its view period by half the window the drive tells it
+    // and by one microsecond at the least, which is a status period under a plain drive's window.
+    let bound = STATUS_US.min(window_us / 2).max(1);
     let (periods, calls) = (Cell::new(0), Cell::new(0_u32));
     let parking = |bound_us: u64| {
         assert_eq!(bound_us, bound);
