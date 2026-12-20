@@ -188,7 +188,7 @@ jobs:
               | ([$m[] | objects | select(.type == "system" and .subtype == "api_retry")] | last) as $retry
               | ([$m[] | objects | select(.type == "assistant" and .error != null) | .error] | last) as $error
               | "subtype=\($r.subtype | word) is_error=\($r.is_error | flag) num_turns=\($r.num_turns | count) api_error_status=\(($r.api_error_status // $retry.error_status) | status) error_type=\(($error // $retry.error) | word)"
-              ' "$file" 2>/dev/null); then
+              ' "$file" 2>/dev/null) && [ -n "$line" ]; then
               class="execution_file=read $line"
             fi
           fi
