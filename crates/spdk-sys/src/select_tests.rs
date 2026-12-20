@@ -700,24 +700,41 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     }
 }
 
-/// The library's `INSTALL_PATCHES` is the digest of the build record of the install the build
-/// links, and no other digest. Over a copy of the host's install whose record states a digest
-/// that is no patch set of this tree, the build script's lines, as Cargo keeps them beside its
-/// output directory, hold that digest under `SPDK_SYS_INSTALL_PATCHES`. A build script that
-/// handed the commit's digest there, read the record under the install's library directory or
-/// its include root, or kept no digest, fails here on every install.
+/// The build script hands the library the digest of the build record of the install the build
+/// links, and no other digest. Over a copy of the host's install, the build script's lines, as
+/// Cargo keeps them beside its output directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value
+/// while the copy holds no record, and with the record's digest, which is no patch set of this
+/// tree, once the copy holds one and a changed `SPDK_SYS_ARCHIVES` reruns the script. A build
+/// script that handed the commit's digest in either place, read the record under the install's
+/// library directory or its include root, or kept no digest, fails here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let warm = Warm::new("install-patches-built");
+    let handed = |digest: &str, stated: &str| {
+        let built = warm.cargo(&["build"], digest, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = std::fs::read_to_string(lines).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(lines.lines().any(|held| held == line), "{lines}");
+    };
+    handed("no-record", "");
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     let stated = std::format!("Source: SPDK a DPDK b\nPatches: {APPLIED}\n");
     std::fs::write(&record, stated).unwrap();
-    let handed = std::fs::read_to_string(warm.built().out.with_file_name("output")).unwrap();
-    let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={APPLIED}");
-    assert!(handed.lines().any(|held| held == line), "{handed}");
+    handed("record", APPLIED);
+}
+
+/// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or
+/// `None` for the value of no bytes that an install without a digest gives.
+#[test]
+fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
+    let handed = env!("SPDK_SYS_INSTALL_PATCHES");
+    let digest = (!handed.is_empty()).then_some(handed);
+    assert_eq!(crate::INSTALL_PATCHES, digest);
 }
 
 /// The digest of the commit's patch set has two holders: the build script, which takes it of
