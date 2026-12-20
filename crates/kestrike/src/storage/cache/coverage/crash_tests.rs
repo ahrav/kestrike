@@ -698,6 +698,72 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     }
 }
 
+/// A stored page that reads saturated and holds entries refuses as malformed at a successor's fence: nothing of it
+/// is adopted and nothing is written (row one). The same flag with no entry fences as a saturated page (row two),
+/// and the same interval with the flag clear fences as an interval (row three). The two passing rows run first.
+#[test]
+fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
+    let held = entry(0, 5, 9);
+    let interval = super::encode_entries(&[held]);
+    let malformed = Err(Withdraw::Malformed { page: 0 });
+    let done = Ok(Progress::Done);
+    let every: &[u64] = &[0, 4, 5, 9, 10, u64::MAX];
+    for (row, saturated, entries, fenced, covered) in [
+        ("row two", true, Vec::new(), done, every),
+        ("row three", false, interval.clone(), done, &[5, 9][..]),
+        ("row one", true, interval, malformed, &[][..]),
+    ] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut writer = unfenced(&earlier());
+        assert_eq!(writer.fence(&mut client, 0), Ok(Progress::Done));
+        let basis = writer.known(0).unwrap().clone();
+        let planted = CoveragePage {
+            saturated,
+            entries,
+            ..basis.value().clone()
+        };
+        client.replace(&basis, planted.clone()).unwrap();
+        let before = commits(&store, 0);
+        let mut fencing = unfenced(&later());
+        let mut successor = process(&store, &MemLog::default());
+        assert_eq!(
+            fencing.fence(&mut successor, 0),
+            fenced,
+            "{row}: the fence of the planted page"
+        );
+        assert_eq!(fencing.known(0).is_some(), fenced.is_ok(), "{row}");
+        for &version in every {
+            assert_eq!(
+                fencing.partial().covers(&held.0, CacheVersion(version)),
+                covered.contains(&version),
+                "{row}: version {version}"
+            );
+        }
+        let stored = match fenced {
+            Ok(_) => CoveragePage {
+                fence: later().get(),
+                ..planted
+            },
+            Err(_) => {
+                assert_eq!(fencing.partial(), unfenced(&later()).partial(), "{row}");
+                planted
+            }
+        };
+        assert_eq!(page(&store, 0), stored, "{row}");
+        assert_eq!(
+            commits(&store, 0),
+            before + usize::from(fenced.is_ok()),
+            "{row}"
+        );
+        assert_eq!(
+            fencing.fence(&mut successor, 1),
+            fenced,
+            "{row}: the next page"
+        );
+    }
+}
+
 #[test]
 fn fence_earlier_write_held_across_the_successor_fence_is_refused() {
     let store = seeded();

@@ -1361,7 +1361,8 @@ pub enum Withdraw {
     /// saturated write, and any other error, lands here.
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
-    /// than `C_page`, or more intervals of one key than the tenure's interval bound.
+    /// than `C_page`, more intervals of one key than the tenure's interval bound, or the saturation flag beside
+    /// entries.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -1767,9 +1768,10 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Malformed`] when
-    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, or it holds more
-    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can;
-    /// [`Withdraw::Store`] for any other client error.
+    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, it holds more
+    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can,
+    /// or it reads saturated and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other
+    /// client error.
     fn checked(
         &self,
         page: u16,
@@ -1791,9 +1793,12 @@ impl Fencing {
             .collect();
         keys.sort_unstable();
         let bound = self.coverage.limits.intervals.max(1);
+        // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
+        // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
         if read.value().encoded_len() > self.coverage.limits.page_bytes
             || !entries_on(&read.value().entries, page, self.coverage.pages)
             || keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
+            || (read.value().saturated && !read.value().entries.is_empty())
         {
             return Err(Withdraw::Malformed { page });
         }
