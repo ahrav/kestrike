@@ -3029,10 +3029,12 @@ where
         None => Some("the device's release did not run"),
     };
     // The mark is no cut beside that refusal alone: beside a release that answered that the device is
-    // released, that did not run or that failed for another cause, a mark of this boot is a cut as any other.
+    // released, that did not run or that failed for another cause, a mark of this boot is a cut as any other,
+    // at whichever of the two reads it stood.
+    let standing = mark.or_else(|| own.then(|| UNPROVEN_STOP.to_owned()));
     let custody = [
         unfreed.map(str::to_owned),
-        (mark.filter(|_| !refused)).map(|mark| format!("a custody mark stands: {mark}")),
+        (standing.filter(|_| !refused)).map(|mark| format!("a custody mark stands: {mark}")),
     ];
     let cuts = [
         unstood,

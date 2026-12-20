@@ -3464,6 +3464,13 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         filling.in_flight = serde_json::from_value(flight).unwrap();
         stated(&filling);
         let unplaced = check_with(exercise, None, 3);
+        // The invalidation of that key at another version in flight names another act than the one with no
+        // row, and places no act of the pattern either.
+        let mut versioned = idle.clone();
+        let flight = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1});
+        versioned.in_flight = serde_json::from_value(flight).unwrap();
+        stated(&versioned);
+        let unplaced = [unplaced, check_with(exercise, None, 3)];
         // The rules that withhold a result at the recovery stand ahead of that judgment, over the recovery's
         // own reuse record. The hold's record names a range, and the reuse record of start 2 as one that
         // counts it: uncovered, the reuse left the recorded range uncovered; covered, that rule passes and the
@@ -3568,14 +3575,20 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         "an idle hold's record of start 1 rules the invalidation out, and the same recorded miss fails: \
          {report}"
     );
-    let (exit, result, report) = unplaced;
-    let told = report["no_result"].as_str().unwrap_or_default();
-    assert_eq!(
-        (exit, &result, told.contains("states the fill of key")),
-        (1, &Value::Null, true),
-        "a hold's record of start 1 with a fill in flight: the recorded miss is not judged, and the cycle is \
-         no result: {report}"
-    );
+    let whys = ["states the fill of key", "states the invalidate of key"];
+    for ((exit, result, report), why) in unplaced.into_iter().zip(whys) {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                exit,
+                &result,
+                told.contains(why) && told.contains("at version")
+            ),
+            (1, &Value::Null, true),
+            "a hold's record of start 1 with a fill in flight, or with the invalidation at another version \
+             in flight: the recorded miss is not judged, and the cycle is no result: {report}"
+        );
+    }
     let whys = [
         "the reuse covers 0 of the 1 ranges that start 1 recorded",
         "states the fill of key",
@@ -4313,6 +4326,15 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
             state::publish(dir, &end, ended.as_bytes()).unwrap();
             let unplaced = check_with(exercise, None, 3);
             std::fs::remove_file(dir.join(&end)).unwrap();
+            // The same where the open record of start 1 has left the directory: no start stands behind
+            // start 2 then either.
+            let open = dir.join(record_name("open", 1));
+            let mut away = dir.as_os_str().to_owned();
+            away.push(".open");
+            std::fs::rename(&open, &away).unwrap();
+            let unopened_start = check_with(exercise, None, 3);
+            std::fs::rename(&away, &open).unwrap();
+            let unplaced = [unplaced, unopened_start];
             // A standing failure beside the recorded miss stays as it reads.
             let stale = check_reading((exercise, acts), Standing::Covered, || ());
             let stale = (stale, reported());
@@ -4326,18 +4348,32 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
             std::fs::rename(&aside, &ledger).unwrap();
             // In place of the miss, a hit with other bytes at a key that is no filled key of the ledger, which
             // no pass over that ledger reads: the record is refused and names no hit.
-            let mut outside = tally.clone();
-            outside.missed.clear();
-            (outside.other, outside.exact, outside.read) =
+            let mut planted = tally.clone();
+            planted.missed.clear();
+            (planted.other, planted.exact, planted.read) =
                 (vec![99], tally.exact + 1, tally.read + 1);
-            outside.keys.push(99);
-            state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
+            planted.keys.push(99);
+            state::publish(dir, &name, line(&planted).as_bytes()).unwrap();
             let outside = (check(exercise), standing_check(exercise));
-            // The same record where the ledger leaves its name behind the standing check: the exercise holds
-            // no key 99, so the record names no hit beside a ledger that cannot be reopened either.
-            let moved = || std::fs::rename(&ledger, &aside).unwrap();
-            let unbounded = check_reading((exercise, acts), Standing::Holds, moved);
-            std::fs::rename(&aside, &ledger).unwrap();
+            // The same hit at the first key that the exercise does not hold, where the ledger leaves its name
+            // behind the standing check: the record names no hit beside a ledger that cannot be reopened
+            // either, behind an interrupted start and, with a clean end record of start 1 and no earlier start
+            // named, behind none.
+            let mut edge = planted.clone();
+            (edge.other, *edge.keys.last_mut().unwrap()) = (vec![KEYS], KEYS);
+            let beside_no_ledger = |record: &Reused| {
+                state::publish(dir, &name, line(record).as_bytes()).unwrap();
+                let moved = || std::fs::rename(&ledger, &aside).unwrap();
+                let checked = check_reading((exercise, acts), Standing::Holds, moved);
+                std::fs::rename(&aside, &ledger).unwrap();
+                checked
+            };
+            let behind = beside_no_ledger(&edge);
+            edge.earlier = None;
+            state::publish(dir, &end, ended.as_bytes()).unwrap();
+            let alone = beside_no_ledger(&edge);
+            std::fs::remove_file(dir.join(&end)).unwrap();
+            let unbounded = [behind, alone];
             state::publish(dir, &name, line(&tally).as_bytes()).unwrap();
             let record = Record::read(dir, base, 1).unwrap();
             let mut record = record.expect("the answer to the fill's ask");
@@ -4362,27 +4398,31 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
     let (stale, unopened, (outside, unbounded), (unrecorded, unplaced)) = sides;
-    let (exit, result, report) = unplaced;
-    let told = report["no_result"].as_str().unwrap_or_default();
-    assert_eq!(
-        (
-            exit,
-            &result,
-            result_of(&report),
-            told.contains("cell-reuse.2") && told.contains("names an earlier start or a range")
-        ),
-        (1, &Value::Null, &Value::Null, true),
-        "a reuse record that names a miss and an interrupted start, at a start that stands behind none: the \
-         record is not its start's own and its miss is not read, so the cycle is no result: {report}"
-    );
-    let (exit, out) = unbounded;
-    let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
-    assert_eq!(
-        (exit, result["ok"].as_bool()),
-        (0, Some(true)),
-        "a hit at a key that the exercise does not hold names no hit where the ledger cannot be reopened: \
-         the standing check's verdict stands: {out}"
-    );
+    for (exit, result, report) in unplaced {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                exit,
+                &result,
+                result_of(&report),
+                told.contains("cell-reuse.2") && told.contains("names an earlier start or a range")
+            ),
+            (1, &Value::Null, &Value::Null, true),
+            "a reuse record that names a miss and an interrupted start, at a start that stands behind none, \
+             with a clean end record of start 1 and with no open record of it: the record is not its \
+             start's own and its miss is not read, so the cycle is no result: {report}"
+        );
+    }
+    for (exit, out) in unbounded {
+        let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+        assert_eq!(
+            (exit, result["ok"].as_bool()),
+            (0, Some(true)),
+            "a hit at the first key that the exercise does not hold names no hit where the ledger cannot \
+             be reopened, behind an interrupted start and behind none: the standing check's verdict \
+             stands: {out}"
+        );
+    }
     let ((exit, out), report) = stale;
     let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
     assert_eq!(
@@ -6946,14 +6986,14 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
             "keys read and counts",
         ),
         (
-            pass(&[0, 1, 2, 3], 3, &[3], &[], 1),
+            pass(&[0, 1, 2, 3, 4], 4, &[4], &[], 1),
             "a miss behind the refill that covered the range, at which a pass ends",
-            "as its last read",
+            "ends at that read",
         ),
         (
-            pass(&[0, 1], 0, &[1], &[], 0),
+            pass(&[0, 1, 2, 3, 4], 3, &[4], &[], 0),
             "a miss behind the read that ended on its own error, at which a pass ends",
-            "as its last read",
+            "ends at that read",
         ),
         (
             pass(&[0, 1, 2, 3], 3, &[3], &[], 0),
@@ -7041,9 +7081,9 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
     );
     // The standing verdict holds and the record names no hit: the coverage of a record that no pass writes is
     // credited to no cycle.
-    let (verdict, void) = rule(&pass(&[0, 1, 2, 3], 3, &[3], &[], 1));
+    let (verdict, void) = rule(&pass(&[0, 1, 2, 3, 4], 4, &[4], &[], 1));
     let refusal = verdict.expect_err("the one range covered and a miss read behind that refill");
-    assert!(refusal.contains("as its last read") && void, "{refusal}");
+    assert!(refusal.contains("ends at that read") && void, "{refusal}");
 }
 
 /// A pass of `reuse` ends at the first hit with other bytes and at the refill that covers its last range, so no
@@ -10304,6 +10344,21 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
         (1, Some(json!(true))),
         "a release that answered that the device is released beside this boot's mark: no release was \
          refused under the mark, so the mark stands as a cut, and `CUSTODY` states the release as it answered"
+    );
+    // The same release where the mark arrives between the kill's two reads of it: the read through `marked`
+    // found none, and the mark that the read behind it finds is a cut all the same.
+    let mark = dir.join("cell-unstopped");
+    std::fs::remove_file(&mark).unwrap();
+    let placed = mark.clone();
+    let arriving = move || std::fs::write(&placed, FIRST_BOOT).unwrap();
+    MARKED.with(|hook| *hook.borrow_mut() = Some(Box::new(arriving)));
+    let late = run(Ok(()));
+    MARKED.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        (late, marked(dir)),
+        ((1, Some(json!(true))), Err(UNPROVEN_STOP.to_owned())),
+        "a mark of this boot that the kill's second read alone finds, beside a release that was not refused \
+         under it, is a cut"
     );
     let mark = dir.join("cell-unstopped");
     std::fs::remove_file(&mark).unwrap();
