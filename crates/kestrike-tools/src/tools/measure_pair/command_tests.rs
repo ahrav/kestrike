@@ -1827,6 +1827,41 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     }
 }
 
+/// A record's path is held as it is given to the system's bound for a path, `PATH_MAX` bytes
+/// with the ending NUL counted, though its directory and its last name go to the system
+/// apart and each fits. A path of one byte fewer than `PATH_MAX`, built of short names, is
+/// published and reads back through the path as given; a path of `PATH_MAX` bytes is refused
+/// with the system's words for a name too long and leaves no entry.
+///
+/// The case rejects a publication that holds the directory and the name to the bound apart,
+/// which publishes a record at a path that no reader can open as it was given.
+#[test]
+fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
+    let desk = Desk::new();
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let bound = usize::try_from(libc::PATH_MAX).expect("the bound is a count");
+    let sized = |bytes: usize, name: &str| {
+        let mut path = desk.path(name).into_os_string().into_vec();
+        let fill = bytes - path.len();
+        let filler = "./".repeat(fill / 2) + &"/".repeat(fill % 2);
+        let at = path.len() - name.len();
+        path.splice(at..at, filler.bytes());
+        assert_eq!(path.len(), bytes, "{name}");
+        PathBuf::from(OsString::from_vec(path))
+    };
+    let taken = sized(bound - 1, "taken.json");
+    assert_eq!(created(&taken, whole, File::sync_all, linked), Ok(()));
+    let record = fs::read_to_string(&taken).expect("the record reads by its path");
+    assert_eq!(record, "{}\n");
+    let past = sized(bound, "past.json");
+    let refused = created(&past, whole, File::sync_all, linked);
+    let refused = refused.expect_err("the path passes the bound");
+    let long = "the record is not written: File name too long (os error 36)";
+    assert!(refused.ends_with(long), "{refused}");
+    let entry = fs::symlink_metadata(desk.path("past.json")).expect_err("no entry is made");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+}
+
 /// One file behind both of a run's streams: it takes bytes until it holds its room of them
 /// and refuses every write behind that, as a file at its size limit does.
 #[derive(Clone)]

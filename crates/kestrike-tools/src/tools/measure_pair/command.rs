@@ -192,7 +192,9 @@ one, the command reads FILE's last name once in the held directory, with no link
 record's own file there is a record written; another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
 unknown and exits 1. A FILE that names a directory, by a slash, a . or a .. at its end, is
-refused.
+refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
+bound for a path, with the system's words for a name too long, also where its directory and its
+last name each fit.
 FILE's directory must stand on a file system that takes a file with no name
 (an open with O_TMPFILE), and the host must mount /proc, under whose thread-self/fd the command
 names the held directory and the open file by the calling thread's descriptors; where either
@@ -592,7 +594,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 ///
 /// # Errors
 ///
-/// The path with the cause: an empty path, a path that names a directory, a directory that
+/// The path with the cause: an empty path, a path that names a directory, a path of
+/// `PATH_MAX` bytes or more, with the system's words for a name too long, a directory that
 /// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
 /// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
 /// and the look at the name fails for another cause than a missing entry, the error says that
@@ -620,6 +623,12 @@ fn created(
     let Some(name) = name else {
         return Err(unwritten(named));
     };
+    // The directory and the name go to the system apart, so nothing there holds the path as
+    // it is given to the system's bound for a path, `PATH_MAX` bytes with the ending NUL
+    // counted: a record at a longer path could be opened by no reader of that path.
+    if !libc::c_int::try_from(whole.len()).is_ok_and(|bytes| bytes < libc::PATH_MAX) {
+        return Err(unwritten(io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
+    }
     let above = CString::new(directory.as_os_str().as_bytes());
     let above = above.map_err(|nul| unwritten(nul.into()))?;
     let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
