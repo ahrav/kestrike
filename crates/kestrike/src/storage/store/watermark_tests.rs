@@ -773,12 +773,12 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
 /// and for an absent file both answer `NotFound`.
 #[test]
 fn a_refused_log_file_names_its_cause_and_the_load_answers_its_kind_alone() {
+    use std::io::ErrorKind;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     use sha2::{Digest, Sha256};
 
     use super::Unloaded;
-    use crate::failover::records::CodecError;
 
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-unloaded", 0o700);
     let path = directory.join("watermark");
@@ -796,19 +796,22 @@ fn a_refused_log_file_names_its_cause_and_the_load_answers_its_kind_alone() {
             .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    let bare = |log: &FileLog| {
-        let error = log.load().unwrap_err();
-        (error.kind(), error.get_ref().is_none())
+    // What the log answers for the entry in place: the cause `checked` names, in its debug form or by the kind
+    // of its I/O error, and the kind of the load's error with whether that error holds no text of its own.
+    let answers = || {
+        let cause = log.checked().map(drop).map_err(|cause| match cause {
+            Unloaded::Io(error) => format!("Io({:?})", error.kind()),
+            other => format!("{other:?}"),
+        });
+        let load = log
+            .load()
+            .map(drop)
+            .map_err(|error| (error.kind(), error.get_ref().is_none()));
+        (cause, load)
     };
-    let refused = (std::io::ErrorKind::InvalidData, true);
 
     put(&sound, 0o600);
-    assert_eq!(
-        log.checked().ok(),
-        Some(mark.clone()),
-        "control: a sound file"
-    );
-    assert_eq!(log.load().ok(), Some(mark));
+    let loaded = (log.checked().ok(), log.load().ok());
 
     let later = super::WATERMARK_FORMAT + 1;
     let mut unsealed = sound.clone();
@@ -817,58 +820,61 @@ fn a_refused_log_file_names_its_cause_and_the_load_answers_its_kind_alone() {
     let digest = Sha256::digest(&other_format[..32]);
     other_format[32..64].copy_from_slice(&digest);
     put(&other_format, 0o600);
-    let cause = log.checked().unwrap_err();
-    assert!(
-        matches!(cause, Unloaded::Format(found) if found == later),
-        "{cause:?}"
-    );
-    let text = cause.to_string();
-    assert!(
-        text.contains(&format!("names format {later}"))
-            && text.contains(&format!("reads format {}", super::WATERMARK_FORMAT)),
-        "{text}"
-    );
-    assert_eq!(bare(&log), refused, "another format");
+    let text = log.checked().err().map(|cause| cause.to_string());
+    let mut seen = vec![("another format", answers())];
 
     let mut slot = sound.clone();
     slot[64 + 7] ^= 1;
-    let cut = &sound[..sound.len() - 64];
-    let digest = Unloaded::Bytes(CodecError::Checksum).to_string();
-    let length = Unloaded::Bytes(CodecError::Length).to_string();
-    for (case, bytes, expected) in [
-        (
-            "a version byte under the old digest",
-            &unsealed[..],
-            &digest,
-        ),
-        ("a changed slot byte", &slot[..], &digest),
-        ("a file cut by one slot", cut, &length),
-        ("an empty file", &[][..], &length),
+    for (case, bytes, mode) in [
+        ("a version byte under the old digest", &unsealed[..], 0o600),
+        ("a changed slot byte", &slot[..], 0o600),
+        ("a file cut by one slot", &sound[..sound.len() - 64], 0o600),
+        ("an empty file", &[][..], 0o600),
+        ("a mode of 0640", &sound[..], 0o640),
     ] {
-        put(bytes, 0o600);
-        let cause = log.checked().unwrap_err();
-        assert!(matches!(cause, Unloaded::Bytes(_)), "{case}: {cause:?}");
-        assert_eq!(&cause.to_string(), expected, "{case}");
-        assert_eq!(bare(&log), refused, "{case}");
+        put(bytes, mode);
+        seen.push((case, answers()));
     }
-    assert_ne!(digest, length);
-
-    put(&sound, 0o640);
-    let cause = log.checked().unwrap_err();
-    assert!(matches!(cause, Unloaded::Private), "{cause:?}");
-    assert_eq!(bare(&log), refused, "a mode of 0640");
-
     std::fs::remove_file(&path).unwrap();
-    let absent = log.checked().unwrap_err();
-    assert!(
-        matches!(&absent, Unloaded::Io(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "{absent:?}"
-    );
-    assert_eq!(log.load().unwrap_err().kind(), std::io::ErrorKind::NotFound);
-
+    seen.push(("an absent file", answers()));
     std::fs::create_dir(&path).unwrap();
-    let cause = log.checked().unwrap_err();
-    assert!(matches!(cause, Unloaded::Entry), "{cause:?}");
-    assert_eq!(bare(&log), refused, "a directory");
+    seen.push(("a directory", answers()));
     std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        loaded,
+        (Some(mark.clone()), Some(mark)),
+        "control: a sound file"
+    );
+    assert_eq!(
+        text,
+        Some(format!(
+            "the watermark file's header is whole and names format {later}, and this build reads format {}",
+            super::WATERMARK_FORMAT
+        ))
+    );
+    let refused = Err((ErrorKind::InvalidData, true));
+    let named = |cause: &str| Err(cause.to_owned());
+    assert_eq!(
+        seen,
+        [
+            (
+                "another format",
+                (named(&format!("Format({later})")), refused)
+            ),
+            (
+                "a version byte under the old digest",
+                (named("Bytes(Checksum)"), refused)
+            ),
+            ("a changed slot byte", (named("Bytes(Checksum)"), refused)),
+            ("a file cut by one slot", (named("Bytes(Length)"), refused)),
+            ("an empty file", (named("Bytes(Length)"), refused)),
+            ("a mode of 0640", (named("Private"), refused)),
+            (
+                "an absent file",
+                (named("Io(NotFound)"), Err((ErrorKind::NotFound, true)))
+            ),
+            ("a directory", (named("Entry"), refused)),
+        ]
+    );
 }
