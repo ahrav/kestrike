@@ -425,7 +425,9 @@ record's tenure while that owner's report is fresh, then `Silent` (`shard-silent
 
 An entry of the shard that the agent took before the hold leaves the reports first. The agent keeps the last
 status it took of a volume, whichever incarnation published it, and seals that status's entry until a later
-status of the volume replaces it (`receive` in `host/agent.rs`) or until the status is `STALE_US`, three status
+status of the volume replaces it (`receive` in `host/agent.rs`), until the final status of a bring-up held on a
+`collided` or `metadata-failed` load latches for the volume, which `receive` takes with no status row, or until
+the status is `STALE_US`, three status
 periods, past its arrival (`fresh_at`). An incarnation's `Starting` status, which its starter publishes before the
 recovery runs (`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`;
 `own_entry`): the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a status
@@ -735,7 +737,10 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
 - **Effect:** READ-ONLY
 - **Precondition:** the owner entry reads `entries.phase` held or `entries.ended` `held`.
 - **Target proof:** the shard record names a standby on another host, and the host part's `health` reads
-  `unhealthy`. With no standby named the bit stays `healthy` and no takeover ends the hold; it ends at a rerun, the
+  `unhealthy`, or, where the owner entry matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1, reads as
+  [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states. With no standby
+  named the bit stays `healthy` and no takeover ends the hold; it ends at a rerun, the
   fresh-host attach or a replacement on control-plane evidence of volume loss.
 - **Action:** read the hold's cause in the owner's report (`entries.recovery.check`, `.store`); read the standby
   host's report entry for the shard (its role and phase) and the shard's row in `status.json` (`state`,

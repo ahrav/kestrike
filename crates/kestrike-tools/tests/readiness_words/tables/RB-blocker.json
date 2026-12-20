@@ -201,7 +201,7 @@
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A restart held on a store error"}, {"before": "### Step S1: "}],
    "in": ["An entry of the shard that the agent took before the hold leaves the reports first",
-          "The agent keeps the last status it took of a volume, whichever incarnation published it, and seals that status's entry until a later status of the volume replaces it (`receive` in `host/agent.rs`) or until the status is `STALE_US`, three status periods, past its arrival (`fresh_at`)",
+          "The agent keeps the last status it took of a volume, whichever incarnation published it, and seals that status's entry until a later status of the volume replaces it (`receive` in `host/agent.rs`), until the final status of a bring-up held on a `collided` or `metadata-failed` load latches for the volume, which `receive` takes with no status row, or until the status is `STALE_US`, three status periods, past its arrival (`fresh_at`)",
           "An incarnation's `Starting` status, which its starter publishes before the recovery runs (`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`; `own_entry`)",
           "the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a status the held incarnation published behind its own",
           "While the agent seals the entry, `producer.missing` leaves the volume uncounted unless the entry's phase is `Standby` (`seal`)",
@@ -1150,5 +1150,13 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Action"}],
-   "in": ["A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable`, `collided`, `metadata-failed` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3."]}
+   "in": ["A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable`, `collided`, `metadata-failed` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3."]},
+  {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [{"step": "D1", "field": "Expected invariant"}],
+   "in": ["and where the owner's entry matches the final held-load form in the Target proof it reads as the paragraph on the health bit in [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states."]},
+  {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"step": "H1", "field": "Target proof"}],
+   "in": ["the host part's `health` reads `unhealthy`, or, where the owner entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, reads as [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states."]}
 ]}
