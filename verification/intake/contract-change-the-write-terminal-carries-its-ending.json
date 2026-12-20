@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-write-terminal-carries-its-ending",
+  "kind": "contract-change",
+  "changed": "Items that rows of verification/models/links.json cite changed: Volume::apply of crates/kestrike/src/storage/volume/tick.rs hands apply_write and apply_run of crates/kestrike/src/storage/volume/write.rs the terminal's Ending in place of a written flag, and end_member takes the new Ending::Device for a Failed terminal whose failure is Device or Short, on which it fails the write set as for any failed terminal and sets the slot word's WRITE_FAILED mark ahead of release_right. The rows of tla/Lifecycle.tla's SFail and DTerminal and of tla/Recovery.tla's Land keep their pairing; their notes state the ending and the mark, and their digests are recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The actions SFail, DTerminal and Land read the write set's failure, which the code applies as before; the mark leads to the hold that the record failed-write-extent-held-for-the-tenure states."
+  }
+}

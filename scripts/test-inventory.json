@@ -4221,7 +4221,9 @@
             "storage::expire_tests::negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor",
             "storage::expire_tests::the_candidate_ends_the_run_at_every_position_of_steps_and_remainder",
             "storage::extent::allocator_tests::a_budget_one_visit_short_refuses_and_changes_nothing",
+            "storage::extent::allocator_tests::a_full_hold_set_refuses_with_the_tables_unchanged",
             "storage::extent::allocator_tests::a_full_index_drops_its_smallest_run_and_a_miss_falls_back_to_first_fit",
+            "storage::extent::allocator_tests::a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent",
             "storage::extent::allocator_tests::a_merge_takes_the_longest_run_across_a_chunk_boundary_and_through_a_free_chunk",
             "storage::extent::allocator_tests::a_restored_index_of_deep_trees_keeps_the_largest_runs",
             "storage::extent::allocator_tests::a_return_between_two_free_runs_leaves_one_run",
@@ -4725,6 +4727,7 @@
             "storage::sequence_tests::the_return_work_covers_each_form",
             "storage::sequence_write_tests::a_complete_placement_refused_at_its_revalidation_returns_every_extent_and_its_slot",
             "storage::sequence_write_tests::a_complete_placement_refused_for_budget_at_each_revalidation_step_returns_its_slot",
+            "storage::sequence_write_tests::a_failed_sequence_at_the_hold_cap_holds_its_last_extent_and_returns_the_rest_as_one_run",
             "storage::sequence_write_tests::a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent",
             "storage::sequence_write_tests::a_fill_counts_every_unit_of_its_object_from_its_reservation",
             "storage::sequence_write_tests::a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row",
@@ -5554,7 +5557,10 @@
             "storage::volume::write_tests::the_first_command_installs_one_right_and_the_next_command_adds_none",
             "storage::volume::write_tests::the_first_command_of_a_second_interval_installs_the_right_again_from_zero",
             "storage::word::tests::a_reserved_bit_fails_every_transition",
+            "storage::word::tests::the_failed_write_mark_is_well_formed_on_a_filling_or_retired_word_alone",
             "storage::word::tests::the_layout_is_pinned",
+            "storage::write_hold_tests::each_write_terminal_holds_or_returns_its_fill_s_extent",
+            "storage::write_hold_tests::seventeen_failed_fills_hold_to_the_cap_and_return_the_rest",
             "storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight"
           ]
         }

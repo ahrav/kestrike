@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-key-operations-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "The invariant of record key-operations-trace-correspondence states the projection the replay of quint/keyops.qnt reads the raw ledger through. The model's service returns a write-failed slot's unit to its free term, and the storage now keeps that unit in the allocator's hold set for the tenure. The replay in crates/kestrike/src/storage/keyops_replay_tests.rs counts the units of the hold set among the model's free units and out of waste, and asserts that the hold set holds one unit for each write-failed slot that service returned in the run. The model and its committed traces are unchanged: a held unit is one the model may hand out and the storage does not, so each safety property of the model still binds the storage.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "key-operations-trace-correspondence"
+  }
+}
