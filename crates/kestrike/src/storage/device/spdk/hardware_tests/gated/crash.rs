@@ -85,7 +85,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
-use super::instants::{self, Armed, Given, Instant, Lost, Record, recorded};
+use super::instants::{self, Armed, Given, Instant, Record, recorded};
 
 /// The period at which a command reads the state directory for the owner's record.
 const WATCH: Duration = Duration::from_millis(10);
@@ -724,7 +724,7 @@ pub(super) struct Interrupted {
     pub(super) armed: Option<Armed>,
     /// The loss record the start's owner left. It stands in the place of the owner's record for a start that
     /// was armed with `loss`, as [`Interrupted::lost`] reads it, and counts for no rule beside another start.
-    pub(super) loss: Option<Lost>,
+    pub(super) loss: Option<instants::Lost>,
     pub(super) record: Option<Record>,
 }
 
@@ -895,7 +895,7 @@ impl Interrupted {
     }
 
     /// The loss record of a start that was armed with `loss`, which stands in the place of its owner's record.
-    fn lost(&self) -> Option<&Lost> {
+    fn lost(&self) -> Option<&instants::Lost> {
         (self.loss.as_ref()).filter(|_| self.instant() == Some(Instant::Loss))
     }
 
@@ -1835,8 +1835,8 @@ fn lost_under(
     dir: &Path,
     base: &Base,
     (ordinal, session): (u64, Option<u64>),
-) -> Result<Option<Lost>, String> {
-    match Lost::read(dir, base, ordinal)? {
+) -> Result<Option<instants::Lost>, String> {
+    match instants::Lost::read(dir, base, ordinal)? {
         Some(loss) if Some(loss.session) != session => Err(format!(
             "{} names another session than the open of its start",
             record_name("loss", ordinal)
@@ -1873,7 +1873,8 @@ fn witnessed(
         Ok::<_, String>(armed.is_some_and(|armed| armed.instant == Instant::Loss))
     };
     for ordinal in listed("armed")? {
-        if ordinal < last && armed(ordinal)? && Lost::read(dir, base, ordinal)?.is_none() {
+        if ordinal < last && armed(ordinal)? && instants::Lost::read(dir, base, ordinal)?.is_none()
+        {
             return Err(format!(
                 "start {ordinal} was armed with loss and its owner left no loss record"
             ));
@@ -2796,10 +2797,10 @@ fn awaited(
     (dir, base, ordinal): At<'_>,
     clock: &mut dyn FnMut() -> Option<u64>,
     limit_s: u64,
-) -> Result<Option<Lost>, String> {
+) -> Result<Option<instants::Lost>, String> {
     let limit_us = window(clock, limit_s)?;
     loop {
-        let record = Lost::read(dir, base, ordinal)?;
+        let record = instants::Lost::read(dir, base, ordinal)?;
         let Some(now) = clock().filter(|now| *now < limit_us) else {
             return Ok(None);
         };
