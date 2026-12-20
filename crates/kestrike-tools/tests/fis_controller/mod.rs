@@ -17,6 +17,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod admitted;
 mod aws;
 mod behind_cleanup;
 mod binding;
