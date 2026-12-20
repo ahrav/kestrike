@@ -2795,7 +2795,7 @@ fn opening_from(
 
 /// `refuse` rewrites the open record of start `ordinal`, which [`later`] planted, as a refused open that names
 /// no generation and no session.
-fn refuse(dir: &Path, ordinal: u64) {
+pub(super) fn refuse(dir: &Path, ordinal: u64) {
     let name = record_name("open", ordinal);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();

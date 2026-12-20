@@ -743,6 +743,8 @@ struct Bench {
     now: Rc<Cell<Option<u64>>>,
     /// Has the clock unwind at each reading while it is set.
     broken: Rc<Cell<bool>>,
+    /// How often the wrapper read the clock.
+    readings: Rc<Cell<u64>>,
     counts: Rc<Counts>,
 }
 
@@ -768,8 +770,10 @@ impl Bench {
             Rc::new(Counts::against(timeout_us)),
         );
         let broken = Rc::new(Cell::new(false));
-        let (read, breaks) = (Rc::clone(&now), Rc::clone(&broken));
+        let readings = Rc::new(Cell::new(0));
+        let (read, breaks, counted) = (Rc::clone(&now), Rc::clone(&broken), Rc::clone(&readings));
         let clock: Micros = Rc::new(move || {
+            counted.set(counted.get() + 1);
             assert!(!breaks.get(), "the clock of this case unwinds");
             read.get()
         });
@@ -790,6 +794,7 @@ impl Bench {
             script,
             now,
             broken,
+            readings,
             counts,
         }
     }
@@ -1210,7 +1215,13 @@ fn the_wrapper_hands_the_sink_each_completion_in_order_and_counts_what_it_handed
         assert!(bench.submit(Op::Fill, raw));
     }
     bench.later(TIMEOUT_US + 1);
+    let read = bench.readings.get();
     assert_eq!(bench.pick(0), [0u64; 0], "a sink with no room takes none");
+    assert_eq!(
+        bench.readings.get() - read,
+        0,
+        "a pick that hands out no completion reads no clock"
+    );
     let failed = crate::storage::DeviceStatus::Nvme(0x0281);
     bench.script.borrow_mut().posted[1].status = failed;
     let done = |raw: u64, status| Completion {
@@ -1228,6 +1239,11 @@ fn the_wrapper_hands_the_sink_each_completion_in_order_and_counts_what_it_handed
         ),
         "the sink's room bounds the pick, each completion passes with its status, and the third command \
          is not at its terminal"
+    );
+    assert_eq!(
+        bench.readings.get() - read,
+        1,
+        "one reading of the clock serves both terminals of the pick"
     );
     assert_eq!((bench.pick(4), bench.late()), (vec![3], (3, 0, 0)));
     assert_eq!(
@@ -2150,24 +2166,33 @@ fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     let (dir, base) = (cycle.dir(), cycle.base());
     cycle.started(1, &late(TIMEOUT_US));
     opened(&cycle, 1, SESSION);
+    // The delay's record stands while the delay runs, with an end that the wall clock has not reached: the form
+    // `killed` reads neither, so its one ask lands inside the delay.
+    delayed(
+        dir,
+        &Delayed::name(base),
+        (STATED_US, STATED_US + 2_000_000),
+        300,
+    );
     let owner = Answering::of(dir, &[5]);
-    let waited = scripted(&owner, &[], 1_000, |waiting, out| {
+    let waited = scripted(&owner, &[STATED_US], 1_000, |waiting, out| {
         settling(base, own_euid(), Form::Killed, waiting, out)
     });
+    assert_eq!(
+        (waited.exit, &waited.pauses[..], waited.walls),
+        (0, &[(10 * MS, 1)][..], 0),
+        "it reads no delay and no wall clock beside a delay's record whose end lies ahead, and waits for no \
+         terminal: its one pause is the wait for its ask's answer"
+    );
     let record = Record::read(dir, base, 1).unwrap().unwrap();
     assert_eq!(
-        (waited.exit, waited.out),
-        (0, format!("\nASKED {}\n", line(&record).trim_end()))
+        waited.out,
+        format!("\nASKED {}\n", line(&record).trim_end())
     );
     assert_eq!(
         (record.ask, record.outstanding.total(), owner.answered.get()),
         (Some(1), 10, 1),
         "one ask, whatever the record names outstanding"
-    );
-    assert_eq!(
-        (waited.pauses, waited.walls),
-        (vec![(10 * MS, 1)], 0),
-        "it reads no delay and waits for no terminal: its one pause is the wait for its ask's answer"
     );
     let settled: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
     assert_eq!((settled.settle, settled.ask), (Form::Killed, 1));
@@ -5468,6 +5493,7 @@ fn second_tenure_of_the_marks_case(
         let _ = std::fs::remove_file(dir.join(&names[at]));
     };
     let read = |(exit, out): (i32, String)| (exit, tagged(&out, "RESULT"), check_report(dir, 2));
+    let acts = &cycle.acts;
     let ok = |read: &(i32, Option<Value>, Value)| {
         let ok = read.1.as_ref().and_then(|result| result["ok"].as_bool());
         (read.0, ok)
@@ -5502,8 +5528,12 @@ fn second_tenure_of_the_marks_case(
             put(3, "{}\n");
             let unread = read(check(exercise));
             let unread_changed = check_changed(exercise, (None, Some(key)));
+            let unread_cut = check_through(exercise, |exercise, acts, opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(cut_short(call, opening, (Some(key), later)))
+            });
             put(3, &texts[3]);
-            let earlier = (earlier, unread, unread_changed);
+            let earlier = (earlier, unread, (unread_changed, unread_cut));
             // Each combination of the three marks of late on the interrupted start: its armed record, the
             // counts in its owner's record, and its settle record, which states the record that stands.
             let mut uncounted = record.clone();
@@ -5560,7 +5590,7 @@ fn second_tenure_of_the_marks_case(
             let ends = (
                 failed_publication(exercise, key),
                 unsynced_publication(exercise, key),
-                overtaken_scan(exercise, (key, later)),
+                [false, true].map(|refused| overtaken_scan(exercise, (key, later), refused)),
                 refused_record_scan(exercise, (key, later)),
                 superseded_scans(exercise, (twice, &first_bytes), later),
             );
@@ -5569,12 +5599,13 @@ fn second_tenure_of_the_marks_case(
                 refused_scan(exercise, key),
             );
             let shapes = (refused_reports(exercise), swapped_reuse(exercise));
+            let owed = owed_fill_scans(exercise, acts, later);
             (
                 (whole, swapped, same),
                 earlier,
                 (marks, foreign),
                 scans,
-                shapes,
+                (shapes, owed),
                 ends,
             )
         });
@@ -5594,7 +5625,7 @@ fn second_tenure_of_the_marks_case(
         "an owner's record replaced behind the settle under the same ask: {swapped:?}"
     );
     assert_eq!(ok(&same), (0, Some(true)), "{same:?}");
-    let (earlier, unread, unread_changed) = earlier;
+    let (earlier, unread, (unread_changed, unread_cut)) = earlier;
     let judged = earlier.1.clone().unwrap_or(Value::Null);
     assert!(
         fails_on_bytes(earlier.0, &judged),
@@ -5608,6 +5639,10 @@ fn second_tenure_of_the_marks_case(
         fails_on_bytes(unread_changed.0, &unread_changed.1),
         "a first round's record that cannot be read hides no hit with other bytes that the scan read: \
          {unread_changed:?}"
+    );
+    assert!(
+        fails_on_bytes(unread_cut.0, &unread_cut.1),
+        "nor one that a scan read ahead of the bare error it ended at: {unread_cut:?}"
     );
     // A settle record beside no armed record of late is read by no command, so its combination is judged as
     // the one with no mark; the case of the first tenure shows the refusal of `settle` that keeps one from
@@ -5644,7 +5679,7 @@ fn second_tenure_of_the_marks_case(
         ),
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
-    let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
+    let ((hit, scan, bare, [recorded_hit, refuted], (estranged, untouched)), refusal) = scans;
     let ((unpublished, left, begun, stands), unsynced, overtaken, unrecorded, stale) = ends;
     assert_eq!(
         unpublished,
@@ -5670,13 +5705,15 @@ fn second_tenure_of_the_marks_case(
         None,
         "no report of a scan that did not finish replaced the report under the name: {completed}"
     );
-    assert_eq!(
-        overtaken,
-        ((1, Value::Null), true),
-        "a scan of start 2 that read a hit with other bytes gives no RESULT and no report under start 3, \
-         which opened behind it: the check ends as the standing check did, and start 3's report stands \
-         byte for byte"
-    );
+    for (overtaken, by) in overtaken.into_iter().zip(["an accepted", "a refused"]) {
+        assert_eq!(
+            overtaken,
+            ((1, Value::Null), true),
+            "a scan of start 2 that read a hit with other bytes gives no RESULT and no report under start 3, \
+             which opened behind it with {by} open: the check ends as the standing check did, and start 3's \
+             report stands byte for byte"
+        );
+    }
     let (judged, report, refusal_of_the_record, (unentered, refusal_of_the_history)) = unrecorded;
     assert!(
         (refusal_of_the_history.as_deref())
@@ -5748,12 +5785,30 @@ fn second_tenure_of_the_marks_case(
         fails_on_bytes(recorded_hit.0, &recorded_hit.1),
         "a hit with other bytes in the last reuse record fails the cycle: {recorded_hit:?}"
     );
+    assert_eq!(
+        (estranged, untouched),
+        ((1, Value::Null), true),
+        "behind the same reuse record, a scan whose reply came under another session than the last start's \
+         accepted open gives no RESULT and no report: the check ends as the standing check did"
+    );
     assert!(
         fails_on_bytes(refuted.0, &refuted.1),
         "a read that the owner refused at its integrity check, ahead of the bare error, fails the \
          cycle: {refuted:?}"
     );
-    let ((refused, reread, another), moved) = shapes;
+    let (((refused, reread, another), moved), (owed_fill, unissued, owed)) = shapes;
+    assert_eq!(
+        owed_fill,
+        (1, Value::Null),
+        "a hit of key {owed} at the version of the pattern's first act that the ledger does not hold, a fill \
+         whose acknowledgment took no row, is no hit with other bytes: the scan that did not finish is no \
+         result"
+    );
+    assert!(
+        fails_on_bytes(unissued.0, &unissued.1),
+        "the same hit over a ledger whose first absent act is the key's invalidation holds a version that \
+         the ledger did not issue, and fails the cycle: {unissued:?}"
+    );
     assert_eq!(
         moved,
         (0, false, true),
@@ -5801,14 +5856,32 @@ impl<C: Call> Call for Refuting<C> {
     }
 }
 
-/// Four checks whose standing scan ends at the bare error in answer to the read of `later`: one through a
-/// connection that hands back other bytes in the hit of `key`, with the report it left; one with no such hit;
-/// one with no such hit behind a last reuse record that names `key` as a hit with other bytes; and one through
-/// a connection that answers the read of `key` in the judged-error form.
+/// A connection that answers every read with a bare error under the session it holds, as an owner of another
+/// session than the last start's accepted open answers.
+struct Estranged<C>(C, u64);
+
+impl<C: Call> Call for Estranged<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == Op::Get {
+            return Ok(Reply {
+                session: self.1,
+                replied: Replied::Error,
+            });
+        }
+        self.0.call(request)
+    }
+}
+
+/// Five checks whose standing scan ends at a bare error. Four end at the one in answer to the read of `later`:
+/// one through a connection that hands back other bytes in the hit of `key`, with the report it left; one with
+/// no such hit; one with no such hit behind a last reuse record that names `key` as a hit with other bytes; and
+/// one through a connection that answers the read of `key` in the judged-error form. The fifth runs behind that
+/// same reuse record and ends at its first read, whose bare error comes under another session than the last
+/// start's accepted open: it is returned with whether the report under the start's name stands byte for byte.
 fn unfinished_scans(
     exercise: &Exercise,
     (key, later): (u64, u64),
-) -> (Checked, Value, Checked, [Checked; 2]) {
+) -> (Checked, Value, Checked, [Checked; 2], (Checked, bool)) {
     let dir = exercise.base.state.as_path();
     let through = |other: Option<u64>| {
         check_through(exercise, |exercise, acts, opening| {
@@ -5825,12 +5898,25 @@ fn unfinished_scans(
     let ended = ended_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     let recorded_hit = through(None);
+    let report = record_name("check", 2);
+    let stood = state::read(dir, &report).unwrap();
+    let estranged = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Estranged(call, opening.session.unwrap() + 1))
+    });
+    let untouched = stood.is_some() && state::read(dir, &report).unwrap() == stood;
     state::publish(dir, &name, last.as_bytes()).unwrap();
     let refuted = check_through(exercise, |exercise, acts, opening| {
         let call = Refuting(commands::remote(exercise, acts, opening)?, key);
         Ok(cut_short(call, opening, (None, later)))
     });
-    (hit, scan, bare, [recorded_hit, refuted])
+    (
+        hit,
+        scan,
+        bare,
+        [recorded_hit, refuted],
+        (estranged, untouched),
+    )
 }
 
 /// A check whose standing scan finishes behind a hit of `key` with other bytes and whose standing check then
@@ -5922,17 +6008,21 @@ fn unsynced_publication(exercise: &Exercise, key: u64) -> (Checked, Value, u32) 
 }
 
 /// A check whose scan reads a hit of `key` with other bytes and ends at the bare error in answer to the read
-/// of `later`, and behind whose standing check start 3 opens under a session of its own with a report under
-/// its name: the connection plants that start's records at its drop, as the standing check returns. It
-/// returns the check's exit and `RESULT`, and whether start 3's report stands byte for byte behind the check.
-fn overtaken_scan(exercise: &Exercise, (key, later): (u64, u64)) -> (Checked, bool) {
-    use super::crash_tests::{Behind, later as opened_behind, second_session};
+/// of `later`, and behind whose standing check start 3 opens with a report under its name: the connection
+/// plants that start's records at its drop, as the standing check returns. Start 3 opens under a session of
+/// its own, or, with `refused`, its open is a refused one that names no session. It returns the check's exit
+/// and `RESULT`, and whether start 3's report stands byte for byte behind the check.
+fn overtaken_scan(exercise: &Exercise, (key, later): (u64, u64), refused: bool) -> (Checked, bool) {
+    use super::crash_tests::{Behind, later as opened_behind, refuse, second_session};
     let dir = exercise.base.state.as_path();
     let report = record_name("check", 3);
     let session = second_session(dir) + 2;
     let planted = RefCell::new((Vec::new(), None));
     let behind: Box<dyn FnOnce() + '_> = Box::new(|| {
         let names = opened_behind(exercise, (3, session), true);
+        if refused {
+            refuse(dir, 3);
+        }
         *planted.borrow_mut() = (names, state::read(dir, &report).unwrap());
     });
     let checked = check_through(exercise, |exercise, acts, opening| {
@@ -6024,6 +6114,47 @@ fn superseded_scans(
     let cut = through(Some(later));
     let report = check_report(exercise.base.state.as_path(), 2);
     (cut, report, through(None))
+}
+
+/// Two checks whose standing scan ends at the bare error in answer to the read of `later` and reads no changed
+/// byte, each over a ledger cut short, which is put back behind them. The first ledger ends ahead of the
+/// pattern's last fill of a key below `later`, a key's second fill: that fill, whose acknowledgment took no
+/// row, is the first act of the pattern that the ledger does not hold. The second ledger ends one row
+/// earlier, ahead of that key's invalidation, so the first act it does not hold is no fill of the key. It
+/// returns both checks and the key. The first scan refills a key whose invalidation the cut ledger lacks, so
+/// the case runs these two behind its other checks.
+fn owed_fill_scans(exercise: &Exercise, acts: &Acts, later: u64) -> (Checked, Checked, u64) {
+    use super::super::cell::ledger::LEDGER;
+    let steps = acts.acts();
+    let at = steps
+        .iter()
+        .rposition(|act| act.op == Op::Fill && act.key < later)
+        .expect("a fill of a key below the last filled one");
+    let owed = steps[at].key;
+    assert!(
+        steps[at - 1].op == Op::Invalidate && steps[at - 1].key == owed,
+        "premise: the fill is the key's second, behind its invalidation"
+    );
+    assert!(
+        (steps[at + 1..].iter()).all(|act| act.op == Op::Invalidate || act.key >= later),
+        "premise: behind that fill the pattern holds no fill of a key that the scan reads"
+    );
+    let path = exercise.base.state.join(LEDGER);
+    let kept = std::fs::read_to_string(&path).unwrap();
+    // The file's first line is the ledger's header, and row `at` of the ledger is line `at + 1`.
+    let cut_to = |rows: usize| {
+        let held = kept.lines().take(rows + 1);
+        let text: String = held.map(|row| format!("{row}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(cut_short(call, opening, (None, later)))
+        })
+    };
+    let owed_fill = cut_to(at);
+    let unissued = cut_to(at - 1);
+    std::fs::write(&path, kept).unwrap();
+    (owed_fill, unissued, owed)
 }
 
 /// Two checks whose standing scan ends at a refill of its own: the read of `later` is answered as a miss, and
