@@ -1806,6 +1806,44 @@ fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str)
     assert_eq!(admitted_pairs(transfer), [(3, 3)], "{case}");
 }
 
+/// Each of the gate's two inventory reads counts the final entry of a hold on a collided or metadata-failed load,
+/// in a scene the other read does not decide.
+///
+/// - The names (`omitted`): host 2's report holds the final entry in the place of its entry of shard 6, host 1's
+///   own report holds no entry of the shard, and the listing shows host 1 attached to the volume. The entry names
+///   the volume, so host 1's restart and the transfer onto it are refused `Inventory`; with the listing showing
+///   host 1 detached both are admitted.
+/// - The admission's read of the acting host's own report: host 1's report holds the final entry of the shard's
+///   volume and the listing shows host 1 detached, so no name refuses. The report's own entry does.
+#[test]
+fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata::{Collided, MetadataFailed};
+    use crate::failover::report::tests::held_unrefused;
+    let named: [Spoil; 2] = [
+        |world| *world.entry(6) = held_unrefused(&world.entry(6).clone(), Collided),
+        |world| *world.entry(6) = held_unrefused(&world.entry(6).clone(), MetadataFailed),
+    ];
+    for spoil in named {
+        let attached = standby_outcomes(None, Some, spoil);
+        assert_refused_inventory(&attached, "named by another host's report");
+        assert_admitted(&standby_outcomes(None, owner_alone, spoil), "detached");
+    }
+    let own: [Spoil; 2] = [
+        |world| {
+            let held = held_unrefused(&world.entry(6).clone(), Collided);
+            world.departed.push((host(1), held));
+        },
+        |world| {
+            let held = held_unrefused(&world.entry(6).clone(), MetadataFailed);
+            world.departed.push((host(1), held));
+        },
+    ];
+    for spoil in own {
+        let detached = standby_outcomes(None, owner_alone, spoil);
+        assert_refused_inventory(&detached, "listed by the host's own report");
+    }
+}
+
 /// Host 1's report holds no entry of shard 6's volume, and the listing shows that volume attached to host 1.
 #[test]
 fn the_standby_of_an_omitted_shard_that_the_listing_shows_attached_is_refused_inventory() {
