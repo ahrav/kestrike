@@ -3918,6 +3918,124 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
     );
 }
 
+/// `returned` runs the `check` of a judged start whose open was refused as superseded, under the event `return`,
+/// with a verdict of the standing check that holds. Start 1 fills and is killed. Start 2 is a former owner's
+/// return: its open record reads refused with the reason of a superseded recovery, and no owner listens, so the
+/// standing check reads no hit and its verdict holds. It returns the exit and the lines of that `check` with no
+/// reuse record at start 2, then with `planted` there, the text of a record for the first filled key, and
+/// how the reader of a reuse record reads that text.
+fn returned(
+    planted: impl FnOnce(&Exercise, u64) -> String,
+) -> ([(i32, String); 2], Result<Option<Reused>, String>) {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    opening_from(exercise, 1, (2, cycle.ledger().lines[0].session), false);
+    let name = record_name("open", 2);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    let superseded = super::super::cell::rules::superseded();
+    (open["open"], open["reason_code"]) = ("refused".into(), superseded.as_str().into());
+    (open["generation"], open["session"]) = (Value::Null, Value::Null);
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    let returning = Exercise {
+        event: Event::Return,
+        ..exercise.clone()
+    };
+    let check = || {
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let mut out = Vec::new();
+        let seams = (|_: &Path| Ok(false), commands::remote);
+        let held = returning.clone();
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let whole = check();
+    let result = tagged(&whole.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (
+            whole.0,
+            result["ok"].as_bool(),
+            result["open"].as_str(),
+            result["reason_code"].as_str()
+        ),
+        (0, Some(true), Some("refused"), Some(superseded.as_str())),
+        "a return that was refused as superseded and serves no hit: the standing verdict holds: {}",
+        whole.1
+    );
+    let text = planted(exercise, first_filled(exercise));
+    state::publish(dir, &record_name("reuse", 2), text.as_bytes()).unwrap();
+    let read = recorded(dir, "reuse", 2, base);
+    ([whole, check()], read)
+}
+
+/// A reuse record at a judged start whose open was refused counts for no rule of its `check`, also where the
+/// standing verdict holds: `reuse` publishes behind an accepted open alone. The record is well formed, names
+/// the interrupted start and a hit with other bytes at a filled key, and the `check` of the return that was
+/// refused as superseded prints the lines it prints with no record there.
+#[test]
+fn a_hit_in_a_reuse_record_at_a_return_that_was_refused_as_superseded_leaves_a_verdict_that_holds()
+{
+    let ([whole, checked], read) = returned(|exercise, key| {
+        let hit = json!({
+            "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 2,
+            "earlier": 1, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "ranges": 0, "covered": 0,
+        });
+        line(&serde_json::from_value::<Reused>(hit).unwrap())
+    });
+    let read = read
+        .expect("a record that reads")
+        .expect("the planted record");
+    assert_eq!(
+        (read.other.len(), read.earlier),
+        (1, Some(1)),
+        "the planted record reads as a reuse record of start 2 that names a hit with other bytes: {read:?}"
+    );
+    assert_eq!(
+        checked, whole,
+        "the record at the refused start is passed over ahead of its read: the exit and the lines of the \
+         check with no record there, byte for byte"
+    );
+}
+
+/// The same start with a record that has no member `keys`, which the reader of a reuse record refuses: the
+/// `check` passes it over ahead of its read, so the refusal of its text withholds no result.
+#[test]
+fn a_reuse_record_with_no_keys_at_a_return_that_was_refused_as_superseded_is_passed_over_unread() {
+    let ([whole, checked], read) = returned(|exercise, key| {
+        let unlisted = json!({
+            "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 2,
+            "earlier": 1, "read": 1, "exact": 0, "other": [key], "missed": [],
+            "ranges": 0, "covered": 0,
+        });
+        format!("{unlisted}\n")
+    });
+    let refusal = read.expect_err("a record with no member `keys` is no reuse record");
+    assert!(refusal.contains("cell-reuse.2"), "{refusal}");
+    assert_eq!(
+        checked, whole,
+        "the record at the refused start is passed over ahead of its read: the exit and the lines of the \
+         check with no record there, byte for byte"
+    );
+}
+
 /// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
 fn standing_check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
