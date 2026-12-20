@@ -1209,3 +1209,23 @@ mod chaos {
         ));
     }
 }
+
+#[test]
+fn a_window_at_the_sum_of_period_deadline_and_clock_error_is_refused_with_its_rule() {
+    let dir = scratch("window-rule");
+    let record = dir.join("mappings");
+    let receipt = dir.join("receipt");
+    fs::write(&record, b"the binding record").unwrap();
+    let mut command = soak_command(&record, &receipt, "1");
+    command.env("KESTRIKE_SERVING_WINDOW_US", "110");
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "serving inputs: invalid KESTRIKE_SERVING_WINDOW_US: a count of microseconds above KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US together"
+        ),
+        "{stderr}"
+    );
+    assert!(!receipt.exists() && !dir.join("bind.lock").exists());
+}

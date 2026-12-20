@@ -63,8 +63,25 @@ impl std::fmt::Display for OperatorInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "missing {name}"),
-            Self::Invalid(name) => write!(f, "invalid {name}"),
+            Self::Invalid(name) => write!(f, "invalid {name}: {}", rule(name)),
         }
+    }
+}
+
+pub(super) fn rule(name: &str) -> &'static str {
+    match name {
+        "KESTRIKE_N_REG" => "a count from 1 to 32766",
+        "KESTRIKE_N_RESV" => "2",
+        "KESTRIKE_T_REPORT" | "KESTRIKE_T_PA" | "KESTRIKE_REPORT_PERIOD_US" => {
+            "a count of microseconds above zero"
+        }
+        "KESTRIKE_T_REPORT or KESTRIKE_T_PA" => "each a count of microseconds above zero",
+        "KESTRIKE_N_RETRY" => "a count above zero, up to 4294967295",
+        "KESTRIKE_SERVING_WINDOW_US" => {
+            "a count of microseconds above KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US together"
+        }
+        "KESTRIKE_CLOCK_ERROR_US" => "a count of microseconds, zero included",
+        _ => "counts of microseconds whose sum stays below 18446744073709551616",
     }
 }
 

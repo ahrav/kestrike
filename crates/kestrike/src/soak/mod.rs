@@ -45,6 +45,8 @@ mod bound_tests;
 #[cfg(test)]
 mod full_ledger_tests;
 #[cfg(test)]
+mod input_rule_tests;
+#[cfg(test)]
 mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
@@ -52,6 +54,8 @@ mod receipt;
 #[cfg(test)]
 mod scripted;
 mod store;
+#[cfg(test)]
+mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -314,6 +318,11 @@ pub enum SoakFailure {
     Withdrawn {
         cause: crate::failover::serving::Cause,
     },
+    /// The serving authority refused admission at the failing poll because a Report passed its deadline or the
+    /// serving window closed; `refusal` is the authority's stored cause.
+    Unserving {
+        refusal: crate::storage::AuthorityRefusal,
+    },
     /// The store returned an error of class `class` during a shard-record read.
     Records {
         class: crate::failover::report::StoreClass,
@@ -366,6 +375,7 @@ impl SoakFailure {
             | Self::Interrupted
             | Self::Receipt
             | Self::Withdrawn { .. }
+            | Self::Unserving { .. }
             | Self::Records { .. }
             | Self::Unrenewed { .. }
             | Self::Label => false,
@@ -393,6 +403,14 @@ impl SoakFailure {
                 outcome: MetadataOutcome::StaleSession,
             } => Some(
                 "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
+            ),
+            Self::Unserving {
+                refusal: crate::storage::AuthorityRefusal::ReportTimeout,
+            } => Some(
+                "a Report stayed uncertified past KESTRIKE_T_REPORT, which counts microseconds of the boot clock from the Report's submission. Set KESTRIKE_T_REPORT above the time a Report takes on this volume as this host polls it, and KESTRIKE_SERVING_WINDOW_US above KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US together",
+            ),
+            Self::Unserving { .. } => Some(
+                "the serving window closed before a certified Report renewed it. The run submits one Report at a time, the next one KESTRIKE_REPORT_PERIOD_US behind the last submission or at the last one's certification, whichever is later, and each certified Report keeps the volume serving for KESTRIKE_SERVING_WINDOW_US from its submission. Set KESTRIKE_SERVING_WINDOW_US above twice the time a Report takes on this volume, and above KESTRIKE_REPORT_PERIOD_US plus that time",
             ),
             _ => None,
         }
@@ -635,8 +653,55 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// The soak keeps the first failure. Under a window that Reports renew, a gate that lost authority, a read
+    /// that ended `Quiesced`, a read the volume refused as closed, a lookup, an invalidation, or a fill without a
+    /// failed write terminal becomes [`SoakFailure::Unserving`] when the authority's report at the failing poll
+    /// names a Report past its deadline or a closed serving window.
     fn fail(&mut self, failure: SoakFailure) {
-        self.failure.get_or_insert(failure);
+        if self.failure.is_some() {
+            return;
+        }
+        let refused = match &failure {
+            SoakFailure::Metadata {
+                outcome: MetadataOutcome::Unfenced(crate::storage::GateRefusal::AuthorityLost),
+            }
+            | SoakFailure::Fill { .. }
+            | SoakFailure::Lookup { .. }
+            | SoakFailure::Invalidate { .. } => true,
+            SoakFailure::Read { status, .. } => matches!(status, ReadStatus::Quiesced),
+            SoakFailure::Refused { refusal, .. } => matches!(
+                refusal,
+                ReadRefusal::Closed | ReadRefusal::Submit(Refusal::Closed)
+            ),
+            _ => false,
+        };
+        let by_report = self.volume.window_basis() != Some(crate::storage::Basis::Record);
+        let refusal = (refused && by_report)
+            .then(|| self.volume.authority_report().refusal)
+            .flatten()
+            .filter(|refusal| {
+                matches!(
+                    refusal,
+                    crate::storage::AuthorityRefusal::ReportTimeout
+                        | crate::storage::AuthorityRefusal::Admission(
+                            crate::failover::serving::Denial::WindowExpired
+                        )
+                )
+            });
+        self.failure = Some(match refusal {
+            Some(refusal) => SoakFailure::Unserving { refusal },
+            None => failure,
+        });
+    }
+
+    /// A fill whose write terminal failed keeps [`SoakFailure::Fill`]: `device` is the fill's
+    /// `terminal_failed` reading.
+    fn fail_fill(&mut self, key: u8, device: bool) {
+        if device {
+            self.failure.get_or_insert(SoakFailure::Fill { key });
+        } else {
+            self.fail(SoakFailure::Fill { key });
+        }
     }
 
     /// Records that a SIGTERM ended the run, so the run fails as
@@ -841,7 +906,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         if progress.failed || filling.begun.elapsed() > self.config.patience {
-            self.fail(SoakFailure::Fill { key: filling.key });
+            let device = filling.fill.terminal_failed(&self.volume);
+            self.fail_fill(filling.key, device);
             filling.fill.abort();
             self.settled += 1;
             return;
@@ -866,7 +932,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         return;
                     }
                     Err(_) => {
-                        self.fail(SoakFailure::Fill { key: filling.key });
+                        let device = filling.fill.terminal_failed(&self.volume);
+                        self.fail_fill(filling.key, device);
                         filling.fill.abort();
                         self.settled += 1;
                         return;
@@ -1383,8 +1450,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     fn end_fill(&mut self, filling: Filling<'s, 'a, P>, wait: bool, #[cfg(test)] site: AbortSite) {
         let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
         let waits = outstanding && wait;
-        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
-            self.fail(SoakFailure::Fill { key: filling.key });
+        let device = filling.fill.terminal_failed(&self.volume);
+        if device || (outstanding && !waits) {
+            self.fail_fill(filling.key, device);
         }
         if waits {
             self.filling = Some(filling);
