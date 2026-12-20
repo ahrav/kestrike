@@ -1128,10 +1128,14 @@ pub struct LabProvision(Provision);
 /// as the text its caller prints to its operator: a refused configuration, ahead of the owner lock.
 #[cfg(kestrike_lab)]
 pub fn lab_provision(path: &Path, host: &Host) -> Result<(LabProvision, Config), String> {
-    let config = Config::load(path).map_err(|refusal| format!("{refusal:?}"))?;
+    provisioned(path, host).map(|(provision, config)| (LabProvision(provision), config))
+}
+
+fn provisioned(path: &Path, host: &Host) -> Result<(Provision, Config), String> {
+    let config = Config::load(path).map_err(|refusal| refusal.to_string())?;
     let provision =
         Provision::admitted(path, &config, host).map_err(|refused| refused.to_string())?;
-    Ok((LabProvision(provision), config))
+    Ok((provision, config))
 }
 
 #[cfg(kestrike_lab)]

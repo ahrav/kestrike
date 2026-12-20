@@ -18,6 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -26,12 +27,13 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
-use super::duties::{PeriodRefusal, Periods};
+use super::duties::{LISTING_DEADLINE_US, PeriodRefusal, Periods, VIEW_US};
 use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::bounds::{Bounds, BoundsError};
+use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::reconcile::LISTING_HOLD_US;
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
 use crate::storage::{ReservationLimits, ReservationLimitsError};
@@ -75,6 +77,34 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Relative => f.write_str("the file's path is not absolute"),
+            Self::Above(path) => write!(
+                f,
+                "the file's path is refused at {}, which is absent, is no directory, or is one that another user than root and this one can write or retarget",
+                path.display()
+            ),
+            Self::Link => {
+                f.write_str("the file's path ends in a link, which the loader does not follow")
+            }
+            Self::Open => f.write_str(
+                "the file cannot be opened: no file stands at its path, this user cannot read it, or a lease is held on it",
+            ),
+            Self::Kind => f.write_str("the file's path names no regular file"),
+            Self::Owner => f.write_str(
+                "the file belongs to neither root nor this user, or this user cannot be read",
+            ),
+            Self::Mode => f.write_str(
+                "the file's mode grants access to its group or to others, where the loader takes 0600 or less",
+            ),
+            Self::Size => write!(f, "the file holds more than {FILE_BYTES} bytes"),
+            Self::Read => f.write_str("the file's read failed or ended short"),
+        }
+    }
 }
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
@@ -194,6 +224,50 @@ pub enum Key {
     Client(u16),
 }
 
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => f.write_str(name),
+            Self::Client(peer) => write!(f, "client.{peer}"),
+        }
+    }
+}
+
+/// The value syntax a refusal prints for `key`.
+fn form(key: Key) -> &'static str {
+    match key {
+        Key::Client(_) => {
+            "`<principal>@<IPv4 address>:<port>`, the principal a whole number from 0 to 4294967295"
+        }
+        Key::Field("format") => "`1`",
+        Key::Field("state") => {
+            "an absolute path with no `..` component, outside `/run` and `/var/run`"
+        }
+        Key::Field("keys" | "hugepages") => "an absolute path",
+        Key::Field("port") => "a whole number from 0 to 65535",
+        Key::Field("put") => {
+            "the principals granted PUT as whole numbers from 0 to 4294967295 joined by `;`, or nothing"
+        }
+        Key::Field("no_iommu") => "`0` or `1`",
+        Key::Field("endpoint" | "registrant_max" | "retry_max") => {
+            "a whole number from 0 to 4294967295"
+        }
+        Key::Field("attachment") => {
+            "an instance ID, `i-` and 8 or 17 lower-case hexadecimal digits"
+        }
+        Key::Field(name) if name.ends_with("_us") => "a whole number of microseconds below 2^64",
+        Key::Field(_) => "a whole number below 2^64",
+    }
+}
+
+fn keys() -> String {
+    let named: Vec<String> = FIELDS.iter().map(|key| format!("`{key}`")).collect();
+    format!(
+        "the format's keys, one a line, are {} and `client.0` onward",
+        named.join(", ")
+    )
+}
+
 /// Why a configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -222,6 +296,106 @@ pub enum ConfigError {
     /// [`Periods::new`] refused the values of these keys: the four periods, under the bounds of the six keys
     /// behind them.
     Periods(&'static [Key], PeriodRefusal),
+}
+
+/// The file's key for `parameter` of [`Bounds::new`].
+fn bound(parameter: Parameter) -> &'static str {
+    match parameter {
+        Parameter::RegistrantMax => "registrant_max",
+        Parameter::RetryMax => "retry_max",
+        Parameter::Window => "window_us",
+        Parameter::ReportDeadline => "report_deadline_us",
+        Parameter::ReportPeriod => "report_period_us",
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(refusal) => refusal.fmt(f),
+            Self::Format => f.write_str("the first line names another format than `format=1`"),
+            Self::Line(line) => write!(
+                f,
+                "line {line} holds no `=`: each line behind the first is `key=value`, and the format takes no other line, an empty one and one that opens with `#` among them"
+            ),
+            Self::Unknown(line) => write!(
+                f,
+                "line {line} names a key outside the format, where a key stands in lower case at the line's start with no space ahead of its `=`; {}",
+                keys()
+            ),
+            Self::Clients(key) => write!(
+                f,
+                "`{key}` is at or past the most clients a configuration names, {CLIENTS_MAX}"
+            ),
+            Self::Repeated(key) => write!(f, "the key `{key}` stands on two lines"),
+            Self::Missing(Key::Field("format")) => f.write_str(
+                "the first line is not `format=1`, which opens the file with no space in it and no line ahead of it",
+            ),
+            Self::Missing(key @ Key::Client(_)) => write!(
+                f,
+                "the key `{key}` has no line: the clients are numbered from `client.0` with no gap, and the value of each is {}",
+                form(*key)
+            ),
+            Self::Missing(key) => write!(
+                f,
+                "the key `{key}` has no line; its value is {}; {}",
+                form(*key),
+                keys()
+            ),
+            Self::Value(key) => write!(
+                f,
+                "the value of `{key}` is not {}, written with no space and no quote around it",
+                form(*key)
+            ),
+            Self::Limits(_, ReservationLimitsError::Registrants) => {
+                f.write_str("`registrant_max` is outside 1 to 65535")
+            }
+            Self::Limits(_, ReservationLimitsError::Commands) => write!(
+                f,
+                "the reservation command reserve, {RESERVATION_COMMANDS}, is below 2"
+            ),
+            Self::Limits(_, ReservationLimitsError::Deadline) => {
+                f.write_str("`report_deadline_us` or `preempt_deadline_us` is 0")
+            }
+            Self::Bounds(_, BoundsError::Zero(parameter)) => {
+                write!(f, "`{}` is 0", bound(*parameter))
+            }
+            Self::Bounds(_, BoundsError::Overflow) => f.write_str(
+                "`report_period_us`, `report_deadline_us` and `clock_error_us` sum to 2^64 or more",
+            ),
+            Self::Bounds(
+                _,
+                BoundsError::WindowTooShort {
+                    window,
+                    needed_above,
+                },
+            ) => write!(
+                f,
+                "`window_us` is {window} and is to be above {needed_above}, the sum of `report_period_us`, `report_deadline_us` and `clock_error_us`"
+            ),
+            Self::Disagree([first, second]) => write!(
+                f,
+                "the reservation limits and the bounds hold different values of `{first}` or of `{second}`"
+            ),
+            Self::Periods(_, PeriodRefusal::View) => {
+                write!(f, "`view_us` is 0 or above {VIEW_US}")
+            }
+            Self::Periods(_, PeriodRefusal::ListingDeadline) => write!(
+                f,
+                "`listing_deadline_us` is 0 or above {LISTING_DEADLINE_US}"
+            ),
+            Self::Periods(_, PeriodRefusal::Listing) => write!(
+                f,
+                "`listing_us` is below `view_us`, or `listing_us`, `listing_deadline_us`, the longer of `listing_deadline_us` and `store_deadline_us`, and `store_deadline_us` sum to {LISTING_HOLD_US} or more"
+            ),
+            Self::Periods(_, PeriodRefusal::Deadlines) => f.write_str(
+                "`store_deadline_us` is 0, or twice `store_deadline_us` and the longer of `listing_deadline_us` and `store_deadline_us` sum to `view_us` or more",
+            ),
+            Self::Periods(_, PeriodRefusal::Window) => f.write_str(
+                "`report_deadline_us`, `view_us`, the longer of `listing_deadline_us` and twice `store_deadline_us`, and twice `store_deadline_us` sum to `window_us` or more",
+            ),
+        }
+    }
 }
 
 /// One client of the owner: its principal, its address and its base port.

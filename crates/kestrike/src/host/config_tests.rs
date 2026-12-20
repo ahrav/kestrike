@@ -452,9 +452,10 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.error
         );
         let shown = format!("{loaded:?}");
+        let words = row.error.to_string();
         assert!(
-            row.planted.is_empty() || !shown.contains(row.planted),
-            "{}: {shown} holds the file's text {:?}",
+            row.planted.is_empty() || !(shown.contains(row.planted) || words.contains(row.planted)),
+            "{}: {shown} or its words {words:?} hold the file's text {:?}",
             row.name,
             row.planted
         );
@@ -466,6 +467,167 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
 #[test]
 fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
+}
+
+#[test]
+fn the_words_of_each_refusal_name_its_key_or_its_line_and_hold_no_debug_form() {
+    for row in rows() {
+        let words = row.error.to_string();
+        let named = match &row.error {
+            ConfigError::Line(line) | ConfigError::Unknown(line) => format!("line {line} "),
+            ConfigError::Format | ConfigError::Missing(Key::Field("format")) => {
+                "`format=1`".to_owned()
+            }
+            ConfigError::Clients(key)
+            | ConfigError::Repeated(key)
+            | ConfigError::Missing(key)
+            | ConfigError::Value(key) => format!("`{key}`"),
+            other => panic!("{}: the table holds {other:?}", row.name),
+        };
+        assert!(
+            words.contains(&named),
+            "{}: the words {words:?} lack {named}",
+            row.name
+        );
+        let debug = format!("{:?}", row.error);
+        for form in [debug.as_str(), "Field(", "Client(", "Missing", "Value("] {
+            assert!(
+                !words.contains(form),
+                "{}: the words {words:?} hold {form}",
+                row.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_words_of_a_missing_field_give_its_syntax_and_every_key_of_the_format() {
+    for key in &FIELDS[1..] {
+        let words = parse(&without(key)).unwrap_err().to_string();
+        let syntax = super::form(Key::Field(key));
+        assert!(
+            words.starts_with(&format!(
+                "the key `{key}` has no line; its value is {syntax}; "
+            )),
+            "{key}: {words}"
+        );
+        for listed in FIELDS {
+            assert!(
+                words.contains(&format!("`{listed}`")),
+                "{key}: {words} lacks {listed}"
+            );
+        }
+        assert!(words.ends_with("and `client.0` onward"), "{key}: {words}");
+    }
+}
+
+#[test]
+fn the_syntax_of_each_number_names_the_top_of_its_type_and_the_loader_refuses_the_next_value() {
+    let value = |key: &'static str| Err(ConfigError::Value(Key::Field(key)));
+    let tops = [
+        ("port", u64::from(u16::MAX)),
+        ("endpoint", u64::from(u32::MAX)),
+        ("registrant_max", u64::from(u32::MAX)),
+        ("retry_max", u64::from(u32::MAX)),
+    ];
+    for (key, top) in tops {
+        let syntax = super::form(Key::Field(key));
+        assert_eq!(syntax, format!("a whole number from 0 to {top}"), "{key}");
+        assert_ne!(parse(&with(key, &top.to_string())), value(key), "{key}");
+        assert_eq!(
+            parse(&with(key, &(top + 1).to_string())),
+            value(key),
+            "{key}"
+        );
+    }
+    let wide = (NUMBERS.iter()).filter(|key| tops.iter().all(|(narrow, _)| narrow != *key));
+    for key in wide {
+        let syntax = super::form(Key::Field(key));
+        assert!(syntax.ends_with("below 2^64"), "{key}: {syntax}");
+        assert_ne!(
+            parse(&with(key, "18446744073709551615")),
+            value(key),
+            "{key}"
+        );
+        assert_eq!(
+            parse(&with(key, "18446744073709551616")),
+            value(key),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_of_each_kind_reads_as_its_key_and_its_rule() {
+    let scratch = Scratch::new("owner-config-words");
+    let open = scratch.file("owner.conf", VALID.as_bytes(), 0o640);
+    let worded = |text: String| parse(&text).unwrap_err().to_string();
+    let rows = [
+        (
+            Config::load(&open).unwrap_err().to_string(),
+            "the file's mode grants access to its group or to others, where the loader takes 0600 or less",
+        ),
+        (
+            worded(and("# a note")),
+            "line 26 holds no `=`: each line behind the first is `key=value`, and the format takes no other line, an empty one and one that opens with `#` among them",
+        ),
+        (
+            worded(with("format", "2")),
+            "the first line names another format than `format=1`",
+        ),
+        (
+            worded(with("port", "4000 ")),
+            "the value of `port` is not a whole number from 0 to 65535, written with no space and no quote around it",
+        ),
+        (
+            worded(with("no_iommu", "false")),
+            "the value of `no_iommu` is not `0` or `1`, written with no space and no quote around it",
+        ),
+        (
+            worded(with("client.1", "12@client-b:4101")),
+            "the value of `client.1` is not `<principal>@<IPv4 address>:<port>`, the principal a whole number from 0 to 4294967295, written with no space and no quote around it",
+        ),
+        (
+            worded(without("client.0")),
+            "the key `client.0` has no line: the clients are numbered from `client.0` with no gap, and the value of each is `<principal>@<IPv4 address>:<port>`, the principal a whole number from 0 to 4294967295",
+        ),
+        (
+            worded(and("port=4001")),
+            "the key `port` stands on two lines",
+        ),
+        (
+            worded(with("registrant_max", "0")),
+            "`registrant_max` is outside 1 to 65535",
+        ),
+        (
+            worded(with("preempt_deadline_us", "0")),
+            "`report_deadline_us` or `preempt_deadline_us` is 0",
+        ),
+        (worded(with("retry_max", "0")), "`retry_max` is 0"),
+        (
+            worded(with("window_us", "1000")),
+            "`window_us` is 1000 and is to be above 191000, the sum of `report_period_us`, `report_deadline_us` and `clock_error_us`",
+        ),
+        (
+            worded(with("view_us", "0")),
+            "`view_us` is 0 or above 2500000",
+        ),
+        (
+            worded(with("listing_deadline_us", "0")),
+            "`listing_deadline_us` is 0 or above 1000000",
+        ),
+        (
+            worded(with("listing_us", "10000")),
+            "`listing_us` is below `view_us`, or `listing_us`, `listing_deadline_us`, the longer of `listing_deadline_us` and `store_deadline_us`, and `store_deadline_us` sum to 120000000 or more",
+        ),
+        (
+            worded(with("store_deadline_us", "30000")),
+            "`store_deadline_us` is 0, or twice `store_deadline_us` and the longer of `listing_deadline_us` and `store_deadline_us` sum to `view_us` or more",
+        ),
+    ];
+    for (words, expected) in rows {
+        assert_eq!(words, expected);
+    }
 }
 
 /// Control for `each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing`. The planted loader

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
-    lab_key, line, placed, standing, user,
+    lab_key, line, placed, provisioned, standing, user,
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
@@ -20,8 +20,8 @@ use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError};
 use crate::failover::records::Reach;
-use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
+use crate::host::config::{Config, ConfigError, Key};
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::KeyError;
 
@@ -1714,4 +1714,32 @@ fn an_earlier_configuration_keeps_its_key_file_across_a_later_publication() {
         load(&later, &earlier.keys),
         Err(KeysError::Ring(KeyError::Unknown { principal: 12 }))
     );
+}
+
+#[test]
+fn a_refused_configuration_reads_in_the_loader_s_words_and_a_refused_place_in_the_provision_s() {
+    let rig = Rig::new();
+    let keys = rig.files.path("principals.1");
+    let host = Host::system();
+    let lacking = edited(&rig.text(&keys, &[]), "port", None);
+    let path = (rig.files).file("lacking.conf", lacking.as_bytes(), 0o600);
+    let refusal = provisioned(&path, &host).map(drop).unwrap_err();
+    assert_eq!(
+        refusal,
+        ConfigError::Missing(Key::Field("port")).to_string()
+    );
+    assert!(
+        refusal.starts_with("the key `port` has no line; "),
+        "{refusal}"
+    );
+    let staged = rig.files.path("principals.1.tmp");
+    let text = rig.text(&staged, &[]);
+    let path = rig.files.file("staged.conf", text.as_bytes(), 0o600);
+    assert_eq!(
+        provisioned(&path, &host).map(drop),
+        Err(Unplaced::Staging(Place::Keys).to_string())
+    );
+    let (path, config) = rig.configured("owner.conf", &keys, &[]);
+    let (_, loaded) = provisioned(&path, &host).expect("the rig's configuration and places");
+    assert_eq!(loaded, config);
 }
