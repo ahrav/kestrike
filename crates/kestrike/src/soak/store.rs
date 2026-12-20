@@ -841,10 +841,15 @@ type Named = (Shard, Host, Namespace);
 /// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
 /// local records and the disk through the view while the client lives, and no second call takes the lock
 /// until the client and the view are gone, so a lock has one client at a time. This borrow excludes a second
-/// client of this process. The lock excludes another process's writer for a store directory that stays under
-/// its name in the locked state directory from this call's open through the client's last use, and keeping
-/// it there is the caller's duty, which no type holds: a directory moved under another state directory is
-/// reached under that directory's lock as well, while this client keeps writing the directory it opened.
+/// client over this lock value and holds neither condition below. The file lock excludes every other writer,
+/// another process's among them, only while two conditions hold, each the caller's duty, which no type
+/// holds. The state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
+/// acquisition's open until no guard of the lock is held, under maintenance that runs as the directory's
+/// owner as well: `OwnerLock::acquire` compares the entry with the file it locked once, so behind a replaced
+/// entry a second acquisition locks the new file and its client opens the same store. And the store
+/// directory stays under its name in the locked state directory from this call's open through the client's
+/// last use: a directory moved under another state directory is reached under that directory's lock as
+/// well, while this client keeps writing the directory it opened.
 /// The store's exact-version write and the watermark log's slot table are right only with one writer: two
 /// clients over one directory can acknowledge one bump twice or lose a mark. The client is `Send`, so a lane
 /// thread of a scope the lock outlives can own it while the caller's thread keeps the view.
