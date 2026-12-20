@@ -316,12 +316,13 @@ For the shard of each role, the named host:
    `entries.recovery.check` reads `recorded-holder` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
    held after a bump whose reply is unknown, and one that reads `entries.metadata` `collided` or `metadata-failed`
-   with no `entries.load_refusal` and otherwise matches the final entry of a bring-up held on such a load, whose
-   further fields the Target proof of [RB-hold-device](RB-hold-device.md) step D1 names. `hold-device` pages on
+   with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
+   [RB-hold-device](RB-hold-device.md) step D1. `hold-device` pages on
    nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, unless
-   it is that final entry;
+   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, in each
+   case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
+   instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
