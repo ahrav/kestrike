@@ -124,6 +124,7 @@ fn commanded() -> bool {
         Call::Acquire,
         Call::Submit,
         Call::LogPage,
+        Call::ChangedList,
     ];
     calls().iter().any(|call| barred.contains(call))
 }
@@ -796,7 +797,9 @@ fn a_namespace_notice_at_a_statistics_poll_turns_an_installed_driver_gone_ahead_
 /// the install's handle would submit through an older one. It runs on the same way behind a notice whose refresh
 /// changed the namespace's count of used blocks alone, with no controller event: that count moves while a volume
 /// is written and no command is sized from it, so a driver that held the whole Identify pages would end its
-/// incarnation over a device that kept every fact the attach accepted.
+/// incarnation over a device that kept every fact the attach accepted. The notices of those two rows name another
+/// namespace of the controller, behind which SPDK reads every namespace again, so the driver's read of the
+/// Changed Namespace List behind the page spares its namespace and the driver still runs.
 #[test]
 fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it_validated() {
     use super::disk_tests::{Script, namespace_handle};
@@ -854,7 +857,11 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
         );
         let lookups = || SCRIPT.with_borrow(|script| script.lookups.clone());
         let installed = lookups();
-        super::disk_tests::notice_at_next_admin_poll(change);
+        if serves_on {
+            super::disk_tests::notice_of_at_next_admin_poll(&[2], change);
+        } else {
+            super::disk_tests::notice_at_next_admin_poll(change);
+        }
         disk.service();
         assert!(
             SCRIPT.with_borrow(|script| script.failed.is_empty()),
@@ -875,6 +882,11 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
                 SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.ns)),
                 Some(namespace_handle(nsid) + last),
                 "{what}: the read goes through the handle the poll validated"
+            );
+            disk.service();
+            assert!(
+                !disk.lost() && SCRIPT.with_borrow(|script| script.changed.is_empty()),
+                "{what}: the list the driver read names another namespace alone"
             );
             released(Handed::Driver(disk), registration);
             continue;
@@ -901,6 +913,188 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
             calls().len(),
             logged,
             "{what}: no refusal makes a native call"
+        );
+        released(Handed::Driver(disk), registration);
+    }
+}
+
+/// An installed driver with its medium open, a statistics request made and its command outstanding: the next
+/// service call polls the admin queue, where a scripted notice is served.
+fn polling<'a, 'l>(
+    rig: &'l Rig,
+    registration: &mut ArenaRegistration<'a>,
+) -> SpdkDisk<'l, Scripted> {
+    let pending = rig.checked(registration);
+    let (mut disk, own) = pending.install_restart(registration, rig.local()).unwrap();
+    disk.admit_medium(&Fenced::assumed_for(own));
+    disk.statistics().request();
+    disk.service();
+    assert!(
+        calls().contains(&Call::LogPage) && !disk.lost(),
+        "premise: the statistics command is outstanding on a running driver"
+    );
+    disk
+}
+
+/// A notice the driver cleared lets the controller report the next one. SPDK leaves the Changed Namespace List
+/// unread, and a controller reports an uncleared notice at most once: behind a first notice that left the
+/// namespace as accepted, a later change of its format would raise no notice, SPDK's cache would keep the old
+/// sector size, and every compare of the cache would pass while commands were sized from it. The driver reads the
+/// list by a request of its own behind each statistics page. Here the first notice names another namespace and
+/// its refresh brings a new count of used blocks alone: the list spares the driver's namespace, the read clears
+/// the notice and the driver serves on. The driver's namespace then changes its sector size: the controller
+/// reports it, SPDK's refresh brings it, and the driver is gone ahead of its next read and write, with no command
+/// issued against the stale geometry.
+#[test]
+fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_incarnation() {
+    use crate::storage::device::ControllerEvent;
+    let rig = rig("0000:b8:18.0");
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    super::disk_tests::notice_of_at_next_admin_poll(&[2], |script| {
+        script.namespace_data.as_mut().unwrap().nuse += 8;
+    });
+    disk.service();
+    assert_eq!(
+        SCRIPT.with_borrow(|script| (script.notices.served, script.changed.clone())),
+        (1, vec![2]),
+        "premise: the poll served the notice of the other namespace"
+    );
+    disk.service();
+    assert!(!disk.lost(), "the list spares the driver's namespace");
+    assert_eq!(disk.controller_event(), None);
+    assert_eq!(
+        read(&mut disk, reading),
+        Ok(()),
+        "service goes on behind the cleared notice"
+    );
+    disk.statistics().request();
+    disk.service();
+    super::disk_tests::notice_at_next_admin_poll(|script| {
+        script.facts.as_mut().unwrap().sector_size = 4096;
+    });
+    disk.service();
+    assert!(
+        disk.lost(),
+        "the changed format ends the incarnation: behind an uncleared first notice the change is hidden from the cache and the driver serves on over the old sector size"
+    );
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    let logged = calls().len();
+    assert_eq!(
+        (read(&mut disk, reading), write(&mut disk, writing)),
+        (
+            Err(RefusalReason::DeviceGone),
+            Err(RefusalReason::DeviceGone)
+        ),
+        "no command is issued against the stale geometry"
+    );
+    assert_eq!(calls().len(), logged, "no refusal makes a native call");
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.notices.served),
+        2,
+        "the controller reported the change of the driver's namespace"
+    );
+    let lists = calls()
+        .iter()
+        .filter(|call| **call == Call::ChangedList)
+        .count();
+    assert_eq!(lists, 1, "one read of the list, behind the first page");
+    released(Handed::Driver(disk), registration);
+}
+
+/// What the driver's read of the Changed Namespace List decides. A list that names the driver's namespace, behind
+/// a notice whose refresh left the namespace as accepted, ends the use of the connection: SPDK refreshed its cache
+/// ahead of the read and the driver cannot refresh behind it, so a change between the two would stay hidden. So
+/// does a list that names every namespace, a read the controller fails and a read SPDK refuses, which carries
+/// SPDK's code. An empty list leaves the driver serving. Behind each end the next read and the next write are
+/// refused ahead of the native layer, and a statistics request answers that the device is gone.
+#[test]
+fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_namespace_it_names() {
+    use super::disk_tests::{notice_at_next_admin_poll, notice_of_at_next_admin_poll};
+    use super::statistics::StatisticsFailure;
+    use crate::storage::device::ControllerEvent;
+    const INVALID_FIELD: u16 = 0x0002 << 1;
+    /// A row: the address, its name, what is scripted behind the outstanding page, and the code the driver is
+    /// gone with, where the row ends the connection.
+    type Row = (&'static str, &'static str, fn(), Option<Option<i32>>);
+    let rows: [Row; 5] = [
+        ("0000:b8:19.0", "an empty list", || {}, None),
+        (
+            "0000:b8:1a.0",
+            "a list that names the driver's namespace",
+            || notice_at_next_admin_poll(|_| {}),
+            Some(None),
+        ),
+        (
+            "0000:b8:1b.0",
+            "a list that names every namespace",
+            || notice_of_at_next_admin_poll(&[u32::MAX], |_| {}),
+            Some(None),
+        ),
+        (
+            "0000:b8:1c.0",
+            "a read the controller fails",
+            || SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_FIELD)),
+            Some(None),
+        ),
+        (
+            "0000:b8:1d.0",
+            "a read SPDK refuses",
+            || SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(-libc::ENOMEM)),
+            Some(Some(libc::ENOMEM)),
+        ),
+    ];
+    for (bdf, what, scripted, gone) in rows {
+        let rig = rig(bdf);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let mut disk = polling(&rig, &mut registration);
+        let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+        let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+        scripted();
+        disk.service();
+        assert!(
+            calls().contains(&Call::ChangedList),
+            "{what}: premise: the driver read the list behind the page"
+        );
+        disk.service();
+        let Some(code) = gone else {
+            assert!(!disk.lost(), "{what}: the driver serves on");
+            assert_eq!(disk.controller_event(), None, "{what}");
+            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
+            released(Handed::Driver(disk), registration);
+            continue;
+        };
+        assert!(disk.lost(), "{what}: the use of the connection ends");
+        assert_eq!(
+            disk.controller_event(),
+            Some(ControllerEvent::Reset),
+            "{what}"
+        );
+        let logged = calls().len();
+        assert_eq!(
+            (read(&mut disk, reading), write(&mut disk, writing)),
+            (
+                Err(RefusalReason::DeviceGone),
+                Err(RefusalReason::DeviceGone)
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            calls().len(),
+            logged,
+            "{what}: no refusal makes a native call"
+        );
+        let handle = disk.statistics();
+        handle.request();
+        disk.service();
+        assert_eq!(
+            handle.latest().map(|reading| reading.outcome),
+            Some(Err(StatisticsFailure::DeviceGone(code))),
+            "{what}"
         );
         released(Handed::Driver(disk), registration);
     }

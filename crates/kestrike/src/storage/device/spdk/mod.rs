@@ -32,7 +32,12 @@
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
-//!   disable. A terminal staged during the service call's admin poll turns
+//!   disable. Behind each statistics page the driver reads the Changed
+//!   Namespace List by a request of its own, which the same polls advance:
+//!   SPDK leaves that list unread, so a namespace notice would stay
+//!   uncleared and the controller would report no later one. A list that
+//!   names the driver's namespace or every namespace, or a read that fails,
+//!   turns the driver gone. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
 //!   Requested or SQ Deletion status turns the driver gone, records the first

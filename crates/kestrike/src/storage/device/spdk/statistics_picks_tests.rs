@@ -35,6 +35,20 @@ const POLLED: [Call; 7] = [
     Call::NamespaceFacts,
 ];
 
+/// The native calls of the service call that publishes a statistics page: [`POLLED`], then the submit of the
+/// driver's own read of the Changed Namespace List with the failure flag behind it.
+const PUBLISHED: [Call; 9] = [
+    Call::Admin,
+    Call::Failed,
+    Call::ControllerData,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
+    Call::ChangedList,
+    Call::Failed,
+];
+
 /// The picks of each phase, each after one accepted read.
 const PICKS: u64 = 4;
 
@@ -166,7 +180,7 @@ fn a_pick_polls_only_the_io_qpair_while_statistics_work_is_pending() {
         "premise: the request was pending through the first phase; the first service call submits it"
     );
     assert_eq!(
-        seen.second.calls, POLLED,
+        seen.second.calls, PUBLISHED,
         "premise: the command was outstanding through the second phase; the second service call polls it"
     );
 
@@ -188,8 +202,9 @@ fn a_pick_polls_only_the_io_qpair_while_statistics_work_is_pending() {
 }
 
 /// Each service call does one step of the statistics work: the first submits the log-page command, the
-/// second polls the admin queue once and publishes reading 1, and the third, with nothing asked and
-/// nothing outstanding, makes no native call. Picks after the reading still log only I/O-queue calls.
+/// second polls the admin queue once, publishes reading 1 and submits the driver's read of the Changed
+/// Namespace List, and the third polls the admin queue once more, for that read, and publishes nothing. Picks
+/// after the reading still log only I/O-queue calls.
 #[test]
 fn service_submits_the_log_page_command_then_polls_the_admin_queue_once_per_call() {
     let seen = driven("scripted:service-steps", true);
@@ -206,13 +221,13 @@ fn service_submits_the_log_page_command_then_polls_the_admin_queue_once_per_call
     );
     assert_eq!(
         (seen.second.calls.as_slice(), seen.second.reading),
-        (POLLED.as_slice(), Some(1)),
-        "the next service call polls the admin queue once, reads the cached namespace and publishes reading 1"
+        (PUBLISHED.as_slice(), Some(1)),
+        "the next service call polls the admin queue once, reads the cached namespace, publishes reading 1 and submits the list read"
     );
     assert_eq!(
         (seen.third.calls.as_slice(), seen.third.reading),
-        ([].as_slice(), Some(1)),
-        "a service call with no request and no command outstanding makes no native call"
+        (POLLED.as_slice(), Some(1)),
+        "a service call with the list read outstanding polls the admin queue once and publishes no reading"
     );
     assert!(
         io_only(&seen.published.calls) && seen.published.reading == Some(1),

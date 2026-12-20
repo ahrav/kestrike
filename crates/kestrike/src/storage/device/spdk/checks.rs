@@ -190,6 +190,18 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
     id == nsid
 }
 
+/// Whether a Changed Namespace List the driver read leaves namespace `nsid` as the driver holds it: no entry of
+/// the list names `nsid`, and none names every namespace. The list holds up to 1,024 namespace IDs of four
+/// little-endian bytes each, zero behind the last, and its first entry is `0xFFFF_FFFF` where more namespaces
+/// changed than it holds (NVMe base specification 2.0c, section 5.16.1.5). Every entry is read, so a list that
+/// is not zero behind its last ID still answers for each ID it holds.
+pub(crate) fn list_spares(list: &[u8; 4096], nsid: u32) -> bool {
+    list.as_chunks::<4>().0.iter().all(|entry| {
+        let named = u32::from_le_bytes(*entry);
+        named != nsid && named != u32::MAX
+    })
+}
+
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it
 /// makes the driver gone. SPDK queued nothing for any of them: `-ENOMEM` is
 /// an exhausted request pool, `-ENXIO` a failed or removed qpair, and any

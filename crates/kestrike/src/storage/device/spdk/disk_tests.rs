@@ -51,6 +51,8 @@ pub(crate) enum Call {
     Free,
     Detach,
     LogPage,
+    /// The driver's own Get Log Page of the Changed Namespace List.
+    ChangedList,
     GetFeature,
     SetFeature,
 }
@@ -225,6 +227,20 @@ pub(super) struct Script {
     /// list and the read's late completion writes into the freed list.
     pub(super) list_held: bool,
     pub(super) notices: Notices,
+    /// The namespace IDs the controller's Changed Namespace List holds: each change the script makes at an admin
+    /// poll adds the namespaces it names, served or not, and a read of the list empties it.
+    pub(super) changed: Vec<u32>,
+    /// Whether a namespace notice stands uncleared on the connection: an admin poll served it and the list has
+    /// not been read since. While it stands the controller reports no further notice, so a change the script
+    /// makes then reaches the list alone and SPDK's cache keeps what it held.
+    uncleared: bool,
+    /// Accepted reads of the Changed Namespace List by the driver, awaiting an admin poll: callback, argument and
+    /// payload. A successful detach runs their callbacks with an abort status.
+    lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// Results for the driver's next submits of a Changed Namespace List read; an empty queue answers 0.
+    pub(super) list_rc: VecDeque<i32>,
+    /// Raw NVMe status words for the next completions of those reads; an empty queue answers success.
+    pub(super) list_status: VecDeque<u16>,
     /// The `io_queue_requests` default that each facts read writes into the qpair options.
     pub(super) default_requests: u32,
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
@@ -247,11 +263,19 @@ pub(super) struct Notices {
     pub(super) freed_writes: u32,
 }
 
-/// Models one namespace change notice: counts it, counts a Changed Namespace List read when the last connect
-/// carried `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when
-/// [`Script::list_held`] holds that read, and then applies `change` to the script.
-fn serve_notice(change: impl FnOnce(&mut Script)) {
+/// Models one change of the namespaces `named` at an admin poll: the controller adds them to its Changed
+/// Namespace List, and raises a Namespace Attribute Changed notice unless one stands uncleared on the connection,
+/// since it reports an uncleared notice at most once. A raised notice is served: it counts, counts a Changed
+/// Namespace List read by SPDK's handler, which clears the notice, when the last connect carried
+/// `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when [`Script::list_held`]
+/// holds that read, and then applies `change` to the script, which is SPDK's refresh of its cache. A change the
+/// controller raises no notice for is hidden from the cache: `change` is dropped.
+fn serve_notice(named: &[u32], change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
+        script.changed.extend_from_slice(named);
+        if script.uncleared {
+            return;
+        }
         script.notices.served += 1;
         script.noticed += 1;
         script.noticed_in.push(script.admin_polls);
@@ -260,17 +284,35 @@ fn serve_notice(change: impl FnOnce(&mut Script)) {
             .expect("a notice is served on a recorded connect");
         if option == 0 {
             script.notices.list_reads += 1;
+            script.changed.clear();
             if script.list_held {
                 script.notices.freed_writes += 1;
             }
+        } else {
+            script.uncleared = true;
         }
         change(script);
     });
 }
 
+/// A change of the namespace the driver last looked up, at the next admin poll ([`serve_notice`]).
 pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
     SCRIPT.with_borrow_mut(|script| {
-        script.polling = Some(Box::new(move || serve_notice(change)));
+        script.polling = Some(Box::new(move || {
+            let own = SCRIPT.with_borrow(|script| script.lookups.last().copied().unwrap_or(1));
+            serve_notice(&[own], change);
+        }));
+    });
+}
+
+/// A change of the namespaces `named` at the next admin poll ([`serve_notice`]): `change` is what SPDK's refresh
+/// behind the notice brings into its cache.
+pub(super) fn notice_of_at_next_admin_poll(
+    named: &'static [u32],
+    change: impl FnOnce(&mut Script) + 'static,
+) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(move || serve_notice(named, change)));
     });
 }
 
@@ -534,6 +576,7 @@ unsafe impl Native for Scripted {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
+            script.uncleared = false;
         });
         if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
             connecting();
@@ -934,12 +977,36 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
+        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| script.lists.drain(..).collect());
+        for &(callback, arg, payload) in &lists {
+            let (list, raw) = SCRIPT.with_borrow_mut(|script| {
+                let raw = script.list_status.pop_front().unwrap_or(0);
+                let mut list = [0u8; 4096];
+                if raw == 0 {
+                    // A read that succeeds clears the list and the notice.
+                    let mut named = std::mem::take(&mut script.changed);
+                    script.uncleared = false;
+                    named.sort_unstable();
+                    named.dedup();
+                    if named.len() > 1024 {
+                        named = vec![u32::MAX];
+                    }
+                    for (entry, id) in list.as_chunks_mut::<4>().0.iter_mut().zip(named) {
+                        *entry = id.to_le_bytes();
+                    }
+                }
+                (list, raw)
+            });
+            // SAFETY: the driver submitted `payload` with room for one 4,096-byte list.
+            unsafe { payload.cast::<[u8; 4096]>().write(list) };
+            run_admin(callback, arg, raw);
+        }
         if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
             polling();
         }
         let rc = rc.unwrap_or_else(|| {
             let noticed = SCRIPT.with_borrow(|script| script.noticed);
-            (reaped + ready.len()) as i32 + noticed as i32
+            (reaped + ready.len() + lists.len()) as i32 + noticed as i32
         });
         answered(rc, Answer::Rc(rc))
     }
@@ -979,6 +1046,7 @@ unsafe impl Native for Scripted {
                     (sets.into_iter())
                         .chain(script.features.drain(..))
                         .chain(script.admin.drain(..))
+                        .chain(script.lists.drain(..))
                         .collect(),
                 )
             });
@@ -1061,13 +1129,29 @@ unsafe impl Native for Scripted {
 
     unsafe fn get_log_page(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: u8,
-        _: u32,
+        log_page: u8,
+        nsid: u32,
         payload: *mut c_void,
         _: u32,
         callback: sys::spdk_nvme_cmd_cb,
         arg: *mut c_void,
     ) -> i32 {
+        if log_page == 0x04 {
+            assert_eq!(
+                nsid,
+                u32::MAX,
+                "the Changed Namespace List is the controller's"
+            );
+            record(Call::ChangedList, ctrlr.addr());
+            let rc = SCRIPT.with_borrow_mut(|script| {
+                let rc = script.list_rc.pop_front().unwrap_or(0);
+                if rc == 0 {
+                    script.lists.push_back((callback, arg, payload));
+                }
+                rc
+            });
+            return answered(rc, Answer::Rc(rc));
+        }
         record(Call::LogPage, ctrlr.addr());
         let io: Vec<usize> = SCRIPT.with_borrow_mut(|script| {
             let count = std::mem::take(&mut script.log_page_runs_io).min(script.queued.len());
@@ -1228,12 +1312,15 @@ fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading()
         Ok(super::statistics::parse(&expected).unwrap())
     );
     disk.service();
+    disk.service();
     let calls = calls();
-    assert_eq!(calls.iter().filter(|&&call| call == Call::Admin).count(), 1);
     assert_eq!(
-        calls.iter().filter(|&&call| call == Call::LogPage).count(),
-        1
+        calls.iter().filter(|&&call| call == Call::Admin).count(),
+        2,
+        "one poll for the page and one for the driver's read of the Changed Namespace List; an idle call polls nothing"
     );
+    let count = |kind: Call| calls.iter().filter(|&&call| call == kind).count();
+    assert_eq!((count(Call::LogPage), count(Call::ChangedList)), (1, 1));
 }
 
 #[test]
@@ -1246,6 +1333,9 @@ fn a_request_during_an_outstanding_command_gets_the_next_command() {
     handle.request();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(1));
+    // The read of the Changed Namespace List behind the first page completes, then the second command is
+    // submitted and polled.
+    disk.service();
     disk.service();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));

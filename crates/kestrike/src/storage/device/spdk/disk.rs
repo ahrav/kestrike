@@ -42,8 +42,8 @@ use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
-    IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    recorded_namespace, refusal_for,
+    IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
+    recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
@@ -277,6 +277,9 @@ enum LogPage {
     None,
     /// SPDK accepted the command and its callback has not been observed.
     Outstanding(NonNull<AdminRequest<PAGE_LEN>>),
+    /// The statistics page was published, and the driver's own read of the Changed Namespace List behind it is
+    /// outstanding.
+    Listing(NonNull<AdminRequest<PAGE_LEN>>),
     /// The command was outstanding when the driver left running.
     Abandoned(NonNull<AdminRequest<PAGE_LEN>>),
 }
@@ -285,7 +288,9 @@ impl LogPage {
     fn request(&self) -> Option<NonNull<AdminRequest<PAGE_LEN>>> {
         match self {
             Self::None => None,
-            Self::Outstanding(request) | Self::Abandoned(request) => Some(*request),
+            Self::Outstanding(request) | Self::Listing(request) | Self::Abandoned(request) => {
+                Some(*request)
+            }
         }
     }
 }
@@ -896,9 +901,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
             // skip its Get Log Page of the Changed Namespace List, whose late completion the pinned release copies into
             // a list it freed; the handler still reads the active list and the namespaces again. The option holds for
-            // the life of every connection this function makes. The list stays unread, so the notice stays uncleared,
-            // and the NVMe base specification (2.0c, section 5.2) has the controller report the notice at most once on
-            // the connection.
+            // the life of every connection this function makes. SPDK leaves the list unread, so a notice stays uncleared,
+            // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
+            // once, until the driver's own read of the list behind a statistics page clears it (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
@@ -1837,12 +1842,13 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Advances the statistics request of a running driver: while the log-page command is outstanding, polls the admin queue once and publishes the reading once the command's callback ran; otherwise submits the command when a handle asked for one.
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
+    /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
             self.abandon_statistics();
             return;
         }
-        if let LogPage::Outstanding(request) = self.log_page {
+        if let LogPage::Outstanding(request) | LogPage::Listing(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
             // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request, a kept Host Identifier request and the staging cell, and the driver holds no reference into any of them.
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
@@ -1892,12 +1898,15 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Publishes the outstanding log-page command's outcome once its callback ran, inside the submit or a later admin
-    /// poll. `request` is the request `log_page` names as outstanding.
+    /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
+    /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
+    /// the page's place.
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
             return;
         };
+        let listing = matches!(self.log_page, LogPage::Listing(_));
         self.log_page = LogPage::None;
         // SAFETY: The callback has completed, and the driver exclusively owns the request allocated with `Box`.
         let request = unsafe { Box::from_raw(request.as_ptr()) };
@@ -1905,11 +1914,60 @@ impl<N: Native> SpdkDisk<'_, N> {
         if let Some(event) = ControllerEvent::of_status(completed) {
             self.failed(event, None);
         }
-        let outcome = match completed.classify(PAGE_LEN as u32) {
-            Classification::Success => parse(&request.payload).map_err(StatisticsFailure::Parse),
-            _ => Err(StatisticsFailure::Status(status)),
+        let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
+        if listing {
+            if !(read && list_spares(&request.payload, self.nsid)) {
+                self.failed(ControllerEvent::Reset, None);
+            }
+            return;
+        }
+        let outcome = if read {
+            parse(&request.payload).map_err(StatisticsFailure::Parse)
+        } else {
+            Err(StatisticsFailure::Status(status))
         };
         self.statistics.publish(outcome);
+        self.read_changed_list();
+    }
+
+    /// Reads the Changed Namespace List (log page 04h) by a request of the driver's own, behind a statistics
+    /// page whose polls may have served a Namespace Attribute Changed notice. SPDK's handler leaves the list
+    /// unread under the option every connect sets, so the notice stays uncleared and the controller reports no
+    /// further one on the connection; this read, which leaves the Retain Asynchronous Event bit clear, clears
+    /// it, and a later change of a namespace raises its notice again.
+    ///
+    /// An empty list, or one that names other namespaces alone, leaves the driver serving. A list that names the
+    /// driver's namespace or every namespace ends the use of the connection, and so does a read SPDK refuses or
+    /// the controller fails: SPDK refreshes its cache only inside its notice handler, ahead of this read, and
+    /// the driver holds no Identify command to refresh behind it, so a change between that refresh and this read
+    /// would stay hidden from every later compare while commands were still sized from the accepted geometry.
+    /// The driver turns gone and submits nothing more.
+    fn read_changed_list(&mut self) {
+        /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
+        /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
+        const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
+        if self.state != State::Running {
+            return;
+        }
+        let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
+        // SAFETY: the request was just allocated and stays live.
+        let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
+        let ctrlr = self.ctrlr.as_ptr();
+        let (page, nsid) = CHANGED_NAMESPACES;
+        // SAFETY: the controller is attached; the page and the callback argument live in the request, which stays allocated until its callback ran; callbacks the submit runs reach the request and the staging cell, and the driver holds no reference into either.
+        let rc = self.outside_poll(|| unsafe {
+            N::get_log_page(ctrlr, page, nsid, payload, len, callback, arg)
+        });
+        if rc != 0 {
+            // SAFETY: SPDK refused the command, so it holds no reference to the request.
+            drop(unsafe { Box::from_raw(request.as_ptr()) });
+            self.failed(ControllerEvent::Reset, Some(-rc));
+            return;
+        }
+        self.log_page = LogPage::Listing(request);
+        if self.state == State::Running {
+            self.take_log_page(request);
+        }
     }
 
     fn gone_failure(&self) -> StatisticsFailure {
@@ -1921,12 +1979,18 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Publishes `DeviceGone` once for the outstanding command, which also answers the requests coalesced behind it, or once per pending request flag.
+    /// An outstanding read of the Changed Namespace List owes no reading of its own: its statistics page was
+    /// published, so it is abandoned and the pending request flag alone is answered.
     fn abandon_statistics(&mut self) {
         let owed = match self.log_page {
             LogPage::Outstanding(request) => {
                 self.log_page = LogPage::Abandoned(request);
                 self.statistics.take_request();
                 true
+            }
+            LogPage::Listing(request) => {
+                self.log_page = LogPage::Abandoned(request);
+                self.statistics.take_request()
             }
             LogPage::None | LogPage::Abandoned(_) => self.statistics.take_request(),
         };
