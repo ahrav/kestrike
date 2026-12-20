@@ -756,12 +756,17 @@ fn a_working_directory_outside_the_tree_is_refused() {
 
 /// The tree's root is judged as each directory below it is. The empty name and `.` name the
 /// root: where the root is gone they are refused as no directory that stands, and where a link to
-/// a directory that stands has taken the root's place they are refused as a link. The case makes
-/// the root again at its end, for the removal of the tree's drop.
+/// a directory that stands has taken the root's place they are refused as a link. The root that
+/// the case removes and replaces is an entry of a directory of the case's own, which the checked
+/// helper made at mode 0700 and which stands until the case's tree is dropped: each name the
+/// case vacates is one that this user alone can take, and the drop of the case's tree removes by
+/// such a name. The case makes the root again at its end, for the removal of the tree's drop.
 #[test]
 fn a_working_directory_at_a_root_that_is_gone_or_is_a_link_is_refused() {
-    let tree = Tree::made("chaos-contract-freeze-root");
+    let holder = Tree::made("chaos-contract-freeze-holder");
     let outside = Tree::made("chaos-contract-freeze-aside");
+    let tree = Tree(holder.path().join("root"));
+    private_dir(tree.path()).expect("the root is made");
     fs::remove_dir(tree.path()).expect("the root is removed");
     for cwd in ["", "."] {
         let said = refusal(&tree, cwd);
