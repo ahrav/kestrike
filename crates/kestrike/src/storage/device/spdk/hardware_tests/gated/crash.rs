@@ -85,14 +85,14 @@ use super::super::cell::commands::{
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
     Exercise, clean, end_status, in_host_time, last_start, opening as opened, ordinals,
-    record_name, reserved,
+    record_name, reserved, resolved,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger, Line};
 use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
-use super::super::cell::pattern::Pattern;
+use super::super::cell::pattern::{Act, Pattern};
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
@@ -1297,7 +1297,8 @@ pub(crate) fn reusing<C: Call>(
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
 /// reply, and whether the open it connected behind was refused, so that the owner it reads is an adopted one;
 /// and, for a cycle behind `late` whose scan does not finish, the keys whose hit the owner's integrity check
-/// refused or whose bytes are the pattern's at no version the pattern fills the key with, and the key of the
+/// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
+/// under the open record's session the version whose bytes it holds, and the key of the
 /// first read that ended with an error, a refusal or no reply, at which a standing scan ends.
 #[derive(Default)]
 pub(super) struct Reads {
@@ -1306,12 +1307,14 @@ pub(super) struct Reads {
     pub(super) session: Option<u64>,
     pub(super) adopted: bool,
     other: BTreeSet<u64>,
+    versions: BTreeMap<u64, u64>,
     ended_at: Option<u64>,
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
 /// the reply unchanged, and notes the key of each read whose first answer is a miss, of each hit with other
-/// bytes that came under `session`, the open record's, and of the first read that ended with no answer.
+/// bytes that came under `session`, the open record's, the version of each other hit that came under it, and
+/// the key of the first read that ended with no answer.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
 struct Tap<'n, C> {
     call: C,
@@ -1336,9 +1339,14 @@ impl<'n, C> Tap<'n, C> {
         }
     }
 
-    /// Whether the hit of `key` holds other bytes: the owner judged it an error, or its bytes are the pattern's
-    /// at neither the version the reply states nor, for a reply that states version 0, one the pattern fills.
-    fn other(&self, key: u64, replied: &Replied) -> bool {
+    /// What the hit of `key` holds, for a reply that is a hit. `Err` is a hit with other bytes: the owner judged
+    /// it an error, or its bytes are the pattern's at neither the version the reply states nor, for a reply that
+    /// states version 0, one the pattern fills the key with. `Ok` is the version whose bytes the hit holds: the
+    /// stated one or, for version 0, the one that [`resolved`] finds among the versions the pattern fills the
+    /// key with, as the standing check resolves it. Whether the ledger issued that version, and no later one of
+    /// the key, is [`unfinished`]'s to read. `None` is a reply that is no hit, and a hit whose bytes equal two
+    /// versions, at which the standing check ends its scan with an error.
+    fn held(&self, key: u64, replied: &Replied) -> Option<Result<u64, ()>> {
         let Replied::Hit {
             version,
             bytes,
@@ -1346,14 +1354,23 @@ impl<'n, C> Tap<'n, C> {
             ..
         } = replied
         else {
-            return false;
+            return None;
         };
-        let intact = |version: &u64| self.pattern.intact(key, *version, bytes);
-        let exact = match version {
-            0 => (self.fills.get(&key)).is_some_and(|fills| fills.iter().any(intact)),
-            stated => intact(stated),
-        };
-        *judged_error || !exact
+        if *judged_error {
+            return Some(Err(()));
+        }
+        match *version {
+            0 => {
+                let fills = self.fills.get(&key).map_or(&[][..], Vec::as_slice);
+                // `resolved` reads 0 for bytes that equal no version.
+                match resolved(&self.pattern, fills, key, bytes).ok()? {
+                    0 => Some(Err(())),
+                    version => Some(Ok(version)),
+                }
+            }
+            stated if self.pattern.intact(key, stated, bytes) => Some(Ok(stated)),
+            _ => Some(Err(())),
+        }
     }
 }
 
@@ -1376,8 +1393,17 @@ impl<C: Call> Call for Tap<'_, C> {
             reads.missed.insert(request.key);
         }
         let own = Some(reply.session) == self.session;
-        if read && own && self.other(request.key, &reply.replied) {
-            reads.other.insert(request.key);
+        match self
+            .held(request.key, &reply.replied)
+            .filter(|_| read && own)
+        {
+            Some(Ok(version)) => {
+                reads.versions.insert(request.key, version);
+            }
+            Some(Err(())) => {
+                reads.other.insert(request.key);
+            }
+            None => {}
         }
         if read && matches!(reply.replied, Replied::Error | Replied::Refused) {
             reads.ended_at.get_or_insert(request.key);
@@ -1760,7 +1786,15 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
 /// that end fails the cycle, as the first
 /// point of the late order of [`ruled`] has it. `tapped` holds the keys of such hits that the standing check
-/// read through its [`Tap`] and the key of the read its scan ended at, and [`changed`] reads whether a reuse
+/// read through its [`Tap`], the version of each other hit it read under the open record's session, and the
+/// key of the read its scan ended at. `unfinished` holds each of those other hits to the standing check's
+/// rule on a hit's bytes, against the ledger as it reopens it in the pinned directory: the ledger holds a fill
+/// of the key at the hit's version, or lacks that fill as the first act of the pattern it does not hold, and it
+/// holds no later fill of the key. A hit that fails it, the intact bytes of a version that a later fill
+/// superseded among them, is a hit with other bytes. For an exercise with a peer the standing rule also
+/// credits a version that the former owner's ledger issued, and `unfinished` holds no hit of such a cycle to
+/// the ledger. A ledger that cannot be reopened is told and proves no such
+/// hit. [`changed`] reads whether a reuse
 /// record of the cycle that is its start's own names a hit that a `reuse` read. A reuse record whose evidence
 /// [`changed`] could not read is told and proves no hit here. [`checking`] asks it only where `tapped` names
 /// the key of that read: behind every other standing exit of 1, one that follows a failed publication of the
@@ -1768,7 +1802,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// directory or of an input, it is not asked and nothing more is written.
 ///
 /// Where the tap names a key or a reuse record such a hit, `unfinished` publishes a report
-/// `cell-check.<ordinal>` of its own, whose `scan` reads `unfinished`, which names the tap's keys in `other`,
+/// `cell-check.<ordinal>` of its own, whose `scan` reads `unfinished`, which names the keys of the hits with
+/// other bytes that the scan read in `other`,
 /// states in `reuse_other` whether a reuse record names such a hit and, in `scan_ended_at`, the key of the read
 /// that got no answer, and returns the `RESULT` object, which reads `ok` false and `check:1`, with the `CLOCK`
 /// text, which names no source since no hit was timed. It returns `None` for a cycle with no
@@ -1833,7 +1868,41 @@ fn unfinished(
             false
         }
     };
-    if tapped.other.is_empty() && !recorded {
+    // Standing rule 1 over each hit the tap read with the bytes of a version: the ledger holds a fill of the
+    // key at that version, or lacks that fill as the first act of the pattern it does not hold, and holds no
+    // later fill of the key.
+    let superseded = || -> Result<Vec<u64>, String> {
+        // Behind a peer the standing rule also credits a version that the former's ledger issued, which is
+        // not read here: no hit of such a cycle is held to the cycle's own ledger.
+        if exercise.peer.is_some() {
+            return Ok(Vec::new());
+        }
+        let (pattern, _) = exercise.shaped(&workload, None)?;
+        let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
+        let ledger = ledger.ok_or("the cycle holds no ledger")?;
+        let next = unwritten(&pattern, &ledger);
+        let fails = |key: u64, version: u64| {
+            let filled = |line: &&Line| line.key == key && line.op == Op::Fill;
+            let fills = || ledger.lines.iter().filter(filled);
+            let last = fills().next_back().map_or(0, |line| line.version);
+            let owed = Act {
+                op: Op::Fill,
+                key,
+                version,
+            };
+            let issued = fills().any(|line| line.version == version) || next == Some(owed);
+            !(issued && version >= last)
+        };
+        let hits = tapped.versions.iter();
+        let failing = hits.filter(|&(&key, &version)| fails(key, version));
+        Ok(failing.map(|(&key, _)| key).collect())
+    };
+    let mut other = tapped.other.clone();
+    match superseded() {
+        Ok(keys) => other.extend(keys),
+        Err(why) => told(format_args!("{why}")),
+    }
+    if other.is_empty() && !recorded {
         return Ok(None);
     }
     let result = json!({
@@ -1852,7 +1921,7 @@ fn unfinished(
     report["scan"] = "unfinished".into();
     report["scan_ended_at"] = json!(tapped.ended_at);
     report["instant"] = Instant::Late.word().into();
-    report["other"] = json!(tapped.other);
+    report["other"] = json!(other);
     report["reuse_other"] = recorded.into();
     report["no_result"] = Value::Null;
     state::publish(dir, &name, format!("{report}\n").as_bytes())

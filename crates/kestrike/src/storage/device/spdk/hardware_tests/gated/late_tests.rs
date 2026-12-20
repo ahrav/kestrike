@@ -4803,6 +4803,22 @@ fn second_tenure_of_the_marks_case(
         key < later,
         "the standing check reads {key} ahead of {later}"
     );
+    // A key below `later` that the pattern fills twice, with the bytes of its first version, which the
+    // ledger's second fill of the key superseded.
+    let rows = cycle.ledger();
+    let superseded = keys.iter().copied().find_map(|(twice, second)| {
+        let first = second.checked_sub(1)?;
+        let own = rows.lines.iter().filter(|line| line.key == twice);
+        let own: Vec<(Op, u64)> = own.map(|line| (line.op, line.version)).collect();
+        let acts = [
+            (Op::Fill, first),
+            (Op::Invalidate, first),
+            (Op::Fill, second),
+        ];
+        (twice < later && own.starts_with(&acts)).then(|| (twice, cycle.acts.content(twice, first)))
+    });
+    let (twice, first_bytes) =
+        superseded.expect("a key below the last filled one that the ledger fills twice");
     let names = ["armed", "instant", "settle", "reuse"].map(|kind| record_name(kind, 1));
     let text = |at: usize| {
         state::read(dir, &names[at])
@@ -4907,6 +4923,7 @@ fn second_tenure_of_the_marks_case(
                 failed_publication(exercise, key),
                 overtaken_scan(exercise, (key, later)),
                 refused_record_scan(exercise, (key, later)),
+                superseded_scans(exercise, (twice, &first_bytes), later),
             );
             let scans = (
                 unfinished_scans(exercise, (key, later)),
@@ -4989,7 +5006,7 @@ fn second_tenure_of_the_marks_case(
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
-    let ((unpublished, left, begun, stands), overtaken, unrecorded) = ends;
+    let ((unpublished, left, begun, stands), overtaken, unrecorded, stale) = ends;
     assert_eq!(
         unpublished,
         (1, Value::Null),
@@ -5034,6 +5051,21 @@ fn second_tenure_of_the_marks_case(
         (&report["scan"], &report["other"], &report["scan_ended_at"]),
         (&json!("unfinished"), &json!([key]), &json!(later)),
         "the report names the hit and the read that got no answer: {report}"
+    );
+    let (cut, report, finished) = stale;
+    assert!(
+        fails_on_bytes(finished.0, &finished.1),
+        "a scan that finishes fails the cycle at the hit of key {twice} with the intact bytes of its first \
+         version, which the ledger's second fill superseded: {finished:?}"
+    );
+    assert!(
+        fails_on_bytes(cut.0, &cut.1),
+        "the same hit ahead of a bare error fails the cycle as well: {cut:?}"
+    );
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["scan_ended_at"]),
+        (&json!("unfinished"), &json!([twice]), &json!(later)),
+        "the report of the scan that did not finish names the superseded hit: {report}"
     );
     assert_eq!(
         (refusal.0, tagged(&refusal.1, "RESULT"), refusal.2),
@@ -5273,6 +5305,36 @@ fn refused_record_scan(
     });
     state::publish(dir, &tenure, entered.as_bytes()).unwrap();
     (checked, report, refusal, (unread, unentered.into_inner()))
+}
+
+/// Two checks through a connection that answers the read of `twice` with `bytes` at version 0: the intact
+/// bytes of the version of that key that the ledger's later fill of it superseded. The first check's scan
+/// ends at the bare error in answer to the read of `later`, and the report it left is returned with it; the
+/// second check's scan finishes.
+fn superseded_scans(
+    exercise: &Exercise,
+    (twice, bytes): (u64, &[u8]),
+    later: u64,
+) -> (Checked, Value, Checked) {
+    let through = |unread: Option<u64>| {
+        check_through(exercise, |exercise, acts, opening| {
+            let call = super::crash_tests::Stale {
+                call: commands::remote(exercise, acts, opening)?,
+                hit: Some((twice, bytes.to_vec())),
+            };
+            Ok(Erring {
+                call,
+                session: opening.session.unwrap(),
+                unread,
+                unfilled: Vec::new(),
+                failing: None,
+                foreign: None,
+            })
+        })
+    };
+    let cut = through(Some(later));
+    let report = check_report(exercise.base.state.as_path(), 2);
+    (cut, report, through(None))
 }
 
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
