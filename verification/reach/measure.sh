@@ -173,8 +173,11 @@ while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 # With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
 # whose read ends are closed, or to a file at its size limit, returns an
 # error; `|| :` lets the script continue.
+# `2> /dev/null` behind `>&2` sends Bash's own write-error message to the
+# null device, so when a stop signal interrupts a blocked write of the
+# missing-status message, the stop trap runs.
 [[ -n $status ]] || trap "" PIPE XFSZ
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 # When `status` differs from 0, the script sets HUP, INT and TERM to ignored
 # before descriptor cleanup, preserving `${status:-125}` as the exit status.
 [[ $status == 0 ]] || trap "" HUP INT TERM
@@ -184,7 +187,7 @@ report=
 [[ $status == 0 ]] || exit "${status:-125}"
 if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
   trap "" PIPE XFSZ
-  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 || :
+  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 2> /dev/null || :
   trap "" HUP INT TERM
   exit 125
 fi
@@ -291,7 +294,7 @@ coproc holder {
   exec {stop}> /dev/null {report}< /dev/null
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&-
 stop=
@@ -311,7 +314,7 @@ coproc holder {
   exec {stop}> /dev/null {report}< /dev/null
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&- {out}>&-
 stop=

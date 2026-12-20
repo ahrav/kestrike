@@ -3098,7 +3098,7 @@ fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
                 }
             }
             let entry = format!(
-                "trap 'if [[ $BASH_COMMAND == *\"{line}\"* ]]; then\n  {lines}\n  \
+                "trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {lines}\n  \
                  (trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
                  : > \"$REACH_FIXTURE/refused\"\nfi' DEBUG"
             );
@@ -3118,6 +3118,100 @@ fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
             if !left.is_empty() {
                 fail(format!("the script's files stand: {left:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The script holds a FIFO reader open so the diagnostic write blocks when the FIFO is full.
+const STALLED: &str = "mkfifo \"$REACH_FIXTURE/sink\" && exec {reach_end}<> \"$REACH_FIXTURE/sink\" && \
+    { dd if=/dev/zero of=\"$REACH_FIXTURE/sink\" oflag=nonblock bs=4096 2> /dev/null || :; } && \
+    { dd if=/dev/zero of=\"$REACH_FIXTURE/sink\" oflag=nonblock bs=1 2> /dev/null || :; } && \
+    exec 2> \"$REACH_FIXTURE/sink\" && : > \"$REACH_FIXTURE/full\"";
+
+/// A script whose builtin write blocks sits in `write` on descriptor 1. A script whose
+/// external command blocks sits in `wait4`.
+fn stalled(pid: u32) -> bool {
+    let record = Process::open(pid).and_then(|process| process.file("syscall"));
+    let text = String::from_utf8_lossy(&record.unwrap_or_default()).into_owned();
+    let mut fields = text.split_whitespace();
+    let call = fields
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    let write = call == Some(libc::SYS_write) && fields.next() == Some("0x1");
+    write || call == Some(libc::SYS_wait4)
+}
+
+/// `stopped_once` sends one SIGTERM to the script after its diagnostic write stalls and
+/// returns the exit code if the script ends within 30 seconds.
+fn stopped_once(host: &mut Host, command: &mut Command) -> Result<Option<i32>, String> {
+    let file =
+        |name: &str| std::fs::File::create_new(host.root.join(name)).expect("a new output file");
+    command
+        .stdin(Stdio::null())
+        .stdout(file("stdout"))
+        .stderr(file("stderr"));
+    host.script = Some(command.spawn().expect("the script starts"));
+    let pid = host.script.as_ref().expect("the script").id();
+    let full = host.root.join("full");
+    if !until(120, || full.exists() && stalled(pid)) {
+        return Err("premise: the write of the line did not stall".to_owned());
+    }
+    if !send_to_child(libc::SIGTERM, std::process::id(), pid) {
+        return Err("premise: no signal went to the script".to_owned());
+    }
+    Ok(ended(host, 30))
+}
+
+/// Each entry gives a diagnostic's label, the shell test that selects its stand-in start
+/// (`None` for the answer file), a fragment of its text and the path the next phase creates.
+fn diagnostics() -> [(
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+); 4] {
+    let [first, pool, batches] =
+        HOLDS.map(|(word, test, next)| (word, Some(test), "gave no status", next));
+    let answer = ("answer", None, "cannot be read or is empty", "state");
+    [first, pool, batches, answer]
+}
+
+/// The stand-in makes the script write the diagnostic: `reach-measure hold` closes its status
+/// end with no answer, or `campaign-executable` leaves its answer file empty.
+fn silenced(host: &Host, test: Option<&str>) {
+    match test {
+        Some(test) => host.ahead_where(test, "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"),
+        None => {
+            host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"));
+        }
+    }
+}
+
+/// One SIGTERM to the script ends a diagnostic write that waits on a full FIFO. The script
+/// exits with 143 and leaves its temporary directory empty.
+#[test]
+fn one_signal_ends_a_diagnostic_s_write_that_a_full_pipe_holds() {
+    let mut wrong = Vec::new();
+    for (word, test, line, next) in diagnostics() {
+        let mut host = Host::new(&format!("stalled-{word}"));
+        silenced(&host, test);
+        let entry = format!(
+            "trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {STALLED}\nfi' DEBUG"
+        );
+        let mut command = host.measure_behind(&entry);
+        let mut fail = |what: String| wrong.push(format!("{word}: {what}"));
+        match stopped_once(&mut host, &mut command) {
+            Err(premise) => fail(premise),
+            Ok(Some(143)) => {}
+            Ok(code) => fail(format!("exit {code:?}, not 143")),
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+        let left = host.temporary();
+        if host.script.is_none() && !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
