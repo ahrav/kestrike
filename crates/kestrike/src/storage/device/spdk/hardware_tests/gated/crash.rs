@@ -27,7 +27,9 @@
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   reopen fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A record at a start behind no interrupted start that names no
-//!   hit is held to its own list alone, since no rule judges its misses, and reopens no ledger. A miss that the
+//!   hit reopens no ledger, since no rule judges its misses: it is held to its own list and to the exercise's
+//!   count of keys, and where it names an earlier start or a range, or those rules refuse it, the miss that it
+//!   carries is unread and the cycle is no result. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
 //!   recovery that read it, by the rules of that recovery's own `check`: where a rule withholds a result
 //!   there, the later cycle is no result; where the miss fails there, a standing verdict that holds reads
@@ -2291,9 +2293,10 @@ fn judged(
     let ruling = history.and_then(|interrupted| {
         let (result, clock, report) = standing()?;
         met.clone()?;
-        // `reuse` publishes its record behind an accepted open alone: a record at a judged start whose open
-        // was refused is no record of a `reuse` of the cycle, and is passed over ahead of its read.
-        let reused: Option<Reused> = match accepted {
+        // `reuse` publishes its record behind an accepted open alone, one that reads warm or cold under a
+        // session, as [`accepted_opens`] lists them: a record at a judged start whose open is no such open is
+        // no record of a `reuse` of the cycle, and is passed over ahead of its read.
+        let reused: Option<Reused> = match accepted && opening.session.is_some() {
             true => recorded(dir, "reuse", last, base)?,
             false => None,
         };
