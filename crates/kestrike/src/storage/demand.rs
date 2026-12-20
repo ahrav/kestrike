@@ -30,10 +30,10 @@
 //!   admitted on its first fill, with probability about `2^-16`.
 //! - [`DemandFilter::admits`] makes one load and at most one store, both
 //!   `Relaxed`. Its answer is advice to the fill path, and the reservation
-//!   behind an admitted fill applies its own checks. A fill is admitted
-//!   only on a tag an earlier refusal stored, also where fills race in one
-//!   slot; a race can lose one refusal's tag, and that key is refused once
-//!   more.
+//!   behind an admitted fill applies its own checks. Over a table that
+//!   began zeroed, a fill is admitted only on a tag an earlier refusal
+//!   stored, also where fills race in one slot; a race can lose one
+//!   refusal's tag, and that key is refused once more.
 //! - A slot remembers one key. A key's later fill is admitted while no
 //!   refusal of another key has selected its slot, so a table of `n` slots
 //!   keeps a key for about `n` refusals. A key whose object has left the
