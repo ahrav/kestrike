@@ -209,11 +209,8 @@ impl Runtime {
         let thread = self.thread.take()?;
         self.shell.lock.close();
         Some(thread.join().map(|release| {
-            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: the port's stop is proven where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse.
-            let proven = match &release {
-                Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
-                Err(held) => held.ran.contains(&ReleaseStage::Undo),
-            };
+            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: only a release that shows the port's stop proven lets the stop end the requests.
+            let proven = proven(&release);
             if proven {
                 self.shell.lock.stop();
             }
@@ -229,6 +226,14 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         // The drop takes the stop's path; a panic of the polling thread stays with that thread.
         let _ = self.end();
+    }
+}
+
+/// Whether `release` shows the port's stop proven, which is where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse. The stop's report and the client program's read of a held release both ask this, so the reading has one copy.
+pub(super) fn proven(release: &Release<Infallible>) -> bool {
+    match release {
+        Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
+        Err(held) => held.ran.contains(&ReleaseStage::Undo),
     }
 }
 

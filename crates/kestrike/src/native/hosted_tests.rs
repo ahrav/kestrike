@@ -52,6 +52,12 @@ const UNENDED: &str =
 const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
 const LOGGED: &str =
     "native::hosted_tests::the_environment_s_native_log_goes_out_behind_the_end_record";
+/// The libtest IDs of the cases with a start that parks its thread for good, under which a child process runs each body, so the parked thread ends with that process.
+const HELD_SERVE: &str =
+    "native::hosted_tests::a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one";
+const HELD_CHECK: &str =
+    "native::hosted_tests::check_prints_ok_only_for_an_equal_count_and_a_complete_release";
+const HELD_REFUSED: &str = "native::hosted_tests::a_start_refused_behind_its_port_s_attach_parks_behind_its_end_record_at_an_unproven_hold";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
@@ -741,15 +747,22 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
     assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
-/// A `serve` over `state` whose release `plant` holds with the stop's
-/// outcome absent, on a thread of its own, reading `counts`. Such a start
-/// publishes its end record and then parks for good, so this returns once
-/// the thread has parked, with whether the end record stood at that
-/// moment, and fails where the thread ends in place of parking. The
-/// thread stays parked to the end of the test process, as the program's
-/// process stays alive; its handle is never dropped, so nothing detaches
-/// it.
-fn parked_behind_its_end_record(state: &Path, plant: Plant, counts: &[Option<Free>]) -> bool {
+/// A start of `step` over `state` and `peer` under `script`, on a thread
+/// of its own, reading `counts`: one whose release holds from the port's
+/// attach on with the port's stop unproven. Such a start publishes its
+/// end record and then parks for good, so this returns once the thread
+/// has parked, with whether the end record stood at that moment, and
+/// fails where the thread ends in place of parking. The thread stays
+/// parked to the end of its process, so each case that calls this runs
+/// its body in a process of its own; the thread's handle is never
+/// dropped, so nothing detaches it.
+fn parked_behind_its_end_record(
+    step: &'static str,
+    state: &Path,
+    peer: &'static str,
+    script: (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+) -> bool {
     let (told, park) = mpsc::channel();
     let (served, counts) = (state.to_owned(), counts.to_vec());
     let start = std::thread::spawn(move || {
@@ -757,7 +770,7 @@ fn parked_behind_its_end_record(state: &Path, plant: Plant, counts: &[Option<Fre
         crate::storage::device::connect::HELD.set(Some(Box::new(move |_: &str| {
             let _ = told.send(end.exists());
         })));
-        run_start("serve", &served, ROUTED, (None, Some(plant)), &counts, true);
+        run_start(step, &served, peer, script, &counts, true);
     });
     let stood = park.recv_timeout(DEADLINE);
     assert!(!start.is_finished(), "the start ended in place of parking");
@@ -777,68 +790,127 @@ fn parked_behind_its_end_record(state: &Path, plant: Plant, counts: &[Option<Fre
 )]
 #[test]
 fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
-    let refused_pool = Some(Plant::Refuse(ReleaseStage::HeaderPool));
-    let sizes = |sizes: &[(u64, u64)]| Some(sizes.iter().copied().collect::<Free>());
-    let rows = [
-        (no_share(free(10), free(6), free(9)), None, true, "none"),
-        (no_share(free(10), free(6), free(11)), None, true, "none"),
-        (no_share(free(10), free(10), free(10)), None, true, "none"),
-        (no_share(free(10), free(11), free(10)), None, true, "none"),
-        // One page size lower and the other higher.
-        (
-            no_share(free(10), sizes(&[(2048, 6), (1_048_576, 1)]), free(10)),
-            None,
-            true,
-            "none",
-        ),
-        // A page size missing from the second count.
-        (
-            no_share(free(10), sizes(&[(2048, 6)]), free(10)),
-            None,
-            true,
-            "none",
-        ),
-        (no_share(free(10), None, free(10)), None, true, "none"),
-        (no_share(None, free(6), free(10)), None, true, "none"),
-        (no_share(free(10), free(6), None), None, true, "none"),
-        (no_share(free(10), free(6), free(10)), None, false, "none"),
-        (
-            no_share(free(10), free(6), free(10)),
-            refused_pool,
-            true,
-            "HeaderPool",
-        ),
-    ];
-    for (counts, plant, ready, holds) in rows {
-        let state = scratch("serve-refused");
-        if let Some(plant) = plant {
-            let stood = parked_behind_its_end_record(&state, plant, &counts);
-            assert!(stood, "the end record stands where the start parks");
-        } else {
-            let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
-            assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
+    crate::exact_child::run(HELD_SERVE, DEADLINE, || {
+        let refused_pool = Some(Plant::Refuse(ReleaseStage::HeaderPool));
+        let sizes = |sizes: &[(u64, u64)]| Some(sizes.iter().copied().collect::<Free>());
+        let rows = [
+            (no_share(free(10), free(6), free(9)), None, true, "none"),
+            (no_share(free(10), free(6), free(11)), None, true, "none"),
+            (no_share(free(10), free(10), free(10)), None, true, "none"),
+            (no_share(free(10), free(11), free(10)), None, true, "none"),
+            // One page size lower and the other higher.
+            (
+                no_share(free(10), sizes(&[(2048, 6), (1_048_576, 1)]), free(10)),
+                None,
+                true,
+                "none",
+            ),
+            // A page size missing from the second count.
+            (
+                no_share(free(10), sizes(&[(2048, 6)]), free(10)),
+                None,
+                true,
+                "none",
+            ),
+            (no_share(free(10), None, free(10)), None, true, "none"),
+            (no_share(None, free(6), free(10)), None, true, "none"),
+            (no_share(free(10), free(6), None), None, true, "none"),
+            (no_share(free(10), free(6), free(10)), None, false, "none"),
+            (
+                no_share(free(10), free(6), free(10)),
+                refused_pool,
+                true,
+                "HeaderPool",
+            ),
+        ];
+        for (counts, plant, ready, holds) in rows {
+            let state = scratch("serve-refused");
+            if let Some(plant) = plant {
+                let script = (None, Some(plant));
+                let stood = parked_behind_its_end_record("serve", &state, ROUTED, script, &counts);
+                assert!(stood, "the end record stands where the start parks");
+            } else {
+                let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
+                assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
+            }
+            let end = record(&state, "end");
+            let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
+            assert_eq!(facts, [&ready.to_string(), holds, "false"], "{counts:?}");
+            let _ = std::fs::remove_dir_all(&state);
         }
-        let end = record(&state, "end");
-        let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
-        assert_eq!(facts, [&ready.to_string(), holds, "false"], "{counts:?}");
+        // A state directory that is gone takes no ready record: the start reports no ready and releases.
+        let state = scratch("serve-absent");
+        let gone = state.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let absent = held(&gone);
+        std::fs::remove_dir(&gone).unwrap();
+        let counts = no_share(free(10), free(6), free(10));
+        let (kind, start) = start_of("serve", &gone, ROUTED);
+        let shown = run_in(kind, &start, &absent, (None, None), &counts, true);
+        assert!(!shown.ok && !shown.reported);
+        assert_eq!(shown.reads, SERVED_READS);
+        // A failed start that met its rule and could not publish its end record ends otherwise than at 0.
+        let (kind, start) = start_of("start-fail", &gone, UNROUTED);
+        let shown = run_in(kind, &start, &absent, (None, None), &counts, true);
+        assert!(!shown.ok && !shown.reported);
         let _ = std::fs::remove_dir_all(&state);
-    }
-    // A state directory that is gone takes no ready record: the start reports no ready and releases.
-    let state = scratch("serve-absent");
-    let gone = state.join("gone");
-    std::fs::create_dir(&gone).unwrap();
-    let absent = held(&gone);
-    std::fs::remove_dir(&gone).unwrap();
-    let counts = no_share(free(10), free(6), free(10));
-    let (kind, start) = start_of("serve", &gone, ROUTED);
-    let shown = run_in(kind, &start, &absent, (None, None), &counts, true);
-    assert!(!shown.ok && !shown.reported);
-    assert_eq!(shown.reads, SERVED_READS);
-    // A failed start that met its rule and could not publish its end record ends otherwise than at 0.
-    let (kind, start) = start_of("start-fail", &gone, UNROUTED);
-    let shown = run_in(kind, &start, &absent, (None, None), &counts, true);
-    assert!(!shown.ok && !shown.reported);
-    let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A start refused at or behind the port's attach whose release then holds
+/// with the port's stop unproven publishes its end record and parks behind
+/// it, as a served start does: a `start-fail` refused at its stations,
+/// with a release that holds at a pool, parks with the record standing,
+/// and the record names the stage that refused and the stage that held.
+/// Two controls end at 1 as before, each with its held stage in its
+/// record: the same start with its release held at the port's close,
+/// behind the proven stop, and a start refused at the registration, ahead
+/// of the port's attach, whose release holds at the environment's finish.
+///
+/// The case rejects a program that ends a refused start at 1 behind such a
+/// hold, one that parks ahead of the record, one that parks at a hold
+/// behind the proven stop, and one that parks a start that attached no
+/// port.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_behind_its_port_s_attach_parks_behind_its_end_record_at_an_unproven_hold() {
+    crate::exact_child::run(HELD_REFUSED, DEADLINE, || {
+        let counts = no_share(free(10), free(6), free(10));
+        let pool = Plant::Refuse(ReleaseStage::HeaderPool);
+        let facts = |state: &Path| {
+            let end = record(state, "end");
+            ["failed", "held", "ok"].map(|key| value(&end, key))
+        };
+        // A start refused ahead of the caller's attach reads no second count.
+        let unattached = [free(10), free(9), free(9), free(10)];
+        let closed = (None, Some(Plant::Refuse(ReleaseStage::PortClose)));
+        let unwatched = (Some(Stage::Registration), Some(Plant::NoWatchdog));
+        let controls = [
+            (closed, &counts[..], "Stations", "PortClose"),
+            (
+                unwatched,
+                &unattached[..],
+                "Registration",
+                "EnvironmentFinish",
+            ),
+        ];
+        for (script, counts, failed, held) in controls {
+            let state = scratch("start-fail-ended");
+            let shown = run_start("start-fail", &state, UNROUTED, script, counts, true);
+            assert!(!shown.ok && !shown.reported, "{failed} {held}");
+            assert_eq!(facts(&state), [failed, held, "false"]);
+            let _ = std::fs::remove_dir_all(&state);
+        }
+        let state = scratch("start-fail-held");
+        let script = (None, Some(pool));
+        let stood = parked_behind_its_end_record("start-fail", &state, UNROUTED, script, &counts);
+        assert!(stood, "the end record stands where the start parks");
+        assert_eq!(facts(&state), ["Stations", "HeaderPool", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+    });
 }
 
 /// A `start-fail`, a start whose peer has no recorded next hop, fails at
@@ -1374,258 +1446,261 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 )]
 #[test]
 fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
-    let line = |state: &Path, host: Option<Free>| {
-        let mut count = || host.clone();
-        check(Ok((&held(state), trusted())), &mut count)
-    };
-    let result = |ok: bool, reason: &str| {
-        format!(
-            "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
-        )
-    };
-    let empty = scratch("check-empty");
-    assert_eq!(line(&empty, free(10)), result(false, "\"check:record\""));
-    assert_eq!(line(&empty, None), result(false, "\"check:count\""));
-    std::fs::write(empty.join("end"), "format=1\nword=serve\n").unwrap();
-    let partial = line(&empty, free(10));
-    assert_eq!(
-        partial,
-        result(false, "\"check:record\""),
-        "a partial record"
-    );
-    let _ = std::fs::remove_dir_all(&empty);
-    // A state directory the step could not admit, and one whose lock another holder has.
-    for code in ["check:state", "check:running"] {
-        let refused = check(Err(code), &mut || free(10));
-        assert_eq!(refused, result(false, &format!("\"{code}\"")));
-    }
-
-    let three = no_share(free(10), free(6), free(10));
-    let start = |name: &str, step: &str, peer: &str, plant, counts: &[Option<Free>], ready| {
-        let state = scratch(name);
-        run_start(step, &state, peer, (None, plant), counts, ready);
-        state
-    };
-    let served = start("check-served", "serve", ROUTED, None, &three, true);
-    assert_eq!(line(&served, free(10)), result(true, "null"));
-    assert_eq!(line(&served, free(9)), result(false, "\"check:unequal\""));
-    let sizes = Some(Free::from([(2048, 10)]));
-    assert_eq!(line(&served, sizes), result(false, "\"check:unequal\""));
-    assert_eq!(line(&served, None), result(false, "\"check:count\""));
-
-    // The record is read ahead of the host's count: a start that ends between the two is judged by the count read behind it, never a count read ahead of it. Here the count's reader plants a later start's record, which the check must not pair with that count.
-    let whole = std::fs::read_to_string(served.join("end")).unwrap();
-    // The later start's counts stand one page below this one's, the count behind its arena's stage among them.
-    let later = whole.replace("kB:9,", "kB:8,").replace("kB:10,", "kB:9,");
-    assert_ne!(later, whole);
-    let mut count = || {
-        std::fs::write(served.join("end"), &later).unwrap();
-        free(10)
-    };
-    let paired = check(Ok((&held(&served), trusted())), &mut count);
-    assert_eq!(
-        paired,
-        result(true, "null"),
-        "the record ahead of the count"
-    );
-    assert_eq!(
-        line(&served, free(9)),
-        result(true, "null"),
-        "the later start"
-    );
-
-    // A reader takes only a record the writer can have made. Each row changes the whole record of the served start in one place.
-    let other = |from: &str, to: &str| {
-        let changed = whole.replacen(from, to, 1);
-        assert_ne!(changed, whole, "{from}");
-        changed
-    };
-    let first = "first=2048kB:10,1048576kB:0";
-    let unmade = [
-        ("another format", other("format=1", "format=2")),
-        ("a key given twice", format!("{whole}ready=true\n")),
-        (
-            "a page size given twice",
-            other(first, "first=2048kB:9,2048kB:10,1048576kB:0"),
-        ),
-        (
-            "a number spelled another way",
-            other(first, "first=2048kB:010,1048576kB:0"),
-        ),
-        (
-            "an empty pair",
-            other(first, "first=2048kB:10,,1048576kB:0"),
-        ),
-        ("a count that is no count", other(first, "first=many")),
-        ("a verdict against the facts", other("ok=true", "ok=false")),
-        ("no verdict", other("ok=true\n", "")),
-        ("no run", other(&format!("run={RUN}\n"), "")),
-        (
-            "a served start that names a refused stage",
-            other("failed=none", "failed=Stations"),
-        ),
-        (
-            "a share the arena count and the environment count do not give",
-            other("share=2048kB:0,", "share=2048kB:1,"),
-        ),
-        (
-            "a count of the pages that stayed that the first and third counts do not give",
-            other("stayed=2048kB:0,", "stayed=2048kB:1,"),
-        ),
-        ("no share", other("share=2048kB:0,1048576kB:0\n", "")),
-        (
-            "no count of the pages that stayed",
-            other("stayed=2048kB:0,1048576kB:0\n", ""),
-        ),
-        ("no arena count", other("arena=2048kB:9,1048576kB:0\n", "")),
-        (
-            "an environment count that is no count",
-            other("environment=2048kB:9,", "environment=some,"),
-        ),
-        // The two pairs of the arena's backing, held against the record's counts: the first count less the arena count is one page of 2 MiB.
-        (
-            "backing pages the first count and the arena count do not give",
-            other("backing=1\n", "backing=2\n"),
-        ),
-        (
-            "a page size the first count and the arena count do not give",
-            other("page=2048kB\n", "page=1048576kB\n"),
-        ),
-        (
-            "no backing behind a start that came up",
-            other("backing=1\n", "backing=none\n"),
-        ),
-        ("no page size", other("page=2048kB\n", "")),
-        ("no backing pages", other("backing=1\n", "")),
-        (
-            "a page size the words cannot name",
-            other("page=2048kB\n", "page=64kB\n"),
-        ),
-        (
-            "a page size spelled another way",
-            other("page=2048kB\n", "page=2M\n"),
-        ),
-        (
-            "backing pages spelled another way",
-            other("backing=1\n", "backing=01\n"),
-        ),
-        // No valid configuration backs an arena with no page. This record's counts stay flat across the arena's stage and the environment's, so its verdict is the one they would give a backing of zero.
-        (
-            "backing pages of zero behind a count the arena's stage left flat",
-            other("backing=1\n", "backing=0\n")
-                .replacen("arena=2048kB:9,", "arena=2048kB:10,", 1)
-                .replacen("environment=2048kB:9,", "environment=2048kB:10,", 1),
-        ),
-    ];
-    for (what, text) in unmade {
-        std::fs::write(served.join("end"), text).unwrap();
-        let line = line(&served, free(10));
-        assert_eq!(line, result(false, "\"check:record\""), "{what}");
-    }
-    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, a cut inside it leaves no verdict, and a cut of the record's last line feed alone leaves a record that does not end as the writer ends it.
-    let pairs: Vec<&str> = whole.lines().collect();
-    let last = pairs.last().expect("the record holds pairs");
-    assert!(last.starts_with("ok="), "the verdict is the last pair");
-    assert!(
-        whole.ends_with("ok=true\n"),
-        "the writer ends its last pair"
-    );
-    let cuts = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
-    let inside = [2, 1].map(|bytes| whole[..whole.len() - bytes].to_owned());
-    for (kept, cut) in cuts.chain(inside).enumerate() {
-        std::fs::write(served.join("end"), &cut).unwrap();
-        let line = line(&served, free(10));
-        let cut = format!(
-            "cut {kept} of a record of {} pairs: {:?}",
-            pairs.len(),
-            cut.lines().last()
-        );
-        assert_eq!(line, result(false, "\"check:record\""), "{cut}");
-    }
-    // A reader takes a record that root or this user owns only where no other user can write it.
-    let end = served.join("end");
-    std::fs::write(&end, &whole).unwrap();
-    for (mode, taken) in [
-        (0o644, true),
-        (0o620, false),
-        (0o602, false),
-        (0o666, false),
-        (0o600, true),
-    ] {
-        std::fs::set_permissions(&end, Permissions::from_mode(mode)).unwrap();
-        let expected = match taken {
-            true => result(true, "null"),
-            false => result(false, "\"check:record\""),
+    crate::exact_child::run(HELD_CHECK, DEADLINE, || {
+        let line = |state: &Path, host: Option<Free>| {
+            let mut count = || host.clone();
+            check(Ok((&held(state), trusted())), &mut count)
         };
-        assert_eq!(line(&served, free(10)), expected, "mode {mode:o}");
-    }
-    // The same served start naming a refused stage, with the verdict its facts give: a whole record of a start that did not meet its rule. So is the record whose backing pages or page size its counts do not give, once its verdict says so.
-    let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
-    let more = other("backing=1\n", "backing=2\n").replace("ok=true", "ok=false");
-    let large = other("page=2048kB\n", "page=1048576kB\n").replace("ok=true", "ok=false");
-    for unmet in [refused, more, large] {
-        std::fs::write(served.join("end"), &unmet).unwrap();
-        let line = line(&served, free(10));
-        assert_eq!(line, result(false, "\"check:start\""), "{unmet}");
-    }
-    let _ = std::fs::remove_dir_all(&served);
+        let result = |ok: bool, reason: &str| {
+            format!(
+                "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
+            )
+        };
+        let empty = scratch("check-empty");
+        assert_eq!(line(&empty, free(10)), result(false, "\"check:record\""));
+        assert_eq!(line(&empty, None), result(false, "\"check:count\""));
+        std::fs::write(empty.join("end"), "format=1\nword=serve\n").unwrap();
+        let partial = line(&empty, free(10));
+        assert_eq!(
+            partial,
+            result(false, "\"check:record\""),
+            "a partial record"
+        );
+        let _ = std::fs::remove_dir_all(&empty);
+        // A state directory the step could not admit, and one whose lock another holder has.
+        for code in ["check:state", "check:running"] {
+            let refused = check(Err(code), &mut || free(10));
+            assert_eq!(refused, result(false, &format!("\"{code}\"")));
+        }
 
-    // A start whose third count fell short inside the process, and the host's count equal to the first behind its exit.
-    let short = no_share(free(10), free(6), free(9));
-    let late = start("check-late", "serve", ROUTED, None, &short, true);
-    assert_eq!(line(&late, free(10)), result(true, "null"));
-    let _ = std::fs::remove_dir_all(&late);
+        let three = no_share(free(10), free(6), free(10));
+        let start = |name: &str, step: &str, peer: &str, plant, counts: &[Option<Free>], ready| {
+            let state = scratch(name);
+            run_start(step, &state, peer, (None, plant), counts, ready);
+            state
+        };
+        let served = start("check-served", "serve", ROUTED, None, &three, true);
+        assert_eq!(line(&served, free(10)), result(true, "null"));
+        assert_eq!(line(&served, free(9)), result(false, "\"check:unequal\""));
+        let sizes = Some(Free::from([(2048, 10)]));
+        assert_eq!(line(&served, sizes), result(false, "\"check:unequal\""));
+        assert_eq!(line(&served, None), result(false, "\"check:count\""));
 
-    let failed = start("check-failed", "start-fail", UNROUTED, None, &three, true);
-    assert_eq!(line(&failed, free(10)), result(true, "null"));
-    let _ = std::fs::remove_dir_all(&failed);
+        // The record is read ahead of the host's count: a start that ends between the two is judged by the count read behind it, never a count read ahead of it. Here the count's reader plants a later start's record, which the check must not pair with that count.
+        let whole = std::fs::read_to_string(served.join("end")).unwrap();
+        // The later start's counts stand one page below this one's, the count behind its arena's stage among them.
+        let later = whole.replace("kB:9,", "kB:8,").replace("kB:10,", "kB:9,");
+        assert_ne!(later, whole);
+        let mut count = || {
+            std::fs::write(served.join("end"), &later).unwrap();
+            free(10)
+        };
+        let paired = check(Ok((&held(&served), trusted())), &mut count);
+        assert_eq!(
+            paired,
+            result(true, "null"),
+            "the record ahead of the count"
+        );
+        assert_eq!(
+            line(&served, free(9)),
+            result(true, "null"),
+            "the later start"
+        );
 
-    // The start's own rule passes with one page of the environment's share allocated; `check` passes only when the host's count equals the first count.
-    for (step, peer) in [("serve", ROUTED), ("start-fail", UNROUTED)] {
-        let counts = ONE_PAGE_SHARE.map(free);
-        let shared = scratch("check-share");
-        let (kind, words) = start_over(step, &shared, peer, &NINE_PAGES, &[UNIT_BUDGET]);
-        run_in(kind, &words, &held(&shared), (None, None), &counts, true);
-        assert_eq!(value(&record(&shared, "end"), "ok"), "true", "{step}");
-        assert_eq!(line(&shared, free(1024)), result(true, "null"), "{step}");
-        let short = line(&shared, free(1023));
-        assert_eq!(short, result(false, "\"check:unequal\""), "{step}");
-        let _ = std::fs::remove_dir_all(&shared);
-    }
+        // A reader takes only a record the writer can have made. Each row changes the whole record of the served start in one place.
+        let other = |from: &str, to: &str| {
+            let changed = whole.replacen(from, to, 1);
+            assert_ne!(changed, whole, "{from}");
+            changed
+        };
+        let first = "first=2048kB:10,1048576kB:0";
+        let unmade = [
+            ("another format", other("format=1", "format=2")),
+            ("a key given twice", format!("{whole}ready=true\n")),
+            (
+                "a page size given twice",
+                other(first, "first=2048kB:9,2048kB:10,1048576kB:0"),
+            ),
+            (
+                "a number spelled another way",
+                other(first, "first=2048kB:010,1048576kB:0"),
+            ),
+            (
+                "an empty pair",
+                other(first, "first=2048kB:10,,1048576kB:0"),
+            ),
+            ("a count that is no count", other(first, "first=many")),
+            ("a verdict against the facts", other("ok=true", "ok=false")),
+            ("no verdict", other("ok=true\n", "")),
+            ("no run", other(&format!("run={RUN}\n"), "")),
+            (
+                "a served start that names a refused stage",
+                other("failed=none", "failed=Stations"),
+            ),
+            (
+                "a share the arena count and the environment count do not give",
+                other("share=2048kB:0,", "share=2048kB:1,"),
+            ),
+            (
+                "a count of the pages that stayed that the first and third counts do not give",
+                other("stayed=2048kB:0,", "stayed=2048kB:1,"),
+            ),
+            ("no share", other("share=2048kB:0,1048576kB:0\n", "")),
+            (
+                "no count of the pages that stayed",
+                other("stayed=2048kB:0,1048576kB:0\n", ""),
+            ),
+            ("no arena count", other("arena=2048kB:9,1048576kB:0\n", "")),
+            (
+                "an environment count that is no count",
+                other("environment=2048kB:9,", "environment=some,"),
+            ),
+            // The two pairs of the arena's backing, held against the record's counts: the first count less the arena count is one page of 2 MiB.
+            (
+                "backing pages the first count and the arena count do not give",
+                other("backing=1\n", "backing=2\n"),
+            ),
+            (
+                "a page size the first count and the arena count do not give",
+                other("page=2048kB\n", "page=1048576kB\n"),
+            ),
+            (
+                "no backing behind a start that came up",
+                other("backing=1\n", "backing=none\n"),
+            ),
+            ("no page size", other("page=2048kB\n", "")),
+            ("no backing pages", other("backing=1\n", "")),
+            (
+                "a page size the words cannot name",
+                other("page=2048kB\n", "page=64kB\n"),
+            ),
+            (
+                "a page size spelled another way",
+                other("page=2048kB\n", "page=2M\n"),
+            ),
+            (
+                "backing pages spelled another way",
+                other("backing=1\n", "backing=01\n"),
+            ),
+            // No valid configuration backs an arena with no page. This record's counts stay flat across the arena's stage and the environment's, so its verdict is the one they would give a backing of zero.
+            (
+                "backing pages of zero behind a count the arena's stage left flat",
+                other("backing=1\n", "backing=0\n")
+                    .replacen("arena=2048kB:9,", "arena=2048kB:10,", 1)
+                    .replacen("environment=2048kB:9,", "environment=2048kB:10,", 1),
+            ),
+        ];
+        for (what, text) in unmade {
+            std::fs::write(served.join("end"), text).unwrap();
+            let line = line(&served, free(10));
+            assert_eq!(line, result(false, "\"check:record\""), "{what}");
+        }
+        // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, a cut inside it leaves no verdict, and a cut of the record's last line feed alone leaves a record that does not end as the writer ends it.
+        let pairs: Vec<&str> = whole.lines().collect();
+        let last = pairs.last().expect("the record holds pairs");
+        assert!(last.starts_with("ok="), "the verdict is the last pair");
+        assert!(
+            whole.ends_with("ok=true\n"),
+            "the writer ends its last pair"
+        );
+        let cuts = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
+        let inside = [2, 1].map(|bytes| whole[..whole.len() - bytes].to_owned());
+        for (kept, cut) in cuts.chain(inside).enumerate() {
+            std::fs::write(served.join("end"), &cut).unwrap();
+            let line = line(&served, free(10));
+            let cut = format!(
+                "cut {kept} of a record of {} pairs: {:?}",
+                pairs.len(),
+                cut.lines().last()
+            );
+            assert_eq!(line, result(false, "\"check:record\""), "{cut}");
+        }
+        // A reader takes a record that root or this user owns only where no other user can write it.
+        let end = served.join("end");
+        std::fs::write(&end, &whole).unwrap();
+        for (mode, taken) in [
+            (0o644, true),
+            (0o620, false),
+            (0o602, false),
+            (0o666, false),
+            (0o600, true),
+        ] {
+            std::fs::set_permissions(&end, Permissions::from_mode(mode)).unwrap();
+            let expected = match taken {
+                true => result(true, "null"),
+                false => result(false, "\"check:record\""),
+            };
+            assert_eq!(line(&served, free(10)), expected, "mode {mode:o}");
+        }
+        // The same served start naming a refused stage, with the verdict its facts give: a whole record of a start that did not meet its rule. So is the record whose backing pages or page size its counts do not give, once its verdict says so.
+        let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
+        let more = other("backing=1\n", "backing=2\n").replace("ok=true", "ok=false");
+        let large = other("page=2048kB\n", "page=1048576kB\n").replace("ok=true", "ok=false");
+        for unmet in [refused, more, large] {
+            std::fs::write(served.join("end"), &unmet).unwrap();
+            let line = line(&served, free(10));
+            assert_eq!(line, result(false, "\"check:start\""), "{unmet}");
+        }
+        let _ = std::fs::remove_dir_all(&served);
 
-    // A release held at the undo leaves the stop's outcome absent: the start publishes its end record and parks behind it.
-    let held = scratch("check-held");
-    let refused = Plant::Refuse(ReleaseStage::Undo);
-    assert!(parked_behind_its_end_record(&held, refused, &three));
-    assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
-    let unequal = line(&held, free(9));
-    assert_eq!(
-        unequal,
-        result(false, "\"check:unequal\""),
-        "the count first"
-    );
-    let _ = std::fs::remove_dir_all(&held);
+        // A start whose third count fell short inside the process, and the host's count equal to the first behind its exit.
+        let short = no_share(free(10), free(6), free(9));
+        let late = start("check-late", "serve", ROUTED, None, &short, true);
+        assert_eq!(line(&late, free(10)), result(true, "null"));
+        let _ = std::fs::remove_dir_all(&late);
 
-    let unread = no_share(None, free(6), free(10));
-    let unread = start("check-unread", "serve", ROUTED, None, &unread, true);
-    assert_eq!(line(&unread, free(10)), result(false, "\"check:first\""));
-    let _ = std::fs::remove_dir_all(&unread);
+        let failed = start("check-failed", "start-fail", UNROUTED, None, &three, true);
+        assert_eq!(line(&failed, free(10)), result(true, "null"));
+        let _ = std::fs::remove_dir_all(&failed);
 
-    // A release that ran to its end behind a start that did not meet its rule. The last row's arena's stage took no page of the pools' one, which `check` holds through the start's rule and under no code of its own.
-    let flat = no_share(free(10), free(10), free(10));
-    let untaken = [free(10), free(10), free(10), free(6), free(10)];
-    for (step, peer, counts, ready) in [
-        ("serve", ROUTED, &three, false),
-        ("serve", ROUTED, &flat, true),
-        ("start-fail", ROUTED, &three, true),
-        ("serve", ROUTED, &untaken, true),
-        ("start-fail", UNROUTED, &untaken, true),
-    ] {
-        let unmet = start("check-unmet", step, peer, None, counts, ready);
-        let line = line(&unmet, free(10));
-        assert_eq!(line, result(false, "\"check:start\""), "{step} {peer}");
-        let _ = std::fs::remove_dir_all(&unmet);
-    }
+        // The start's own rule passes with one page of the environment's share allocated; `check` passes only when the host's count equals the first count.
+        for (step, peer) in [("serve", ROUTED), ("start-fail", UNROUTED)] {
+            let counts = ONE_PAGE_SHARE.map(free);
+            let shared = scratch("check-share");
+            let (kind, words) = start_over(step, &shared, peer, &NINE_PAGES, &[UNIT_BUDGET]);
+            run_in(kind, &words, &held(&shared), (None, None), &counts, true);
+            assert_eq!(value(&record(&shared, "end"), "ok"), "true", "{step}");
+            assert_eq!(line(&shared, free(1024)), result(true, "null"), "{step}");
+            let short = line(&shared, free(1023));
+            assert_eq!(short, result(false, "\"check:unequal\""), "{step}");
+            let _ = std::fs::remove_dir_all(&shared);
+        }
+
+        // A release held at the undo leaves the stop's outcome absent: the start publishes its end record and parks behind it.
+        let held = scratch("check-held");
+        let refused = (None, Some(Plant::Refuse(ReleaseStage::Undo)));
+        let parked = parked_behind_its_end_record("serve", &held, ROUTED, refused, &three);
+        assert!(parked, "the end record stands where the start parks");
+        assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
+        let unequal = line(&held, free(9));
+        assert_eq!(
+            unequal,
+            result(false, "\"check:unequal\""),
+            "the count first"
+        );
+        let _ = std::fs::remove_dir_all(&held);
+
+        let unread = no_share(None, free(6), free(10));
+        let unread = start("check-unread", "serve", ROUTED, None, &unread, true);
+        assert_eq!(line(&unread, free(10)), result(false, "\"check:first\""));
+        let _ = std::fs::remove_dir_all(&unread);
+
+        // A release that ran to its end behind a start that did not meet its rule. The last row's arena's stage took no page of the pools' one, which `check` holds through the start's rule and under no code of its own.
+        let flat = no_share(free(10), free(10), free(10));
+        let untaken = [free(10), free(10), free(10), free(6), free(10)];
+        for (step, peer, counts, ready) in [
+            ("serve", ROUTED, &three, false),
+            ("serve", ROUTED, &flat, true),
+            ("start-fail", ROUTED, &three, true),
+            ("serve", ROUTED, &untaken, true),
+            ("start-fail", UNROUTED, &untaken, true),
+        ] {
+            let unmet = start("check-unmet", step, peer, None, counts, ready);
+            let line = line(&unmet, free(10));
+            assert_eq!(line, result(false, "\"check:start\""), "{step} {peer}");
+            let _ = std::fs::remove_dir_all(&unmet);
+        }
+    });
 }
 
 /// An end record whose backing passes the largest extent the arena's validator takes is no record. The
