@@ -1155,9 +1155,12 @@ mod watch {
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-mod watch {
+mod unwatched {
     pub(super) fn close() {}
 }
+
+#[cfg(not(target_arch = "aarch64"))]
+use unwatched as watch;
 
 #[cfg(target_arch = "aarch64")]
 mod serving {
