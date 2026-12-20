@@ -173,7 +173,8 @@ impl Hold {
     }
 }
 
-/// `Locked` pairs a soak run's owner lock with the run's one open of its store directory, taken under that lock.
+/// `Locked` pairs a soak run's owner lock with the result of one open of [`STORE_DIR`] under that lock. The pair
+/// keeps the opened directory alive or records that [`STORE_DIR`] was absent at open time.
 pub struct Locked<'l> {
     lock: &'l OwnerLock,
     store: Hold,
@@ -824,9 +825,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-/// The caller holds the owner lock. `store_dir` acquires the [`Hold`] for a single open of [`STORE_DIR`]. Its
-/// callers are the test fixtures `volume_open` and `gated_client`, the tests in `store_tests.rs`, and
-/// `shared_opened`.
+/// The caller holds the owner lock.
 #[cfg(any(test, feature = "measure"))]
 fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     held_dir(lock, Hold::take(lock))
