@@ -12,6 +12,8 @@ pub(crate) const DIRECTORY: &str = include_str!("../tests/fixtures/directory.jso
 pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key");
 
 /// A directory under the system temporary directory, mode 0700, removed when the value drops.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build
+/// code of the tools crate, and this crate has no dependency edge to it.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
