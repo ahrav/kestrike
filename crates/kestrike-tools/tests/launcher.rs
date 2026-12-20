@@ -944,10 +944,17 @@ fn a_leader_stopped_under_a_tracer_reads_as_running() {
     let look = || report(id, libc::WEXITED | libc::WNOWAIT).expect("the child is looked at");
     let trapped = waited(|| look().is_some_and(|(code, _)| code == libc::CLD_TRAPPED));
     let stopped = leader(id);
+    let own = libc::pid_t::try_from(id).expect("a process id fits pid_t");
+    let led = Stat::read(own).ok().flatten().map(|stat| stat.group);
     child.kill().expect("the traced child is killed");
     let ended = settled(id);
     child.wait().expect("the traced child is reaped");
     assert!(trapped, "the traced child stops at its exec");
+    assert_eq!(
+        led,
+        Some(own),
+        "the traced child leads no group of its own, so a signal to the test's group can reach it"
+    );
     assert_eq!(
         (stopped, ended),
         (
