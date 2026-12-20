@@ -1,0 +1,364 @@
+//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait.
+//!
+//! Invariants owned by this module:
+//!
+//! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
+//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition, and a call that writes, takes or discards a request's terminal signals every waiter of its entry. Each waiter checks its condition under the lock ahead of each wait.
+//! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
+//! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
+
+use std::sync::PoisonError;
+#[cfg(not(all(test, loom)))]
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+#[cfg(all(test, loom))]
+use loom::sync::{Condvar, Mutex, MutexGuard};
+
+use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
+use crate::net::driver::{Refusal, Request, Submit, Terminal};
+
+#[cfg(all(test, loom))]
+mod hosted_model;
+
+/// The handle's clock and its timed wait, bound when the table's lock is built. The lock's sections call both methods with the table locked, and `wait` is the one point that releases it.
+pub(crate) trait Timer: Send + Sync + 'static {
+    /// Microseconds on the runtime's one monotonic clock.
+    fn now_us(&self) -> u64;
+
+    /// Waits on `wake` for a signal or for `until_us` on this clock, releasing `table` meanwhile and returning it relocked. It may return with neither, so its caller checks its condition again.
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table>;
+}
+
+/// The production timer: the microseconds since its start, over the condition's own timed wait.
+pub(crate) struct Monotonic(Instant);
+
+impl Monotonic {
+    /// A clock that reads zero now.
+    pub(crate) fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    /// A clock that read zero `ago` before now, for a case that needs the production timer far from zero; `None` on a host whose own clock has not run that long.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn started(ago: Duration) -> Option<Self> {
+        Instant::now().checked_sub(ago).map(Self)
+    }
+}
+
+impl Timer for Monotonic {
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        let timeout = Duration::from_micros(until_us.saturating_sub(self.now_us()));
+        wake.wait_timeout(table, timeout)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+}
+
+/// A request the table took: its ticket, and the time of the call's entry, for a put its lend's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a request's terminal, and with it its entry, is reached through its ticket alone"]
+pub struct Submitted {
+    pub ticket: Ticket,
+    pub attempted_us: u64,
+}
+
+/// A refused call, which queued no request and issued no ticket, with the time of the call's entry, for a put its lend's. A refused put returns its lent entry, and a `Busy` refusal is counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused {
+    pub cause: Refusal,
+    pub attempted_us: u64,
+}
+
+/// What the polling thread publishes at the end of a turn, for the request it holds under `started`, the key the request's start carried.
+#[derive(Debug)]
+pub(crate) enum Report {
+    /// The turn at `admitted_us` admitted the request to the engine.
+    Admitted { started: Started, admitted_us: u64 },
+    /// The request's one terminal.
+    Ended {
+        started: Started,
+        terminal: Terminal,
+    },
+    /// The engine's request behind a published terminal retired.
+    Retired { started: Started },
+}
+
+/// The completion table under its lock, shared by every handle and the polling thread.
+pub(crate) struct Shared<T> {
+    table: Mutex<Table>,
+    /// Signalled when the polling thread has work: a queued request, a cancel, or the close of admission.
+    polling: Condvar,
+    /// One condition for each entry, signalled when its request's terminal is written, taken or discarded.
+    waiters: Box<[Condvar]>,
+    timer: T,
+}
+
+/// The bytes the allocator is asked for one entry's waiter, the condition its waits block on: the size this build gives the condition type this module uses. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>();
+
+impl<T: Timer> Shared<T> {
+    pub(crate) fn new(table: Table, timer: T) -> Self {
+        Self {
+            waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
+            table: Mutex::new(table),
+            polling: Condvar::new(),
+            timer,
+        }
+    }
+
+    /// The time on the runtime's clock.
+    pub(crate) fn now_us(&self) -> u64 {
+        self.timer.now_us()
+    }
+
+    /// The table. A poisoned lock is taken as it stands: a section panics only on a broken invariant of the table, and a later caller is served from what that left.
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reserves one entry and lends its buffer, as [`Table::lend`] does.
+    ///
+    /// # Errors
+    ///
+    /// The table's refusal with the time of this call's entry.
+    pub(crate) fn lend(&self) -> Result<Lent, Refused> {
+        let attempted_us = self.timer.now_us();
+        let lent = self.lock().lend(attempted_us);
+        lent.map_err(|cause| Refused {
+            cause,
+            attempted_us,
+        })
+    }
+
+    /// Returns a lent buffer unused.
+    pub(crate) fn unlend(&self, lent: Lent) {
+        self.lock().unlend(lent);
+    }
+
+    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
+    pub(crate) fn refuse(&self, lent: Lent) -> Refused {
+        let attempted_us = lent.attempted_us();
+        let mut table = self.lock();
+        let cause = if table.closed() {
+            Refusal::Stopped
+        } else {
+            Refusal::Invalid
+        };
+        table.unlend(lent);
+        Refused {
+            cause,
+            attempted_us,
+        }
+    }
+
+    /// Queues `request` for `key` with the lent buffer, as [`Table::put`] does, and signals the polling thread.
+    ///
+    /// # Errors
+    ///
+    /// The table's refusal with the time of the lend's entry.
+    pub(crate) fn put(
+        &self,
+        lent: Lent,
+        key: [u8; 32],
+        request: Request,
+        intended_us: u64,
+        deadline_us: u64,
+    ) -> Result<Submitted, Refused> {
+        let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
+        let queued = (self.lock()).put(lent, key, request, intended_us, deadline_us, now_us);
+        self.queued(queued, attempted_us)
+    }
+
+    /// Queues `request` for `key` with a free entry's own buffer, as [`Table::submit`] does, and signals the polling thread.
+    ///
+    /// # Errors
+    ///
+    /// The table's refusal with the time of this call's entry.
+    pub(crate) fn submit(
+        &self,
+        key: [u8; 32],
+        request: Request,
+        intended_us: u64,
+        deadline_us: u64,
+    ) -> Result<Submitted, Refused> {
+        let attempted_us = self.timer.now_us();
+        let queued = (self.lock()).submit(key, request, intended_us, deadline_us, attempted_us);
+        self.queued(queued, attempted_us)
+    }
+
+    /// NO LOST WAKE for a queued request: the polling thread is signalled behind the section that queued it.
+    fn queued(
+        &self,
+        queued: Result<Ticket, Refusal>,
+        attempted_us: u64,
+    ) -> Result<Submitted, Refused> {
+        let ticket = queued.map_err(|cause| Refused {
+            cause,
+            attempted_us,
+        })?;
+        self.polling.notify_one();
+        Ok(Submitted {
+            ticket,
+            attempted_us,
+        })
+    }
+
+    /// Reads and removes the terminal of `ticket`'s request without waiting, as [`Table::take`] does at this call's clock read.
+    pub(crate) fn take(&self, ticket: Ticket) -> Taken {
+        let mut table = self.lock();
+        let taken = table.take(ticket, self.timer.now_us());
+        drop(table);
+        self.taken(ticket, taken)
+    }
+
+    /// Blocks until `ticket`'s request has a terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
+    pub(crate) fn wait(&self, ticket: Ticket) -> Taken {
+        let mut table = self.lock();
+        loop {
+            match table.take(ticket, self.timer.now_us()) {
+                Taken::Pending { deadline_us } => {
+                    let waiter = &self.waiters[ticket.entry as usize];
+                    table = self.timer.wait(table, waiter, deadline_us);
+                }
+                taken => {
+                    drop(table);
+                    return self.taken(ticket, taken);
+                }
+            }
+        }
+    }
+
+    /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`.
+    fn taken(&self, ticket: Ticket, taken: Taken) -> Taken {
+        if matches!(taken, Taken::Done(_)) {
+            self.waiters[ticket.entry as usize].notify_all();
+        }
+        taken
+    }
+
+    /// Returns a taken terminal with its buffer.
+    pub(crate) fn release(&self, done: Done) {
+        self.lock().release(done);
+    }
+
+    /// Cancels `ticket`'s request, as [`Table::cancel`] does, waking its waiters and the polling thread.
+    pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
+        let cancelled = self.lock().cancel(ticket);
+        if cancelled {
+            self.waiters[ticket.entry as usize].notify_all();
+            self.polling.notify_one();
+        }
+        cancelled
+    }
+
+    /// An owned snapshot of the table's counters.
+    pub(crate) fn counters(&self) -> Counters {
+        self.lock().counters()
+    }
+
+    /// The start of a polling turn: moves each cancel and each queued request into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline or at the stop. A `work` with room for twice the table's entries takes a turn's work without allocating.
+    pub(crate) fn drain(&self, work: &mut Vec<Work>) -> (u64, bool) {
+        let mut table = self.lock();
+        let now_us = self.timer.now_us();
+        while let Some(next) = table.next(now_us) {
+            match next {
+                Work::Expired { entry } => self.waiters[entry as usize].notify_all(),
+                next => work.push(next),
+            }
+        }
+        (now_us, table.closed())
+    }
+
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once reads zero here and finds `reports` empty. The section allocates nothing: a refused report is written back into a place of `reports` this call already emptied.
+    pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
+        let mut table = self.lock();
+        let end_us = self.timer.now_us();
+        let mut refused = 0;
+        for at in 0..reports.len() {
+            let (Report::Admitted { started, .. }
+            | Report::Ended { started, .. }
+            | Report::Retired { started }) = reports[at];
+            // The report leaves its place whole; the place holds a retirement of the same start until a refused report is written back or the tail is cut.
+            let back = match std::mem::replace(&mut reports[at], Report::Retired { started }) {
+                Report::Admitted {
+                    started,
+                    admitted_us,
+                } => {
+                    table.admitted(started, admitted_us);
+                    None
+                }
+                Report::Ended { started, terminal } => {
+                    match table.publish(started, terminal, end_us) {
+                        Ok(wrote) => {
+                            if wrote {
+                                self.waiters[started.entry as usize].notify_all();
+                            }
+                            None
+                        }
+                        Err(terminal) => Some(Report::Ended { started, terminal }),
+                    }
+                }
+                Report::Retired { started } => {
+                    (!table.retired(started)).then_some(Report::Retired { started })
+                }
+            };
+            if let Some(report) = back {
+                reports[refused] = report;
+                refused += 1;
+            }
+        }
+        reports.truncate(refused);
+        refused
+    }
+
+    /// Hands back a start the polling thread's driver did not take, as [`Table::unstarted`] does, and signals the polling condition: a request that is still pending waits in its entry again and is work for the next turn.
+    ///
+    /// # Errors
+    ///
+    /// `submit` itself, whole, where the table refuses it: nothing changed, and the start stays with the polling thread.
+    pub(crate) fn unstarted(&self, started: Started, submit: Submit) -> Result<(), Submit> {
+        let returned = self.lock().unstarted(started, submit);
+        if returned.is_ok() {
+            self.polling.notify_one();
+        }
+        returned
+    }
+
+    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, else at a signal or at `until_us` on the timer's clock, whichever comes first.
+    pub(crate) fn idle(&self, until_us: u64) {
+        let table = self.lock();
+        if !table.waiting() {
+            drop(self.timer.wait(table, &self.polling, until_us));
+        }
+    }
+
+    /// Closes admission, as [`Table::close`] does, and wakes the polling thread.
+    pub(crate) fn close(&self) {
+        self.lock().close();
+        self.polling.notify_one();
+    }
+
+    /// Ends every request that has no terminal `Stopped`, as [`Table::stop`] does at this call's clock read, and wakes every waiter.
+    pub(crate) fn stop(&self) {
+        let mut table = self.lock();
+        table.stop(self.timer.now_us());
+        drop(table);
+        self.waiters.iter().for_each(Condvar::notify_all);
+        self.polling.notify_one();
+    }
+}

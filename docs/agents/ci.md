@@ -1261,8 +1261,8 @@ when the step's test selection or the nightly pin changes.
   that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
   account of the runner's jobs must not write is made read-only for that account by the
   operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
-  `build` configures under the prefix as spelled, and the record's header digest was
-  taken from an install configured with that prefix, so the command names
+  `build` configures under the prefix as spelled, and the `asan` job reads the install through its
+  `SPDK_PKG_CONFIG_PATH`, which names that prefix's `lib/pkgconfig`, so the command names
   `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
@@ -3974,7 +3974,7 @@ require:
   descriptor that closes on exec. Each selected Cargo row inherits the lock:
   its child clears close-on-exec for that descriptor before exec. Other
   children of the tool close the descriptor on exec. The lock belongs to the
-  open file description. An explicit unlock through any copy releases it for
+  open file description. A holder that unlocks through any copy releases it for
   all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
   Before `main`, each process of the package's library test executable asks
@@ -4440,17 +4440,22 @@ the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
 helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs` and
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root from
+`crates/kestrike-tools/tests/chaos_receipt_replay/`, the checked scratch
+helper from `crates/kestrike-tools/tests/paths/` and their scratch root from
 `crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
 command by hand for changes to these helpers. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
-those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
+those files. The checked scratch helper selects no row for the links cases:
+they take it from `crates/kestrike-tools/tests/paths/`. Run the links row's
+command by hand for changes to that helper. A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs`
 scans the case files of both rows for `crate::` paths, the paths of a braced
 group included, and takes the file that the first two names of each path
-spell under `crates/kestrike-tools/tests/`. It fails where such a file of
-another case module neither selects the row nor belongs to the manual inputs
-above, and where a braced group has no end. It reads text, so a path in a comment or a
+spell under `crates/kestrike-tools/tests/`. For each row it compares the
+files of other case modules that select no row, a `mod.rs` as its directory,
+with the paths that the row's sentence above names. It fails where the two
+differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
@@ -5907,7 +5912,8 @@ describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
 `crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
 [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
-build into a PREFIX that user owns, at the path the record's install was configured with; root's
+build into a PREFIX that user owns, at the path whose `lib/pkgconfig` the lanes' `SPDK_PKG_CONFIG_PATH`
+names; root's
 one act is to make that empty directory and give it to the user
 (`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
 stands); and each process of that user is inside the trust
