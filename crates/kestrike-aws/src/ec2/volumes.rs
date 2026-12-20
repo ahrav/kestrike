@@ -14,7 +14,13 @@
 //! - `volumes`, on a `Volumes` built with `for_zone`, lists every volume of the
 //!   zone through `DescribeVolumes`, for each volume's state and attachment
 //!   records, then through `DescribeVolumeStatus`, for its status, both
-//!   filtered to the zone and paged by `ZoneListing`. The zone filter
+//!   filtered to the zone and paged by `ZoneListing`. The view holds every
+//!   row the replies hold, whatever zone a row names, and refuses none for
+//!   its zone. The zone loop selects rows by the volume ID a record of its
+//!   zone names, so a row of another zone can add a hold, as one more
+//!   listed volume that reads impaired, and never an act; a refusal on
+//!   such a row would make the view `Unlisted` and take the whole listing
+//!   from the zone for as long as the reply holds the row. The zone filter
 //!   selects the account's volumes of every workload, so the page bound
 //!   covers all of them. The loop judges the volumes its records name. On an
 //!   observation call that can reach a loss decision it also reads the store
