@@ -22,7 +22,9 @@ use crate::host::duties::{PeriodRefusal, Periods};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// A directory of one test, removed when the test ends. It stands under the root the owner lock's cases use,
-/// which passes the rule for the directories above a file.
+/// which passes the rule for the directories above a file. This `Scratch` stays apart from the tools
+/// crate's checked helper: that helper is test-build code of the tools crate, and this crate has no
+/// dependency edge to it.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {

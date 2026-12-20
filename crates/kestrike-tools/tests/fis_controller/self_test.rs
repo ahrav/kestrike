@@ -9,14 +9,14 @@ use kestrike_tools::host_stop::{Delivered, Record};
 
 use crate::fis_support::clock::Clock;
 use crate::fis_support::steps::Steps;
-use crate::fis_support::{Scratch, listing};
+use crate::fis_support::{Folder, listing};
 
 /// The write replaces the file in one step from a synced partial file: a failed sync leaves the
 /// previous version and no partial file, and the directory's making syncs each parent that gained
 /// an entry, then the file's own directory.
 #[test]
 fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
-    let scratch = Scratch::new("self-test-write");
+    let scratch = Folder::new("self-test-write");
     let state = scratch.path().join("state");
     fs::create_dir(&state).expect("the state directory is made");
     let target = state.join("deep/er/file.json");

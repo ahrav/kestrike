@@ -1,0 +1,12 @@
+[package]
+name = "campaign-perf-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The benchmark driver of the contract campaign-perf: one run of the cell's measure command, read into METRIC lines."
+
+[workspace]
+
+[[bin]]
+name = "driver"
+path = "src/main.rs"
