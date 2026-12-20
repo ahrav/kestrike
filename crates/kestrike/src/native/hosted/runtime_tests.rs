@@ -22,8 +22,8 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, Wire, native,
-    returned, serve, source_slots, spawn,
+    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, StopReport,
+    Wire, native, returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::bind::fixture::Live;
@@ -1177,6 +1177,73 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let expired = done(handle.wait(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
     assert!(expired.decided_us() >= deadline_us);
+}
+
+impl Scripted {
+    /// A start from `config` over the process's scripted stages whose release meets the bring-up's planted fault `fault`.
+    fn faulted(&self, config: Config, fault: bringup_tests::Plant) -> Result<Runtime, StartError> {
+        let gate = Arc::clone(&self.gate);
+        let dataplane = config.dataplane.config();
+        let sized = (dataplane.receive, dataplane.reserve);
+        hosted_start(config, self.latch, move |script| {
+            script.sized.set(Some(sized));
+            script.plant.set(Some(fault));
+            Box::new(move |_| gate.pass())
+        })
+    }
+}
+
+/// A stop of a runtime over the scripted stages whose release meets `fault`, with one get that no turn took: the stop's report, and the outcome the get's ticket reads behind it, at once where the stop wrote one and at the get's own deadline where it wrote none.
+fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
+    let scene = Scripted::new();
+    let runtime = scene.faulted(config(), fault);
+    let runtime = runtime.expect("the start comes up: the fault stands in its release");
+    let handle = runtime.handle();
+    scene.gate.stall();
+    let submitted = handle.get(KEY, 0, handle.now_us() + 1_000_000);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    scene.gate.open();
+    let report = stopper.join().expect("the stop returns");
+    (report, done(handle.wait(ticket)).outcome())
+}
+
+/// The stop's outcome over a held release, as the bring-up returns one. Where the port's stop stage gives a proof of another registration's device, the release records the port's stop and is held where a pool refuses that proof: the stop names no outcome and the pending get ends at its own deadline. Where the registration accepted the port's proof and was undone behind it, and the port's close then refuses, the stop names `Stopped` and the get reads it. The registration's undo is the witness of an accepted proof: it refuses while a leased device has not proved its stop.
+///
+/// The case rejects a stop that takes the port's stop stage among the stages a release ran for the proof itself, and so ends its requests `Stopped` over a proof nothing accepted.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
+    let (report, read) = stopped_over(bringup_tests::Plant::ForeignStop);
+    let held = (report.release.as_ref()).expect_err("a pool refuses another device's proof");
+    let ran = |stage: ReleaseStage| held.ran.contains(&stage);
+    assert!(
+        ran(ReleaseStage::PortStop) && !ran(ReleaseStage::Undo),
+        "the premise: the port's stop stage ran and the registration was not undone: {held:?}"
+    );
+    assert_eq!(
+        report.outcome, None,
+        "no proof of the port's stop was accepted"
+    );
+    assert_eq!(read, Outcome::Expired, "the stop wrote the get no outcome");
+
+    let (report, read) = stopped_over(bringup_tests::Plant::Refuse(ReleaseStage::PortClose));
+    let held = (report.release.as_ref()).expect_err("the port's close refuses");
+    assert_eq!(held.stage, ReleaseStage::PortClose);
+    assert!(
+        held.ran.contains(&ReleaseStage::Undo),
+        "the premise: the registration was undone behind the port's proof: {held:?}"
+    );
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    assert_eq!(read, Outcome::Stopped);
 }
 
 /// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.

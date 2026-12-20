@@ -16,7 +16,7 @@
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
-//! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
+//! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it turns within the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so every reply is read up to that much late, beside the kernel's timer slack. And the value itself bounds how late an idle runtime services its device.
 
@@ -129,7 +129,7 @@ impl StartError {
 /// What a stop left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopReport {
-    /// `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop; a put that still waited in its entry there, which no turn had started, ends `NotStarted` instead. Absent where the release shows no proven stop: those requests got no outcome of the stop and end at their own deadlines.
+    /// `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop; a put that still waited in its entry there, which no turn had started, ends `NotStarted` instead. Absent where the release shows no proven stop whose proof the registration accepted: those requests got no outcome of the stop and end at their own deadlines.
     pub outcome: Option<driver::Outcome>,
     /// The bring-up's release: its stages in order where each completed, or the stage it is held at, with its cause and the stages that ran ahead of it. Nothing is held only where this reads a complete release.
     pub release: Release<Infallible>,
@@ -204,12 +204,11 @@ impl Runtime {
         let thread = self.thread.take()?;
         self.shell.lock.close();
         Some(thread.join().map(|release| {
-            let ran = match &release {
-                Ok(report) => &report.stages,
-                Err(held) => &held.ran,
+            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: the port's stop is proven where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse.
+            let proven = match &release {
+                Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
+                Err(held) => held.ran.contains(&ReleaseStage::Undo),
             };
-            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: the release ran the port's stop stage only with its proof.
-            let proven = ran.contains(&ReleaseStage::PortStop);
             if proven {
                 self.shell.lock.stop();
             }
