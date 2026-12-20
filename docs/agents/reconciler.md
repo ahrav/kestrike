@@ -508,7 +508,10 @@ build's contract with the schema the running service seals, read from the
 running invocation's line as the paragraph above states. Where they
 differ, or where the running schema is unread, see first that the evaluator
 holds a reader for the schema the new build seals, built from that build's
-contract, beside its reader for the schema the running service seals. The
+contract, beside its reader for the schema the running service seals
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes this a check ahead of the start and holds the start until the
+reader is shown). The
 evaluator keeps the earlier reader until no reconciler seals its schema
 and no status sealed in it waits for collection, the `status.sealed` that
 an ended or failed run left in its state directory among them, on a step

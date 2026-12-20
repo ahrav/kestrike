@@ -629,6 +629,14 @@ default build opens the gate, and step 13 decides it.
   evaluator built from its build's status contract reads it. So a reconciler build that seals another status
   schema than a host build's code holds passes these comparisons, and neither side waits for the other on the
   status ([RB-rollback](RB-rollback.md#what-the-code-does) states the break and its migration).
+  That migration is a check of this step. Ahead of the first start in a zone of a reconciler executable that
+  seals another status schema than the zone's running service seals, the start of a retained rollback
+  executable among them, record that schema in the deployment evidence and confirm that the zone's evaluator
+  holds a reader for it, built from the status contract of that executable's build. The check precedes the
+  install of such an executable where the unit starts it, since a restart of the unit starts the installed
+  executable. A passing comparison of format sets, a `status_schema=` line and a fresh `status.json` show no
+  reader. The reads of the status schema an executable seals ahead of its start and of the evaluator's
+  readers: `TBD - BLOCKS EXECUTION`.
   An artifact built while the status was a family declares a row for it beyond the 20, the family `Status` of
   that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
   the comparison of a listed set with its artifact, record its read range and its write range in the format
@@ -776,7 +784,9 @@ default build opens the gate, and step 13 decides it.
   report, the build a host's deployment starts on that host to seal its first report among them,
   fails `rollout::compatible` with the release's target in either direction; or the reconciler service's
   build or its declared set cannot be read, or that build fails `rollout::compatible` in either direction with the release's target, with the build of a digest a zone host may still report, with the build of a process a launch record binds or a supervisor would start or with a build the record lists for a host in mixed builds; or a retained shard record is stored in a format outside the shard record read range a zone's reconciler build declares, or a shard record or its format cannot be read: the gate stays closed. On an open gate, a per-release entry fails where it meets one of these or needs a read that is `TBD - BLOCKS EXECUTION`, apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed, and RB-wave or RB-rollback withholds the send, the `Resume` or the move of a host
-  outside the gate at the step that asked for the entry.
+  outside the gate at the step that asked for the entry. The evaluator's reader for the status schema of such
+  a reconciler executable is not shown: hold that executable's install and its start until the reader is
+  shown. A wave or a rollback of host builds alone starts no reconciler executable and goes on.
 - **Retry or reconcile:** none for an activation change. On an open gate, a per-release entry that failed is
   taken again whole before the act that asked for it, and it keeps from the failed entry only an artifact
   comparison whose digest and listed set are unchanged.
