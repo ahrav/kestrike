@@ -47,12 +47,24 @@ fn record(root: &Path, entry: &str, stat: &str) {
     fs::write(directory.join("stat"), stat).expect("the record is written");
 }
 
+/// `stat` returns a record of the 52 fields that the kernel writes, with a line feed behind
+/// the last.
 fn stat(pid: u32, name: &str, state: char, group: u32, threads: u32) -> String {
-    format!(
-        "{pid} ({name}) {state} 1 {group} {group} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 {threads} 0 100 0 0\n"
-    )
+    let head = format!(
+        "{pid} ({name}) {state} 1 {group} {group} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 {threads} 0 100"
+    );
+    format!("{head}{}\n", " 0".repeat(30))
 }
 
+/// `cut` returns `record` up to the end of its first `until`, as a read that ends there gives
+/// it.
+fn cut(record: &str, until: &str) -> String {
+    let at = record.find(until).expect("the record holds the text");
+    record[..at + until.len()].to_owned()
+}
+
+/// The record that is cut inside its thread count holds `Z` with 12 threads, a member that
+/// runs, and its cut text holds `Z` with 1 thread.
 #[test]
 fn a_record_is_a_member_where_it_names_the_group_and_runs() {
     let rows = [
@@ -64,18 +76,32 @@ fn a_record_is_a_member_where_it_names_the_group_and_runs() {
         (stat(8, "a) S 1 7 7 (b", 'S', 9, 1), 7, Some(false)),
         (stat(8, "a\nb c", 'T', 7, 1), 7, Some(true)),
         (
-            "8 (gone) Z 0 -1 -1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n".to_owned(),
+            stat(8, "gone", 'Z', 7, 1).replace(" 1 7 7 0 -1 4194304 ", " 0 -1 -1 0 -1 0 "),
             7,
             Some(false),
         ),
         ("8 (cut) S 1 7".to_owned(), 7, None),
+        (stat(8, "wide", 'S', 7, 1).replace(" S ", " SS "), 7, None),
+        ("8 sleep S 1 7 7".to_owned(), 7, None),
+        (String::new(), 7, None),
+        (cut(&stat(8, "cut", 'Z', 7, 12), " 20 0 1"), 7, None),
+        (cut(&stat(8, "cut", 'S', 7, 1), " 20 0 1 0 100"), 7, None),
+        (stat(8, "unended", 'S', 7, 1).trim_end().to_owned(), 7, None),
         (
-            "8 (wide) SS 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n".to_owned(),
+            stat(8, "short", 'S', 7, 1).replacen(" 0\n", "\n", 1),
             7,
             None,
         ),
-        ("8 sleep S 1 7 7".to_owned(), 7, None),
-        (String::new(), 7, None),
+        (
+            stat(8, "long", 'S', 7, 1).replacen('\n', " 0\n", 1),
+            7,
+            None,
+        ),
+        (
+            stat(8, "empty", 'S', 7, 1).replacen(" 100 ", " 100  ", 1),
+            7,
+            None,
+        ),
     ];
     for (record, group, read) in rows {
         assert_eq!(member(record.as_bytes(), group), read, "{record:?}");

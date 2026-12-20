@@ -3605,7 +3605,10 @@ missing, the pass asks `getpgid` for the ID once more: an ID that then names no 
 group has left, and one that the kernel still places in the group fails the pass. The pass opens
 a record with `O_NONBLOCK` and `O_NOCTTY`, reads the type of the opened descriptor and fails at
 one that is no regular file, so a FIFO at a record's name fails the pass where a blocking open
-would hold it. A pass that fails counts as
+would hold it. The pass takes a record only in the form the kernel writes: a line feed at its
+end and, behind the command name, the 50 fields from the state to the exit code, each of a byte
+or more, as Linux 3.5 and later write them. Every other record fails the pass, so a record that
+a read cut short is no answer. A pass that fails counts as
 a member that runs for that pass alone: the wait goes on, and a later pass that finds no running
 member ends it. Where the wait reaches its 30 seconds behind a pass that failed, the tool says
 so. Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, and where it

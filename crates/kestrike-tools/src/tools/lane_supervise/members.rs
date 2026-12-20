@@ -7,17 +7,26 @@ use std::path::Path;
 
 use crate::process::own_view;
 
+/// `FIELDS` is the count of fields behind the command name of a `/proc/<pid>/stat` record, from
+/// the state to the exit code: Linux 3.5 and later write 52 fields, the process ID and the
+/// command name first.
+const FIELDS: usize = 50;
+
 /// `member` returns whether `stat`, the `/proc/<pid>/stat` record of a process other than the
 /// leader, names `group` as its process group while the process runs: a state other than `Z`, or
-/// `Z` with more than one thread. The command name ends at the last `)`.
+/// `Z` with more than one thread. The command name ends at the last `)`. `member` returns `None`
+/// unless the record ends in a line feed and holds exactly [`FIELDS`] fields behind the command
+/// name, each of a byte or more, so a record that a read cut short gives no answer.
 fn member(stat: &[u8], group: u32) -> Option<bool> {
     let close = stat.iter().rposition(|&byte| byte == b')')?;
-    let rest = stat[close + 1..].strip_prefix(b" ")?;
+    let rest = stat[close + 1..].strip_prefix(b" ")?.strip_suffix(b"\n")?;
     let fields: Vec<&[u8]> = rest.split(|&byte| byte == b' ').collect();
+    if fields.len() != FIELDS || fields.iter().any(|field| field.is_empty()) {
+        return None;
+    }
     let number = |at: usize| {
         std::str::from_utf8(fields.get(at)?)
             .ok()?
-            .trim_end()
             .parse::<i64>()
             .ok()
     };
