@@ -37,8 +37,10 @@
 //! variable unset the record is bound to the archives by its place under the
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
-//! prefix and each linked archive to a file under it. The commit's is
-//! taken of `native/patches` by the rule of the tool `native-install`, which
+//! prefix and each linked archive to a file under it. The second,
+//! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
+//! files of the checkout it runs in and no commit's objects, by the rule of
+//! the tool `native-install`, which
 //! gives that line, and has no absent form: the build fails, naming the
 //! path, where that directory or a patch in it cannot be read, where a
 //! selected entry is no regular file, and where a selected name is no UTF-8
@@ -100,7 +102,8 @@ const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bu
      (see crates/spdk-sys/src/lib.rs)";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
-/// The commit's patch set, relative to the crate.
+/// The patch set the build reads, relative to the crate: the checkout's files, which are its commit's
+/// where the checkout holds no other patch.
 const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
@@ -319,7 +322,7 @@ fn copy_file(archive: &str) -> String {
     format!("lib{}.a", metadata::checked_name(archive))
 }
 
-/// The digest of the commit's patch set, by the rule of the word `patches` of the tool
+/// The digest of the patch set the build reads, by the rule of the word `patches` of the tool
 /// `native-install`, which gives an install's `Patches` line: the SHA-256 of one line for each
 /// entry of [`PATCHES`] whose name ends in `.patch` and opens with no dot, in the byte order of
 /// the names. A line is the SHA-256 of the file, two spaces, `patches/` with the name, and a

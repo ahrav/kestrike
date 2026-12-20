@@ -1,17 +1,23 @@
 //! The record's cases: one JSON object with both headers and each part's figures, read back with the measure
 //! reader and compared with the fixture's layout.
 
-use super::text;
 use crate::measure::reader::{Value, parse};
+use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
     COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
     lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    armed, drained, read, read_for, samples, samples_at, taped, workload, workload_at,
+    COMMIT, PATCHES, armed, drained, read, read_for, samples, samples_at, taped, workload,
+    workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
+
+/// The record of the two files under the fixture's reference: the fixture headers' commit and patch set.
+fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+    super::text(workload, volume, wire, (COMMIT, PATCHES))
+}
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -116,6 +122,16 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         record.ends_with("}\n") && record.lines().count() == 1,
         "one line"
     );
+    // The reference is the record's last member, behind the three it held before.
+    let reference =
+        format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+    assert!(record.starts_with("{\"kind\":\"io2\",\"volume\":{") && record.ends_with(&reference));
+    let other = super::text(&workload(), &volume, &wire, (PATCHES, COMMIT));
+    let (body, swapped) = (
+        record.strip_suffix(&reference),
+        other.len() - reference.len(),
+    );
+    assert_eq!(body, Some(&other[..swapped]), "no other member moves");
     let value = parse(record.as_bytes()).expect("the record is one JSON value");
     assert_eq!(member(&value, "kind"), &Value::Text("io2".to_owned()));
     let (device, transport) = (member(&value, "volume"), member(&value, "wire"));

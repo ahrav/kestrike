@@ -20,10 +20,21 @@ fn words(args: &[&str]) -> Vec<OsString> {
 fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     let plan = arguments(&words(&["plan", "--workload", "w.json"]));
     assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
-    let given = ["lines", "--wire", "b", "--volume", "a", "--workload", "w"];
+    let given = [
+        "lines",
+        "--wire",
+        "b",
+        "--reference",
+        "h",
+        "--volume",
+        "a",
+        "--workload",
+        "w",
+    ];
     let word = Word::Lines {
         volume: PathBuf::from("a"),
         wire: PathBuf::from("b"),
+        reference: PathBuf::from("h"),
         record: None,
     };
     assert_eq!(arguments(&words(&given)), Ok((word, PathBuf::from("w"))));
@@ -32,10 +43,14 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
         panic!("the record's flag is taken");
     };
     assert_eq!(record, Some(PathBuf::from("r.json")));
-    let faults: [(&[&str], &str); 7] = [
+    let faults: [(&[&str], &str); 8] = [
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
         (&["plan"], "--workload is missing"),
+        (
+            &["lines", "--workload", "w", "--volume", "a", "--wire", "b"],
+            "--reference is missing",
+        ),
         (
             &["lines", "--workload", "w", "--wire", "b"],
             "--volume is missing",
@@ -45,7 +60,7 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             "--wire is missing",
         ),
         (
-            &["lines", "--volume", "a", "--wire", "b"],
+            &["lines", "--volume", "a", "--wire", "b", "--reference", "h"],
             "--workload is missing",
         ),
         (
@@ -166,7 +181,9 @@ mod on_files {
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::restart::{rerun, started_again};
-    use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
+    use crate::tools::measure_raw_pair::command::{
+        Reference, USAGE, decided, judged, ran, recorded, stored,
+    };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, PATCHES, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
@@ -175,7 +192,8 @@ mod on_files {
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
     };
 
-    /// A scratch directory with the fixture workload and both fixture files of seed 3.
+    /// A scratch directory with the fixture workload and both fixture files of seed 3, and beside them the
+    /// reference the fixture files meet, their commit and their patch set, under the name `reference`.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
         let scratch = Scratch::new(label);
         let paths =
@@ -183,7 +201,18 @@ mod on_files {
         fs::write(&paths[0], WORKLOAD).unwrap();
         fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
         fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
+        fs::write(scratch.0.join("reference"), stated(COMMIT, PATCHES)).unwrap();
         (scratch, paths)
+    }
+
+    /// The text of a reference file for `commit` and its patch set's digest `patches`.
+    fn stated(commit: &str, patches: &str) -> String {
+        format!("{commit} {patches}\n")
+    }
+
+    /// The reference the fixture files meet.
+    fn reference() -> Reference {
+        Reference::read(stated(COMMIT, PATCHES).as_bytes()).expect("the fixture's reference")
     }
 
     /// Whether `path` names no entry: the lookup follows no link and ends at `NotFound`. A link that points
@@ -193,6 +222,7 @@ mod on_files {
         found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
+    /// The words of `lines` over `paths`, with the reference file beside the workload's, `reference`.
     fn lines(paths: &[PathBuf; 3], record: Option<&Path>) -> Vec<OsString> {
         let mut args = words(&["lines", "--workload"]);
         args.push(paths[0].clone().into());
@@ -200,6 +230,8 @@ mod on_files {
         args.push(paths[1].clone().into());
         args.push("--wire".into());
         args.push(paths[2].clone().into());
+        args.push("--reference".into());
+        args.push(paths[0].with_file_name("reference").into());
         if let Some(record) = record {
             args.push("--record".into());
             args.push(record.into());
@@ -229,11 +261,13 @@ mod on_files {
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (2, None));
+        assert_eq!((notes.len(), record), (3, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
-        let output = judged(&workload(), &paths[1], &paths[2], true).unwrap();
+        let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
+        assert_eq!(notes[2], named, "the run states its reference last");
+        let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
-        let unasked = judged(&workload(), &paths[1], &paths[2], false).unwrap();
+        let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         assert_eq!(
             (unasked.lines, unasked.notes, unasked.record),
             (text, notes, None),
@@ -258,6 +292,7 @@ mod on_files {
             &workload(),
             &scratch.0.join("volume-5.samples"),
             &scratch.0.join("wire-5.samples"),
+            &reference(),
             false,
         );
         assert_eq!(
@@ -367,7 +402,7 @@ mod on_files {
                 String::from_utf8(err).expect("the sentences are UTF-8"),
             )
         };
-        let expected = judged(&workload(), &paths[1], &paths[2], true).unwrap();
+        let expected = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         let held = expected.record.expect("the record the run asks for");
         let notes: String = expected
             .notes
@@ -379,7 +414,7 @@ mod on_files {
         assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 2);
+        assert_eq!(notes.lines().count(), 3);
         assert!(!notes.contains("MEASURE"), "no line on standard error");
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
@@ -391,7 +426,7 @@ mod on_files {
             err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 3);
+        assert_eq!(err.lines().count(), 4);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
@@ -742,7 +777,7 @@ mod on_files {
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
         );
-        assert_eq!(sentences.len(), 5);
+        assert_eq!(sentences.len(), 6);
     }
 
     /// Two files that were run by the plan the workload prints give the seven lines and the record. A file
@@ -1025,9 +1060,9 @@ mod on_files {
         let usage = usage();
         let members = "ahead of those two its facts state install_patches, the SHA-256 on the Patches line of \
                        the build record of the native install that the file's writer linked, or null where \
-                       that install gave none, and commit_patches, the SHA-256 of the patch set in the \
-                       commit that writer was built from, each 64 lowercase hexadecimal digits, and the two \
-                       are one digest";
+                       that install gave none, and commit_patches, the SHA-256 of the patch directory of \
+                       the checkout that writer was built in, each 64 lowercase hexadecimal digits, and the \
+                       two are one digest";
         assert!(usage.contains(members), "the usage states the two members");
         let refusals = "it refuses a file whose facts lack install_patches or commit_patches, state null for \
                         install_patches, the mark of an install that gave no patch set, or state two digests \
@@ -1043,6 +1078,137 @@ mod on_files {
             usage.contains(paired),
             "the usage states the pair's refusal"
         );
+    }
+
+    /// `lines` holds a pair of samples files to the run's reference, and agreement of the two files with each
+    /// other is no fallback. The control: the fixture pair, whose files state the reference's commit and its
+    /// patch set in both members, gives the seven lines as before, the record with the reference as its last
+    /// member, and the reference in the last sentence on standard error. The same pair with another digest
+    /// in both members of both files, valid in every other respect, is refused with and without `--record`:
+    /// status 1, the sentence with both paths, the commit and the digest the files state and the
+    /// reference's commit and digest, no line and no record. So is a pair that states the reference's digest
+    /// under a reference of another commit. A run with no `--reference` is a usage fault, and a reference
+    /// that is absent, a directory, longer than its form or of another form ends at status 1 with the
+    /// reference's path, ahead of any line: a form with no line feed, a tab between its two words, capitals,
+    /// a commit of 39 or 41 digits, a digest of 63 digits or with a line feed inside, the two words in the
+    /// other order and no byte; a second line feed and a second space make the file longer than its form.
+    /// The usage states the flag, the form, who makes the reference and what it does not show.
+    #[test]
+    fn lines_refuses_agreeing_pair_for_wrong_patch_set_at_named_commit() {
+        let (scratch, paths) = planted("raw-pair-reference");
+        let (record, reference) = (scratch.0.join("record.json"), scratch.0.join("reference"));
+        let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
+        let (status, out, err) = recorded_run(&paths, &record);
+        assert_eq!(
+            (status, out),
+            (0, printed()),
+            "the pair meets its reference"
+        );
+        assert!(
+            err.ends_with(&format!("measure-raw-pair: {named}\n")),
+            "{err}"
+        );
+        let member =
+            format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+        assert!(fs::read_to_string(&record).unwrap().ends_with(&member));
+        fs::remove_file(&record).unwrap();
+        // Both files state one other digest in both members: they agree with each other.
+        let other = PATCHES.replace('9', "8");
+        let mut pair = paths.clone();
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            pair[at] = scratch.0.join(format!("agreeing-{at}.samples"));
+            fs::write(&pair[at], samples(which, 3).replace(PATCHES, &other)).unwrap();
+        }
+        let refused = |stated: &str, expected: &str, patches: &str| {
+            format!(
+                "{:?} and {:?} name the commit {COMMIT} and state the patch set {stated}, and the reference \
+                 names the commit {expected} with the patch set {patches}",
+                pair[1], pair[2]
+            )
+        };
+        let sentence = refused(&other, COMMIT, PATCHES);
+        let (status, out, err) = recorded_run(&pair, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        assert_eq!(err, format!("measure-raw-pair: {sentence}\n"));
+        assert!(
+            absent(&record),
+            "no record for a pair its reference refuses"
+        );
+        let unrecorded = decided("linux", "aarch64", &lines(&pair, None));
+        assert_eq!(unrecorded, Err((1, sentence)), "with no record asked");
+        // The files' digest under a reference of another commit.
+        let elsewhere = COMMIT.replace('0', "f");
+        fs::write(&reference, stated(&elsewhere, &other)).unwrap();
+        let (status, out, err) = recorded_run(&pair, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        let sentence = refused(&other, &elsewhere, &other);
+        assert_eq!(err, format!("measure-raw-pair: {sentence}\n"));
+        assert!(absent(&record), "no record for a pair of another commit");
+        // No reference: the flag left out, and a path that names no file, a directory or another form.
+        let mut flagless = lines(&paths, Some(&record));
+        let at = flagless.iter().position(|word| word == "--reference");
+        flagless.drain(at.expect("the flag")..at.unwrap() + 2);
+        let fault = decided("linux", "aarch64", &flagless).unwrap_err();
+        assert!(
+            fault.0 == 2 && fault.1.contains("--reference is missing"),
+            "{fault:?}"
+        );
+        let form = "holds no reference: one line of a commit of 40 lowercase hexadecimal digits, one space and \
+                    a patch set's digest of 64 lowercase hexadecimal digits";
+        let good = stated(COMMIT, PATCHES);
+        let broken = format!("{}\n{}", &PATCHES[..31], &PATCHES[32..]);
+        let forms = [
+            good.trim_end().to_owned(),
+            good.replace(' ', "\t"),
+            good.to_uppercase(),
+            stated(&COMMIT[1..], PATCHES),
+            stated(&format!("{COMMIT}0"), &PATCHES[1..]),
+            stated(COMMIT, &PATCHES[1..]),
+            stated(COMMIT, &broken),
+            stated(PATCHES, COMMIT),
+            String::new(),
+        ];
+        let unread = |cause: &str| {
+            let (status, out, err) = recorded_run(&paths, &record);
+            assert_eq!((status, out.as_str()), (1, ""), "{cause}");
+            let opening = format!("measure-raw-pair: {reference:?}: ");
+            assert!(
+                err.starts_with(&opening) && err.lines().count() == 1,
+                "{err}"
+            );
+            assert!(err[opening.len()..].starts_with(cause), "{err}");
+            assert!(absent(&record), "no record with no reference: {cause}");
+        };
+        for text in forms {
+            fs::write(&reference, &text).unwrap();
+            unread(form);
+        }
+        for longer in [format!("{good}\n"), good.replace(' ', "  ")] {
+            fs::write(&reference, longer).unwrap();
+            unread("the file is longer than 106 bytes");
+        }
+        fs::remove_file(&reference).unwrap();
+        unread("No such file or directory");
+        fs::create_dir(&reference).unwrap();
+        unread("the path names no regular file");
+        let usage = usage();
+        for passage in [
+            "measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record \
+             FILE]",
+            "--reference FILE is required. FILE holds one line of 106 bytes and no other byte: a commit of 40 \
+             lowercase hexadecimal digits, one space, the SHA-256 of that commit's patch set, 64 lowercase \
+             hexadecimal digits, and a line feed.",
+            "a pair of samples files that names another commit than the reference's or states another patch \
+             set than its digest, also where the two files agree with each other",
+            "The digest of a reference is taken from the commit's objects, ahead of the samples and never \
+             from the files of a build tree",
+            "git archive COMMIT crates/spdk-sys/native/patches | tar -x -C NEW, for a new directory NEW, then \
+             bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native",
+            "The tool checks no signature: a reference is as good as the party that wrote it",
+            "in the record's last member, reference, an object of commit and patches",
+        ] {
+            assert!(usage.contains(passage), "the usage states: {passage}");
+        }
     }
 
     /// `lines` ends at status 1 at a volume's file whose objects in flight take more commands than the queue
