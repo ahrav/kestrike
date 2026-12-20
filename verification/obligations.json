@@ -1587,7 +1587,7 @@
       "id": "a-runbook-commands-exist",
       "property": "A-runbook-commands-resolve; E1; RUNBOOK-COMMANDS-EXIST",
       "transition": "a change to a runbook under docs/runbooks/failover/ that names a command of a program of this repository in a code span or in a fenced block, or to the root source of such a program; and kestrike-inspect clock-probe, the command that RB-activation step 12 and step C1 of the recovery guide name, started as the built program",
-      "invariant": "a command that a failover runbook names exists: in each code span and each line of a fenced block that starts with a program of this repository and a command word, the word is a text of an arm on Some(..) in the program's root source, the form in which a program matches on its first argument, or, for a program whose root hands its command line to a function of its crate's library, a text of that function's arms on a text; the built image inspector takes clock-probe as its first argument and answers with that word's own usage, and behind an option of the image scan the word is that scan's unknown argument",
+      "invariant": "a command that a failover runbook names exists: in each code span and each line of a fenced block that starts with a program of this repository and a command word, the word is a text of an arm on Some(..) in the program's root source, the form in which a program matches on its first argument, or, for a program whose root source hands the command line to a function of the crate's library, which takes the command word, a text of that function's match arms on a text: an arm whose pattern is one text, several joined by |, or a tuple that opens with a text, outside every closure; the built image inspector takes clock-probe as its first argument and answers with that word's own usage, and behind an option of the image scan the word is that scan's unknown argument",
       "job": "workspace",
       "tests": [
         "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
@@ -1600,7 +1600,7 @@
           "violation": "names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list"
         }
       ],
-      "reference": "the arms of the match on the first argument in crates/kestrike/src/bin/kestrike-inspect/main.rs and of the function parse in crates/kestrike/src/native/hosted.rs, which the tools case reads as text, beside the built program's own answer to the word in the cases of inspect_cli"
+      "reference": "the arms on Some(..) of the match on the first argument in crates/kestrike/src/bin/kestrike-inspect/main.rs and the match arms on a text of the free function parse in crates/kestrike/src/native/hosted.rs, which the tools case reads as text, beside the built program's own answer to the word in the cases of inspect_cli"
     },
     {
       "id": "a-second-open-refused",

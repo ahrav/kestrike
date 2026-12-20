@@ -124,7 +124,8 @@ const ON_SOME: &str = "arm on `Some(..)`";
 
 /// The programs whose root source hands the command line to a function of the crate's library, which takes
 /// the command word: the program's name, the path of the function's source file from the top, and the
-/// function's name.
+/// function's name. [`programs`] refuses an entry by its name where its file is not read or no free function
+/// of that name lists a command word there, so a function that is renamed or gone fails the checkout case.
 const ELSEWHERE: &[(&str, &str, &str)] = &[(
     "kestrike-client",
     "crates/kestrike/src/native/hosted.rs",
@@ -279,10 +280,20 @@ fn programs(top: &Path) -> BTreeMap<String, Program> {
                     BTreeSet::new(),
                     "premise: {root} lists no word, so {name} takes its words in {source}"
                 );
+                let module = fs::read_to_string(top.join(source)).unwrap_or_else(|error| {
+                    panic!(
+                        "ELSEWHERE names {source} for {name}, and that file is not read: {error}"
+                    )
+                });
+                let words = parsed(source, listed_in(&module, function));
+                assert!(
+                    !words.is_empty(),
+                    "ELSEWHERE names `fn {function}` of {source} for {name}, and no free function of that name lists a command word there"
+                );
                 Program {
                     source: (*source).to_owned(),
                     arms: format!("arm on a text in `fn {function}`"),
-                    words: parsed(source, listed_in(&text(source), function)),
+                    words,
                 }
             }
             None => Program {
@@ -634,13 +645,20 @@ impl Words {
             _ => false,
         }
     }
+
+    fn posture(word: &str) -> bool {
+        match word {
+            "refused" => true,
+            _ => false,
+        }
+    }
 }
 "#;
 
 /// A free function lists a word by a match arm on a text: of one text, of several joined by `|`, and of a
 /// tuple that opens with a text. A text that is no command word, a text behind a tuple's first member, a
 /// text inside `Some(..)`, an arm of a closure, of a function of another name and of a method of the same
-/// name list none, and a text that is no Rust source file is the parser's error.
+/// name or of another list none, and a text that is no Rust source file is the parser's error.
 #[test]
 fn a_function_lists_its_arms_on_a_text() {
     let expected: BTreeSet<String> = ["check", "drain", "stop"].map(str::to_owned).into();
