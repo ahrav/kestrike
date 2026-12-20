@@ -58,6 +58,7 @@ fn witness(steps: &mut Steps, store: &Shared) -> Result<Deposition, ReconcileErr
         shard(),
         Target::of(&record),
         standby,
+        &[],
     )
 }
 
@@ -370,7 +371,7 @@ fn refused_deposition(
     let (target, standby) = asked(Target::of(&shard_now(&store)));
     let mut steps = steps(&store);
     let gate = StandbyGate::qualified();
-    steps.deposition(&gate, shard(), target, standby).err()
+    steps.deposition(&gate, shard(), target, standby, &[]).err()
 }
 
 #[test]
@@ -379,7 +380,9 @@ fn a_deposition_reads_for_the_records_standby_alone() {
     let mut steps = steps(&store);
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
-    let refused = steps.deposition(&gate, shard(), target, b_host()).err();
+    let refused = steps
+        .deposition(&gate, shard(), target, b_host(), &[])
+        .err();
     assert_eq!(refused, Some(ReconcileError::Conflict));
 }
 
@@ -537,7 +540,9 @@ fn a_deposition_refuses_a_record_of_single_reach_as_single_reach() {
     let mut steps = steps(&store);
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
-    let refused = steps.deposition(&gate, shard(), target, c_host()).err();
+    let refused = steps
+        .deposition(&gate, shard(), target, c_host(), &[])
+        .err();
     assert_eq!(refused, Some(ReconcileError::SingleReach));
 }
 
@@ -554,7 +559,7 @@ fn a_deposition_refuses_a_record_of_no_attempt() {
     let mut steps = steps(&store);
     let record = shard_now(&store);
     let gate = StandbyGate::qualified();
-    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host());
+    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host(), &[]);
     assert_eq!(
         (record.attempts, read.err()),
         (0, Some(ReconcileError::Conflict))
@@ -603,7 +608,9 @@ fn an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_writ
     let mut steps = Reconciler::new(Client::open(moved, MemLog::default()).unwrap());
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
-    let read = steps.deposition(&gate, shard(), target, c_host()).unwrap();
+    let read = steps
+        .deposition(&gate, shard(), target, c_host(), &[])
+        .unwrap();
     let owner = read.owner();
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)));
     let live = volume_now(&store).live(owner).is_some();

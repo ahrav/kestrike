@@ -1469,7 +1469,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// `end_deposed` checks the witness before the end step of the owner's latest entry (END-RECORDED-FIRST). A
-    /// witness mismatch on the reread returns [`ReconcileError::Stale`] after the end step.
+    /// witness mismatch on the reread returns [`ReconcileError::Stale`] after the end step. If the record read at the
+    /// end of a live attach lacks room for the fence's mark ([`mark_room`]), the attach returns
+    /// [`ReconcileError::Conflict`] before writing.
     pub fn end_deposed(
         &mut self,
         _gate: &StandbyGate,
@@ -1528,6 +1530,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     ended.is_some_and(|ended| ended.instance.is_some())
                 };
                 if fenced.is_some() {
+                    // A fenced write requires room in `held` for the fence's mark.
+                    if !mark_room(held, host, event.instance.or(lookup), &[]) {
+                        return Err(ReconcileError::Conflict);
+                    }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
                     let twice = || lookup.is_some_and(|lookup| bound(held, lookup));
                     (self.client.replace(&read, next))
@@ -1713,13 +1719,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// `deposition` returns the active volume's events for `target.owner` when the shard record holds `target` and
     /// names `standby` with `attempts > 0`, and the active volume has a pinned pair for `standby`'s live sequence and
-    /// a state below `VolumeState::Retired`.
+    /// a state below `VolumeState::Retired`. `deposition` returns [`ReconcileError::Conflict`] if detaching the
+    /// owner's instance would also detach another host's attachment.
     pub fn deposition(
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
         target: Target,
         standby: Host,
+        peers: &[Peer],
     ) -> Result<Deposition, ReconcileError> {
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
         shared(&record)?;
@@ -1737,7 +1745,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let owner = target.owner;
-        if owner_shares_instance(held, owner) {
+        if owner_shares_instance(held, owner, peers) {
             return Err(ReconcileError::Conflict);
         }
         let entry = |event: &AttachmentEvent| DeposedEntry {
@@ -1809,13 +1817,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let mut next = held.clone();
         if held.events.len() >= MAX_EVENTS {
-            let absent = |gone: InstanceId| {
-                (listings.iter()).all(|listing| omits(listing.instances, Some(gone)))
-            };
-            let shed = held
-                .removable_gone(owner)
-                .find(|&at| held.events[at].instance.is_some_and(absent));
-            next.events.remove(shed.ok_or(ReconcileError::Conflict)?);
+            let both = [first.instances, second.instances];
+            let sheds = held.sheds_in_order(mark_sheds(held, owner, Some(instance), &both));
+            next.events
+                .remove(*sheds.first().ok_or(ReconcileError::Conflict)?);
         }
         (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
@@ -3474,13 +3479,12 @@ fn standby_successor(
         return successor(bound, None);
     }
     let listed = listed?;
-    held.removable_gone(host)
-        .filter(|&at| {
-            held.events[at]
-                .instance
-                .is_some_and(|gone| !listed.contains(&gone))
-        })
-        .find_map(|at| successor(bound.clone(), Some(at)))
+    let unlisted = (held.removable_gone(host)).filter(|&at| {
+        held.events[at]
+            .instance
+            .is_some_and(|gone| !listed.contains(&gone))
+    });
+    (held.sheds_in_order(unlisted).into_iter()).find_map(|at| successor(bound.clone(), Some(at)))
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
@@ -3714,6 +3718,41 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
+/// `mark_sheds` yields the indices of gone entries the takeover fence can shed when it marks `owner`'s entry. A
+/// yielded entry is removable ([`VolumeRecord::removable_gone`]) and records `own`, the owner's instance, or an
+/// instance that every listing of `listings` omits ([`omits`]).
+pub(crate) fn mark_sheds<'a>(
+    held: &'a VolumeRecord,
+    owner: Host,
+    own: Option<InstanceId>,
+    listings: &'a [&'a [String]],
+) -> impl Iterator<Item = usize> + 'a {
+    let sheds = move |gone: InstanceId| {
+        Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
+    };
+    (held.removable_gone(owner)).filter(move |&at| held.events[at].instance.is_some_and(sheds))
+}
+
+/// `mark_room` checks whether `held` has room for the fence's mark of `owner`'s entry. The record needs a free
+/// sequence number, and either fewer than [`MAX_EVENTS`] events or a [`mark_sheds`] entry that records `own` or an
+/// instance that is unbound in `held` ([`bound`]). The result describes capacity for the supplied `held` and
+/// `listings`.
+pub(crate) fn mark_room(
+    held: &VolumeRecord,
+    owner: Host,
+    own: Option<InstanceId>,
+    listings: &[&[String]],
+) -> bool {
+    let free = |at: usize| {
+        (held.events[at].instance).is_some_and(|gone| Some(gone) == own || !bound(held, gone))
+    };
+    let numbered = held.next < u32::MAX;
+    numbered && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, listings).any(free))
+}
+
+/// `UNREAD` represents a listing read failure.
+pub(crate) const UNREAD: &[String] = &[String::new()];
+
 /// The fenced End ([`Reconciler::end_deposed`]) ends the owner's entry even when [`foreign_key`] identifies its key
 /// as foreign.
 fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Option<VolumeRecord> {
@@ -3756,11 +3795,29 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
     })
 }
 
-pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host) -> bool {
-    let latest = held.latest_entry(owner);
-    latest.is_some_and(|(seq, entry)| {
-        (entry.instance).is_some_and(|instance| shares_instance(held, seq, instance))
-    })
+/// `owner_shares_instance` checks whether detaching `owner`'s recorded instance would also detach another host's
+/// attachment. Another host's attach or paired entry can bind the instance directly ([`shares_instance`]). A live
+/// or paired host can also bind the instance through `peers` when `held.bound_by_lookup(host)` permits lookup and
+/// every row for that host names the instance.
+pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
+    let Some((seq, entry)) = held.latest_entry(owner) else {
+        return false;
+    };
+    let Some(instance) = entry.instance else {
+        return false;
+    };
+    let protected = |host: Host| {
+        let pinned = |(at, _): (u32, &AttachmentEvent)| held.pinned(host, at).is_some();
+        held.live(host).is_some() || held.latest_entry(host).is_some_and(pinned)
+    };
+    let looked_up = |host: Host| {
+        let mut rows = peers.iter().filter(|peer| peer.host == host);
+        rows.all(|peer| peer.instance == instance) && held.bound_by_lookup(host) && protected(host)
+    };
+    let mut named = peers
+        .iter()
+        .filter(|peer| peer.host != owner && peer.instance == instance);
+    shares_instance(held, seq, instance) || named.any(|peer| looked_up(peer.host))
 }
 
 /// The latest entry of `host` in `held` with its instance when that entry is gone and binds an instance no attach or
