@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -69,8 +69,11 @@
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
-    `Checkpoint` or `Namespace`: go to [the restore section](#store-restore). `Log`: follow
-    [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3.
+    `Checkpoint` or `Namespace`: go to [the restore section](#store-restore). `Log`: first read from the
+    evidence of step R1 of this runbook whether that step recorded the unit and still holds it, as the third
+    branch below reads it. A unit that step R1 recorded and still holds stays stopped, and RB-control-plane
+    step 3 is not followed for it; go on to step 2 with the hosts' entries. For a unit that no record of step R1
+    holds, follow [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3.
   - A host owner's: a report's `entries.watermark` names an alarm. The label is that host's alarm, and the
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
@@ -88,7 +91,9 @@
       status of their last run. Read both from the evidence of step R1, which names each unit, its state before
       the stop and, where the rollback ran, its time and what it did with each unit. Do not start or repair a
       unit under the hold and do not follow RB-control-plane step 3 for it; go on to step 2 with the hosts'
-      entries. A unit the rollback returned or left as it was is held no longer: the branches below apply.
+      entries. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback
+      returned or left as it was is held no longer by that run, the branches below apply to it only where no
+      record of another run of step R1 still holds it, and a unit that such a record still holds stays held.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; go on to step
@@ -219,7 +224,13 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `Table.RestoreSummary` from the provider's reply:
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
   Before a planned restore this read names the table the processes opened. On a detected entry it comes after the
-  event and names the table the name points at now.
+  event and names the table the name points at now. Behind the record and the stop of every unit, and ahead of
+  the restore's next step, read each recorded unit's state once more, `systemctl is-active kestrike-reconciler`,
+  with its read time. A unit that reads `active`, `activating` or `reloading` at that read was started behind
+  this step's record: stop it again, `sudo systemctl stop kestrike-reconciler`, and record that read and that
+  stop. The Rollback goes by the state recorded ahead of the first stop and not by this later read. This later
+  read is the step's last read of a unit's state: a start that lands behind it is caught by no read of this
+  step or of RB-control-plane step 3.
 - **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
@@ -233,9 +244,12 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   or `deactivating` stays as it was: it ran nothing for this step to stop. On a detected entry there is none: the
   name points at the table after the event, and the unit stays stopped.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Where this
-  step's rollback ran: its time, and each unit it started or left as it was. That record ends the hold that
-  [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units.
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
+  state at the Action's later read with its read time, and each unit that read found started, with the time of
+  its second stop. Where this
+  step's rollback ran: its time, and each unit it started or left as it was. That record ends this run's hold,
+  which [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units, and the hold of
+  no other run of step R1: a unit that a record of another run still holds stays held.
 
 ### Step R2: Stop every owner and standby process that opened the table name
 
