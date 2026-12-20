@@ -39,6 +39,7 @@ const MS: u64 = 1_000_000;
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
+mod custody;
 mod handoff;
 mod issuing;
 mod refusals;

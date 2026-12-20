@@ -553,7 +553,10 @@ fn a_line_the_output_refuses_leaves_the_record_its_lines_through_the_stop_and_th
 /// Runs `body` with `target` standing at descriptor 1, or with the descriptor closed, and puts the descriptor
 /// back behind it, whatever `body` returned or panicked with. Its case runs alone in its child, which reserves
 /// the process-wide descriptor.
-fn at_descriptor_1<R>(target: Option<std::os::fd::BorrowedFd<'_>>, body: impl FnOnce() -> R) -> R {
+pub(super) fn at_descriptor_1<R>(
+    target: Option<std::os::fd::BorrowedFd<'_>>,
+    body: impl FnOnce() -> R,
+) -> R {
     use std::os::fd::{AsFd, AsRawFd};
     let kept = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
     // SAFETY: descriptor 1 and `target` are open, and the calls repoint or close descriptor 1 alone.
