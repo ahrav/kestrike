@@ -5536,7 +5536,9 @@
             "verdict::tests"
           ],
           "tests": [
-            "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock"
+            "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock",
+            "verdict::tests::each_run_observes_on_a_memory_no_earlier_run_fed",
+            "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path"
           ]
         },
         "service": {
@@ -5550,7 +5552,9 @@
             "runs::each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved",
             "runs::a_store_regression_withdraws_the_client_and_exits_3",
             "runs::run_on_an_uninitialized_state_directory_exits_4",
-            "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick"
+            "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick",
+            "verdicts::a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry",
+            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5"
           ]
         }
       }
