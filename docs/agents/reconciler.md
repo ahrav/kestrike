@@ -178,6 +178,48 @@ loop's thread. A reader that stops draining either stream stalls the loop
 until the stream drains or systemd ends the process at `TimeoutStopSec`;
 under the unit the streams go to the journal.
 
+### Store reads
+
+A tick reads the census record once. Then, for each shard in the order the
+directory lists them, it reads the shard record, the record of the shard's
+active volume and the shard's replacement receipt: one read and three for
+each shard, 3,001 for 1,000 shards. A shard that names a spare adds the
+spare's volume record, and a receipt of a later generation that names
+another volume adds that volume's record. The restart read and the lookups
+of [Tick timing](#tick-timing) come on top. Every read is one strongly
+consistent `GetItem` with a deadline of 1 s
+(`crates/kestrike-aws/src/config.rs`), sent once.
+
+A read that fails leaves its shard `Unobserved` with source `Store` on that
+tick and clears `complete.store`. The tick skips the shard's remaining reads
+and the next tick reads the shard again. A failed census read leaves every
+shard of the zone `Unobserved` on that tick.
+
+Two readings wait on a tick that leaves a shard unread:
+
+- The loop decides a lone volume loss only once `loss_ticks` consecutive
+  ticks have each read every shard and a complete volume listing
+  (`Zone::assess` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+  Until then the lost volume's shard reads `LossUnconfirmed`.
+- The sealed status counts a lost volume under `zones.volumes.lost` for a
+  shard the tick read. A lost volume of an unread shard is counted on the
+  first tick that reads the shard, and `volume-lost` fires on that status.
+  A lost volume of a shard the tick read is counted while other shards are
+  unread, and `volume-lost` fires on that status too: the row's guard on
+  `zones.flags.store` holds only a status that counts no lost volume.
+
+The share of ticks that leave a shard unread grows with the zone. Where one
+read in 1,000 fails, a zone of 100 shards reads every shard on three ticks
+in four, and a zone of 1,000 shards on one tick in twenty.
+
+The store table has to give a tick's reads inside each tick period: for
+1,000 shards at the default `tick_us`, 3,001 reads every 10 s. A table in
+provisioned mode with a lower read capacity throttles the last reads of each
+tick once its unused capacity is spent. The reads go in the directory's
+order, so the same last shards stay `Unobserved` on every tick.
+`store-unread` fires on the sixth consecutive status that counts an unread
+shard.
+
 ## Exit codes
 
 | Code | Meaning |
