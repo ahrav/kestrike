@@ -18,7 +18,7 @@
 //!   when an entry exists at the name. A refusal preserves existing entries.
 //! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -183,7 +183,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
 
 struct Entry<'p> {
     directory: HeldDirectory,
-    readable: File,
     name: &'p OsStr,
     path: &'p Path,
 }
@@ -191,10 +190,10 @@ struct Entry<'p> {
 impl<'p> Entry<'p> {
     fn of(path: &'p Path) -> io::Result<Self> {
         let (directory, name) = HeldDirectory::containing(path)?;
-        let readable = directory.readable()?;
+        // `of` requires read permission on the receipt's directory.
+        directory.readable()?;
         Ok(Self {
             directory,
-            readable,
             name,
             path,
         })
@@ -252,25 +251,7 @@ impl<'p> Entry<'p> {
     }
 
     fn publish(&self, file: &File) -> io::Result<()> {
-        let open = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))?;
-        let name = CString::new(self.name.as_bytes())?;
-        let (cwd, directory) = (libc::AT_FDCWD, self.readable.as_raw_fd());
-        // SAFETY: `open` and `name` are NUL-terminated strings that outlive the call, and the borrow of `self`
-        // keeps the directory's descriptor open through it.
-        let linked = unsafe {
-            libc::linkat(
-                cwd,
-                open.as_ptr(),
-                directory,
-                name.as_ptr(),
-                libc::AT_SYMLINK_FOLLOW,
-            )
-        };
-        let made = if linked == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        };
+        let made = self.directory.link(file, self.name);
         #[cfg(test)]
         let made = match BEHIND_LINK.take() {
             Some(change) => change(made),

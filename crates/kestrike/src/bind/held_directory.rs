@@ -344,6 +344,32 @@ impl HeldDirectory {
         self.openat(c".", libc::O_WRONLY | libc::O_TMPFILE, mode)
     }
 
+    /// `link` names the open `file` as `name` in the held directory, through the file's path under
+    /// `/proc/thread-self/fd`.
+    ///
+    /// # Errors
+    ///
+    /// `link` propagates `linkat` errors, including `EEXIST` when an entry stands at `name`.
+    pub(crate) fn link(&self, file: &File, name: &OsStr) -> io::Result<()> {
+        let name = component(name)?;
+        let open = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))?;
+        // SAFETY: `open` and `name` are NUL-terminated strings that outlive the call. The borrows of `self` and
+        // `file` keep the directory's descriptor and the file's descriptor open through it.
+        let linked = unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                open.as_ptr(),
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        if linked != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `names` preserves the order in which [`Directory::rest`] yields names.
     ///
     /// # Errors

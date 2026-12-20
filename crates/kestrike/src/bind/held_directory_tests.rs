@@ -324,6 +324,50 @@ fn an_unnamed_file_takes_writes_and_holds_no_name_in_the_held_directory() {
 }
 
 #[test]
+fn a_link_names_an_unnamed_file_in_the_held_directory_once_and_replaces_no_entry() {
+    let dir = scratch("link");
+    let (first, moved) = (dir.join("first"), dir.join("moved"));
+    fs::create_dir(&first).unwrap();
+    let held = HeldDirectory::open(&first).unwrap();
+    fs::rename(&first, &moved).unwrap();
+    fs::create_dir(&first).unwrap();
+    fs::write(moved.join("taken"), b"kept").unwrap();
+    let file = held.unnamed(0o600).unwrap();
+    let link = |name: &str| {
+        held.link(&file, OsStr::new(name))
+            .map_err(|error| error.kind())
+    };
+    let made = [
+        link("named"),
+        link("named"),
+        link("taken"),
+        link("a/b"),
+        link(".."),
+    ];
+    let linked = held.links(OsStr::new("named"), &file).ok();
+    let kept = fs::read(moved.join("taken")).unwrap();
+    let entries = [&moved, &first].map(|at| fs::read_dir(at).unwrap().count());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        made,
+        [
+            Ok(()),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::InvalidInput),
+            Err(ErrorKind::InvalidInput),
+        ],
+        "a link at (a free name, the same name again, a taken name, a path of two components, `..`)"
+    );
+    assert_eq!(
+        (linked, kept.as_slice(), entries),
+        (Some(true), &b"kept"[..], [2, 0]),
+        "(the free name links the file, the taken name's bytes, the entries of the held directory and of the \
+         directory that took its path)"
+    );
+}
+
+#[test]
 fn an_open_error_other_than_eintr_returns_from_the_one_call_that_met_it() {
     use super::held_directory::{CALLS, INTERRUPTED};
     let dir = scratch("open-error");
