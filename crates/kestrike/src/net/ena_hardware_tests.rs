@@ -986,21 +986,29 @@ fn under_an_iommu<R>(
 }
 
 /// The unwind case starts nothing where the kernel lists no IOMMU unit or
-/// the class is unreadable, and where it lists one the start gets a
-/// configuration that refuses a host with no IOMMU. The two cases whose
+/// the class is unreadable: the gate returns nothing and its start does
+/// not run. Where the kernel lists one the start runs once, with a
+/// configuration that refuses a host with no IOMMU. A gate that ran its
+/// start on a refused host and dropped the result would return nothing
+/// there too, so each row counts the start's runs. The two cases whose
 /// starts end in a release keep the no-IOMMU posture of the file's other
 /// cases.
 #[test]
 fn the_unwind_case_starts_only_under_an_iommu() {
     for listed in [Some(false), None] {
-        let started = under_an_iommu(listed, |_| ());
-        assert_eq!(started, None, "{listed:?}: nothing starts");
+        let mut runs = 0;
+        let started = under_an_iommu(listed, |_| runs += 1);
+        assert_eq!((started, runs), (None, 0), "{listed:?}: nothing starts");
     }
-    let admits = under_an_iommu(Some(true), |config| config.dma.allow_no_iommu);
+    let mut runs = 0;
+    let admits = under_an_iommu(Some(true), |config| {
+        runs += 1;
+        config.dma.allow_no_iommu
+    });
     assert_eq!(
-        admits,
-        Some(false),
-        "the start's configuration refuses a host with no IOMMU"
+        (admits, runs),
+        (Some(false), 1),
+        "the start runs once, under a configuration that refuses a host with no IOMMU"
     );
     assert!(config(CLIENT_PORT, &[]).dma.allow_no_iommu);
 }
