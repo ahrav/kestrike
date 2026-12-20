@@ -27,6 +27,8 @@ fn without(id: &str) -> serde_json::Value {
 /// the oracle fails its scenario by `ALARM_SET` ("the fired alarm rows differ from the scenario's expected set"),
 /// naming the row missing; judged against the empty set under the shipped catalog the same run fails with every
 /// row of its set extra; and the clean run passes under a catalog without `host-silent`, a row it never fires.
+/// Every judged run also fires `owner-stalled` on its idle owners, which the oracle joins to each stated set
+/// ([`alarms::IDLE`]): the clean run fails under a catalog without that row, which reads it missing.
 #[test]
 fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text() {
     let cases = [
@@ -61,6 +63,14 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
                 judged,
                 Verdict::Pass,
                 "{scenario:?} without a row it never fires"
+            );
+            let idle = alarms::judged(log, &without("owner-stalled"), expected, true);
+            let text = "the fired alarm rows differ from the scenario's expected set";
+            let missing = "missing [\"owner-stalled\"] extra []".to_owned();
+            assert_eq!(
+                idle,
+                Verdict::Fail(text, missing),
+                "{scenario:?} without the row its idle owners fire"
             );
             continue;
         };
@@ -1270,9 +1280,10 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
     assert_eq!(alarms::verdict(&sealed, &config), Verdict::Pass);
 }
 
-/// The catalog rows, in catalog order, that no judged scenario's expected set holds: the fleet's alarm oracle
-/// judges each of them by its absence alone, as an extra row of a run that fires it.
-const UNJUDGED: [&str; 35] = [
+/// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
+/// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
+/// it.
+const UNJUDGED: [&str; 39] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1308,9 +1319,14 @@ const UNJUDGED: [&str; 35] = [
     "instances-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
+    "retirement-parked-fresh",
+    "fresh-refused",
+    "owner-ended-fault",
+    "metadata-unsupported",
 ];
 
-/// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds.
+/// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds, less the rows of
+/// [`alarms::IDLE`], which the oracle joins to every stated set.
 fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
     let stated: BTreeSet<&str> = (listed.iter())
         .filter_map(|(_, config)| match alarms::expected(config) {
@@ -1323,7 +1339,7 @@ fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
     let rows = shipped["rows"].as_array().expect("the catalog's rows");
     (rows.iter())
         .map(|row| row["id"].as_str().expect("a row id"))
-        .filter(|id| !stated.contains(id))
+        .filter(|id| !stated.contains(id) && !alarms::IDLE.contains(id))
         .map(str::to_owned)
         .collect()
 }

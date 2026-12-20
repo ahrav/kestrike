@@ -9,7 +9,8 @@
 //!
 //! - SEALED-ONLY: each evaluated record passed a production reader. A status comes only from a reconciler actor's
 //!   seal of its own tick's part, and a report only from a host agent's seal.
-//! - EXACT-SET: a scenario with a stated set passes only when the set of fired row ids equals it; otherwise it
+//! - EXACT-SET: a scenario with a stated set passes only when the set of fired row ids equals it, joined with the
+//!   rows of [`IDLE`], which every judged run fires; otherwise it
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
@@ -235,7 +236,7 @@ pub(crate) enum Expected {
 /// a source was refused holds no record of it; `Unrun(NO_RECORDS)` when the run sealed no report, or no status
 /// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
 /// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
-/// missing and every extra row; `Pass`.
+/// missing and every extra row; `Pass`. The set a run is held to is `expected` joined with the rows of [`IDLE`].
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
@@ -256,7 +257,9 @@ pub(crate) fn judged(
         return Verdict::Fail(UNREAD, format!("{refused} records"));
     }
     let fired = rows(&fired(catalog, &inputs));
-    let expected: BTreeSet<String> = expected.iter().map(|row| (*row).to_owned()).collect();
+    let expected: BTreeSet<String> = (expected.iter().chain(IDLE))
+        .map(|row| (*row).to_owned())
+        .collect();
     let missing: Vec<&String> = expected.difference(&fired).collect();
     let extra: Vec<&String> = fired.difference(&expected).collect();
     if missing.is_empty() && extra.is_empty() {
@@ -298,6 +301,13 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
         false => Verdict::Unrun(INCOMPLETE),
     }
 }
+
+/// The rows every judged run fires beside its scenario's stated set. The fleet's clients read each shard in a
+/// burst and then leave it, so each judged scenario holds an owner whose served count stays flat for six reports
+/// of one tenure behind that tenure's first, and `owner-stalled`, which reads no count of reads offered, fires on
+/// such an idle owner as it fires on a stalled one. [`judged`] joins these rows to every stated set, so a judged
+/// run that does not fire one of them fails by [`ALARM_SET`] with that row missing, as it does for any other row.
+pub(crate) const IDLE: &[&str] = &["owner-stalled"];
 
 const SILENT: &[&str] = &["host-silent", "shard-silent"];
 const FRESH: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
