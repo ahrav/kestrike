@@ -168,7 +168,12 @@ two files of one checkout with an uncommitted patch agree with each other and no
 name. The digest of a reference is taken from the commit's objects, ahead of the samples and never from the
 files of a build tree, by the rule the build and native-install patches share. On a host with a clone:
 git archive COMMIT crates/spdk-sys/native/patches | tar -x -C NEW, for a new directory NEW, then
-bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native, which prints the digest. The tool
+bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native, which prints the digest. The recipe
+gives the commit's digest only where each entry of the patch directory is a regular file of the commit,
+git ls-tree -r COMMIT crates/spdk-sys/native/patches showing mode 100644 for each, and the commit sets
+neither the attribute export-ignore nor export-subst on one: the archive leaves out or rewrites an entry
+under those attributes, and an entry stored as a link is extracted as a link, which the word can follow out
+of NEW. A commit that breaks the premise has no reference by this recipe. The tool
 checks no signature: a reference is as good as the party that wrote it, and the order that issues a run
 names the commit, the digest and the SHA-256 of the reference file ahead of the run. A run that derives
 lines states the reference in one sentence on standard error, behind the sentences of its files, and with
