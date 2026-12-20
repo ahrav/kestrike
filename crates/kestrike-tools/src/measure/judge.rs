@@ -285,7 +285,7 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     tally.throughput("hit-throughput", saturation, || hits(saturation))?;
     tally.throughput("fill-throughput", load, || acked(load))?;
     tally.restarted(workload, restart, span_end)?;
-    tally.refilled(workload, refill)?;
+    tally.refilled(workload, load, refill)?;
     Ok(Verdict {
         kind: workload.kind().to_owned(),
         measures: &MEASURES,
@@ -483,14 +483,43 @@ impl Tally {
         Ok(())
     }
 
-    fn refilled(&mut self, workload: &Workload, refill: &Phase) -> Result<(), Refusal> {
+    /// Pushes the `refill-time` line where `refill` holds exactly one acknowledged fill of each
+    /// key below `population_objects`, `load` holds no more acknowledged fills of those keys
+    /// than there are keys, and the time is below `refill_cap_s`: the time from the `command_us`
+    /// of `refill` to the last of its acknowledged fills of those keys.
+    ///
+    /// The checks run in this order. The row limit counts every acknowledged fill of `refill`,
+    /// one of a key at or above `population_objects` included, and refuses ahead of the vector
+    /// of keys. A missing key gives its note whatever else the file holds. A key below
+    /// `population_objects` acknowledged more than once gives the second note: one unit's refill
+    /// acknowledges no key twice, so such a phase is not one unit's. A key at or above
+    /// `population_objects` acknowledged more than once gives no note. A `load` that holds more
+    /// acknowledged fills of keys below `population_objects` than `population_objects` gives the
+    /// third note: one unit's load acknowledges no key twice either, so such a file is not one
+    /// unit's. A time of `refill_cap_s` or longer gives the fourth note: a refill prints its
+    /// line only where it takes less than the cap.
+    ///
+    /// The samples name no unit. This function reads `load` for that one count and takes the
+    /// keys and the time from `refill`. Units whose acknowledged refill keys are disjoint and
+    /// together hold every key pass the key checks, and they read as one unit where `load` does
+    /// not show them: the units' load phases were cut out of the file, or their loads are
+    /// themselves short. Their pooled fills are then timed as one refill, from the `command_us`
+    /// of `refill`, in a merged file the least of the units', to the last of those fills, and
+    /// get a line only where that time is below `refill_cap_s`. A note of the cap on such a
+    /// file shows no unit that reached its own cap.
+    fn refilled(
+        &mut self,
+        workload: &Workload,
+        load: &Phase,
+        refill: &Phase,
+    ) -> Result<(), Refusal> {
         self.counted("refill-time", acked(refill).count())?;
         let population = workload.population_objects();
-        let mut keys: Vec<u64> = acked(refill).map(|fill| fill.key()).collect();
-        keys.retain(|&key| key < population);
+        let of_population = || acked(refill).filter(|fill| fill.key() < population);
+        let mut keys: Vec<u64> = of_population().map(|fill| fill.key()).collect();
         keys.sort_unstable();
-        keys.dedup();
-        let held = keys.len() as u64;
+        let by_key = || keys.chunk_by(|one, next| one == next);
+        let held = by_key().count() as u64;
         if held < population {
             self.notes.push(format!(
                 "refill-time: the acknowledged fills hold {held} of {population} keys below \
@@ -498,14 +527,43 @@ impl Tally {
             ));
             return Ok(());
         }
+        let repeated = by_key().filter(|fills| fills.len() > 1).count();
+        if repeated > 0 {
+            self.notes.push(format!(
+                "refill-time: phase refill holds more than one acknowledged fill for {repeated} of \
+                 {population} keys below population_objects; a refill time is one unit's, and one \
+                 unit's refill acknowledges no key twice"
+            ));
+            return Ok(());
+        }
+        let loaded = acked(load).filter(|fill| fill.key() < population).count() as u64;
+        if loaded > population {
+            self.notes.push(format!(
+                "refill-time: phase load holds {loaded} acknowledged fills of the {population} keys \
+                 below population_objects; a refill time is one unit's, and one unit's load \
+                 acknowledges no key twice"
+            ));
+            return Ok(());
+        }
         let command = refill
             .command_us()
             .expect("a refill phase holds command_us");
-        let last = acked(refill)
+        let last = of_population()
             .map(|fill| fill.end_us())
             .max()
             .unwrap_or(command);
         let value = u128::from(last - command);
+        let cap_s = workload.refill_cap_s();
+        if value >= u128::from(cap_s) * MICROS {
+            self.notes.push(format!(
+                "refill-time: the last acknowledged fill of a key below population_objects ends \
+                 {}.{:06} s behind command_us, at or above refill_cap_s of {cap_s} s; a refill \
+                 that takes the cap or longer prints no line",
+                value / MICROS,
+                value % MICROS
+            ));
+            return Ok(());
+        }
         self.lines.push(Line::clamped(
             "refill-time",
             Unit::MicrosAsSeconds,

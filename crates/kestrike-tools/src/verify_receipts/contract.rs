@@ -3,7 +3,10 @@
 //! record. [`base_contract`] reads the base from the checkout's own repository: each Git child runs
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
 //! environment, with `GIT_NO_REPLACE_OBJECTS=1`, so that a `refs/replace` entry of the repository
-//! stands in for no object of a commit, and without the variables that set Git's pathspec mode, so
+//! stands in for no object of a commit, with `GIT_GRAFT_FILE` empty, so that a graft file gives
+//! no commit other parents than it stores, with the targets of Git's second tracing off where
+//! the caller's environment names none, so that a target of the caller's Git configuration
+//! writes no trace, and without the variables that set Git's pathspec mode, so
 //! those modes change no
 //! judgment and end no admission. Both hold each record to the catalog's shape rule through
 //! [`malformed`] before
@@ -13,7 +16,7 @@
 //! [`base_contract`] uses tree-entry object ids for catalog and inventory reads.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
@@ -23,7 +26,7 @@ use super::records::{keyed, malformed, records_of};
 use super::register::{Files, register_rows, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT};
-use crate::environ::{Environ, remove};
+use crate::environ::{Environ, get, remove, set};
 use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
@@ -32,6 +35,13 @@ use crate::{git, python};
 
 const CODE: &str = "contract-change";
 const GIT_PLACES: [&str; 3] = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
+/// The variable that names Git's graft file. Set and empty it names no file, so a Git child
+/// reads each commit's stored parents whatever graft file the repository holds.
+const GRAFTS: &str = "GIT_GRAFT_FILE";
+/// The targets of Git's second tracing, which the caller's Git configuration can set as well.
+/// The value `0` turns a target off, and a target of the configuration does not override it;
+/// a variable that is set and empty leaves the configuration's target in force.
+const TRACE_TARGETS: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTER: &str = "verification/intake";
@@ -163,12 +173,31 @@ pub struct Base {
     pub rows: HashSet<Text>,
 }
 
+/// `untraced` sets each of [`TRACE_TARGETS`] that `environ` leaves unset or empty to `0`: a
+/// Git process started in `environ`, or in an environment that inherits those three
+/// variables from it, writes no trace to a target that a Git configuration names. A target
+/// that `environ` names stays as it is.
+pub(super) fn untraced(environ: &mut Environ) {
+    for name in TRACE_TARGETS {
+        if get(environ, name).is_none_or(|target| target.is_empty()) {
+            set(environ, name, "0".into());
+        }
+    }
+}
+
 /// `git_ended` starts `git -C <top> <args>` through [`git::git_spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
 /// input, waits for it once and returns its end: its exit status and both streams. That starter
 /// sets `GIT_NO_REPLACE_OBJECTS=1`, so the child reads each object as the repository stores it:
 /// the admission and the pointer rule compare a head with the base's own project files, entries
-/// and blobs, whatever `refs/replace` entry the caller's repository holds.
+/// and blobs, whatever `refs/replace` entry the caller's repository holds. The child runs with
+/// [`GRAFTS`] set and empty, so a merge base and an ancestry follow each commit's stored
+/// parents whatever graft file the caller's repository holds or the caller's environment
+/// names. [`untraced`] sets the targets of Git's second tracing off where `environ` leaves
+/// them unset or empty, so a target of that tracing in the caller's Git configuration writes
+/// no trace of a child; a target that the caller's environment names stays the caller's, and
+/// the variables of Git's first tracing, which no configuration sets, stay as `environ` has
+/// them.
 ///
 /// # Errors
 ///
@@ -179,6 +208,8 @@ pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Resul
     for name in GIT_PLACES {
         remove(&mut given, name);
     }
+    set(&mut given, GRAFTS, OsString::new());
+    untraced(&mut given);
     let started = git::git_spawned(&given, |git| {
         git.arg("-C")
             .arg(top)

@@ -669,8 +669,8 @@ pub(crate) enum Unanswered {
     Descriptors,
     /// Each read a ring pass allows of one ring's `fdinfo` showed no whole
     /// listing of the ring's table: no count, or a count above zero with
-    /// no slot line where the kernel prints the count outside the ring's
-    /// lock.
+    /// no slot line where the kernel's release reads as one that prints
+    /// the count outside the ring's lock.
     Reads,
     /// Each pass a ring pass allows over one task's descriptor table showed
     /// a sign of a moved ring.

@@ -20,7 +20,7 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::Reader;
+use crate::control_text::{ExpectedPanic, Reader};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::selection_of;
 use crate::text::text;
@@ -188,8 +188,9 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
-/// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases and each control's text once, since the checkout's sources stay unchanged for the call.
+/// `Catalog` judges records for one command. It reads each checker declaration and each runner's
+/// cases once, and its reader keeps the `fn` it selects for each control's test, since the
+/// checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -198,7 +199,6 @@ pub(super) struct Catalog<'a> {
     qualified: &'a [Text],
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
-    texts: HashMap<(String, String), String>,
     tests: HashMap<(String, String), bool>,
     reader: Reader<'a>,
 }
@@ -222,7 +222,6 @@ impl<'a> Catalog<'a> {
             qualified,
             declarations: HashMap::new(),
             runners: HashMap::new(),
-            texts: HashMap::new(),
             tests: HashMap::new(),
             reader: Reader::new(top),
         }
@@ -374,10 +373,21 @@ impl<'a> Catalog<'a> {
         Ok(&self.runners[job])
     }
 
-    /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
-    /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
-    /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
-    /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
+    /// `control_text` returns the text of a control's test: a TLC or Quint runner case's
+    /// declared outcome, or the function's own text in the reader's item of the one `fn` the
+    /// test's module path reaches in `krate`, `*` for any crate, which [`Reader::own_text`]
+    /// gives. The item is the function's run of one-line attributes, its header and the text
+    /// through the close of the first `{` behind the header. That block is the body where the
+    /// function has one and its signature holds no block; a block of the signature, as the
+    /// length of an array, is the function's own. Behind a declaration with no body and no
+    /// block in its signature the block is a later item's, and the text ends where the
+    /// declaration ends, so it holds no part of that item. A
+    /// control's violation is judged against that
+    /// text where its test names no expected panic text, and [`unmet`] states the judgment of a
+    /// test that names one. An unmatched name yields an
+    /// empty string, and so does an item whose first line opens with the end of a comment or
+    /// of a literal that opens above it. So does a `test` that holds a lone surrogate: behind
+    /// the listing of the
     /// runner's cases for a `tlc` or `quint` job, whatever `krate` holds, and with no read of an
     /// item for another job, where a `krate` that holds one yields the empty string as well.
     /// A tag comparison control is judged against its site's [`Self::flags`].
@@ -404,13 +414,30 @@ impl<'a> Catalog<'a> {
         let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
             return Ok(Text::default());
         };
-        let key = (name.to_owned(), krate.to_owned());
-        if let Some(text) = self.texts.get(&key) {
-            return Ok(Text::from(text.clone()));
-        }
-        let text = self.reader.control_text(name, OsStr::new(&key.1))?;
-        self.texts.insert(key, text.clone());
+        let text = self.reader.own_text(name, OsStr::new(krate))?;
         Ok(Text::from(text))
+    }
+
+    /// `expected_panic` returns what the attributes of a control's test say of the panic the
+    /// test expects, for a control whose test [`Self::control_text`] reads from a source:
+    /// the answer of [`Reader::expected_panic`] for the `fn` that text is the source of. The
+    /// text of a `tlc` control is its runner case's outcome, and a test id or a crate name that
+    /// holds a lone surrogate names no item, so each has no expected text. A `quint` control is
+    /// judged by its case's outcome alone and does not reach this read.
+    ///
+    /// # Errors
+    ///
+    /// `expected_panic` propagates module lookup faults.
+    fn expected_panic(
+        &mut self,
+        test: &Text,
+        job: &str,
+        krate: &Text,
+    ) -> Result<ExpectedPanic, Fault> {
+        let (Some(name), Some(krate), false) = (test.to_str(), krate.to_str(), job == "tlc") else {
+            return Ok(ExpectedPanic::NoText);
+        };
+        Ok(self.reader.expected_panic(name, OsStr::new(krate))?)
     }
 
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
@@ -453,6 +480,55 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
     match module {
         Some(module) if !module.is_empty() => text!(*job, " ", *module),
         _ => job.clone(),
+    }
+}
+
+/// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
+/// where the violation is admitted. `stands` says whether the text of the control's test holds
+/// the violation, or for a tag comparison the flags of its site, and `expected` is the
+/// reader's answer on the test's expected panic text, which is no text also for a control
+/// whose test no `fn` was read for.
+/// With no expected text the violation is admitted where it stands. With one, it is admitted
+/// where the expected text holds it, whole or as a part, also where the function's text as
+/// written lacks it: a test whose written `should_panic` the build keeps passes on a panic
+/// whose message holds the expected text, so a
+/// violation outside that text names no message the test is held to; the read is of the source
+/// as written and expands no macro. An unreadable
+/// `should_panic` refuses the control whatever its violation. A violation the expected text
+/// holds does not show that the panic is the check the record means.
+fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> Option<Text> {
+    let absent = || {
+        text!(
+            written.repr(),
+            " is absent from the attributes and body of ",
+            *test
+        )
+    };
+    match expected {
+        ExpectedPanic::NoText => (!stands).then(absent),
+        ExpectedPanic::Text(expected) => {
+            let expected = Text::from(expected);
+            if expected.contains(written) {
+                None
+            } else if stands {
+                Some(text!(
+                    written.repr(),
+                    " is absent from the expected panic text ",
+                    expected.repr(),
+                    " of ",
+                    *test
+                ))
+            } else {
+                Some(absent())
+            }
+        }
+        ExpectedPanic::Unreadable => Some(text!(
+            "the expected panic text of ",
+            *test,
+            " is unreadable: should_panic stands in another form than one #[should_panic] or ",
+            "one #[should_panic(expected = \"<text>\")], or differs between the places of the ",
+            "function"
+        )),
     }
 }
 
@@ -666,18 +742,15 @@ impl Catalog<'_> {
                 (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                let stands = if TAG_COMPARE.contains(&word) {
-                    holds(&self.flags(&test, word)?, written)?
+                // A tag comparison control states the flags of a site, which names no `fn`.
+                let (stands, expected) = if TAG_COMPARE.contains(&word) {
+                    let stands = holds(&self.flags(&test, word)?, written)?;
+                    (stands, ExpectedPanic::NoText)
                 } else {
-                    self.control_text(&test, word, krate)?.contains(written)
+                    let stands = self.control_text(&test, word, krate)?.contains(written);
+                    (stands, self.expected_panic(&test, word, krate)?)
                 };
-                (!stands).then(|| {
-                    text!(
-                        written.repr(),
-                        " is absent from the attributes and body of ",
-                        test
-                    )
-                })
+                unmet(written, &test, stands, expected)
             };
             if let Some(reason) = reason {
                 refusals.push(refusal("missing-violation", named(), reason));

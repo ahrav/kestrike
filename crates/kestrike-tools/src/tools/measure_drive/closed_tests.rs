@@ -134,7 +134,7 @@ fn the_closed_loop_ends_at_its_first_none_with_nothing_in_flight_and_asks_no_sec
     PLANT.set(Plant::TakesBack);
     let tape = span_tests::tape();
     let mut client = Counting::default();
-    let ended = driver::drive(&mut client, &tape, &mut Vec::new());
+    let ended = driver::drive(&mut client, &tape, false, &mut Vec::new());
     assert!(ended.is_ok(), "{ended:?}");
     // One selection, and neither an offer nor a turn of the client behind its none: a second
     // ask would have been given the request, and the loop would have taken a turn for it.
@@ -152,7 +152,7 @@ fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for
         ..Counting::default()
     };
     let mut out = Vec::new();
-    let ended = driver::drive(&mut client, &tape, &mut out);
+    let ended = driver::drive(&mut client, &tape, false, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     // The fill is offered a second time, as it stood, and the client admits it.
     let [(busy, bytes), (admitted, again)] = client.offered.as_slice() else {
