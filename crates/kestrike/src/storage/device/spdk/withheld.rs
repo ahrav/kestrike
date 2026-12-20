@@ -5,9 +5,8 @@
 //!
 //! The form: the owner's stage attaches the storage controller with the medium withheld and with no authority,
 //! the ownership sequence's connect installs the authority on that attachment, once, through the admission the
-//! standing attach runs, and the stop takes its proof ahead of any park. The same panel ruled that the connect's
-//! own steps, which WITHHELD lists, stand inside that form on a host that holds the volume's reservation and on
-//! one that does not.
+//! standing attach runs, and the stop takes its proof ahead of any park. The connect's own steps, which WITHHELD
+//! lists, stand inside that form on a host that holds the volume's reservation and on one that does not.
 //!
 //! The module compiles for tests and under the lab cfg alone, and [`lab_withheld_attach`], under the lab cfg
 //! alone, is the one way a binary reaches it. The attaches under an authority (`SpdkDisk::attach`,
@@ -22,9 +21,10 @@
 //!   file's entry on this host, and acts on no other. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
 //!   and enabled again, which ends that controller's outstanding commands and deletes its I/O queues; the
-//!   library sends the admin commands of its own initialization (the Identifies, the Asynchronous Event
-//!   Configuration with its outstanding event requests, the Number of Queues, and Keep Alive where the
-//!   controller asks for it); and the driver creates its one I/O queue pair. Both host identifiers are zero in
+//!   library sends the admin commands of its own initialization, which in the pinned release are the
+//!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
+//!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
+//!   driver creates its one I/O queue pair. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
