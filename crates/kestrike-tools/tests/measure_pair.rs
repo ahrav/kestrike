@@ -13,7 +13,9 @@
 //!
 //! A third case runs the two commands that create a file of a run, `measure-drive dry` and
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
-//! and the record hold no permission bit outside 0644.
+//! and the record hold no permission bit outside 0644. The dry run's standard output is the one
+//! line of the digest of the file it closed, which `measure-pair lines` takes as the file's
+//! stated digest, and a dry run whose standard output takes no byte exits 1.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -24,6 +26,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::hit_gate::draw;
+use sha2::{Digest as _, Sha256};
 
 use crate::hit_gate::{LIMIT as OUTPUT_BYTES, sized};
 use crate::paths::tests::Scratch;
@@ -300,16 +303,43 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
         &["--plan", "--tape", "--samples"],
         &[&plan, &tape, &samples],
     ));
-    unmasked(&witness, &dry);
+    let printed = unmasked(&witness, &dry);
     let held = mode(&samples);
     assert_eq!(held & !0o644, 0, "the samples file's mode {held:o}");
+    // The dry run prints one line and nothing else: the SHA-256 of the file it closed, here by
+    // another implementation of the digest than the tool's own.
+    let bytes = fs::read(&samples).expect("the samples file reads");
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(printed, format!("samples_sha256 {digest}\n"));
 
     let mut lines = vec![OsStr::new("measure-pair"), OsStr::new("lines")];
     lines.extend(words(
         &["--workload", "--samples", "--record"],
         &[&workload, &samples, &record],
     ));
+    lines.extend([OsStr::new("--samples-sha256"), OsStr::new(&digest)]);
     unmasked(&witness, &lines);
     let held = mode(&record);
     assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
+
+    // A dry run whose line is not printed whole exits 1: its standard output is a device that
+    // takes no byte. The samples file it closed stands.
+    let unprinted = at("unprinted.jsonl");
+    let mut full = Command::new("/bin/sh");
+    full.args(["-c", "exec \"$@\" > /dev/full", "sh", BINARY])
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &unprinted],
+        ));
+    let output = bounded(full, WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{notes}");
+    let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
+    assert!(notes.starts_with(unwritten), "{notes}");
+    assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
 }

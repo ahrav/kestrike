@@ -37,8 +37,7 @@ const WORKLOAD: &str = r#"{
 /// The load runs at the workload's concurrency, and its rows say so where its stamps do not:
 /// each turn's four fills end at the stamp at which the next four start, so the stamps admit
 /// eight requests in flight and force four, and the greatest `in_flight` of the phase's rows is
-/// the four the stand-in held. The steady phase's count in the record is the greatest
-/// `in_flight` of its rows.
+/// the four the stand-in held.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
@@ -88,6 +87,4 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     assert_eq!(stated("load"), workload.concurrency());
     assert_eq!(held(&record, &["in_flight", "load"]), "4");
     assert_eq!(held(&record, &["in_flight_most", "load"]), "8");
-    let steady = stated("steady").to_string();
-    assert_eq!(held(&record, &["in_flight", "steady"]), steady);
 }

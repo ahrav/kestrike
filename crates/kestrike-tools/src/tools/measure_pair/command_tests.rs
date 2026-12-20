@@ -9,8 +9,8 @@ use std::os::unix::ffi::OsStringExt;
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, admitted, counted, driver, errored, flying, gate, gate_of, held,
-    latencies, member, number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, errored, flying, gate, gate_of,
+    held, latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{cleared, created, ended};
@@ -1064,7 +1064,39 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     swapped[first] = with(&met[first], 10, orders[1]);
     swapped[first + 1] = with(&met[first + 1], 10, orders[0]);
     let starts = [first, first + 1].map(|at| number(&met[at], 1));
+    // In the closed loops: the saturation's first row holds the order of the load's first, its
+    // first two rows hold each other's, and a load row states one request more than the
+    // workload's concurrency.
+    let (loaded, saturated) = (rows(&base, "load").start, rows(&base, "saturation").start);
+    let mut across = base.clone();
+    across[saturated] = with(&base[saturated], 10, number(&base[loaded], 10));
+    let mut out_of_turn = base.clone();
+    out_of_turn[saturated] = with(&base[saturated], 10, number(&base[saturated + 1], 10));
+    out_of_turn[saturated + 1] = with(&base[saturated + 1], 10, number(&base[saturated], 10));
+    let mut crowded = base.clone();
+    crowded[loaded + 4] = with(&base[loaded + 4], 11, 5);
     for (lines, refusal) in [
+        (
+            across,
+            format!(
+                "line {}: holds the order {}, which line {} holds",
+                line(saturated),
+                number(&base[loaded], 10),
+                line(loaded)
+            ),
+        ),
+        (
+            out_of_turn,
+            format!(
+                "line {}: holds a smaller order than the row before it",
+                line(saturated + 1)
+            ),
+        ),
+        (
+            crowded,
+            "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
+                .to_owned(),
+        ),
         (
             above,
             "the steady phase states 3 requests in flight as its greatest count, and its stamps \
@@ -1108,6 +1140,30 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
         );
         desk.unrecorded(&text(&lines), &ended);
     }
+
+    // A closed loop's count in the record is the count its stamps force, whatever its rows
+    // state inside what the stamps admit. Under a concurrency of 6 the load's fifth fill starts
+    // where its first ends: the stamps force four requests and admit five. Where that row
+    // states five, the record reads 4 and 5 as it does for the fixture; where it states six,
+    // one more than the stamps admit, the file is refused.
+    let wide = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 6");
+    let desk = Desk::new();
+    desk.put("workload.json", &wide);
+    let wide = driver_for(&Workload::read(wide.as_bytes()).expect("it reads"), SEED);
+    let fifth = rows(&wide, "load").start + 4;
+    let stating = |count: u64| {
+        let mut lines = wide.clone();
+        lines[fifth] = with(&wide[fifth], 11, count);
+        lines
+    };
+    let (_, record) = recorded(&desk, &stating(5), "five.json");
+    assert_eq!(held(&record, &["in_flight", "load"]), "4");
+    assert_eq!(held(&record, &["in_flight_most", "load"]), "5");
+    let ended = desk.lines(&stating(6), &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "the load phase states 6 requests in flight as its greatest count, and its \
+                   stamps force 4 and admit 5";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
 
     let slow = WORKLOAD.replace(
         "\"requests_per_second\": 400",

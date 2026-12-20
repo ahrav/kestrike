@@ -150,9 +150,9 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
     // keeps waiting, so the order of its rows says nothing of two starts at one stamp. Every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
-        match (stage, steady) {
-            (Stage::Steady, Some(steady)) => steady.in_flight,
+        let stated = run.phases.iter().find(|phase| phase.stage == stage);
+        match stated {
+            Some(phase) if stage == Stage::Steady => phase.in_flight,
             _ => in_flight(staged(stage).map(|request| (request.start_us, request.end_us))),
         }
     };

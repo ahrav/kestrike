@@ -235,8 +235,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// # Errors
     ///
     /// `Stop::Failed` for a hit that differs from the content and for a read-back that is no hit,
-    /// and `Stop::Client` for a decision that names no request in flight or that the request's
-    /// operation cannot end as. A request that stops the run gets no row.
+    /// and `Stop::Client` for a decision that names no request in flight, that the request's
+    /// operation cannot end as, or whose engine's admission stands ahead of the run's start. A
+    /// request that stops the run gets no row.
     fn settle(
         &mut self,
         phase: Phase,
@@ -247,6 +248,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ) -> Result<(usize, Outcome), Stop> {
         let flight = flights.remove(&decided.token);
         let flight = flight.ok_or(Stop::Client("a decision names no request in flight"))?;
+        // The engine admits a request of the run behind the run's start, on the client's clock.
+        let engine_us = decided.engine_us.map(|engine_us| {
+            let behind = engine_us.checked_sub(self.zero_us);
+            behind.ok_or(Stop::Client(
+                "an engine's admission stands ahead of the run's start",
+            ))
+        });
+        let engine_us = engine_us.transpose()?;
         let (request, key) = (flight.request, flight.request.key);
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
@@ -295,9 +304,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             owner: decided.owner,
             order: decided.token,
             in_flight: flight.in_flight,
-            engine_us: decided
-                .engine_us
-                .map(|engine_us| engine_us.saturating_sub(self.zero_us)),
+            engine_us,
         });
         Ok((flight.at, outcome))
     }

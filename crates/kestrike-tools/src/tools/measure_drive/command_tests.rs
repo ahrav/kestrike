@@ -39,8 +39,6 @@ fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stoppe
     assert_eq!(line, format!("samples_sha256 {digest}\n"));
     let digits = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     assert!(digest.len() == 64 && digest.bytes().all(digits), "{digest}");
-    // The digest is the file's: one byte more at the path gives another line's digest.
-    assert_ne!(sha256::hex(&[&bytes[..], b"\n"].concat()), digest);
 
     // The first steady GET of a loaded key comes back with one bit flipped.
     let first = case.steady[0].key;

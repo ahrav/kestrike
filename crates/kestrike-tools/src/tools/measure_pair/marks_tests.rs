@@ -84,6 +84,9 @@ fn a_header_s_patches_refuse_the_file_or_mark_each_line_and_equal_pairs_do_neith
         ),
         (member(&stated(&pair("null", &a), &whole)), null("client")),
         (member(&stated(&pair(&a, &b), &whole)), differ("client")),
+        // The client's pair is held ahead of an owner's pair that the header does not state.
+        (member(&stated(&pair("null", &a), "null")), null("client")),
+        (member(&stated(&pair(&a, &b), "null")), differ("client")),
         (member(&stated(&whole, &pair("null", &a))), null("owner")),
         (member(&stated(&whole, &pair(&a, &b))), differ("owner")),
         (

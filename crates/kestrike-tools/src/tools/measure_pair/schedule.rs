@@ -58,7 +58,9 @@
 //! as `run::in_flight` and `run::in_flight_most` count the two: an end stamp that equals a
 //! later admission's start stamp leaves open whether the two requests were in flight
 //! together, and the driver's own count says which. The record states that count for the
-//! steady phase.
+//! steady phase. In a closed-loop phase the rows stand in the order of their admission, so
+//! no row of one holds a smaller `order` than the row before it, and neither the count its
+//! stamps force nor the greatest `in_flight` its rows state stands above `concurrency`.
 //!
 //! The rules on a samples file's stamps are witnesses: each names a turn or a pass that the
 //! file's own stamps show and holds one line to it. They do not decide whether a run could
@@ -69,7 +71,7 @@
 use std::collections::BTreeSet;
 
 use super::driven::{Closing, Driven, Entry, Span};
-use super::run::{in_flight, in_flight_most, turned};
+use super::run::{Stage, in_flight, in_flight_most, turned};
 use super::tape::{NO_SEED, Tape};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
@@ -115,6 +117,13 @@ const LATE: &str = "is started at or behind the phase's begin_us plus the worklo
 /// that order as the loop's order of admission, and a file whose starts part from it holds
 /// other requests than a run made.
 const BACKWARD: &str = "is started ahead of the row before it";
+
+/// The refusal of a load or a saturation row that holds a smaller `order` than the row before
+/// it. The closed loop of either phase admits the tape's rows in their order, so a run's
+/// `order` never falls in the rows' order of those phases. The record's count in flight of a
+/// closed loop reads the rows' order as the loop's order of admission, and a file whose
+/// `order` parts from it states two orders of admission for one loop.
+const OUT_OF_TURN: &str = "holds a smaller order than the row before it";
 
 /// The refusal of a steady GET first tried ahead of the steady GET before it, a fill between
 /// the two or none. The open loop of the steady phase offers the calls whose time has come in
@@ -171,13 +180,15 @@ const TURNED: &str =
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
 /// first attempts of the steady GETs in the rows' order; each steady fill's first attempt
 /// against the first attempts of the GETs behind it; the
-/// starts of the two closed loops' rows in the rows' order;
-/// the requests in flight of the two closed loops; and, behind the sweeps, since each asks
+/// starts of the two closed loops' rows in the rows' order, and their `order` in it;
+/// the requests in flight of the two closed loops, by their stamps and by their rows' own
+/// count; and, behind the sweeps, since each asks
 /// the allocator for the ends it keeps in order, each steady row started behind its first
 /// attempt against the GETs first tried behind its end or behind another steady row's end
 /// behind its start, and each steady GET's first attempt against the ends of the steady rows
-/// ahead of it; and last of them the rows' `order` and `in_flight`, whose sweeps ask the
-/// allocator for one place a row. The workload
+/// ahead of it; and last of them the rows' `order` and `in_flight`, as [`admitted`] holds
+/// them, which asks the allocator for two numbers for each row of the file and then, phase by
+/// phase, for one place and the edges of two sweeps for each row. The workload
 /// file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the
@@ -193,16 +204,15 @@ const TURNED: &str =
 /// first steady GET first tried ahead of the steady GET before it; the first steady fill,
 /// in the file's order, with a GET behind it that is first tried behind the end of the
 /// fill's miss and ahead of the fill's first attempt, at that GET's line; the
-/// first load row started ahead of the row before it, then the first such saturation row; the
-/// requests in flight of the load phase, then of the saturation phase; the first steady
+/// first load row started ahead of the row before it, then the first that holds a smaller
+/// `order` than the row before it, then the first such saturation rows; the
+/// requests in flight of the load phase, by its stamps or by its rows' own count, then of
+/// the saturation phase; the first steady
 /// row started behind its first attempt, in the file's order, with a GET that was due at
 /// that attempt and is first tried behind the row's end or behind another steady row's end
 /// that stands behind the row's start, at that GET's line; the first steady GET
 /// first tried behind two ends of earlier steady rows that differ and stand at or behind its
-/// intended send; the first two rows of the file, by their `order`, that hold one `order`, at
-/// the later line; then phase by phase the first row, by its `order`, that started behind the
-/// row of the next greater `order`, and the phase's greatest `in_flight` against the least
-/// count that its stamps force and the most that they admit; each phase's rows in
+/// intended send; the refusals of [`admitted`]; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
 /// row's line number.
 pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
@@ -227,8 +237,6 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             "the load phase holds {found} rows, the tape's load section {population}"
         ));
     }
-    let refuse =
-        |span: &Span, at: usize, what: &str| format!("line {}: {what}", span.line + 1 + at);
     let planned = workload.requests_per_second() * workload.steady_s();
     let planned = usize::try_from(planned).ok();
     let mut gets = (0..).zip(&steady.entries).filter(|(_, row)| !row.fill);
@@ -310,10 +318,15 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         if let Some(at) = span.entries.windows(2).position(backward) {
             return Err(refuse(span, at + 1, BACKWARD));
         }
+        let out_of_turn = |pair: &[Entry]| pair[1].order < pair[0].order;
+        if let Some(at) = span.entries.windows(2).position(out_of_turn) {
+            return Err(refuse(span, at + 1, OUT_OF_TURN));
+        }
     }
     for (word, span) in [("load", load), ("saturation", saturation)] {
+        // The loop holds the greater of what its stamps force and what its rows state.
         let flights = span.entries.iter().map(|row| (row.start_us, row.end_us));
-        let most = in_flight(flights);
+        let most = in_flight(flights).max(span.in_flight());
         if most > concurrency {
             return Err(format!(
                 "the {word} phase holds {most} requests in flight, above the workload file's \
@@ -350,51 +363,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         }
         ends.insert(row.end_us);
     }
-
-    // The driver's word on its admissions, held to the file's stamps.
-    let lined = driven.spans.iter();
-    let lined = lined.flat_map(|span| (span.line + 1..).zip(&span.entries));
-    let mut orders: Vec<(u64, usize)> = lined.map(|(line, row)| (row.order, line)).collect();
-    orders.sort_unstable();
-    if let Some(pair) = orders.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-        let ((order, first), (_, second)) = (pair[0], pair[1]);
-        return Err(format!(
-            "line {second}: holds the order {order}, which line {first} holds"
-        ));
-    }
-    drop(orders);
-    for (word, span) in [
-        ("load", load),
-        ("steady", steady),
-        ("saturation", saturation),
-    ] {
-        let entries = &span.entries;
-        // The places of the phase's rows in the order of their admission.
-        let mut admitted: Vec<usize> = (0..entries.len()).collect();
-        admitted.sort_unstable_by_key(|&at| entries[at].order);
-        let behind = |pair: &&[usize]| entries[pair[0]].start_us > entries[pair[1]].start_us;
-        if let Some(pair) = admitted.windows(2).find(behind) {
-            let (later, earlier) = (&entries[pair[0]], &entries[pair[1]]);
-            let what = format!(
-                "holds the order {} and started at {}, behind the row of the order {} that \
-                 started at {}",
-                later.order, later.start_us, earlier.order, earlier.start_us
-            );
-            return Err(refuse(span, pair[0], &what));
-        }
-        let flights = || {
-            let flights = admitted.iter();
-            flights.map(|&at| (entries[at].start_us, entries[at].end_us))
-        };
-        let (least, most) = (in_flight(flights()), in_flight_most(flights()));
-        let stated = span.in_flight();
-        if stated < least || stated > most {
-            return Err(format!(
-                "the {word} phase states {stated} requests in flight as its greatest count, \
-                 and its stamps force {least} and admit {most}"
-            ));
-        }
-    }
+    admitted(&driven.spans)?;
 
     let tape = Tape::of(workload, driven.seed)?;
     let sized = |row: &Entry, class: usize| {
@@ -444,6 +413,64 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             return Err(refuse(saturation, at, "is not the tape's saturation row"));
         }
         sized(row, step.class).map_err(|what| refuse(saturation, at, what))?;
+    }
+    Ok(())
+}
+
+/// The refusal of the row `at` of `span`, at its line of the file.
+fn refuse(span: &Span, at: usize, what: &str) -> String {
+    format!("line {}: {what}", span.line + 1 + at)
+}
+
+/// Holds the driver's word on its admissions, each row's `order` and `in_flight`, to the stamps
+/// of `spans`, the three phases of a file.
+///
+/// # Errors
+///
+/// The first two rows of the file, by their `order`, that hold one `order`, at the later
+/// line; then phase by phase the first row, by its `order`, that started behind the row of the
+/// next greater `order`, and the phase's greatest `in_flight` where it stands under the least
+/// count of requests in flight that the phase's stamps force, its rows taken in their `order`,
+/// or above the most that they admit.
+fn admitted(spans: &[Span]) -> Result<(), String> {
+    let lined = spans.iter();
+    let lined = lined.flat_map(|span| (span.line + 1..).zip(&span.entries));
+    let mut orders: Vec<(u64, usize)> = lined.map(|(line, row)| (row.order, line)).collect();
+    orders.sort_unstable();
+    if let Some(pair) = orders.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        let ((order, first), (_, second)) = (pair[0], pair[1]);
+        return Err(format!(
+            "line {second}: holds the order {order}, which line {first} holds"
+        ));
+    }
+    drop(orders);
+    for (stage, span) in Stage::ALL.into_iter().zip(spans) {
+        let entries = &span.entries;
+        // The places of the phase's rows in the order of their admission.
+        let mut places: Vec<usize> = (0..entries.len()).collect();
+        places.sort_unstable_by_key(|&at| entries[at].order);
+        let behind = |pair: &&[usize]| entries[pair[0]].start_us > entries[pair[1]].start_us;
+        if let Some(pair) = places.windows(2).find(behind) {
+            let (later, earlier) = (&entries[pair[0]], &entries[pair[1]]);
+            let what = format!(
+                "holds the order {} and started at {}, behind the row of the order {} that \
+                 started at {}",
+                later.order, later.start_us, earlier.order, earlier.start_us
+            );
+            return Err(refuse(span, pair[0], &what));
+        }
+        let flights = || {
+            let flights = places.iter();
+            flights.map(|&at| (entries[at].start_us, entries[at].end_us))
+        };
+        let (least, most) = (in_flight(flights()), in_flight_most(flights()));
+        let (stated, word) = (span.in_flight(), stage.word());
+        if stated < least || stated > most {
+            return Err(format!(
+                "the {word} phase states {stated} requests in flight as its greatest count, \
+                 and its stamps force {least} and admit {most}"
+            ));
+        }
     }
     Ok(())
 }

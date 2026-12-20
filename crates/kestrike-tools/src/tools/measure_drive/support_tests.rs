@@ -245,10 +245,15 @@ pub(super) fn owner(key: u64) -> Option<u64> {
 /// The microseconds behind a call's admission at which the rig's engine admits its request.
 pub(super) const ENGINE_US: u64 = 7;
 
-/// Whether the rig reports the instant of its engine's admission for a request of `key`: for
-/// every third key it reports none.
-pub(super) fn engine(key: u64) -> bool {
-    key % 3 != 2
+/// How far behind a call's admission the rig reports its engine's admission of a request of
+/// `key`: two turns later, behind the end of a request the rig decides at once, for one key in
+/// four, no instant for another, and inside the request's turn for the other two.
+pub(super) fn engine(key: u64) -> Option<u64> {
+    match key % 4 {
+        1 => Some(2 * TURN_US + ENGINE_US),
+        2 => None,
+        _ => Some(ENGINE_US),
+    }
 }
 
 /// What a rig does to one decision of the stand-in.
@@ -273,6 +278,8 @@ pub(super) enum Change {
     To(Decision),
     /// Hands the decision over this many turns late.
     Hold(u64),
+    /// Reports this reading of the rig's clock as the instant of the engine's admission.
+    Engine(u64),
 }
 
 /// The operation of a call.
@@ -479,12 +486,13 @@ impl Client for Rig {
             let request = self.named.remove(&one.token);
             let (request, admitted_us) = request.expect("the stand-in decides a request in flight");
             one.owner = owner(request.key);
-            one.engine_us = engine(request.key).then_some(admitted_us + ENGINE_US);
+            one.engine_us = engine(request.key).map(|behind| admitted_us + behind);
             let change = self.changes.iter().find(|(named, _)| *named == request);
             self.changed += usize::from(change.is_some());
             match (change.map(|(_, change)| change), &mut one.decision) {
                 (None, _) => {}
                 (Some(Change::To(to)), decision) => *decision = to.clone(),
+                (Some(Change::Engine(at_us)), _) => one.engine_us = Some(*at_us),
                 (Some(Change::Hold(turns)), _) => {
                     self.held.push((now_us + turns * TURN_US, one));
                     continue;

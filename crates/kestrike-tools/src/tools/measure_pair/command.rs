@@ -74,8 +74,9 @@ A driver's file is refused where its header or its rows differ from the tape of 
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
 closed loop starts ahead of the row before
-it or the loop holds more requests in flight than the
-workload file's concurrency, where the saturation phase spans less than its saturation_s or a
+it or holds a smaller order than it, or the loop holds more requests in flight than the
+workload file's concurrency, by its stamps or by the greatest in_flight of its rows, where the
+saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. How many
 requests the saturation phase made is the file's word: its rows follow the tape's saturation

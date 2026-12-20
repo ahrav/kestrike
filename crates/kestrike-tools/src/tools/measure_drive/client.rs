@@ -33,8 +33,9 @@ pub enum Decision {
 /// One request that a client turn decided. `owner` is the index of the configured owner endpoint
 /// that answered, counted from 0, and `None` where none did. `engine_us` is the instant at which
 /// the client's engine admitted the request, on the clock of [`Client::now_us`], and `None` where
-/// the client reports none: the driver writes it into the request's row as the client gave it
-/// and holds it to no other stamp.
+/// the client reports none: the driver writes it into the request's row as the client gave it,
+/// less the run's zero, and holds it to no other stamp. An instant ahead of the reading that is
+/// the run's zero is of no request of the run: it breaks the interface and stops the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decided {
     pub token: u64,

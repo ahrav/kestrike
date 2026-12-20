@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 use super::samples::{Pair, Patches};
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, ENGINE_US, File, MEMBER, POPULATION, RATE, Rig, Sample,
+    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
     UNIX_US, WORKLOAD, content, drive, engine, owner,
 };
 use super::{Decision, Stop, TURN_US};
@@ -180,11 +180,14 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
 /// and its `in_flight` the count of requests the client held admitted directly behind that
 /// admission. The rig keeps its own record of each call it admits, in the order of admission,
 /// with its own count of the requests it then holds; each row names one of those calls by its
-/// `order` and states that call's operation, key and count. The client holds the first load
-/// fill for five turns and the GET of the first steady miss for a hundred, so the load counts a
+/// `order` and states that call's operation, key and count. The client answers every call
+/// `busy` for the run's first two turns, holds the first load
+/// fill for five turns and the GET of the first steady miss for a hundred, so the load offers
+/// its first fill three times and counts a
 /// held fill beside the two it starts each turn, and the steady phase admits the GETs that come
 /// due meanwhile ahead of the fill of that miss, whose row stands ahead of theirs: a driver
-/// that numbered its rows in the file's order, or counted the requests it had started and not
+/// that numbered its rows in the file's order, counted its offers and not the calls the client
+/// admitted, or counted the requests it had started and not
 /// the ones in flight, states other values. The calls that no row names are the read-backs.
 #[test]
 fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_flight_behind_it() {
@@ -194,8 +197,10 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
     let held = (case.steady[missed].key, case.steady_place(missed));
     let mut rig =
         Rig::put(case.load[0].key, 0, Change::Hold(5)).and_get(held.0, held.1, Change::Hold(100));
+    rig.busy_us = 0..2 * TURN_US;
     let file = case.closes(&mut rig);
     assert_eq!(rig.changed, 2, "both holds reached the driver");
+    assert_eq!(rig.busy.len(), 2, "the client answered two offers busy");
     let rows: Vec<&Sample> = file.spans.iter().flat_map(|span| &span.rows).collect();
     for row in &rows {
         let call = match row.op.as_str() {
@@ -246,24 +251,38 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
 
 /// A row states the instant of the engine's admission as the client reported it, on the sample
 /// clock, and `null` where the client reported none. The rig's clock starts far above 0 and its
-/// engine admits a request a few microseconds behind the call's admission, at which the
-/// driver read the row's `start_us`; it reports that instant for the requests of two keys in
-/// three and none for the others. A driver that wrote the client's reading as it came, or the
-/// row's own start, states another value.
+/// engine admits a request behind the call's admission, at which the
+/// driver read the row's `start_us`: a few microseconds behind it for the requests of two keys
+/// in four, two turns behind it, past the request's end, for another, and it reports no
+/// instant for the fourth. A driver that wrote the client's reading as it came, the
+/// row's own start, or an instant held inside the row's span, states another value. An
+/// instant ahead of the run's start is of no request of the run: the client that reports one
+/// broke its interface, and the run stops there with no row of that request.
 #[test]
 fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_reported_one() {
     let case = Case::new();
     let file = case.closes(&mut Rig::default());
     let rows = || file.spans.iter().flat_map(|span| &span.rows);
     for row in rows() {
-        let reported = engine(row.key).then_some(row.start_us + ENGINE_US);
+        let reported = engine(row.key).map(|behind| row.start_us + behind);
         assert_eq!(row.engine_us, reported, "{}", row.line);
     }
     for span in &file.spans {
         let (some, none): (Vec<&Sample>, Vec<&Sample>) =
             span.rows.iter().partition(|row| row.engine_us.is_some());
         assert!(!some.is_empty() && !none.is_empty(), "phase {}", span.name);
+        let past = |row: &&Sample| row.engine_us > Some(row.end_us);
+        assert!(some.iter().any(past), "phase {}", span.name);
     }
+    let first = case.load[0].key;
+    let mut rig = Rig::put(first, 0, Change::Engine(ORIGIN_US - 1));
+    let (file, ended) = case.run(&mut rig, drive);
+    let ahead = "an engine's admission stands ahead of the run's start";
+    assert!(
+        matches!(ended, Err(Stop::Client(what)) if what == ahead),
+        "{ended:?}"
+    );
+    assert!(file.span("load").rows.iter().all(|row| row.key != first));
 }
 
 /// The first two words of the content of key 0, computed apart from this crate: `splitmix(0)` is
