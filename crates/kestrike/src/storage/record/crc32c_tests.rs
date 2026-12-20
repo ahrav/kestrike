@@ -174,6 +174,34 @@ fn hardware_and_table_agree_at_every_length_through_the_three_chain_range() {
     }
 }
 
+/// Every length from zero through four pair steps and one byte, so each count of whole steps up to four meets every tail, and the chunk lengths a read verifies. The two inputs start at offsets of their own and hold different bytes, and each mechanism's pair is held to the table's checksum of each input, so a fold that mixed the two inputs' accumulators, leads or tails, or carried the initial register past another length, fails here. Inputs of two lengths take each input's own fold.
+#[test]
+fn a_pair_of_inputs_folds_to_each_inputs_checksum_on_every_mechanism() {
+    const STEP: usize = 144;
+    let pool = seeded(2 * 8192 + 64, 0x0C2C_0041);
+    for (name, crc) in mechanisms() {
+        for len in (0..=4 * STEP + 1).chain([4096, 8111, 8192]) {
+            for at in [0, 1, 7] {
+                let first = &pool[at..at + len];
+                let second = &pool[8192 + 13 + at..8192 + 13 + at + len];
+                let expected = [TABLE.checksum(first), TABLE.checksum(second)];
+                assert_eq!(
+                    crc.checksum_pair(first, second),
+                    expected,
+                    "{name}, {len} bytes at {at}"
+                );
+            }
+        }
+        let (first, second) = (&pool[..1000], &pool[8192..8192 + 1001]);
+        let expected = [TABLE.checksum(first), TABLE.checksum(second)];
+        assert_eq!(
+            crc.checksum_pair(first, second),
+            expected,
+            "{name}, two lengths"
+        );
+    }
+}
+
 #[test]
 fn incremental_updates_finish_to_the_one_shot_checksum_at_every_split() {
     // Long enough that both sides of many splits take the parallel path, so its seeded register and its remainder both round-trip.

@@ -29,11 +29,13 @@ use super::super::device::{
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
-use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
+use super::super::record::{
+    Crc32c, HeaderMismatch, RecordLayout, RunningCrc, ValidRecordConfig, check_header, feed_header,
+};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
-    ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
-    Verifying,
+    ChunkTables, Command, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
+    VerifiedReadInfo, Verifying,
 };
 
 const ARRIVAL_HINTS: usize = 2;
@@ -886,7 +888,61 @@ enum Verdict {
     Mismatch { index: u32 },
 }
 
+/// Minimum run length, in consecutive equal-length chunks, for paired verification.
+const PAIRED_RUN: u32 = 4;
+
+enum Pairs {
+    /// `Verified(n)` certifies `n` consecutive chunks starting at `index`.
+    Verified(u32),
+    /// `Failed(n)` certifies `n` consecutive chunks starting at `index` and reports that chunk `index + n` mismatched.
+    Failed(u32),
+}
+
+/// For the equal-length run starting at `index`, `half` is the smaller of `run / 2` and the number of pairs `budget` covers. Each pair joins chunk `index + k` with chunk `index + k + half` for `k < half`.
+///
+/// Returns `None` and preserves `budget` if `run < PAIRED_RUN`, `len == 0`, or `budget` covers less than one pair. Otherwise each attempted pair costs `2 * len` bytes, including the first mismatching pair. If all `half` pairs match, returns `Verified(2 * half)`. A pair whose first chunk mismatches returns `Failed(k)`, and a pair whose second chunk alone mismatches returns `Verified(k + 1)`, so every pass that folds a pair ends the operation or verifies at least one chunk.
+fn verify_pairs(
+    crc: Crc32c,
+    bytes: &[u8],
+    command: &Command,
+    layout: &RecordLayout,
+    crcs: &[u32],
+    index: u32,
+    budget: &mut usize,
+) -> Option<Pairs> {
+    if command.end - index < PAIRED_RUN {
+        return None;
+    }
+    let in_buffer = |chunk: u32| command.in_buffer(layout, &layout.chunks(chunk, chunk + 1));
+    let len = in_buffer(index).len();
+    let run = (index + 1..command.end)
+        .take_while(|&chunk| in_buffer(chunk).len() == len)
+        .count() as u32
+        + 1;
+    if run < PAIRED_RUN || len == 0 {
+        return None;
+    }
+    let funded = u32::try_from(*budget / (2 * len)).unwrap_or(u32::MAX);
+    let half = (run / 2).min(funded);
+    if half == 0 {
+        return None;
+    }
+    for first in index..index + half {
+        let second = first + half;
+        let computed = crc.checksum_pair(&bytes[in_buffer(first)], &bytes[in_buffer(second)]);
+        *budget -= 2 * len;
+        if computed[0] != crcs[first as usize] {
+            return Some(Pairs::Failed(first - index));
+        }
+        if computed[1] != crcs[second as usize] {
+            return Some(Pairs::Verified(first + 1 - index));
+        }
+    }
+    Some(Pairs::Verified(2 * half))
+}
+
 /// Verifies the arrived bytes of one operation, folding at most `budget` bytes into its running header and chunk checksums: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
+/// When `crc.folds_pairs()` and `*fed == 0`, verification first tries [`verify_pairs`]. After `Verified(n)`, in-order verification resumes at `index + n`; `Failed(n)` ends the operation at chunk `index + n`.
 ///
 /// The current extent's header fields name its layout, checked against the extent's index and units, any lengths an earlier extent verified, the extent's end, the read's extent count and `config` before its crc is folded over the span they derive; the layout is fixed only once that crc and the identity verified.
 fn verify<'a>(
@@ -923,7 +979,11 @@ fn verify<'a>(
     } = verifying;
     let bytes = done.bytes();
     // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
-    let mut fold = |range: Range<usize>, header: bool| {
+    let fold = |fed: &mut usize,
+                budget: &mut usize,
+                running: &mut RunningCrc,
+                range: Range<usize>,
+                header: bool| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
         if header {
@@ -962,7 +1022,7 @@ fn verify<'a>(
                 }
                 // A header past the arrived bytes folds what arrived and fails `Truncated` below.
                 let span = 0..claimed.header_bytes().min(bytes.len());
-                let Some(computed) = fold(span, true) else {
+                let Some(computed) = fold(fed, budget, running, span, true) else {
                     break 'verdict Verdict::Suspended;
                 };
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
@@ -992,10 +1052,29 @@ fn verify<'a>(
                 claimed
             }
         };
+        let mut paired = crc.folds_pairs();
         while *cursor < command.end {
             let index = *cursor;
+            if paired && *fed == 0 {
+                let crcs = &*tables.crcs;
+                match verify_pairs(crc, bytes, command, &verified, crcs, index, budget) {
+                    Some(Pairs::Verified(pairs)) => {
+                        // After a paired mismatch, the in-order fold resumes at the end of the verified prefix so it reports the first failing chunk.
+                        paired = false;
+                        *cursor = index + pairs;
+                        continue;
+                    }
+                    Some(Pairs::Failed(pairs)) => {
+                        *cursor = index + pairs;
+                        break 'verdict Verdict::Mismatch {
+                            index: index + pairs,
+                        };
+                    }
+                    None => {}
+                }
+            }
             let range = command.in_buffer(&verified, &verified.chunks(index, index + 1));
-            let Some(computed) = fold(range, false) else {
+            let Some(computed) = fold(fed, budget, running, range, false) else {
                 break 'verdict Verdict::Suspended;
             };
             if computed != tables.crcs[index as usize] {

@@ -308,10 +308,10 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RChunk",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "e82da471deba3769fb627c4873962c88d15c2a29b2795371e189c9c2b7798ea4"},
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "8e19ec74d00869c79b63348d26312c37926e28dd5a6dbe2e4cdedc075b2b3689"},
         {"path": "crates/kestrike/src/storage/volume/read.rs", "quote": "pub(super) fn hand_off(", "digest": "3099f826ddf00ebc68b3c3477d7dd96a794d28307651e10793dc5164688830e4"}
       ],
-      "note": "`verify` checks the header and then the chunks in order within the tick's byte budget, and `hand_off` exposes a buffer's verified chunks, the model's chunk after its terminal in payload order. `verify` also ends the read on a header or chunk mismatch, which the model's `RChunk` does not."
+      "note": "`verify` checks the header and then the chunks within the tick's byte budget: a command's run of four or more same-length chunks two at a time through `verify_pairs` where the checksum mechanism folds pairs, and every other chunk in order. `hand_off` exposes a buffer's verified chunks, the model's chunk after its terminal in payload order. `verify` also ends the read on a header or chunk mismatch, at the first failing chunk in payload order, which the model's `RChunk` does not."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RDone",

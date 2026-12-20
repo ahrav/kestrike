@@ -6,6 +6,7 @@
 //! The aarch64 mechanism passes inputs shorter than its 240-byte step through one chain of CRC instructions; from one step it folds from a zero register, so the fold starts before the caller's register is known, and carries that register past the input's length with one carry-less multiply to join the two at the end.
 //! Inputs of a whole step or more fold in [`LANES`] 16-byte accumulators with the AES extension's carry-less multiply; each step also leads with [`LEAD`] bytes for the CRC instructions, which run on their own pipe while the vector pipes fold.
 //! The accumulators then fold into one, which folds forward past the last step's lead before two CRC instructions reduce it; the lead's register joins the result, and the bytes after the last step pass through the CRC instructions from that register.
+//! On aarch64 with the AES extension, [`Crc32c::checksum_pair`] alternates 144-byte steps between two inputs of one length. For each input, the CRC instructions process the 48-byte lead and six 16-byte accumulators fold the remaining 96 bytes.
 //! A span of words fixed at compile time, an even count from 4 to 22, folds on aarch64 as 16-byte lanes in one straight-line pass, each lane carried to the last by its distance's constants; for words a caller just wrote in eight-byte stores, the first six instead pass through the CRC instructions on eight-byte loads, which those stores forward to.
 //! Every mechanism computes the same function, so a record written under one verifies under another.
 //! A hardware function is reachable only through the value detection returned, which is what makes its `unsafe` call sound.
@@ -189,6 +190,26 @@ impl Crc32c {
     /// `checksum` returns 0 for empty `bytes`.
     pub fn checksum(self, bytes: &[u8]) -> u32 {
         !(self.update)(!0, bytes)
+    }
+
+    /// On aarch64 CPUs with the CRC and AES extensions, `checksum_pair` alternates 144-byte steps between equal-length inputs of at least 144 bytes each.
+    pub fn checksum_pair(self, first: &[u8], second: &[u8]) -> [u32; 2] {
+        #[cfg(target_arch = "aarch64")]
+        if self.folds_lanes() && first.len() == second.len() && first.len() >= PAIR_STEP {
+            // SAFETY: `folds_lanes` shows that the running CPU implements the CRC and AES extensions.
+            return unsafe { fold_pair([first, second]) };
+        }
+        [self.checksum(first), self.checksum(second)]
+    }
+
+    /// Whether [`checksum_pair`](Self::checksum_pair) folds its two inputs at once.
+    #[inline]
+    pub fn folds_pairs(self) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        let pairs = self.folds_lanes();
+        #[cfg(not(target_arch = "aarch64"))]
+        let pairs = false;
+        pairs
     }
 
     /// `checksum_words(w) == checksum(w.as_flattened())` for `N >= 1`.
@@ -1671,6 +1692,98 @@ fn fold_steps<S: Sink>(bytes: &[u8], sink: &mut S) -> u32 {
     crc_words(register, rest)
 }
 
+/// Bytes of each input that one step of [`fold_pair`] leads with through the CRC instructions, and 16-byte accumulators it folds for each input: the proportion of [`LEAD`] to [`LANES`], so both pipes stay busy while the step takes its bytes from two places.
+#[cfg(target_arch = "aarch64")]
+const PAIR_LEAD: usize = 48;
+#[cfg(target_arch = "aarch64")]
+const PAIR_LANES: usize = 6;
+/// Bytes one step of [`fold_pair`] consumes from each input.
+#[cfg(target_arch = "aarch64")]
+const PAIR_STEP: usize = PAIR_LEAD + 16 * PAIR_LANES;
+
+/// The crc32c of each of two inputs of one length, at least one [`PAIR_STEP`]: every step folds [`PAIR_STEP`] bytes of the first input and then of the second, each input into its own accumulators as [`fold_steps`] folds one, so the loads read two streams of lines in turn.
+/// Each input's bytes after its last step, fewer than one step, pass through the CRC instructions.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "crc,aes")]
+fn fold_pair(inputs: [&[u8]; 2]) -> [u32; 2] {
+    use std::arch::aarch64::{
+        __crc32cd, uint8x16_t, vcombine_p64, vcombine_u64, vcreate_p64, vcreate_u64, veorq_u8,
+        vgetq_lane_p64, vgetq_lane_u64, vld1q_u8, vmull_high_p64, vmull_p64, vreinterpretq_p64_u8,
+        vreinterpretq_u8_p128, vreinterpretq_u8_u64, vreinterpretq_u64_u8,
+    };
+    #[cfg(test)]
+    crate::isa_witness::ran(crate::isa_witness::Kernel::CrcPmull);
+    let [fold_low, fold_high] = const { fold_constants(PAIR_STEP) };
+    let fold = vcombine_p64(vcreate_p64(fold_low), vcreate_p64(fold_high));
+    let load_step = |step: &[u8; PAIR_STEP]| -> ([uint8x16_t; PAIR_LANES], u32) {
+        let (vectors, lead) = step.split_at(16 * PAIR_LANES);
+        let words = vectors.as_chunks::<16>().0;
+        // SAFETY: each word is 16 readable bytes, and `vld1q_u8` has no alignment requirement.
+        let lanes: [uint8x16_t; PAIR_LANES] =
+            std::array::from_fn(|i| unsafe { vld1q_u8(words[i].as_ptr()) });
+        let seed = (lead.as_chunks::<8>().0.iter()).fold(0, |register, word| {
+            __crc32cd(register, u64::from_le_bytes(*word))
+        });
+        (lanes, seed)
+    };
+    let seed_vector = |seed: u32| {
+        vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(u64::from(seed)), vcreate_u64(0)))
+    };
+    let [(first, first_rest), (second, second_rest)] =
+        inputs.map(|bytes| bytes.as_chunks::<PAIR_STEP>());
+    let (Some((first_head, first)), Some((second_head, second))) =
+        (first.split_first(), second.split_first())
+    else {
+        unreachable!("the caller folds at least one step of each input");
+    };
+    let mut state = [load_step(first_head), load_step(second_head)];
+    for steps in first.iter().zip(second) {
+        for ((lanes, seed), step) in state.iter_mut().zip([steps.0, steps.1]) {
+            let (data, next) = load_step(step);
+            for (lane, word) in lanes.iter_mut().zip(data) {
+                let bits = vreinterpretq_p64_u8(*lane);
+                let low = vreinterpretq_u8_p128(vmull_p64(vgetq_lane_p64::<0>(bits), fold_low));
+                let high = vreinterpretq_u8_p128(vmull_high_p64(bits, fold));
+                *lane = veorq_u8(veorq_u8(low, high), word);
+            }
+            lanes[0] = veorq_u8(lanes[0], seed_vector(*seed));
+            *seed = next;
+        }
+    }
+    // Each input folded `first.len() + 1` steps from a zero register, so the initial register joins by its carry past those bytes.
+    let carried = carry(!0, (first.len() + 1) * PAIR_STEP);
+    let finish = |(lanes, seed): ([uint8x16_t; PAIR_LANES], u32), rest: &[u8]| {
+        let mut last = lanes[PAIR_LANES - 1];
+        for (lane, &earlier) in lanes[..PAIR_LANES - 1].iter().enumerate() {
+            // SAFETY: the entry is a valid, aligned, initialized element of a static. The read is volatile so the pair stays one vector load from the table.
+            let constants = unsafe { std::ptr::read_volatile(&LANE_FOLDS[PAIR_LANES - 1 - lane]) };
+            let bits = vreinterpretq_p64_u8(earlier);
+            let low = vreinterpretq_u8_p128(vmull_p64(
+                vgetq_lane_p64::<0>(bits),
+                vgetq_lane_p64::<0>(constants),
+            ));
+            let high = vreinterpretq_u8_p128(vmull_high_p64(bits, constants));
+            last = veorq_u8(last, veorq_u8(low, high));
+        }
+        // The last lead follows the accumulators, so the sum folds forward by the lead's length before the CRC instructions reduce it, and the lead's register joins the result.
+        // SAFETY: as above.
+        let constants = unsafe { std::ptr::read_volatile(&LANE_FOLDS[PAIR_LEAD / 16]) };
+        let bits = vreinterpretq_p64_u8(last);
+        let low = vreinterpretq_u8_p128(vmull_p64(
+            vgetq_lane_p64::<0>(bits),
+            vgetq_lane_p64::<0>(constants),
+        ));
+        let high = vreinterpretq_u8_p128(vmull_high_p64(bits, constants));
+        let halves = vreinterpretq_u64_u8(veorq_u8(low, high));
+        let register = __crc32cd(0, vgetq_lane_u64::<0>(halves));
+        let register = __crc32cd(register, vgetq_lane_u64::<1>(halves)) ^ seed;
+        !crc_words(carried ^ register, rest)
+    };
+    let [first, second] = state;
+    [finish(first, first_rest), finish(second, second_rest)]
+}
+
 /// `x^(8 * distance + 63) mod P` and `x^(8 * distance - 1) mod P`, each in the high half of a reflected 64-bit value: carry-less multiplying a 16-byte accumulator's first and last eight bytes by them yields 16 bytes whose crc contribution `distance` bytes later equals the accumulator's own.
 /// The exponents are the distance in bits plus 64 for the first eight bytes and plus 0 for the last eight, each less one because a reflected carry-less multiply yields the product times `x`.
 #[cfg(target_arch = "aarch64")]
@@ -1682,7 +1795,7 @@ const fn fold_constants(distance: usize) -> [u64; 2] {
     ]
 }
 
-/// `LANE_FOLDS[k]`, for `k` from 1, holds [`fold_constants`] for `16 * k` bytes, the distance from accumulator `LANES - 1 - k` to the last one, as one vector whose lanes are the two constants; entry 0 is zero, the reduction reads entries 1 through `LANES - 1`, and [`fold_lanes`] reads entries 1 through 10.
+/// `LANE_FOLDS[k]`, for `k` from 1, holds [`fold_constants`] for `16 * k` bytes, the distance from accumulator `LANES - 1 - k` to the last one, as one vector whose lanes are the two constants; entry 0 is zero, the reduction reads entries 1 through `LANES - 1`, [`fold_pair`] reads entries 1 through `PAIR_LANES - 1` and entry `PAIR_LEAD / 16`, and [`fold_lanes`] reads entries 1 through 10.
 #[cfg(target_arch = "aarch64")]
 static LANE_FOLDS: [std::arch::aarch64::poly64x2_t; 11] = {
     let mut folds = [[0; 2]; 11];
