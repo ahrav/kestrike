@@ -568,6 +568,80 @@ fn a_standing_copy_or_a_checkout_that_is_not_clean_or_no_root_is_refused_ahead_o
     }
 }
 
+/// A Cargo configuration above the scratch root would make the final run fail.
+#[test]
+fn a_cargo_configuration_file_outside_the_start_tree_is_refused_ahead_of_any_write() {
+    let mut fixture = Fixture::new();
+    let refusal = |file: &Path| {
+        let file = file.display();
+        format!("{file} is a Cargo configuration file outside the start tree")
+    };
+    let (above, home) = (
+        fixture.root.join(".cargo"),
+        fixture.root.join("home/.cargo"),
+    );
+    for directory in [&above, &home] {
+        fs::create_dir(directory).unwrap();
+        for name in ["config.toml", "config"] {
+            let file = directory.join(name);
+            fs::write(&file, "[profile.release]\nopt-level = 1\n").unwrap();
+            fixture.unwritten(&refusal(&file));
+            fs::remove_file(&file).unwrap();
+            symlink("nowhere", &file).unwrap();
+            fixture.unwritten(&refusal(&file));
+            fs::remove_file(&file).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+    }
+
+    // The configuration search starts at the nearest existing ancestor of `tree`.
+    let tree = fixture.tree.clone();
+    fixture.tree = fixture.root.join("absent/deeper/tree");
+    fs::create_dir(&above).unwrap();
+    let file = above.join("config.toml");
+    fs::write(&file, "").unwrap();
+    fixture.unwritten(&refusal(&file));
+    fs::remove_dir_all(&above).unwrap();
+
+    // The configuration search follows symlinks in `tree` and checks the resolved path's ancestors.
+    let led = fixture.root.join("led/to");
+    fs::create_dir_all(&led).unwrap();
+    symlink(&led, fixture.root.join("link")).unwrap();
+    fixture.tree = fixture.root.join("link/tree");
+    let file = fixture.root.join("led/.cargo/config.toml");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "").unwrap();
+    fixture.unwritten(&refusal(&file));
+    fs::remove_dir_all(fixture.root.join("led/.cargo")).unwrap();
+    fixture.tree = tree;
+
+    let named = fixture.root.join("named-home");
+    fs::create_dir(&named).unwrap();
+    let file = named.join("config.toml");
+    fs::write(&file, "").unwrap();
+    let mut children = children(&fixture.caller);
+    set(&mut children, "CARGO_HOME", named.clone().into());
+    assert_eq!(
+        super::executor::configured(&fixture.tree, &children),
+        Ok(Some(file)),
+        "a CARGO_HOME of the children is Cargo's home"
+    );
+
+    fs::write(&above, "a file under the directory's name\n").unwrap();
+    let beside = fixture.root.join("beside/.cargo");
+    fs::create_dir_all(&beside).unwrap();
+    fs::write(
+        beside.join("config.toml"),
+        "[profile.release]\nopt-level = 1\n",
+    )
+    .unwrap();
+    let (result, _) = fixture.run();
+    assert!(
+        result.is_ok(),
+        "a file named .cargo and a configuration beside the tree's ancestors: {result:?}"
+    );
+}
+
 #[test]
 fn a_build_variable_or_a_variable_git_lists_as_local_is_refused_ahead_of_any_write() {
     let fixture = Fixture::new();

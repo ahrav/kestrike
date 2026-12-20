@@ -14,7 +14,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::compiled::compiled;
 use super::environment::{children, refused, supported};
@@ -22,7 +22,7 @@ use super::kind::Kind;
 use super::overlay::laid;
 use super::published::published;
 use super::repository::{text, whole, words};
-use crate::environ::Environ;
+use crate::environ::{Environ, get};
 
 /// What one run of the tool is given.
 pub(super) struct Run<'a> {
@@ -43,6 +43,53 @@ pub(super) struct Run<'a> {
 /// The characters of an `into` beside letters and digits. The copy's path stands unquoted in the
 /// printed line, and a path of these characters holds no white space and nothing a shell reads.
 const PRINTED: &str = "/._-";
+
+/// Cargo looks for a configuration file under these names in a `.cargo` directory and in its home.
+const CONFIGURATION: [&str; 2] = ["config.toml", "config"];
+
+/// `configured` returns the first entry matching a Cargo configuration path outside `tree`. The
+/// search checks [`CONFIGURATION`] in the `.cargo` directory of each ancestor of `tree`, nearest
+/// first, then in Cargo's home: `CARGO_HOME` where `children` holds it, else `.cargo` under their
+/// `HOME`. The search starts at the nearest existing ancestor of `tree`, with links resolved. A
+/// link counts as an entry, whatever its target.
+///
+/// # Errors
+///
+/// During ancestor resolution, `configured` skips `NotFound` and returns the path and error kind
+/// for every other error. The lookup of a name skips `NotFound` and `NotADirectory` and returns
+/// the path and error kind for every other error.
+pub(super) fn configured(tree: &Path, children: &Environ) -> Result<Option<PathBuf>, String> {
+    let failed = |path: &Path, error: &io::Error| format!("{}: {:?}", path.display(), error.kind());
+    let mut above = tree.parent();
+    let stood = loop {
+        let Some(directory) = above else {
+            break PathBuf::from("/");
+        };
+        match fs::canonicalize(directory) {
+            Ok(stood) => break stood,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => above = directory.parent(),
+            Err(error) => return Err(failed(directory, &error)),
+        }
+    };
+    let home = get(children, "CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| get(children, "HOME").map(|home| Path::new(home).join(".cargo")));
+    let places = stood.ancestors().map(|directory| directory.join(".cargo"));
+    for place in places.chain(home) {
+        for name in CONFIGURATION {
+            let file = place.join(name);
+            match fs::symlink_metadata(&file) {
+                Ok(_) => return Ok(Some(file)),
+                Err(absent)
+                    if matches!(
+                        absent.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(failed(&file, &error)),
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// Whether an entry stands at `path`, read with no link followed: `Ok(false)` for a path that names
 /// no entry, and the path with the error's kind for a lookup that fails otherwise, since an entry
@@ -70,8 +117,9 @@ pub(super) fn stands(path: &Path) -> Result<bool, String> {
 /// checkout's root`; Git's refusal of a `HEAD` that names no
 /// commit; `COPY stands`, or the path with the error's kind as for the tree; the status read's
 /// command with Git's words where Git warns beside its status of the checkout;
-/// `the checkout of HEAD is not clean`; and then the refusals of
-/// `overlay::laid`, `compiled::compiled` and `published::published`.
+/// `the checkout of HEAD is not clean`; `FILE is a Cargo configuration file outside the start tree`
+/// when [`configured`] returns `Some(FILE)`, or the error from [`configured`]; and then the
+/// refusals of `overlay::laid`, `compiled::compiled` and `published::published`.
 pub(super) fn built(run: &Run<'_>, said: &mut dyn Write) -> Result<String, String> {
     let (kind, top) = (run.kind, run.top);
     if run.tree.is_empty() || run.into.is_empty() {
@@ -116,6 +164,12 @@ pub(super) fn built(run: &Run<'_>, said: &mut dyn Write) -> Result<String, Strin
     let read = words(["status", "--porcelain", "--untracked-files=all"]);
     if !whole(&children, top, &read)?.is_empty() {
         return Err(format!("the checkout of {head} is not clean"));
+    }
+    if let Some(file) = configured(tree, &children)? {
+        return Err(format!(
+            "{} is a Cargo configuration file outside the start tree",
+            file.display()
+        ));
     }
     laid(kind, top, head, tree, &children)?;
     let compiled = compiled(kind, tree, &children, said)?;

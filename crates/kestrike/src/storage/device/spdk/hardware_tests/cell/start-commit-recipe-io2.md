@@ -74,7 +74,10 @@ One tool of the tools crate builds the executor, `baseline-executor`, whose sour
 `bash scripts/tool.sh baseline-executor io2 <tree> <into>`
 
 The first word names the kind, and `io2` is the one kind the tool holds. `tree` is where the tool makes the
-start tree, as a worktree of the checkout that holds the launcher, and names no entry. `into` is the
+start tree, as a worktree of the checkout that holds the launcher, and names no entry. It stands below
+no directory that holds a Cargo configuration file, `.cargo/config.toml` or `.cargo/config`: the
+checkout holds one, so a `tree` inside the checkout, under its `target` directory among them, is refused.
+`into` is the
 directory that receives the copy, one directory for each build. Both are absolute paths, and `into` holds
 no character but the letters `A` to `Z` and `a` to `z`, the digits, `/`, `.`, `_` and `-`, so the copy's
 path stands in the printed line as it is, with no quoting. The launcher builds the tools' binary under the
@@ -214,7 +217,11 @@ in this file or beside it.
   the first release that reads every setting the tool keeps its Git children apart by`) or prints no
   version the tool can read (`git's version cannot be read`), where the launcher's top level is no checkout's root, where `HEAD` names no commit,
   where the copy's name stands in `into`, a link included, or its lookup fails otherwise than as absent,
-  where the checkout is not clean or Git warns beside its status of it, where Git
+  where the checkout is not clean or Git warns beside its status of it, where an entry stands at a name
+  of a Cargo configuration file outside the start tree (`<file> is a Cargo configuration file outside
+  the start tree`): `.cargo/config.toml` or `.cargo/config` in a directory above `tree`, read from the
+  nearest directory above `tree` that stands with its links resolved, or `config.toml` or `config` in
+  Cargo's home, which is `.cargo` under the caller's `HOME`, where Git
   makes no start tree, where the start tree's root is a link or no directory, where the start tree holds
   an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with
@@ -241,8 +248,9 @@ in this file or beside it.
   probe that fails its output.
 - What the tool does not hold: it reads the start tree once, ahead of the build, so a change made in it
   while the build runs is not seen; it authenticates neither Cargo nor the compiler, which it takes from
-  the caller's `PATH`; it reads no Cargo configuration file outside the tree, in a directory above it or
-  in Cargo's home, which is the operator's to keep empty; it holds `into` against no other writer; it
+  the caller's `PATH`; it reads the names of a Cargo configuration file outside the tree once, ahead of
+  the start tree's making, so a file made there behind that read reaches the build, and it reads no
+  key of the start tree's own `.cargo/config.toml`; it holds `into` against no other writer; it
   bounds no child by a time limit; and it does not sync the copy. The caller runs it in a checkout made
   for that run that no other process writes, with an `into` that no other process writes, and with a
   `tree` under a directory that only the caller writes: from before the tool starts until it returns no

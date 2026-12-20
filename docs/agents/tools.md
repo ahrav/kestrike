@@ -3145,8 +3145,12 @@ text an editor of the tool keeps true: a case holds it to the kind's constants a
 under [Rules held twice](#rules-held-twice) states.
 
 The tool makes the refusals of its two paths, of its caller's environment, of a Git older than 2.32, of
-the checkout and of the
-copy's name ahead of any write. It then adds the start tree at the kind's start commit with no hook run,
+the checkout, of the
+copy's name and of a Cargo configuration file outside the start tree ahead of any write. Such a file is
+an entry named `.cargo/config.toml` or `.cargo/config` in a directory above TREE, the checkout's own
+among them where TREE stands inside the checkout, or `config.toml` or `config` in Cargo's home: it sets
+a profile, the compiler's flags, the target directory or a compiler wrapper for the build with no
+variable of the caller's set (`configured` of `executor.rs`). It then adds the start tree at the kind's start commit with no hook run,
 writes each file that `HEAD` holds under the kind's module into it from its blob, copies the start form
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
