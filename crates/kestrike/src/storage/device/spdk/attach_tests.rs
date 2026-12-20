@@ -97,6 +97,14 @@ struct Recorded {
     unit: Option<(u64, UnitSource)>,
 }
 
+/// The table of refusals names the variant; the loop fills the fields from the record and the script.
+const GEOMETRY: SpdkAttachError = SpdkAttachError::Geometry {
+    recorded_sector_size: 0,
+    recorded_capacity: 0,
+    read_sector_size: 0,
+    read_sectors: 0,
+};
+
 const RECORDED: [Recorded; 4] = [
     Recorded {
         kind: DeviceKind::Ebs,
@@ -343,7 +351,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     });
                 });
             },
-            "SpdkAttachError::Geometry",
+            "SpdkAttachError::Geometry recorded_sector_size=512 recorded_capacity=1073741824 read_sector_size=4096 read_sectors=262144",
         ),
         (
             "scripted:capture",
@@ -1623,15 +1631,9 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
                 });
             },
             fits,
-            Some(SpdkAttachError::Geometry),
+            Some(GEOMETRY),
         ),
-        (
-            "capacity",
-            1 << 20,
-            |_| {},
-            fits,
-            Some(SpdkAttachError::Geometry),
-        ),
+        ("capacity", 1 << 20, |_| {}, fits, Some(GEOMETRY)),
         ("share", 1 << 21, |_| {}, over, None),
     ];
     let mut wrong = Vec::new();
@@ -1650,6 +1652,15 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             .err();
             let error = match (recorded.kind, error) {
                 (DeviceKind::Ebs, None) => Some(SpdkAttachError::ReservationLimits),
+                (_, Some(SpdkAttachError::Geometry { .. })) => {
+                    let read = SCRIPT.with_borrow(|script| script.facts.unwrap());
+                    Some(SpdkAttachError::Geometry {
+                        recorded_sector_size: 1 << recorded.fields.lbads,
+                        recorded_capacity: 1 << 30,
+                        read_sector_size: read.sector_size,
+                        read_sectors: read.sectors,
+                    })
+                }
                 (_, error) => error,
             };
             let expected = match &refused {
@@ -2797,8 +2808,13 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
         (
-            SpdkAttachError::Geometry,
-            "SpdkAttachError::Geometry".to_owned(),
+            SpdkAttachError::Geometry {
+                recorded_sector_size: 512,
+                recorded_capacity: 1 << 30,
+                read_sector_size: 512,
+                read_sectors: 1 << 22,
+            },
+            "SpdkAttachError::Geometry recorded_sector_size=512 recorded_capacity=1073741824 read_sector_size=512 read_sectors=4194304".to_owned(),
         ),
         (
             SpdkAttachError::Capture,

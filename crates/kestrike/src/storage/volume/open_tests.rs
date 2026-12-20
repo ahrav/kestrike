@@ -713,6 +713,10 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         driver(SpdkAttachError::OverflowUser(crate::bind::OverflowUserRefusal::expected_owner(65534)), "SpdkAttachError::OverflowUser path=/proc/sys/kernel/overflowuid expected-owner=65534"),
         driver(SpdkAttachError::Identity(IdentityPart::Serial { read: serial }), "SpdkAttachError::Identity part=serial read=\"AWS1\""),
         driver(SpdkAttachError::Limits(LimitsError::SectorSize(520)), "SpdkAttachError::Limits error=SectorSize(520)"),
+        driver(
+            SpdkAttachError::Geometry { recorded_sector_size: 512, recorded_capacity: 1 << 34, read_sector_size: 512, read_sectors: 1 << 26 },
+            "SpdkAttachError::Geometry recorded_sector_size=512 recorded_capacity=17179869184 read_sector_size=512 read_sectors=67108864",
+        ),
         driver(SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(2)), "SpdkAttachError::HostIdUnconfirmed failure=Status(2)"),
         attach(AttachError::MissingKind(PoolKind::ReceiveWrite), "AttachError::MissingKind kind=ReceiveWrite"),
         attach(AttachError::BurstAboveDepth { burst: 9, depth: 8 }, "AttachError::BurstAboveDepth burst=9 depth=8"),

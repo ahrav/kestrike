@@ -2235,3 +2235,24 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
 }
+
+#[test]
+fn a_geometry_refusal_of_the_attach_prints_both_geometries_and_the_rebind_step() {
+    let refused = SpdkAttachError::Geometry {
+        recorded_sector_size: 512,
+        recorded_capacity: 16 << 30,
+        read_sector_size: 512,
+        read_sectors: (32 << 30) / 512,
+    };
+    assert_eq!(
+        super::bound::attach_refused(&refused),
+        "attach: SpdkAttachError::Geometry recorded_sector_size=512 recorded_capacity=17179869184 \
+         read_sector_size=512 read_sectors=67108864; the namespace's block size or size is not the one the bind \
+         recorded, as a volume resized behind its bind reads: release the volume with kestrike-bind --release \
+         and bind it again"
+    );
+    assert_eq!(
+        super::bound::attach_refused(&SpdkAttachError::Connect),
+        "attach: SpdkAttachError::Connect"
+    );
+}

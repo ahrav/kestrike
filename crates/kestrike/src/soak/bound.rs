@@ -18,6 +18,7 @@ use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchd
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
+use crate::storage::device::SpdkAttachError;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
@@ -266,6 +267,16 @@ type Outcome = Result<Option<SoakFailure>, String>;
 /// line through [`hold`].
 fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
+}
+
+/// After a release, the next bind records the namespace's reported sector size and capacity.
+pub(super) const REBIND: &str = "the namespace's block size or size is not the one the bind recorded, as a volume resized behind its bind reads: release the volume with kestrike-bind --release and bind it again";
+
+pub(super) fn attach_refused(error: &SpdkAttachError) -> String {
+    match error {
+        SpdkAttachError::Geometry { .. } => format!("attach: {error}; {REBIND}"),
+        _ => format!("attach: {error}"),
+    }
 }
 
 pub fn complain(line: impl std::fmt::Display) {
@@ -580,7 +591,7 @@ pub fn soak_bound<W: Write>(
             (limits, &nvme, claim),
         )
     })
-    .map_err(|error| format!("attach: {error}"))?;
+    .map_err(|error| attach_refused(&error))?;
     let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,

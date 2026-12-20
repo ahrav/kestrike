@@ -1137,7 +1137,19 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
     let mut registration = registration_tests::ready(&env, &arena);
     let before = calls();
     let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
-    assert_eq!(refused, Err(SpdkAttachError::Geometry));
+    assert!(
+        matches!(
+            refused,
+            Err(SpdkAttachError::Geometry {
+                recorded_sector_size,
+                recorded_capacity,
+                read_sector_size,
+                read_sectors,
+            }) if recorded_sector_size == read_sector_size
+                && recorded_capacity == u64::from(read_sector_size) * read_sectors + 4096
+        ),
+        "{refused:?}"
+    );
     assert_eq!(
         calls()[before.len()..],
         [

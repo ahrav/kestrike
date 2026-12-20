@@ -138,8 +138,14 @@ pub enum SpdkAttachError {
     /// or, for `Namespace`, a recorded namespace that was unavailable or changed on the second read.
     Identity(IdentityPart),
     Limits(LimitsError),
-    /// The live geometry differs from the recorded geometry.
-    Geometry,
+    /// Attach returns `Geometry` if the sector sizes differ, `read_sectors * u64::from(read_sector_size)`
+    /// overflows, or that product differs from `recorded_capacity` in bytes.
+    Geometry {
+        recorded_sector_size: u32,
+        recorded_capacity: u64,
+        read_sector_size: u32,
+        read_sectors: u64,
+    },
     /// SPDK returned no namespace Identify data to copy.
     Capture,
     /// Attach returns the acceptance record when SPDK fails to allocate the I/O qpair.
@@ -1139,7 +1145,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         let capacity = facts.sectors.checked_mul(u64::from(facts.sector_size));
         if facts.sector_size != expected.sector_size || capacity != Some(expected.capacity) {
-            return Err(SpdkAttachError::Geometry);
+            return Err(SpdkAttachError::Geometry {
+                recorded_sector_size: expected.sector_size,
+                recorded_capacity: expected.capacity,
+                read_sector_size: facts.sector_size,
+                read_sectors: facts.sectors,
+            });
         }
         let identify = IdentifySnapshot::new(
             raw,
