@@ -1005,8 +1005,9 @@ fn stop_command(var: Var<'_>) -> i32 {
 const NOTE: &str = "\
 The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme), an st1
 volume (kind hdd) or a directly attached rotating disk (kind hdd with a stated serial): run its own ignored
-case in place of the case that text names:
+case, or the measure binary's subcommand kinds-<case>, in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
+  <binary> kinds-<case>
 with that text's variables and three of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd of an st1 volume; the
                              cache's name under hdd of a directly attached disk
