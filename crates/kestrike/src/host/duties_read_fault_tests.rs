@@ -661,9 +661,7 @@ const ENTRY_ROWS: [&str; 28] = [
 
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
-    if entries.is_empty() {
-        return Vec::new();
-    }
+    assert!(!entries.is_empty(), "the tenure sealed no report entry");
     (ENTRY_ROWS.iter())
         .filter_map(|id| {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
