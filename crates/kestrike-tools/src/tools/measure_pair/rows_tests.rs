@@ -10,7 +10,9 @@ use super::super::fixtures::{
     number, recorded, rows, text, with, workload,
 };
 use super::super::run::{Form, Request, Run, Stage};
+use super::super::{driven, record};
 use super::{Figures, REHEARSAL, ROWS, Tally, lines_within};
+use crate::json;
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{self, Line, Unit, Verdict};
 use crate::measure::samples::{Outcome, Samples};
@@ -378,9 +380,11 @@ fn printed(out: &str, line: &str) -> bool {
 /// outcome: with one of the 125 GETs ended in an error the record still states 1. That file
 /// breaks the bound by record size as well, one GET of its size ended otherwise among fewer
 /// than a thousand, and the row gives that bound's note alone, with none for its width. A row
-/// counts in flight from its start and not from its intended send: with each of the 125 GETs
-/// intended at the phase's begin, where the times from the intended sends to the ends would
-/// be a mean of 63, the note and the record still state 1.
+/// counts in flight from its start to its end and not by its latency. The reader takes no row
+/// of a closed phase that is intended ahead of its start, so the two part in no file it
+/// reads: in the run of the serial file with each GET's latency counted from the phase's
+/// begin, where those latencies over the span would be a mean of 63, the note and the record
+/// still state 1.
 ///
 /// A saturation of 95 turns of four GETs of 10,000 microseconds holds 3,800,000 microseconds
 /// in flight over the second, a mean at the bound: its line stands. With one GET ended a
@@ -446,15 +450,20 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
     let by_size = left_out(&failed, hits.0, hits.1, "\"hit\"");
     assert_eq!(ended.err, [uncounted(&failed), by_size]);
-    let place = rows(&serial, hits.1);
-    let begin = number(&serial[place.start], 1);
-    let mut early = serial.clone();
-    for line in &mut early[place] {
-        *line = with(line, 0, begin);
+    let read = driven::read(text(&serial).as_bytes()).expect("the serial file reads");
+    let mut early = read.run(workload().population_objects());
+    let begin = early.spans[2].1;
+    let gets = early.requests.iter_mut();
+    for get in gets.filter(|get| get.stage == Stage::Saturation) {
+        get.latency_us = get.end_us - begin;
     }
-    let (ended, record) = recorded(&desk, &early, "early.json");
-    assert_eq!(ended.err, [uncounted(&early), under("1.0")]);
-    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    let verdict = lines_within(&workload(), &early, bounds::COUNT_MAX).expect("the run's lines");
+    let noted = |note: String| note.trim_start_matches("measure-pair: ").to_owned();
+    let notes = [noted(uncounted(&serial)), noted(under("1.0"))];
+    assert_eq!(verdict.notes(), notes);
+    assert!(!verdict.text().contains(hits.0), "{}", verdict.text());
+    let record = record::text(&workload(), &early, "");
+    let record = json::parse(&record).expect("the record is JSON");
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
 
     let bound = resaturated(&base, 380, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));

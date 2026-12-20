@@ -56,7 +56,9 @@ of the kind; beside --targets it gives that note alone as well. The exit status 
 whose header holds no member debug_assertions is refused, and the refusal names the member.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
-that tape gives or other counts in its closing line than its rows give, where a row of a
+that tape gives or other counts in its closing line than its rows give, where a row of the
+load or of the saturation phase, a closed loop, holds an intended send earlier than its start,
+which the refusal names by its line and its phase, where a row of a
 closed loop starts ahead of the row before
 it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a

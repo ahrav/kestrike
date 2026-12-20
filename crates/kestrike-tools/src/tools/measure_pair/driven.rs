@@ -30,6 +30,10 @@
 //! Held here: every stamp and count is a whole number; a GET ends as `hit`, `miss`, `refused` or
 //! `error` and a fill as `acked`, `refused` or `error`; `intended_us <= attempted_us <= start_us
 //! <= end_us` in every row, with `attempted_us` equal to `start_us` in `load` and `saturation`; a
+//! row of `load` or of `saturation`, the two closed loops, is intended at its start, since a
+//! closed loop sends a request as a slot frees and holds no schedule of its own: a row of
+//! either whose `intended_us` is earlier than its `start_us` is refused by its line with the
+//! phase's name, and the steady phase, an open loop, is held to no such rule; a
 //! row is intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and
 //! a phase begins at or behind the end of the one before it and ends at or behind its own begin;
 //! `load` holds fills alone and `saturation` GETs alone, since a driver answers no saturation
@@ -157,7 +161,9 @@ impl Driven {
 /// # Errors
 ///
 /// The first fault detected, as `line N: <what>`: each line's own form as the line is read, and a
-/// row's end against its phase's `end_us` at the phase's closing line. A header that holds no
+/// row's end against its phase's `end_us` at the phase's closing line. A row of `load` or of
+/// `saturation` whose intended send is earlier than its start is named as that, with its
+/// phase. A header that holds no
 /// member `debug_assertions` is named as that. `the file holds no closing
 /// line` for a file that ends ahead of it.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
@@ -181,9 +187,15 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                 };
                 let row = entry(&items, stage).filter(|row| row.intended_us >= span.begin_us);
                 let word = stage.word();
-                span.entries.push(
-                    row.ok_or_else(|| refuse(&format!("is no row of the phase {word} in form 2")))?,
-                );
+                let row =
+                    row.ok_or_else(|| refuse(&format!("is no row of the phase {word} in form 2")))?;
+                if stage != Stage::Steady && row.intended_us < row.start_us {
+                    return Err(refuse(&format!(
+                        "is a row of the closed phase {word} whose intended send is earlier \
+                         than its start"
+                    )));
+                }
+                span.entries.push(row);
             }
             Value::Object(members) => match &members[..] {
                 [(name, Value::Object(counts))] if name == "closed" => {
