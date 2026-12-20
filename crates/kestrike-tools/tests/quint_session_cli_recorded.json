@@ -4,7 +4,7 @@
     "python": "3.9.25",
     "blobs": {
       "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
-      "quint/session.qnt": "917fba08851c9b008b17fe3ba039eecb68ad15dd"
+      "quint/session.qnt": "1f9be188ed7f3906c001d8d31a7858a497e6644c"
     }
   },
   "family": "session",
@@ -243,7 +243,7 @@
         "typecheck/": "",
         "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "typecheck/quint.log": "arg=typecheck\narg=session.qnt\n",
-        "typecheck/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "typecheck/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "typecheck/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -272,7 +272,7 @@
               "REPEATS": "2"
             },
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -302,7 +302,7 @@
         "connect-replay/bin/quint": "#!/bin/sh\nif [ \"$1\" = run ]; then exec {dir}/quint \"$@\" --backend typescript; fi\nexec {dir}/quint \"$@\"\n",
         "connect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=net::q1_replay_tests::connect_replays_generated_q1_traces\narg=--nocapture\nq1 connect replay: traces=60 actions=120 longest=3 per_action=init:1,retry:1,deliverToOwner:1,deliverToClient:1,clientData:1,ownerData:1,reboot:1,reopen:1,lose:1,duplicate:1,rekey:1,stabilize:1 agreement=all\ntest result: ok. 1 passed;\n",
         "connect-replay/replay.qnt": "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040",
-        "connect-replay/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "connect-replay/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "connect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -355,7 +355,7 @@
               "stabilize": 1
             },
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "replay.qnt": "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040"
             }
           }
@@ -383,7 +383,7 @@
         "simulation/": "",
         "simulation/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "simulation/quint.log": "arg=run\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=typescript\narg=--seed\narg=0x51\narg=--max-samples\narg=400\narg=--max-steps\narg=40\narg=--invariant\narg=safety\narg=--witnesses\narg=witnessHello\narg=witnessStaleHello\narg=witnessChallenge\narg=witnessChallengeMismatch\narg=witnessChallengeStale\narg=witnessOwnerActivation\narg=witnessConfirmMismatch\narg=witnessConfirmRepeat\narg=witnessConfirmStale\narg=witnessReadyRepeat\narg=witnessReadyBehindRepeat\narg=witnessClientActivation\narg=witnessReadyMismatch\narg=witnessOwnerData\narg=witnessClientData\narg=witnessStaleData\narg=witnessOwnerStaleData\narg=witnessReplacement\narg=witnessDisplacement\narg=witnessPendingDisplaced\narg=witnessRestart\narg=witnessDisplacedRestart\narg=witnessLose\narg=witnessDuplicate\narg=witnessReboot\narg=witnessRekey\narg=witnessReopen\narg=witnessReopenWindow\narg=witnessAllActive\n[ok] No violation found\nTrace length statistics: max=41, min=41, average=41.0\nwitnessHello was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleHello was witnessed in 1 trace(s) out of 400 explored\nwitnessChallenge was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeStale was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmStale was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyBehindRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessClientActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerData was witnessed in 1 trace(s) out of 400 explored\nwitnessClientData was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessReplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessPendingDisplaced was witnessed in 1 trace(s) out of 400 explored\nwitnessRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacedRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessLose was witnessed in 1 trace(s) out of 400 explored\nwitnessDuplicate was witnessed in 1 trace(s) out of 400 explored\nwitnessReboot was witnessed in 1 trace(s) out of 400 explored\nwitnessRekey was witnessed in 1 trace(s) out of 400 explored\nwitnessReopen was witnessed in 1 trace(s) out of 400 explored\nwitnessReopenWindow was witnessed in 1 trace(s) out of 400 explored\nwitnessAllActive was witnessed in 1 trace(s) out of 400 explored\n",
-        "simulation/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "simulation/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "simulation/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -491,7 +491,7 @@
               "witnessStaleHello": 1
             },
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -519,7 +519,7 @@
         "reach-witnessHello/": "",
         "reach-witnessHello/case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4",
         "reach-witnessHello/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessHello/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessHello/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessHello/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessHello/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -565,7 +565,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4"
             }
           }
@@ -593,7 +593,7 @@
         "reach-witnessStaleHello/": "",
         "reach-witnessStaleHello/case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6",
         "reach-witnessStaleHello/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessStaleHello/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessStaleHello/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessStaleHello/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessStaleHello/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -639,7 +639,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6"
             }
           }
@@ -667,7 +667,7 @@
         "reach-witnessChallenge/": "",
         "reach-witnessChallenge/case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781",
         "reach-witnessChallenge/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallenge/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessChallenge/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessChallenge/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessChallenge/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -713,7 +713,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781"
             }
           }
@@ -741,7 +741,7 @@
         "reach-witnessChallengeMismatch/": "",
         "reach-witnessChallengeMismatch/case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d",
         "reach-witnessChallengeMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallengeMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessChallengeMismatch/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessChallengeMismatch/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessChallengeMismatch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -787,7 +787,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d"
             }
           }
@@ -815,7 +815,7 @@
         "reach-witnessChallengeStale/": "",
         "reach-witnessChallengeStale/case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e",
         "reach-witnessChallengeStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallengeStale/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessChallengeStale/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessChallengeStale/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessChallengeStale/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -861,7 +861,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e"
             }
           }
@@ -889,7 +889,7 @@
         "reach-witnessOwnerActivation/": "",
         "reach-witnessOwnerActivation/case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332",
         "reach-witnessOwnerActivation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerActivation/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessOwnerActivation/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessOwnerActivation/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessOwnerActivation/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -935,7 +935,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332"
             }
           }
@@ -963,7 +963,7 @@
         "reach-witnessConfirmMismatch/": "",
         "reach-witnessConfirmMismatch/case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149",
         "reach-witnessConfirmMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessConfirmMismatch/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessConfirmMismatch/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessConfirmMismatch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1009,7 +1009,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149"
             }
           }
@@ -1037,7 +1037,7 @@
         "reach-witnessConfirmRepeat/": "",
         "reach-witnessConfirmRepeat/case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d",
         "reach-witnessConfirmRepeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmRepeat/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessConfirmRepeat/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessConfirmRepeat/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessConfirmRepeat/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1083,7 +1083,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d"
             }
           }
@@ -1111,7 +1111,7 @@
         "reach-witnessConfirmStale/": "",
         "reach-witnessConfirmStale/case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76",
         "reach-witnessConfirmStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmStale/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessConfirmStale/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessConfirmStale/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessConfirmStale/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1157,7 +1157,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76"
             }
           }
@@ -1185,7 +1185,7 @@
         "reach-witnessReadyRepeat/": "",
         "reach-witnessReadyRepeat/case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f",
         "reach-witnessReadyRepeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyRepeat/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReadyRepeat/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReadyRepeat/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReadyRepeat/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1231,7 +1231,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f"
             }
           }
@@ -1259,7 +1259,7 @@
         "reach-witnessReadyBehindRepeat/": "",
         "reach-witnessReadyBehindRepeat/case.qnt": "6d83cda3637c63856b1fd81450c9ed9e463a09f99a91b95ae3903b5fae8b3fd9",
         "reach-witnessReadyBehindRepeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyBehindRepeat/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReadyBehindRepeat/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReadyBehindRepeat/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReadyBehindRepeat/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1305,7 +1305,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "6d83cda3637c63856b1fd81450c9ed9e463a09f99a91b95ae3903b5fae8b3fd9"
             }
           }
@@ -1333,7 +1333,7 @@
         "reach-witnessClientActivation/": "",
         "reach-witnessClientActivation/case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0",
         "reach-witnessClientActivation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessClientActivation/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessClientActivation/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessClientActivation/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessClientActivation/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1379,7 +1379,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0"
             }
           }
@@ -1407,7 +1407,7 @@
         "reach-witnessReadyMismatch/": "",
         "reach-witnessReadyMismatch/case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9",
         "reach-witnessReadyMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReadyMismatch/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReadyMismatch/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReadyMismatch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1453,7 +1453,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9"
             }
           }
@@ -1481,7 +1481,7 @@
         "reach-witnessOwnerData/": "",
         "reach-witnessOwnerData/case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a",
         "reach-witnessOwnerData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessOwnerData/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessOwnerData/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessOwnerData/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1527,7 +1527,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a"
             }
           }
@@ -1555,7 +1555,7 @@
         "reach-witnessClientData/": "",
         "reach-witnessClientData/case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063",
         "reach-witnessClientData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessClientData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessClientData/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessClientData/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessClientData/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1601,7 +1601,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063"
             }
           }
@@ -1629,7 +1629,7 @@
         "reach-witnessStaleData/": "",
         "reach-witnessStaleData/case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18",
         "reach-witnessStaleData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessStaleData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessStaleData/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessStaleData/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessStaleData/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1675,7 +1675,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18"
             }
           }
@@ -1703,7 +1703,7 @@
         "reach-witnessOwnerStaleData/": "",
         "reach-witnessOwnerStaleData/case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e",
         "reach-witnessOwnerStaleData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerStaleData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessOwnerStaleData/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessOwnerStaleData/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessOwnerStaleData/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1749,7 +1749,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e"
             }
           }
@@ -1777,7 +1777,7 @@
         "reach-witnessReplacement/": "",
         "reach-witnessReplacement/case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3",
         "reach-witnessReplacement/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReplacement/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReplacement/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReplacement/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReplacement/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1823,7 +1823,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3"
             }
           }
@@ -1851,7 +1851,7 @@
         "reach-witnessDisplacement/": "",
         "reach-witnessDisplacement/case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110",
         "reach-witnessDisplacement/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDisplacement/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessDisplacement/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessDisplacement/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessDisplacement/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1897,7 +1897,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110"
             }
           }
@@ -1925,7 +1925,7 @@
         "reach-witnessPendingDisplaced/": "",
         "reach-witnessPendingDisplaced/case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184",
         "reach-witnessPendingDisplaced/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessPendingDisplaced/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessPendingDisplaced/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessPendingDisplaced/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessPendingDisplaced/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -1971,7 +1971,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184"
             }
           }
@@ -1999,7 +1999,7 @@
         "reach-witnessRestart/": "",
         "reach-witnessRestart/case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae",
         "reach-witnessRestart/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessRestart/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessRestart/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessRestart/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessRestart/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2045,7 +2045,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae"
             }
           }
@@ -2073,7 +2073,7 @@
         "reach-witnessDisplacedRestart/": "",
         "reach-witnessDisplacedRestart/case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380",
         "reach-witnessDisplacedRestart/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDisplacedRestart/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessDisplacedRestart/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessDisplacedRestart/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessDisplacedRestart/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2119,7 +2119,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380"
             }
           }
@@ -2147,7 +2147,7 @@
         "reach-witnessLose/": "",
         "reach-witnessLose/case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4",
         "reach-witnessLose/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessLose/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessLose/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessLose/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessLose/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2193,7 +2193,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4"
             }
           }
@@ -2221,7 +2221,7 @@
         "reach-witnessDuplicate/": "",
         "reach-witnessDuplicate/case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d",
         "reach-witnessDuplicate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDuplicate/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessDuplicate/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessDuplicate/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessDuplicate/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2267,7 +2267,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d"
             }
           }
@@ -2295,7 +2295,7 @@
         "reach-witnessReboot/": "",
         "reach-witnessReboot/case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf",
         "reach-witnessReboot/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReboot/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReboot/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReboot/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReboot/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2341,7 +2341,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf"
             }
           }
@@ -2369,7 +2369,7 @@
         "reach-witnessRekey/": "",
         "reach-witnessRekey/case.qnt": "eb726829567d06d62cabe34a82825cd2ca19f0ea33fafd5012b05ccefc566499",
         "reach-witnessRekey/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessRekey/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessRekey/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessRekey/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessRekey/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2415,7 +2415,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "eb726829567d06d62cabe34a82825cd2ca19f0ea33fafd5012b05ccefc566499"
             }
           }
@@ -2443,7 +2443,7 @@
         "reach-witnessReopen/": "",
         "reach-witnessReopen/case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51",
         "reach-witnessReopen/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReopen/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReopen/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReopen/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReopen/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2489,7 +2489,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51"
             }
           }
@@ -2517,7 +2517,7 @@
         "reach-witnessReopenWindow/": "",
         "reach-witnessReopenWindow/case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d",
         "reach-witnessReopenWindow/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReopenWindow/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessReopenWindow/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessReopenWindow/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessReopenWindow/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2563,7 +2563,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d"
             }
           }
@@ -2591,7 +2591,7 @@
         "reach-witnessAllActive/": "",
         "reach-witnessAllActive/case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d",
         "reach-witnessAllActive/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessAllActive/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "reach-witnessAllActive/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "reach-witnessAllActive/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "reach-witnessAllActive/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2637,7 +2637,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d"
             }
           }
@@ -2665,7 +2665,7 @@
         "safety/": "",
         "safety/case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b",
         "safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
-        "safety/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "safety/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "safety/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2710,7 +2710,7 @@
             ],
             "depth": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
             }
           }
@@ -2738,7 +2738,7 @@
         "progress/": "",
         "progress/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/progress/tlc.json\narg=--temporal\narg=progress\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
-        "progress/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "progress/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "progress/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2783,7 +2783,7 @@
             ],
             "depth": 2,
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -2811,7 +2811,7 @@
         "broken-progress/": "",
         "broken-progress/case.qnt": "dec409514d60bdaedc9536479747cf20c53b3683d60bc06bd15405a1a68251b9",
         "broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/broken-progress/tlc.json\narg=--temporal\narg=progress\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ session_last = [peer |-> \"c1\", pendingDisplaced |-> TRUE]\n\nState 2: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"retry\", verdict |-> \"confirm\"]\n\nState 3: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"deliverToOwner\", kind |-> \"confirm\", verdict |-> \"mismatch\", pendingForeign |-> TRUE]\n\nBack to state 2\n",
-        "broken-progress/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "broken-progress/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "broken-progress/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2861,7 +2861,7 @@
               3
             ],
             "inputs": {
-              "session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
               "case.qnt": "dec409514d60bdaedc9536479747cf20c53b3683d60bc06bd15405a1a68251b9"
             }
           }
@@ -2889,7 +2889,7 @@
         "mutant-reuse-epoch/": "",
         "mutant-reuse-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-reuse-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-reuse-epoch/tlc.json\narg=--invariant\narg=distinctEpochs\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-reuse-epoch/session.qnt": "500081a1c7886902fa107f516876d4548c2d3bb22134d7a0c8f986bf6de2f611",
+        "mutant-reuse-epoch/session.qnt": "8696d615506ae11fa609f7b48c759db24bb3856b806bfbb2fbc209cfe35bd9dd",
         "mutant-reuse-epoch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -2935,7 +2935,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "500081a1c7886902fa107f516876d4548c2d3bb22134d7a0c8f986bf6de2f611",
+              "session.qnt": "8696d615506ae11fa609f7b48c759db24bb3856b806bfbb2fbc209cfe35bd9dd",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -2963,7 +2963,7 @@
         "mutant-data-ignores-epoch/": "",
         "mutant-data-ignores-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-data-ignores-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-data-ignores-epoch/tlc.json\narg=--invariant\narg=dataNamesActive\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-data-ignores-epoch/session.qnt": "872d9567162e161a7d13419b44985c87ecc01159a07acfb250de3893e06a7031",
+        "mutant-data-ignores-epoch/session.qnt": "e699c26ca26a67d3edbbd99ac27e11d54af3668111fbc3e5ba26e97c37027232",
         "mutant-data-ignores-epoch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3009,7 +3009,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "872d9567162e161a7d13419b44985c87ecc01159a07acfb250de3893e06a7031",
+              "session.qnt": "e699c26ca26a67d3edbbd99ac27e11d54af3668111fbc3e5ba26e97c37027232",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -3037,7 +3037,7 @@
         "mutant-hello-drops-active/": "",
         "mutant-hello-drops-active/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-hello-drops-active/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-hello-drops-active/tlc.json\narg=--invariant\narg=agreement\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-hello-drops-active/session.qnt": "857d2e4a435f6ad8451084756658061540b1b98014fa36d097cef3a9a1e3d65d",
+        "mutant-hello-drops-active/session.qnt": "55113ec087cb4d618dbfd37419276e9d82a014f5393706ea702ea89f5d3bac44",
         "mutant-hello-drops-active/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3083,7 +3083,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "857d2e4a435f6ad8451084756658061540b1b98014fa36d097cef3a9a1e3d65d",
+              "session.qnt": "55113ec087cb4d618dbfd37419276e9d82a014f5393706ea702ea89f5d3bac44",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -3111,7 +3111,7 @@
         "mutant-reopen-untracked/": "",
         "mutant-reopen-untracked/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-reopen-untracked/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-reopen-untracked/tlc.json\narg=--invariant\narg=agreement\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-reopen-untracked/session.qnt": "a306d055443844288c97a1ae4aaccda9a5901ffdb0c5252124e7cc81cf7a6b4f",
+        "mutant-reopen-untracked/session.qnt": "54171901d6d10bd542faf34c52ed079f281fa0dc67736f37f627f5c49e6c8242",
         "mutant-reopen-untracked/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3157,7 +3157,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "a306d055443844288c97a1ae4aaccda9a5901ffdb0c5252124e7cc81cf7a6b4f",
+              "session.qnt": "54171901d6d10bd542faf34c52ed079f281fa0dc67736f37f627f5c49e6c8242",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -3185,7 +3185,7 @@
         "mutant-mismatch-drops-pending/": "",
         "mutant-mismatch-drops-pending/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-mismatch-drops-pending/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-mismatch-drops-pending/tlc.json\narg=--invariant\narg=staleChangesNothing\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-mismatch-drops-pending/session.qnt": "31542ff30d236bab2bf23bec167a9766a566346320e80a7881e811ede3c988c2",
+        "mutant-mismatch-drops-pending/session.qnt": "a9b5beb5fb52aff6442d16554b58dfdef6da6c7ff5edaff548c8f3c41e6d54f3",
         "mutant-mismatch-drops-pending/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3231,7 +3231,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "31542ff30d236bab2bf23bec167a9766a566346320e80a7881e811ede3c988c2",
+              "session.qnt": "a9b5beb5fb52aff6442d16554b58dfdef6da6c7ff5edaff548c8f3c41e6d54f3",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -3259,7 +3259,7 @@
         "mutant-confirm-shifts-epoch/": "",
         "mutant-confirm-shifts-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "mutant-confirm-shifts-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-confirm-shifts-epoch/tlc.json\narg=--invariant\narg=activationBinds\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-confirm-shifts-epoch/session.qnt": "ede5b7f66e276703b5aab6d8397e3a69d6b0bc203de8fc22c5ff049bae6a3d02",
+        "mutant-confirm-shifts-epoch/session.qnt": "8abc6dc6217525d3f073fa317574151cdab58aadccb3127963388895bbd92804",
         "mutant-confirm-shifts-epoch/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3305,7 +3305,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "ede5b7f66e276703b5aab6d8397e3a69d6b0bc203de8fc22c5ff049bae6a3d02",
+              "session.qnt": "8abc6dc6217525d3f073fa317574151cdab58aadccb3127963388895bbd92804",
               "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
             }
           }
@@ -3333,7 +3333,7 @@
         "mutant-ready-skips-pending/": "",
         "mutant-ready-skips-pending/case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b",
         "mutant-ready-skips-pending/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-ready-skips-pending/tlc.json\narg=--invariant\narg=activationBinds\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
-        "mutant-ready-skips-pending/session.qnt": "ead5fc72a7d7b266b9200d07d515df2de52a8ec67a829f988758a56e560240e3",
+        "mutant-ready-skips-pending/session.qnt": "80c4d5a1974bf634813740231ebaf94648d4456768eb7d9529aaf0fe37ddec34",
         "mutant-ready-skips-pending/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3379,7 +3379,7 @@
             "depth": null,
             "trace": 2,
             "inputs": {
-              "session.qnt": "ead5fc72a7d7b266b9200d07d515df2de52a8ec67a829f988758a56e560240e3",
+              "session.qnt": "80c4d5a1974bf634813740231ebaf94648d4456768eb7d9529aaf0fe37ddec34",
               "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
             }
           }
@@ -3407,7 +3407,7 @@
         "mutant-step-drops-reboot/": "",
         "mutant-step-drops-reboot/case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf",
         "mutant-step-drops-reboot/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-step-drops-reboot/tlc.json\narg=--invariant\narg=unreached\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
-        "mutant-step-drops-reboot/session.qnt": "352e18820b1f4331aa2ceb604de5648bd7f95bd48135fbc06b7ce1b7310bbe3d",
+        "mutant-step-drops-reboot/session.qnt": "1ae93d575e192ac9d31ad065da92ca471e0dc48dc3cb404256dc78ebfe26df94",
         "mutant-step-drops-reboot/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3452,7 +3452,7 @@
             ],
             "depth": 2,
             "inputs": {
-              "session.qnt": "352e18820b1f4331aa2ceb604de5648bd7f95bd48135fbc06b7ce1b7310bbe3d",
+              "session.qnt": "1ae93d575e192ac9d31ad065da92ca471e0dc48dc3cb404256dc78ebfe26df94",
               "case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf"
             }
           }
@@ -3480,7 +3480,7 @@
         "typecheck/": "",
         "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "typecheck/quint.log": "arg=typecheck\narg=session.qnt\nerror in model\n",
-        "typecheck/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "typecheck/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "typecheck/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {
@@ -3520,7 +3520,7 @@
         "typecheck/": "",
         "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
         "typecheck/quint.log": "arg=typecheck\narg=session.qnt\n",
-        "typecheck/session.qnt": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7",
+        "typecheck/session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
         "typecheck/tlc.json": "{\"workers\": 2}\n"
       },
       "results": {

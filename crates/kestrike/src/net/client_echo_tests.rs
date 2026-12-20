@@ -21,7 +21,9 @@ use super::auth::{KeyEntry, KeyRing};
 use super::auth_tests::{CLIENT, CLIENT_NONCE, KEY, OWNER_NONCE, delivered, sessions};
 use super::datagram::PeerId;
 use super::frame::Kind;
-use super::session::{Bootstrap, CONFIRM_REPEATS, Role, SessionReject, SessionReport, Sessions};
+use super::session::{
+    Bootstrap, CONFIRM_REPEATS, Caps, Role, SessionReject, SessionReport, Sessions,
+};
 use crate::storage::EngineBudget;
 
 const PEER: PeerId = PeerId(0);
@@ -243,14 +245,68 @@ fn a_ready_to_the_first_confirm_behind(repeats: u32) {
     );
 }
 
+/// A READY to each CONFIRM of the pending handshake activates it, whichever CONFIRM it answers. Behind one
+/// repeat and behind two, the READY to the first CONFIRM, the READY to the last repeat and, behind two, the
+/// READY to the repeat between them is each delivered as the first READY the client reads: it activates the
+/// session once and counts no stale reply.
+#[test]
+fn a_ready_to_each_confirm_of_the_pending_handshake_activates_it() {
+    for repeats in 1..=CONFIRM_REPEATS {
+        for answered in 0..=repeats {
+            let pair = rings();
+            let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);
+            let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+            let hello = client.hello(PEER).unwrap();
+            let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
+            let first = delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
+            let mut confirms = vec![first];
+            for _ in 0..repeats {
+                confirms.push(client.confirm(PEER).unwrap());
+            }
+            let confirm = confirms[answered as usize];
+            let ready = delivered(&pair, &confirm, |frame| owner.on_confirm(frame))
+                .unwrap()
+                .ready;
+            let before = client_state(&client);
+            let taken = delivered(&pair, &ready, |frame| {
+                client
+                    .on_ready(frame)
+                    .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+            });
+            let after = client_state(&client);
+            assert_eq!(
+                (
+                    ready.sequence,
+                    taken,
+                    after.0.active.map(|(epoch, _)| epoch),
+                    after.0.pending,
+                    after.1,
+                    client.report().activations
+                ),
+                (
+                    first.sequence + u64::from(answered),
+                    Ok((challenge.epoch, false)),
+                    Some(challenge.epoch),
+                    None,
+                    before.1,
+                    1
+                ),
+                "behind {repeats} repeats the READY to CONFIRM {answered} of the handshake activates it"
+            );
+        }
+    }
+}
+
 /// A READY of a handshake the client no longer holds pending revives nothing, whichever CONFIRM it echoes.
 /// The HELLO a client sends behind a handshake's spent CONFIRM repeats drops the pending handshake, as the
 /// draw that abandons an opening does. The READYs that answer the dropped handshake's first CONFIRM and its
 /// last repeat then name neither a pending handshake nor an active session: each is a `Mismatch`, is counted
 /// and leaves the client as it was. Behind the CHALLENGE to that HELLO the same READYs name another handshake
 /// than the pending one and are refused alike, also with their echo set to the pending handshake's CONFIRM,
-/// and so is a READY of the pending handshake's CONFIRM under another epoch or another owner boot. The READY
-/// that answers the pending handshake's CONFIRM then activates it.
+/// and so is a READY of the pending handshake's CONFIRM under another epoch or another owner boot, and a READY
+/// of the pending handshake with other caps, also where its echo lies outside the handshake's CONFIRMs: the
+/// handshake and the caps are matched ahead of the echo. The READY that answers the pending handshake's
+/// CONFIRM then activates it.
 #[test]
 fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() {
     let pair = rings();
@@ -339,6 +395,22 @@ fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() 
         &other_boot,
         "the pending handshake's CONFIRM under another owner boot",
     );
+    let other_caps = Caps {
+        slots: answer.caps.slots - 1,
+        ..answer.caps
+    };
+    for sequence in [confirm.sequence, confirm.sequence + 1] {
+        let conflicting = Bootstrap {
+            caps: other_caps,
+            sequence,
+            ..answer
+        };
+        mismatch(
+            &mut client,
+            &conflicting,
+            "the pending handshake with other caps, inside its CONFIRMs' sequences and outside them,",
+        );
+    }
     let activated = delivered(&pair, &answer, |frame| {
         client
             .on_ready(frame)

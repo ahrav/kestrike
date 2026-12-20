@@ -16147,7 +16147,7 @@
     {
       "id": "q1-handshake-reachable-actions-and-outcomes",
       "property": "ef-12-witness",
-      "transition": "every action and handler outcome of the Q1 model",
+      "transition": "every action of the Q1 model and each handler outcome it reaches",
       "invariant": "each action and outcome the safety and progress checks rely on is reachable at the instance's constants: activation, replacement, displacement, stale and mismatched refusals, pending displacement, spent CONFIRM repeats, loss, duplication, reboot and re-key",
       "job": "quint",
       "tests": [
@@ -16190,14 +16190,15 @@
     {
       "id": "q1-sessions-replay-the-recorded-handshake-traces",
       "property": "ef-12-handshake-eventual-activation",
-      "transition": "the committed Q1 ITF fixtures, a clean activation, a stale older-boot HELLO that displaces the pending handshake, a re-key after a CONFIRM repeat and a reopen beside the active session, replayed action by action against Sessions",
+      "transition": "the committed Q1 ITF fixtures, a clean activation, a stale older-boot HELLO that displaces the pending handshake, a re-key after a CONFIRM repeat, a reopen beside the active session and a READY that activates behind a repeat of its CONFIRM, replayed action by action against Sessions",
       "invariant": "every recorded action executes against the owner's and the clients' session tables, and after every action the projected pending and active handshakes, issued epochs, floors, displaced nonce, client counters, frames in flight and the step's verdict equal the trace's state; the displacement trace mismatches the CONFIRM and its two repeats and activates after the fresh HELLO, and the re-key ends the CONFIRM repeats with the pending handshake",
       "job": "workspace",
       "tests": [
         "net::q1_replay_tests::the_clean_activation_fixture_replays",
         "net::q1_replay_tests::the_pending_displacement_fixture_replays",
         "net::q1_replay_tests::the_repeat_then_rekey_fixture_replays",
-        "net::q1_replay_tests::the_reopen_window_fixture_replays"
+        "net::q1_replay_tests::the_reopen_window_fixture_replays",
+        "net::q1_replay_tests::the_ready_behind_repeat_fixture_replays"
       ],
       "controls": [
         {

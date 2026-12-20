@@ -34,8 +34,11 @@
 //   and order and create new ones above every value in use, so the
 //   relabelled system has the same behaviors and finitely many states. A
 //   client's first CONFIRM sequence can leave the values in use while its
-//   handshake stands pending; it is relabelled by the count of values in use
-//   below it, which keeps its order against each of them.
+//   handshake stands pending. It is relabelled to one more than the count of
+//   values in use below it, so each value in use stands below it, or at or
+//   above it, as before: the one comparison the READY handler makes with
+//   it. A value in use above it can take its label, so no handler compares
+//   it for equality.
 // - The owner keeps one boot, so its nonce is fixed within a key epoch, and
 //   a re-key drops every frame in flight, because the receiver's new keys
 //   refuse frames sealed under the old ones. Data frames are checked for the
