@@ -307,6 +307,20 @@ impl KeptStaging {
             Kept::Sweep(_) => None,
         }
     }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn failed(&self) -> bool {
+        let step = |cause: &Keeping| {
+            matches!(
+                cause,
+                Keeping::Unopened(_) | Keeping::Unexamined(_) | Keeping::Unlinked(_)
+            )
+        };
+        match &self.0 {
+            Kept::Entry(_, cause) => step(cause),
+            Kept::Sweep(_) => true,
+        }
+    }
 }
 
 impl std::fmt::Display for KeptStaging {

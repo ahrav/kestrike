@@ -285,6 +285,33 @@ fn the_sweep_keeps_and_names_a_whole_staging_file_of_another_user_than_the_owner
 }
 
 #[test]
+fn the_sweep_keeps_and_names_a_device_node_of_the_owner_at_a_staging_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let dir = scratch("device-node");
+    let node = dir.join("authority.tmp");
+    let name = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    let made = unsafe { libc::mknod(name.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(0, 0)) };
+    if made != 0 {
+        let refused = std::io::Error::last_os_error();
+        fs::remove_dir_all(&dir).unwrap();
+        return super::fixture::not_run(&format!(
+            "the directory takes no character device node 0:0 from this user: {refused}"
+        ));
+    }
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &OWNER_RECORDS);
+    let stands = fs::symlink_metadata(&node).map(|meta| meta.file_type().is_char_device());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        reports(&kept),
+        ["kept the staging entry \"authority.tmp\": a special file"]
+    );
+    assert_eq!(stands.ok(), Some(true), "the node stands");
+}
+
+#[test]
 fn a_sweep_whose_listing_fails_reports_it_and_removes_nothing() {
     if super::fixture::euid() == 0 {
         return super::fixture::not_run("root reads a directory whatever its mode");

@@ -4537,3 +4537,53 @@ fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exa
     assert_eq!(read, Some(true), "the read refuses the FIFO");
     assert_eq!(written, Some(Outcome::NotCommitted(Refusal::Unsent)));
 }
+
+/// A staged create is one slot at offset 0 that holds the first version and ends the file. The store's open
+/// keeps a staged slot of a later version and a staged first slot with bytes behind it, each under the record's
+/// bound, and removes the whole create beside them.
+#[test]
+fn the_store_s_open_keeps_a_staged_slot_of_a_later_version_and_one_with_bytes_behind_it() {
+    let state = state("staged-later");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let shard = |number| crate::failover::standbys::tests::shard_record(number, 11, None).encode();
+    let at = |version, value: Vec<u8>| slot(0, &Item { version, value });
+    let later = Version::FIRST.next().unwrap();
+    let mut trailed = at(Version::FIRST, shard(2));
+    trailed.extend_from_slice(&[0; 8]);
+    let rows = [
+        ("shard-1.tmp", at(later, shard(1)), true),
+        ("shard-2.tmp", trailed, true),
+        ("shard-3.tmp", at(Version::FIRST, shard(3)), false),
+    ];
+    for (name, bytes, _) in &rows {
+        staged(&state.join("soak-store").join(name), bytes);
+    }
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    let left: Vec<Option<Vec<u8>>> = rows
+        .iter()
+        .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).ok())
+        .collect();
+    drop(lock);
+    remove(&state);
+    let mut expected: Vec<String> = rows
+        .iter()
+        .filter(|(.., held)| *held)
+        .map(|(name, ..)| {
+            format!("kept the staging entry {name:?}: bytes its record's proof refuses")
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(kept, expected);
+    let planted: Vec<Option<Vec<u8>>> = rows
+        .into_iter()
+        .map(|(_, bytes, held)| held.then_some(bytes))
+        .collect();
+    assert_eq!(
+        left, planted,
+        "the staged bytes, and no file where the create was removed"
+    );
+}
