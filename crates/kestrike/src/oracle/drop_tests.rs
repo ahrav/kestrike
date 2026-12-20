@@ -5495,6 +5495,34 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
     assert_eq!(o3_at(&redropped), 7);
 }
 
+/// The retired cuts only grow: behind a counted drop of a second cut, a recovery that names the
+/// first retired cut still fails O3. A fence that reads a retired cut expects that cut, so a
+/// cold recovery of its tenure fails O3.
+#[test]
+fn a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_that_reads_it() {
+    let both = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &warm(S2, OTHER_CUT),
+        &dropped(S2, OTHER_CUT),
+    ]);
+    assert_eq!(judge(&both), Ok(()));
+    assert_eq!(o3_at(&steps(&[&both, &warm(S3, CUT)])), 7);
+    assert_eq!(o3_at(&steps(&[&both, &warm(S3, OTHER_CUT)])), 7);
+    let reread = [
+        Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        },
+        Step::Recovered {
+            tenure: S2,
+            cut: None,
+        },
+    ];
+    let cold_under_it = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &reread]);
+    assert_eq!(o3_at(&cold_under_it), 4);
+}
+
 #[test]
 fn a_drop_step_of_a_tenure_with_no_fence_is_malformed() {
     for unfenced in [

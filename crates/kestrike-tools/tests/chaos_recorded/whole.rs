@@ -1371,8 +1371,9 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
 fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wait() {
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
     let place = fresh(&parent, "chaos-recorded-place-");
-    let [first, second, third] = ["first", "second", "third"].map(|name| place.join(name));
-    for directory in [&first, &second, &second.join("stdout"), &third] {
+    let names = ["first", "second", "third", "fourth"];
+    let [first, second, third, fourth] = names.map(|name| place.join(name));
+    for directory in [&first, &second, &second.join("stdout"), &third, &fourth] {
         fs::create_dir(directory).expect("a directory of the case is made");
     }
     let made = |path: &Path, bytes: &[u8]| {
@@ -1387,6 +1388,9 @@ fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wai
     made(&third.join("exit"), b"256");
     made(&third.join("stdout"), &flood);
     made(&third.join("stderr"), &flood[..cap]);
+    made(&fourth.join("exit"), b"7\n");
+    made(&fourth.join("stdout"), b"out");
+    made(&fourth.join("stderr"), b"");
     made(&place.join("bounded"), b"abc");
     std::os::unix::fs::symlink("held", first.join("stderr")).expect("the link is made");
     let fifo = first.join("stdout");
@@ -1399,7 +1403,7 @@ fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wai
             let outcome = results(at, &mut faults);
             (outcome.exit, outcome.stdout, outcome.stderr, faults)
         };
-        let _ = told.send([read(&first), read(&second), read(&third)]);
+        let _ = told.send([first, second, third, fourth].map(|at| read(&at)));
     });
     let answered = answer.recv_timeout(Duration::from_secs(10));
     let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -1421,7 +1425,8 @@ fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wai
     let at = regular(&bounded, 3).map_err(|error| error.to_string());
     let over = regular(&bounded, 2).map_err(|error| error.to_string());
     fs::remove_dir_all(&place).expect("the scratch directory is removed");
-    let [flooded, emptied, parsed] = answered.expect("the reads answer with no FIFO writer");
+    let [flooded, emptied, parsed, spaced] =
+        answered.expect("the reads answer with no FIFO writer");
     let lead = "start: the row's process left no";
     let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
     let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
@@ -1447,6 +1452,8 @@ fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wai
     let (exit, stdout, stderr, faults) = parsed;
     assert_eq!((exit, stdout, faults), (u8::MAX, Vec::new(), in_third));
     assert!(stderr == flood[..cap], "a stream at the cap reads whole");
+    let ended = vec!["start: the row's process left the exit \"7\\n\"".to_owned()];
+    assert_eq!(spaced, (u8::MAX, b"out".to_vec(), Vec::new(), ended));
     let bound = Err("the file holds more than 2 bytes".to_owned());
     assert_eq!((at, over), (Ok(b"abc".to_vec()), bound));
 }
@@ -1462,6 +1469,34 @@ fn a_capped_read_stops_one_byte_past_its_bound() {
     let long = Err("the file holds more than 4 bytes".to_owned());
     assert_eq!((refused, longer.position()), (long, 5));
     assert_eq!((kept, exact.position()), (Ok(b"abcd".to_vec()), 4));
+    let widest = capped(&b"ab"[..], u64::MAX).map_err(|error| error.to_string());
+    assert_eq!(
+        widest,
+        Ok(b"ab".to_vec()),
+        "the widest bound reads the input whole"
+    );
+}
+
+#[test]
+fn a_written_file_longer_than_a_captured_stream_takes_its_digest() {
+    let (document, _) = document(FILE);
+    let row = document.rows().next().expect("the file holds a row");
+    let tree = Tree::build(&document, row);
+    let long = vec![b'0'; usize::try_from(CAPTURED).expect("the cap fits") + 1];
+    let mut file = File::create_new(tree.root.join("long")).expect("the file is made");
+    std::io::Write::write_all(&mut file, &long).expect("the file is written");
+    let places = Places {
+        cgroup: PathBuf::new(),
+        runtime: PathBuf::new(),
+    };
+    let owed = Owed {
+        tree: &tree,
+        places: &places,
+        rows: &[],
+        since: "",
+        seconds: None,
+    };
+    assert_eq!(owed.digested("<sha256:long>"), Ok(hexdigest(&long)));
 }
 
 #[test]
@@ -1492,6 +1527,39 @@ fn the_exit_code_goes_into_a_new_file_and_never_through_a_link() {
     assert_eq!(target, Ok(b"kept".to_vec()));
     assert_eq!(made.err(), Some(std::io::ErrorKind::NotFound));
     assert_eq!((written, exit), (Ok(()), Ok(b"7".to_vec())));
+}
+
+/// The stand-in gets the token's directory from [`ROLE`] in the row process's environment and
+/// links `exit`, `stdout` and `stderr` there to `environ`. [`process`] reports each link under
+/// its file's name, and the row's process fails to write `exit`.
+#[test]
+fn a_link_the_run_leaves_at_each_file_of_the_token_s_directory_is_a_fault_of_its_row() {
+    let (document, _) = document(FILE);
+    let id = "a-complete-live-run";
+    let row = document.rows().find(|row| text_of(row, "id") == id);
+    let row = row.unwrap_or_else(|| panic!("{FILE} holds the row {id}"));
+    let links = format!(
+        "#!/bin/sh\nplace=$(tr '\\0' '\\n' < /proc/$PPID/environ | sed -n 's/^{ROLE}=//p')\n\
+         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n"
+    );
+    let linked = rewritten(row, "edits", "campaign", |text| {
+        text.replacen("#!/bin/sh\n", &links, 1)
+    });
+    let (found, _) = differences(&document, &linked, &Arm::Process, &now());
+    let starts: Vec<&String> = found
+        .iter()
+        .filter(|one| one.starts_with("start: "))
+        .collect();
+    let [ended, read @ ..] = &starts[..] else {
+        panic!("the run raised no fault of its start: {found:?}");
+    };
+    let lead = "start: the row's process ended by exit status: 101: ";
+    assert!(ended.starts_with(lead), "{ended}");
+    assert!(ended.contains("the exit code is written: "), "{ended}");
+    assert!(ended.contains("AlreadyExists"), "{ended}");
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let left = |name: &str| format!("start: the row's process left no {name}: {looped}");
+    assert_eq!(read, [&left("exit"), &left("stdout"), &left("stderr")]);
 }
 
 #[test]

@@ -183,7 +183,8 @@ mod cases {
         let limit = Duration::from_millis(300);
         let began = Instant::now();
         let late = refused("exec /bin/sleep 30", limit);
-        assert!(began.elapsed() >= limit);
+        let took = began.elapsed();
+        assert!(took >= limit && took < LIMIT, "{took:?}");
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
         assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
 
@@ -265,6 +266,25 @@ mod cases {
             Some(Ok(Some((libc::CLD_STOPPED, libc::SIGSTOP)))),
             "the look keeps the stop waitable"
         );
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(childless());
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut other = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .expect("another child starts");
+        let exit = libc::WEXITED | libc::WNOWAIT;
+        let began = Instant::now();
+        while report(other.id(), exit).expect("the look reads").is_none() {
+            assert!(began.elapsed() < LIMIT, "another child ends");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        install_beside(&file, TEXT.as_bytes(), 0o755, || {})
+            .expect("the stop wait reads its own writer beside another child's exit");
+        let ended = other.wait().ok().and_then(|status| status.code());
+        assert_eq!(ended, Some(3), "the other child's exit stays waitable");
         written(&file);
         fs::remove_file(&file).unwrap();
         assert!(childless());
