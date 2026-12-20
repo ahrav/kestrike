@@ -1,0 +1,183 @@
+//! The start tree and what is laid over it. [`laid`] makes the start tree as a worktree of the checkout
+//! at the kind's start commit, writes each file that `head` holds under the kind's module into it,
+//! copies the start form over the cell's form and adds the one line that declares the module. It then
+//! holds the tree to four checks, so a tree that passes is the start commit with the overlay and
+//! nothing else: the tree's commit, the one changed file with its one added line, the tree's status,
+//! and each file of the module as `head`'s blob.
+
+use std::ffi::OsStr;
+use std::fs::{self, Permissions};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::kind::Kind;
+use super::repository::{bytes, text, words};
+use crate::environ::Environ;
+
+/// A regular file that `head` holds under the kind's module.
+struct Listed {
+    /// The file's path below the checkout's top level.
+    path: String,
+    /// The id of the file's blob in `head`.
+    id: String,
+    executable: bool,
+}
+
+fn failed(path: &Path, error: &io::Error) -> String {
+    format!("{}: {:?}", path.display(), error.kind())
+}
+
+/// `listed` reads the files of the kind's module from `head`'s tree.
+///
+/// # Errors
+///
+/// Git's refusal, and `PATH is no regular file of head's module` for an entry that is a link or a
+/// commit of another repository.
+fn listed(
+    kind: &Kind<'_>,
+    top: &Path,
+    head: &str,
+    children: &Environ,
+) -> Result<Vec<Listed>, String> {
+    let read = words(["ls-tree", "-r", "-z", head, "--", kind.module]);
+    let listing = text(children, top, &read)?;
+    let entries = listing.split_terminator('\0').map(|entry| {
+        let (facts, path) = entry.split_once('\t').unwrap_or((entry, ""));
+        let mut facts = facts.split(' ');
+        let fact = [facts.next(), facts.next(), facts.next(), facts.next()];
+        match fact {
+            [
+                Some(mode @ ("100644" | "100755")),
+                Some("blob"),
+                Some(id),
+                None,
+            ] => Ok(Listed {
+                path: path.to_owned(),
+                id: id.to_owned(),
+                executable: mode == "100755",
+            }),
+            _ => Err(format!("{path} is no regular file of head's module")),
+        }
+    });
+    entries.collect()
+}
+
+/// `declared` adds the kind's line to the start tree's file of test modules, behind each line that
+/// is the line the kind names.
+fn declared(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
+    let path = tree.join(kind.tests);
+    let before = fs::read_to_string(&path).map_err(|error| failed(&path, &error))?;
+    let mut after = String::with_capacity(before.len() + kind.added.len() + 1);
+    for line in before.split_inclusive('\n') {
+        after.push_str(line);
+        match line.strip_suffix('\n') {
+            Some(whole) if whole == kind.behind => {
+                after.push_str(kind.added);
+                after.push('\n');
+            }
+            None if line == kind.behind => {
+                after.push('\n');
+                after.push_str(kind.added);
+            }
+            _ => {}
+        }
+    }
+    fs::write(&path, after).map_err(|error| failed(&path, &error))
+}
+
+/// `checked` holds the start tree at `tree` to the overlay of `head`.
+///
+/// # Errors
+///
+/// Git's refusal of a read, the refusal of [`listed`], and one refusal for each check: `the start
+/// tree is at another commit`, `the tests' file gained another change than the one line`, `the added
+/// line is not the module's`, `the start tree's status is not the overlay's`, and `PATH is not head's
+/// blob of FROM` for a file of the module whose bytes are not the blob `head` holds at `FROM`, which
+/// is the start form for the cell's form and `PATH` for every other file.
+pub(super) fn checked(
+    kind: &Kind<'_>,
+    top: &Path,
+    head: &str,
+    tree: &Path,
+    children: &Environ,
+) -> Result<(), String> {
+    let listed = listed(kind, top, head, children)?;
+    let at = text(children, tree, &words(["rev-parse", "HEAD"]))?;
+    if at.trim_end() != kind.start {
+        return Err("the start tree is at another commit".to_owned());
+    }
+    let counted = text(children, tree, &words(["diff", "--numstat"]))?;
+    if counted != format!("1\t0\t{}\n", kind.tests) {
+        return Err("the tests' file gained another change than the one line".to_owned());
+    }
+    let changed = text(children, tree, &words(["diff"]))?;
+    let added = format!("+{}", kind.added);
+    if !changed.lines().any(|line| line == added) {
+        return Err("the added line is not the module's".to_owned());
+    }
+    let read = words(["status", "--porcelain", "--untracked-files=all", "-z"]);
+    let status = text(children, tree, &read)?;
+    let mut found: Vec<&str> = status.split_terminator('\0').collect();
+    found.sort_unstable();
+    let mut expected = vec![format!(" M {}", kind.tests)];
+    expected.extend(listed.iter().map(|file| format!("?? {}", file.path)));
+    expected.sort_unstable();
+    if found != expected {
+        return Err("the start tree's status is not the overlay's".to_owned());
+    }
+    let files: Vec<_> = listed.iter().map(|file| tree.join(&file.path)).collect();
+    let mut hash = words(["hash-object", "--no-filters", "--"]).to_vec();
+    hash.extend(files.iter().map(|file| file.as_os_str()));
+    let hashed = text(children, top, &hash)?;
+    let [form, start_form] = kind.form.map(|name| format!("{}/{name}", kind.module));
+    let mut ids = hashed.lines();
+    for file in &listed {
+        let from = match file.path == form {
+            true => &start_form,
+            false => &file.path,
+        };
+        let held = listed.iter().find(|other| other.path == *from);
+        if ids.next() != held.map(|other| other.id.as_str()) {
+            return Err(format!("{} is not head's blob of {from}", file.path));
+        }
+    }
+    Ok(())
+}
+
+/// `laid` makes `tree` as a worktree of the checkout at `top`, at the kind's start commit, lays the
+/// overlay of `head` over it and holds the tree to the four checks of [`checked`]. `tree` names no
+/// entry, which the caller has read.
+///
+/// # Errors
+///
+/// Git's refusal of the worktree or of a read, the path and the error's kind for a file that cannot
+/// be read or written, and the refusals of [`listed`] and [`checked`]. A refusal behind the
+/// worktree's making leaves the start tree where it stands.
+pub(super) fn laid(
+    kind: &Kind<'_>,
+    top: &Path,
+    head: &str,
+    tree: &Path,
+    children: &Environ,
+) -> Result<(), String> {
+    let add = words(["worktree", "add", "--detach"]);
+    let made = [&add[..], &[tree.as_os_str(), OsStr::new(kind.start)]].concat();
+    bytes(children, top, &made)?;
+    let listed = listed(kind, top, head, children)?;
+    for file in &listed {
+        let blob = bytes(children, top, &words(["cat-file", "blob", &file.id]))?;
+        let path = tree.join(&file.path);
+        let directory = path.parent().unwrap_or(tree);
+        fs::create_dir_all(directory).map_err(|error| failed(directory, &error))?;
+        fs::write(&path, blob).map_err(|error| failed(&path, &error))?;
+        if file.executable {
+            fs::set_permissions(&path, Permissions::from_mode(0o755))
+                .map_err(|error| failed(&path, &error))?;
+        }
+    }
+    let [form, start_form] = kind.form.map(|name| tree.join(kind.module).join(name));
+    fs::copy(&start_form, &form).map_err(|error| failed(&start_form, &error))?;
+    declared(kind, tree)?;
+    checked(kind, top, head, tree, children)
+}

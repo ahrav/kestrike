@@ -14,16 +14,16 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, document, git, plant, snapshot};
+use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Write};
+use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
-const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+pub(super) const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CATALOG: &str = "verification/obligations.json";
 const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
@@ -38,7 +38,7 @@ const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
 const EXPECTED: &str = "verification/quint/expected.json";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
-const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
+pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 
 fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
     format!(
@@ -46,41 +46,10 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
     )
 }
 
-/// `planted` writes one entry below `top` through [`plant`], the replay runner's writer: a text
-/// or an array of bytes as a file, an object as the symbolic link to its `link` and `null` as a
-/// removal. That writer refuses a path below a symbolic link and replaces a link at the path
-/// itself, so no write of the fixture or of a case leaves the scratch checkout.
-fn planted(top: &Path, path: &str, value: Value) {
-    let mut files = Object::new();
-    files.insert(path, value);
-    plant(top, &files).unwrap_or_else(|refused| panic!("{refused}"));
-}
-
+/// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
+/// runner's writer of one entry, which follows no symbolic link.
 fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
-}
-
-/// `beneath` is the place of `path` below `top`, reached through no symbolic link, so an edit
-/// of a case reads and opens no file outside the scratch checkout, as [`planted`] writes none
-/// there. A link at the path itself is refused where `whole` holds; an edit that removes or
-/// replaces the entry at the path takes a link there as that entry.
-fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
-    let parts: Vec<_> = Path::new(path).components().collect();
-    let mut place = top.to_path_buf();
-    for (at, part) in parts.iter().enumerate() {
-        let named = matches!(part, std::path::Component::Normal(_));
-        assert!(named, "{path} names no place below the checkout's top");
-        place.push(part);
-        let status = fs::symlink_metadata(&place);
-        let linked = status.is_ok_and(|status| status.file_type().is_symlink());
-        let taken = at + 1 == parts.len() && !whole;
-        assert!(
-            !linked || taken,
-            "{path} is reached through the symbolic link {}",
-            place.display()
-        );
-    }
-    place
 }
 
 fn copied(top: &Path, path: &str) {
@@ -228,6 +197,9 @@ fn set(value: &mut Value, path: &str, new: Value) {
 enum Edit {
     /// Sets the member at a path of [`set`] in a JSON file to a JSON text.
     Set(&'static str, &'static str, &'static str),
+    /// Takes out of the array under a name of a JSON file the one item whose `id` is the last
+    /// text.
+    Without(&'static str, &'static str, &'static str),
     Write(&'static str, &'static str),
     /// Writes bytes that are no text.
     Bytes(&'static str, &'static [u8]),
@@ -254,6 +226,17 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             Set(path, at, new) => {
                 let mut value = json::parse(&read(path)).expect("the edited file is JSON");
                 set(&mut value, at, parsed(&placed(new)));
+                write(top, path, &json::line(&value));
+            }
+            Without(path, list, id) => {
+                let mut value = json::parse(&read(path)).expect("the edited file is JSON");
+                let Value::Array(items) = member(&value, list) else {
+                    panic!("{path} holds the array {list}");
+                };
+                let other = |item: &&Value| *member(item, "id") != Value::String(id.into());
+                let kept: Vec<Value> = items.iter().filter(other).cloned().collect();
+                assert_eq!(kept.len() + 1, items.len(), "{path} holds {id} once");
+                set(&mut value, list, Value::Array(kept));
                 write(top, path, &json::line(&value));
             }
             Write(path, text) => write(top, path, &placed(text)),
@@ -760,7 +743,88 @@ const J_FORM: &str = r#""scripts/tool.sh verify-receipts row --row e-unit-one-ho
 const J_UNREAD: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job ledger --record ledger-one""#;
 const J_DASH: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row -1 --job workspace --record unit-one""#;
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
+/// The judge of the same row in its second selection form, exact tests of one cargo target; the
+/// same for a lane that takes no such selection; one with a test named twice; the row's own
+/// judge with the fixture's project file named behind the ledger; and the same with a file the
+/// fixture lacks.
+const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::two""#;
+const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
+const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
+const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
+const J_PROJECT_GONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/other.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
+/// A project file that stands apart from the one beside the fixture's ledger, the one file
+/// under the directory it freezes, which that other project file does not freeze, and the
+/// judge of the fixture's second row with this project file named.
+const NAMED: &str = "verification/e/named.yaml";
+const NAMED_FROZEN: &str = "verification/e/kept/one.md";
+const J_NAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
+/// A base whose second row reads credited under [`J_NAMED`], with the project file and the
+/// file it freezes, and a change of that file.
+const NAMED_BASE: &[Edit] = &[
+    Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"),
+    Write(NAMED_FROZEN, "kept\n"),
+    Set(E, JUDGE, J_NAMED),
+    Set(E, "rows/1/status", CREDITED),
+];
+const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
+/// The flow-form list of a project file, which the rule reads as no list, and the refusal of a
+/// ledger a row of which names [`NAMED`] with that list.
+const FLOW_LIST: &[Edit] = &[Write(NAMED, "frozen_paths: []\n")];
+const FLOW_REFUSED: &[(&str, &str, &str)] = &[(
+    "ledger-project",
+    E,
+    "verification/e/named.yaml: its line \"frozen_paths: []\" holds text behind the key or spells it otherwise, which the list's two readers read differently$",
+)];
+/// A third row of the fixture's ledger that reads open under a judge that names [`NAMED`].
+const ROW_NAMED_OPEN: &str = r#"{"id": "e-named-open", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-open --job workspace --record unit-one"}"#;
+/// A third row of the fixture's ledger that reads credited under a judge that names [`NAMED`].
+const ROW_NAMED_TOO: &str = r#"{"id": "e-named-too", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/named.yaml --row e-named-too --job workspace --record unit-one"}"#;
+/// The judge of that row with the project file beside the fixture's other verification ledger
+/// named in the place of [`NAMED`]: a file of the tree whose list freezes nothing under the
+/// directory that [`NAMED`] freezes. And the one refusal of a row that reads `credited` at the
+/// base and at the head under another judge.
+const J_NAMED_ELSE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/b/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
+const JUDGE_KEPT: &[(&str, &str, &str)] = &[(
+    "ledger-change",
+    ROW,
+    "its judge differs from the base's, where the row reads credited, and the head's row does not read open$",
+)];
+/// The fixture's second row as a sampled row that assumes the catalog's record `ledger-one`
+/// beside an assumption that names no record; a change of that record; that record taken out
+/// of the catalog and out of the list of records with no control, as the admission holds a
+/// record's removal; and the two refusals of a credited row over an assumed record that the
+/// catalog no longer holds, the head's and the comparison's with the merge base.
+const ASSUMES: &[Edit] = &[
+    Set(E, "rows/1/strength", r#""sampled""#),
+    Set(
+        E,
+        "rows/1/assumptions",
+        r#"["one caller", "verification/obligations.json, record ledger-one"]"#,
+    ),
+];
+const ASSUMED_EDIT: &[Edit] = &[Set(
+    CATALOG,
+    "records/2/reference",
+    r#""another reference""#,
+)];
+const ASSUMED_REMOVED: &[Edit] = &[
+    Without(CATALOG, "records", "ledger-one"),
+    Write("verification/control-less.json", "[\n  \"unit-two\"\n]\n"),
+];
+const ASSUMED_GONE: &[(&str, &str, &str)] = &[
+    (
+        "ledger-link",
+        ROW,
+        "its assumptions name the record \"ledger-one\", which verification/obligations.json lacks$",
+    ),
+    (
+        "ledger-change",
+        ROW,
+        "the assumed record \"ledger-one\" differs from the base's, where the row reads credited, and the head's row does not read open$",
+    ),
+];
 
 /// The table: each falsifier of PT1 to PT4 and of the readings beside them (what a named file
 /// is, the list of ledgers, the entries the rule cannot read as a link), refused by name.
@@ -793,6 +857,36 @@ const CASES: &[Case] = &[
         falsifier: "a link the rule has no reading of passes",
         head: &[&[Set(E, JUDGE, J_UNREAD)]],
         refused: &[("ledger-link", ROW, "reads no link of a row to a record of the job ledger")], ..ON_E },
+    Case { name: "a row selects exact tests of one cargo target for the workspace lane",
+        falsifier: "PT1: a judge of the second selection form is refused",
+        head: &[&[Set(E, JUDGE, J_TESTS)]], ..ON_E },
+    Case { name: "a credited row selects exact tests of a target that the inventory lists for another package alone",
+        falsifier: "PT1: a row passes as credited whose exact tests the command row always refuses: the lane's run reports a target by its executable's name, which the inventory lists for the judge's package and for no other",
+        head: &[&[Set("scripts/test-inventory.json", "ordinary/other", r#"{"targets": ["shared_it"]}"#), Set(E, JUDGE, J_TESTS_OTHER)], ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "the lane's run names no one target for the judge's replay shared_it: scripts/test-inventory.json lists no target shared_it for the package replay$")], ..ON_E },
+    Case { name: "a row selects exact tests for another lane",
+        falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
+        head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],
+        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the job workspace alone")], ..ON_E },
+    Case { name: "a row selects one test twice",
+        falsifier: "PT1: a judge outside the forms passes",
+        head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],
+        refused: &[("ledger-no-link", ROW, "its judge is not")], ..ON_E },
+    Case { name: "an open row's mutant expects a text that ends in a space",
+        falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: the command takes no rejection by an expected text with white space at an end, and the admission holds the text to the command's own reading of its form",
+        head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2 "}"#)]],
+        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends$")], ..ON_E },
+    Case { name: "an open row's mutant expects a text with no white space at its ends",
+        falsifier: "PT1: a row whose expected text the command takes is refused for holding a mutant",
+        head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2"}"#)]], ..ON_E },
+    Case { name: "a row's judge names a project file of the tree",
+        falsifier: "PT1: a judge that names its project file is refused",
+        head: &[&[Set(E, JUDGE, J_PROJECT)]], ..ON_E },
+    Case { name: "a row's judge names a project file the tree lacks",
+        falsifier: "PT1: a judge passes that names a project file which is no file",
+        head: &[&[Set(E, JUDGE, J_PROJECT_GONE)]],
+        refused: &[("ledger-link", ROW, "its judge names the project file verification/e/other.yaml, which is no file of the tree"),
+            ("ledger-project", E, "verification/e/other.yaml: the tree holds no such file$")], ..ON_E },
     Case { name: "a property names a record the catalog lacks",
         falsifier: "PT2: a lane-backed property passes with a missing record",
         head: &[&[Set(F, REF, r#""verification/obligations.json, record binder-no-such-model""#)]],
@@ -1368,6 +1462,93 @@ const CASES: &[Case] = &[
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n")]],
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n  - verification/e/other/\n")]],
         refused: &[("ledger-change", E, "\"verification/e/project.yaml\", under the base's frozen_paths, differs from the base")], ..BASE_E },
+    Case { name: "a file that only the project file a credited row's judge names freezes differs",
+        falsifier: "PT4: a row reads credited where a file differs that the project file its judge names freezes and the one beside its ledger does not",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT],
+        refused: &[("ledger-change", E, "\"verification/e/kept/one.md\", under the base's frozen_paths of verification/e/named.yaml, differs from the base, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a file frozen by a named project file differs and its row reads open",
+        falsifier: "PT4: a freeze by a named project file that resets its row is refused",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a credited row's judge drops the project file it names beside a change of a file that only that project file freezes",
+        falsifier: "PT4: a credited row's judge drops the project file it names, whose frozen paths the comparison reads from the head's rows, and a file under them changes while the status stands",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, &[Set(E, JUDGE, J_OWN)]],
+        refused: JUDGE_KEPT, ..BASE_E },
+    Case { name: "a credited row's judge names another project file beside a change of a file that only the base's named project file freezes",
+        falsifier: "PT4: a credited row's judge comes to name a project file with another list, and a file that the base's named project file freezes changes while the status stands",
+        base: &[NAMED_BASE], head: &[NAMED_EDIT, &[Set(E, JUDGE, J_NAMED_ELSE)]],
+        refused: JUDGE_KEPT, ..BASE_E },
+    Case { name: "the head's list of a named project file lacks a path of the base's",
+        falsifier: "PT4: a path leaves the list of a project file that a credited row's judge names, and its file changes in the next change",
+        base: &[NAMED_BASE], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/other/\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths of verification/e/named.yaml lack verification/e/kept/, which the base's list holds, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a row comes to read credited under a project file that its judge names and the base lacks",
+        falsifier: "PT4: a row reads credited over a named project file whose frozen paths no base held",
+        base: &[&[Set(E, JUDGE, J_NAMED)]], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n")], ROW_CREDITED],
+        refused: &[("ledger-change", E, "the base's verification/e/named.yaml gives no frozen_paths to compare: the base holds no such file, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a credited row's judge names the project file beside its ledger, and a frozen file differs",
+        falsifier: "PT4: the project file beside the ledger is compared a second time for a judge that names it",
+        base: &[ROW_CREDITED, &[Set(E, JUDGE, J_PROJECT)]], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a file differs that the project file beside the ledger and a named one both freeze",
+        falsifier: "PT4: a named project file is passed over where the one beside the ledger refuses, or names a credited row whose judge does not name it",
+        base: &[NAMED_BASE, &[Write(NAMED, "frozen_paths:\n  - verification/e/statements/one.md\n"), Set(E, "rows/0/status", CREDITED)]],
+        head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-release-keeps-the-record, e-unit-one-holds$"),
+            ("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths of verification/e/named.yaml, differs from the base, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a record that a credited sampled row assumes leaves the catalog",
+        falsifier: "PT1, PT4: a row reads credited where the catalog no longer holds a record its assumptions name, on which the command row gives no verdict",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_REMOVED],
+        refused: ASSUMED_GONE, ..BASE_E },
+    Case { name: "a row assumes a record of the catalog",
+        falsifier: "PT1: a row that assumes a record the catalog holds is refused",
+        head: &[ASSUMES], ..ON_E },
+    Case { name: "a row assumes a record the catalog lacks",
+        falsifier: "PT1: a row passes whose assumptions name a record that is none of the catalog",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record no-such-record"]"#)]],
+        refused: &[("ledger-link", ROW, "its assumptions name the record \"no-such-record\", which verification/obligations.json lacks$")], ..ON_E },
+    Case { name: "a row that is not sampled assumes a record of the catalog",
+        falsifier: "PT1: a row passes that assumes a record under another strength than sampled, on which the command row gives no verdict",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger-one"]"#)]],
+        refused: &[("ledger-link", ROW, "its assumptions name a record, which a row of strength sampled alone may$")], ..ON_E },
+    Case { name: "a row that is not sampled comes to read credited over a record it assumed at the base",
+        falsifier: "PT1, PT4: a status rises alone on a row that assumes a record under another strength than sampled, on which the command row gives no verdict",
+        base: &[&[Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger-one"]"#)]], head: &[ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "its assumptions name a record, which a row of strength sampled alone may$")], ..BASE_E },
+    Case { name: "a row of exact tests that is not sampled assumes a record of the catalog",
+        falsifier: "PT1: a row that selects exact tests passes where it assumes a record under another strength than sampled",
+        head: &[&[Set(E, JUDGE, J_TESTS), Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger-one"]"#)]],
+        refused: &[("ledger-link", ROW, "its assumptions name a record, which a row of strength sampled alone may$")], ..ON_E },
+    Case { name: "a sampled row assumes a record by an id that holds the mark that parts a detail's entries",
+        falsifier: "PT1: a row passes whose assumed record's id the command row refuses by its form, since a detail would hold it as two entries",
+        head: &[&[Set(E, "rows/1/strength", r#""sampled""#), Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger-one; unit::two ... ok"]"#)]],
+        refused: &[("ledger-no-link", ROW, "its assumptions name a record by the id \"ledger-one; unit::two ... ok\", which is no word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :, so the rule reads no record of it$")], ..ON_E },
+    Case { name: "a sampled row assumes a record of the catalog by an id that opens with a slash",
+        falsifier: "PT1: a row passes whose assumed record's id the command row refuses by its form, since a detail that ends in that id holds an absolute path, which no key holds",
+        head: &[&[Set(CATALOG, "records/2/id", r#""/ledger-one""#), Write("verification/control-less.json", "[\n  \"/ledger-one\",\n  \"unit-two\"\n]\n"), Set(E, "rows/1/strength", r#""sampled""#), Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record /ledger-one"]"#)]],
+        refused: &[("ledger-no-link", ROW, "its assumptions name a record by the id \"/ledger-one\", which is no word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :, so the rule reads no record of it$")], ..ON_E },
+    Case { name: "a sampled row assumes a record of the catalog by an id with a slash inside it",
+        falsifier: "PT1: a row that assumes a record the catalog holds is refused for a slash that opens no id",
+        head: &[&[Set(CATALOG, "records/2/id", r#""ledger/one""#), Write("verification/control-less.json", "[\n  \"ledger/one\",\n  \"unit-two\"\n]\n"), Set(E, "rows/1/strength", r#""sampled""#), Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger/one"]"#)]],
+        ..ON_E },
+    Case { name: "a sampled row assumes a record of the catalog by an id with a rooted part behind a colon",
+        falsifier: "PT1: a row passes whose assumed record's id the reader of a detail's absolute paths takes as a place outside the tree: that reader cuts a word at a colon, so the row's credited verdict would be refused at its key",
+        head: &[&[Set(CATALOG, "records/2/id", r#""ledger:/one""#), Write("verification/control-less.json", "[\n  \"ledger:/one\",\n  \"unit-two\"\n]\n"), Set(E, "rows/1/strength", r#""sampled""#), Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record ledger:/one"]"#)]],
+        refused: &[("ledger-no-link", ROW, "its assumptions name a record by the id \"ledger:/one\", which is no word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :, so the rule reads no record of it$")], ..ON_E },
+    Case { name: "a row's assumptions are a text that names a record",
+        falsifier: "an assumed record that the rule cannot read as a link passes",
+        head: &[&[Set(E, "rows/1/assumptions", r#""verification/obligations.json, record no-such-record""#)]],
+        refused: &[("ledger-no-link", ROW, "its assumptions are no list of texts, so the rule reads no record they name$")], ..ON_E },
+    Case { name: "a changed assumed record under a credited row",
+        falsifier: "PT4: a credited row passes where a record its assumptions name changed",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_EDIT],
+        refused: &[("ledger-change", ROW, "the assumed record \"ledger-one\" differs from the base's, where the row reads credited")], ..BASE_E },
+    Case { name: "a changed assumed record under a row that reads open again",
+        falsifier: "PT4: the reset that passes is refused over an assumed record",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a row comes to read credited beside a change of a record it assumes",
+        falsifier: "PT4: a row's first credit passes where a record its assumptions name differs from the base's",
+        base: &[ASSUMES], head: &[ASSUMED_EDIT, ROW_CREDITED],
+        refused: &[("ledger-change", ROW, "the row comes to read credited, and the assumed record \"ledger-one\" differs from the base's")], ..BASE_E },
     Case { name: "a linked property of another status than held-bounded rises beside another edit",
         falsifier: "PT4: a base status that is no credit counts as one, and a first credit passes beside another edit",
         base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[CREDIT, &[Set(F, "hypotheses", r#"["h"]"#)]],
@@ -2057,6 +2238,35 @@ const CASES: &[Case] = &[
         falsifier: "a second frozen_paths key behind a tag is no key to the guard on a second key, and the rule compares the list one reader gives where the other reads another",
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n!!str frozen_paths:\n  - verification/e/others/\n")]],
         refused: &[("ledger-project", E, "is no plain key with its colon directly behind it")], ..ON_E },
+    Case { name: "a credited row's judge names a project file whose list reads empty in a flow form, with no base",
+        falsifier: "a head judged alone passes a credited row whose judge names a project file with no list the rule reads, on which the command row gives no verdict",
+        head: &[&[Write(NAMED, "frozen_paths: []\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its line \"frozen_paths: []\" holds text behind the key or spells it otherwise, which the list's two readers read differently$")], ..ON_E },
+    Case { name: "two credited rows' judges name one project file whose list the rule cannot read, with no base",
+        falsifier: "a head judged alone passes a named project file with no list the rule reads, or refuses it once for each credited row that names it",
+        head: &[&[Write(NAMED, "frozen_paths:\n"), Set(E, JUDGE, J_NAMED), Set(E, "rows/2", ROW_NAMED_TOO)], ROW_CREDITED],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its list frozen_paths reads empty or holds over 512 items$")], ..ON_E },
+    Case { name: "a credited row's judge names a project file with a list both readers give alike, with no base",
+        falsifier: "a head judged alone refuses a credited row over a named project file whose list the rule reads",
+        head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED], ..ON_E },
+    Case { name: "an open row's judge names a project file whose list reads empty in a flow form, with no base",
+        falsifier: "a head judged alone passes an open row whose judge names a project file with no list the rule reads, on which the command row gives no verdict in any mode",
+        head: &[FLOW_LIST, &[Set(E, JUDGE, J_NAMED)]],
+        refused: FLOW_REFUSED, ..ON_E },
+    Case { name: "an open row's judge names a project file whose list reads empty in a flow form, against a base",
+        falsifier: "a head judged against a base passes an open row whose judge names a project file with no list the rule reads, on which the command row gives no verdict in any mode",
+        head: &[FLOW_LIST, &[Set(E, JUDGE, J_NAMED)]],
+        refused: FLOW_REFUSED, ..BASE_E },
+    Case { name: "two open rows' judges name one project file whose list the rule cannot read",
+        falsifier: "the head's rule passes a project file that open rows alone name, or refuses it once for each row that names it",
+        head: &[&[Write(NAMED, "frozen_paths:\n"), Set(E, JUDGE, J_NAMED), Set(E, "rows/2", ROW_NAMED_OPEN)]],
+        refused: &[("ledger-project", E, "verification/e/named.yaml: its list frozen_paths reads empty or holds over 512 items$")], ..ON_E },
+    Case { name: "an open row's judge names a project file with a list both readers give alike",
+        falsifier: "the head's rule refuses an open row over a named project file whose list the rule reads",
+        head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, JUDGE, J_NAMED)]], ..ON_E },
+    Case { name: "an open row's judge names a project file the base lacks, beside a credited row",
+        falsifier: "PT4: the comparison with the base holds a project file that no credited row's judge names to the base's list, and refuses a head whose open row comes to name a new one",
+        base: &[ROW_CREDITED], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, "rows/2", ROW_NAMED_OPEN)]], ..BASE_E },
 ];
 
 #[test]
@@ -2377,6 +2587,63 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
         let named = ended.1.contains(reason) || ended.2.contains(reason);
         assert!(ended.0 == 2 && named, "{ended:?}");
     }
+}
+
+/// The block of a case of a Quint record that a credited row assumes is read from the `blocked`
+/// mapping as the lane validates it, at the head as at the base. A head whose mapping is no
+/// object is none the lane credits a case under, so it ends the run with the lane's own crash,
+/// under a credit that stands and under one that a row comes to, where a mapping read as it is
+/// written would hold no block of the case, as the base's empty one. A gate that the lane
+/// validates on such a case, the same at the base and at the head, refuses nothing of the row
+/// that assumes the record, and a gate that the head alone holds is a changed item.
+#[test]
+fn a_head_s_blocked_mapping_that_is_no_object_is_a_crash_under_a_credit_that_assumes_a_quint_record()
+ {
+    const ASSUMES_QUINT: &[Edit] = &[
+        Set(E, "rows/1/strength", r#""sampled""#),
+        Set(
+            E,
+            "rows/1/assumptions",
+            r#"["verification/obligations.json, record binder-unlink-only-after-restores-model"]"#,
+        ),
+    ];
+    const EMPTY: &[Edit] = &[Set(EXPECTED, "blocked", "{}")];
+    const LISTED: &[Edit] = &[Set(EXPECTED, "blocked", "[]")];
+    const GATED: &[Edit] = &[Set(EXPECTED, BLOCKED, r#""an external gate""#)];
+    let reason = "Crash: the blocked mapping names an undeclared case or empty gate";
+    let unvalidated = [
+        Case {
+            base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+            head: &[LISTED],
+            ..BASE_E
+        },
+        Case {
+            base: &[ASSUMES_QUINT, EMPTY],
+            head: &[ROW_CREDITED, LISTED],
+            ..BASE_E
+        },
+    ];
+    for case in &unvalidated {
+        let ended = ran(case);
+        let named = ended.1.contains(reason) || ended.2.contains(reason);
+        assert!(ended.0 == 2 && named, "{ended:?}");
+    }
+    let gated = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, GATED],
+        ..BASE_E
+    };
+    assert_eq!(difference(&gated, &ran(&gated)), None);
+    let changed = Case {
+        base: &[ASSUMES_QUINT, ROW_CREDITED, EMPTY],
+        head: &[GATED],
+        refused: &[(
+            "ledger-change",
+            ROW,
+            "the block of the case binder-reach-guarded-unlink differs from the base's, where the row reads credited, and the head's row does not read open$",
+        )],
+        ..BASE_E
+    };
+    assert_eq!(difference(&changed, &ran(&changed)), None);
 }
 
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
@@ -2819,6 +3086,37 @@ fn based_on(
         code,
         String::from_utf8(stdout).expect("the report is UTF-8"),
     )
+}
+
+/// A replacement object of the caller's repository stands in for no object of the base. The
+/// base's project file freezes two directories, a `refs/replace` entry puts a blob that lists
+/// the first of them alone in the place of that file's blob, and the head's list holds that
+/// one alone. The comparison reads the blob the base's tree names as the repository stores it,
+/// so the head is refused for the entry its list lacks, where a read through the replacement
+/// finds the two lists alike and passes the head.
+#[test]
+fn a_replacement_object_stands_in_for_no_project_file_of_the_base() {
+    const BOTH: &str =
+        "frozen_paths:\n  - verification/e/statements/\n  - verification/e/others/\n";
+    const ONE: &str = "frozen_paths:\n  - verification/e/statements/\n";
+    let left = |top: &Path| {
+        let said = |words: &[&str]| {
+            let printed = git(top, words).expect("git runs in the checkout");
+            let printed = String::from_utf8(printed).expect("git prints UTF-8");
+            printed.trim().to_owned()
+        };
+        let stored = said(&["rev-parse", &format!("HEAD:{E_PROJECT}")]);
+        write(top, E_PROJECT, ONE);
+        let replacement = said(&["hash-object", "-w", "--", E_PROJECT]);
+        said(&["replace", &stored, &replacement]);
+        let replaced = said(&["cat-file", "blob", &stored]);
+        assert_eq!(replaced, ONE.trim(), "the repository reads the replacement");
+    };
+    let (code, stdout) = based_on(|top| write(top, E_PROJECT, BOTH), &[], left, |_| ());
+    let lacked = stdout.contains(
+        "the head's frozen_paths lack verification/e/others/, which the base's list holds",
+    );
+    assert!(code == 1 && lacked, "exit {code}, report {stdout}");
 }
 
 /// A submodule's entry under a frozen path is refused beside a credited row, with no change of

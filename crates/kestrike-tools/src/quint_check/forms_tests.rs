@@ -288,6 +288,8 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
         *count += 1;
         *refused_on_two |= whole > 2;
     }
+    let born = super::names_tests::born();
+    twins.retain(|family, _| born.iter().all(|b| b.family != *family));
     let mut families: Vec<_> = REACH_TWINS.iter().chain(&TRACED_TWINS).copied().collect();
     families.sort_unstable();
     let found = twins.iter().map(|(family, (count, _))| (*family, *count));
@@ -306,6 +308,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
         outside,
         [
             ("loss-guard-flip-refuses-foreign-spare-reached", false, true),
+            ("loss-guard-flip-refuses-unnamed-spare-reached", false, true),
             (
                 "tenure-mutant-reclaim-takeover-refuses-ended-holder-reached",
                 true,

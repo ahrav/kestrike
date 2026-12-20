@@ -1,0 +1,78 @@
+schema = 1
+kind = "perf"
+system = "kestrike"
+
+env_pass = [
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "SPDK_PKG_CONFIG_PATH",
+  "CAMPAIGN_PERF_BUILD_LINK",
+  "CAMPAIGN_PERF_DEVICE",
+  "CAMPAIGN_PERF_VOLUME",
+  "CAMPAIGN_PERF_WC_MANIFEST",
+  "CAMPAIGN_PERF_STATE_ROOT",
+  "CAMPAIGN_PERF_BASE_COMMIT",
+  "KESTRIKE_ALLOW_NO_IOMMU",
+]
+
+[judge]
+version = 9
+isolation = "declared"
+
+[tools.cargo]
+probe = ["cargo", "--version"]
+expect = "cargo 1.99.0 (5f94df478 2026-08-27)"
+
+[env]
+CARGO_TARGET_DIR = "{copy}/target"
+CARGO_NET_OFFLINE = "true"
+
+[commands]
+build = [
+  "cargo", "run", "--quiet", "--locked", "--release", "--manifest-path", "campaign-perf/bench/check/Cargo.toml", "--",
+  "build", "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
+]
+correctness = [
+  "target/campaign-perf/check",
+  "verify", "--bytes", "68719476736", "--seed", "1", "--limit-s", "5400",
+]
+
+[[unit]]
+id = "ebs-hit-path"
+source = [
+  "crates/kestrike/src/storage/volume/read.rs",
+  "crates/kestrike/src/storage/volume/tick.rs",
+  "crates/kestrike/src/storage/record/crc32c.rs",
+]
+vars = {}
+
+[policy]
+families = ["read-issue", "verification", "completion", "copy", "allocation"]
+
+[budgets]
+attempts = 12
+dry_attempts = 4
+retries = 2
+task_seconds = 7200
+build_seconds = 3600
+kill_seconds = 5700
+grade_seconds = 172800
+tasks = 200
+hours = 2000
+
+[host]
+class = "c-ebs-6"
+fingerprint = [
+  "sh", "-c",
+  "uname -r; grep -m1 '^CPU implementer' /proc/cpuinfo; grep -m1 '^CPU part' /proc/cpuinfo; grep -c '^processor' /proc/cpuinfo; cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'governor none'",
+]
+sha256 = ["4aed98553205238d5f953e02c00e7d9d398252bd755947fb5cd3f9411ac8805c"]
+max_load = 0.25
+
+[measure]
+load_wait_seconds = 21600
+alpha = 0.05
+warmup = 1
+gap_seconds = 60
+max_blocks = 60
+spread_hours = 8.0

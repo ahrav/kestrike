@@ -30,7 +30,7 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
-/// The cut of a capture tenure whose stand's owner lock does not hold the directory the tenure admitted. At the admission, over a stand that states a lock, the tenure is cut with it where the directory cannot be opened by the path that lock holds, where the descriptor the tenure opened there or the lock's own gives no numbers for the directory, and where the two give other numbers than each other. Ahead of the zeroing, of the draw and of the serving stretch it is cut with it where its stand states no owner lock and stated one at the admission, a lock whose directory reads no numbers or other numbers than the tenure's descriptor reads, or a lock where it stated none at the admission, and where the tenure's descriptor gives no numbers there.
+/// The cut of a capture tenure whose stand's owner lock is not read as holding the directory the tenure admitted. At the admission, over a stand that states a lock whose directory [`held_form`] admitted, the tenure is cut with it where the one open of the held path fails, where the opened descriptor's metadata cannot be read or is of no directory, where the metadata behind the lock's own descriptor path cannot be read, and where the two reads give other numbers than each other. A refusal of [`held_form`] itself is cut with that refusal's words and not with these. Ahead of the zeroing, of the draw and of the serving stretch nothing is opened: the tenure is cut with it where its stand states no owner lock and stated one at the admission, where the metadata behind that lock's descriptor path cannot be read or gives other numbers than the tenure's descriptor, where the tenure's descriptor gives no numbers, and where the stand states a lock and stated none at the admission.
 pub(crate) const UNHELD: &str =
     "state-directory: the stand's owner lock does not hold the admitted directory";
 
@@ -150,13 +150,15 @@ pub(super) fn admitted_pinned_by<'a, S: Stand<'a>>(
     }
 }
 
-/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. A get that missed and the fill it queued are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures.
+/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those whose outcome the cell's form lists as a failed get (`cell_form::failed_gets`): a get that ended in an error and, over this tree's cell, a get that ended mismatched, whose read handed off other bytes and which the start commit's cell ends as an error. Of the rows that are a fill, `fills_refused` counts those the cache refused and `fills_failed` those that ended in an error: the two are counts of fills and of no get. A get that missed, and the fill it queued where that fill was acknowledged, are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures. A fill that the cache refused or that ended in an error is a row of `completed` as well and counts under `fills_refused` or `fills_failed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counted {
     pub(crate) completed: u64,
     pub(crate) hits: u64,
     pub(crate) refused: u64,
     pub(crate) failed: u64,
+    pub(crate) fills_refused: u64,
+    pub(crate) fills_failed: u64,
 }
 
 impl Counted {
@@ -166,7 +168,11 @@ impl Counted {
         match (op, outcome) {
             (Op::Get, Outcome::Hit) => self.hits += 1,
             (Op::Get, Outcome::Refused) => self.refused += 1,
-            (Op::Get, Outcome::Error) => self.failed += 1,
+            (Op::Get, failed) if super::cell_form::failed_gets().contains(&failed) => {
+                self.failed += 1;
+            }
+            (Op::Fill, Outcome::Refused) => self.fills_refused += 1,
+            (Op::Fill, Outcome::Error) => self.fills_failed += 1,
             _ => {}
         }
     }
@@ -208,6 +214,20 @@ pub(crate) struct Captured {
     pub(crate) intact: bool,
     /// The step that ended the tenure early, or what ended the pass early.
     pub(crate) cut: Option<Cut>,
+    /// `ended` records the pass's own early-end cause independently of `cut`. Proof completion or an owner cut alone leaves `ended` as `None`.
+    pub(crate) ended: Option<Cut>,
+    /// The capture span that stands open: its phase from behind the samples' opening line of it, its counts from the timed loop's return, and `None` again behind the samples' closing line of it. At the tenure's end it is so the span that a cut ended, or whose closing line the samples refused. `spans` records completed spans.
+    pub(crate) cut_span: Option<CutSpan>,
+}
+
+/// A capture span that did not close, as [`Captured::cut_span`] keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CutSpan {
+    pub(crate) phase: &'static str,
+    /// The rows the span sampled up to the timed loop's return: none for a span that was cut ahead of that loop.
+    pub(crate) rows: Counted,
+    /// The span's hits that the cell delivered from the draining state, read behind the timed loop's return, whatever ended the loop: a count above 0 cuts a span that ran to its end, and a span that another cause cut states the count as well. Each such hit is a row of `rows.hits` too.
+    pub(crate) drained_hits: u64,
 }
 
 impl Captured {
@@ -284,7 +304,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
     }
 }
 
-/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step and whose first reading behind a step of the paced rig `behind_us` keeps for the step after it, and what the tenure leaves. `left.cut` holds what ended the pass early until the tenure's own end is known.
+/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step and whose first reading behind a step of the paced rig `behind_us` keeps for the step after it, and what the tenure leaves. `left.ended` holds what ended the pass early, and `left.cut` is set at the tenure's end.
 pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     dir: PathBuf,
     plan: &'r Plan,
@@ -294,6 +314,28 @@ pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     read_us: &'r Cell<u64>,
     behind_us: &'r Cell<Option<u64>>,
     left: Captured,
+}
+
+/// What a span's timed loop left, from `ran`, the loop's result, `sampled`, the rows it sampled, and `drained`, the read of the span's hits that the cell delivered from the draining state: the span as the tenure's open span states it ([`CutSpan`]), and the span's end with its rows, or its cut. `drained` is read once, whatever `ran` holds, so a span that another cause cut states the count as a span whose loop ran to its end does. A count above 0 cuts a span whose loop ran to its end, and a loop that returned a cut keeps that cut, the first cause.
+pub(super) fn looped(
+    phase: &'static str,
+    ran: Result<u64, Cut>,
+    sampled: Counted,
+    drained: impl FnOnce() -> u64,
+) -> (CutSpan, Result<(u64, Counted), Cut>) {
+    let drained_hits = drained();
+    let open = CutSpan {
+        phase,
+        rows: sampled,
+        drained_hits,
+    };
+    let ended = ran.and_then(|end_us| match drained_hits {
+        0 => Ok((end_us, sampled)),
+        hits => Err(Cut::new(format!(
+            "{phase}: {hits} of its hits reported from the draining state"
+        ))),
+    });
+    (open, ended)
 }
 
 /// One reading of `clock` inside the run's limit.
@@ -386,7 +428,20 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         }
     }
 
+    /// Opens the capture span `phase` in the samples at `begin_us` and keeps it as the tenure's open span ([`Captured::cut_span`]), with no row counted: each exit between this call and the samples' closing line of the span leaves the span there.
+    fn begun(&mut self, phase: &'static str, begin_us: u64) -> Result<(), Cut> {
+        self.left.samples.begin(phase, begin_us, None)?;
+        self.left.cut_span = Some(CutSpan {
+            phase,
+            rows: Counted::default(),
+            drained_hits: 0,
+        });
+        Ok(())
+    }
+
     /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of the rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
+    ///
+    /// Behind the loop's return, `timed` states in the open capture span ([`Captured::cut_span`]) the rows the span sampled and the count of its hits that reported from the draining state, whatever the loop returned ([`looped`]): a span that another cause cut states that count as a span that ran to its end does. A span whose reader the storage refuses runs no loop and keeps the open span's count of no row.
     fn timed<'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
@@ -396,8 +451,10 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(u64, Counted), Cut> {
         let (plan, seed) = (self.plan, self.tape.header().seed);
         let classes = &plan.shape.classes;
-        let mut ops = Local::new(rig, tenure, seed, classes).ok_or_else(|| Cut::new("reader"))?;
         let load = phase == "load";
+        let Some(mut ops) = Local::new(rig, tenure, seed, classes) else {
+            return Err(Cut::new("reader"));
+        };
         let bounds = Bounds {
             concurrency: self.slots,
             cut_us: plan.limit_us,
@@ -420,12 +477,10 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         };
         let rows = (rows, classes.as_slice());
         let ran = run(&mut ops, &mut self.clock, rows, mode, bounds, &mut take);
-        let ended = ran.and_then(|end_us| match ops.drained().hit {
-            0 => Ok((end_us, sampled)),
-            hits => Err(Cut::new(format!(
-                "{phase}: {hits} of its hits reported from the draining state"
-            ))),
-        });
+        let (open, ended) = looped(phase, ran, sampled, || ops.drained().hit);
+        if !load {
+            self.left.cut_span = Some(open);
+        }
         ended.map_err(|cut| unwritten(cut, self.left.samples.rows()))
     }
 
@@ -462,7 +517,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
         left.encode_us = pass.encode_us();
-        left.cut = pass.ended_early().cloned();
+        left.ended = pass.ended_early().cloned();
         ended
     }
 
@@ -518,8 +573,8 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             .map_err(|_| Cut::new("capture-steady: no memory for the steady rows"))?;
         steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
-        self.left.samples.begin("steady", begin_us, None)?;
-        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it.
+        self.begun("steady", begin_us)?;
+        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it. The samples hold the steady span as opened by then, so a start that returns a cut leaves the span in `cut_span` with a count of zero rows.
         pass.borrow_mut().start(begin_us, || self.now())?;
         let replay = Mode::Open {
             begin_us,
@@ -530,7 +585,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
 
         let begin_us = self.now()?;
         let until_us = after(begin_us, plan.saturation_s)?;
-        self.left.samples.begin("saturation", begin_us, None)?;
+        self.begun("saturation", begin_us)?;
         let cycle = Mode::Cycle { until_us };
         let rows = (tape.saturation(), cycle);
         let closed_us = self.spanned(rig, tenure, pass, rows, ("saturation", begin_us))?;
@@ -564,7 +619,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let (end_us, sampled) = self.timed(&mut paced, tenure, rows, phase)?;
         let cpu_us = (cpu_begin.zip(thread_cpu_us())).map(|(begin, end)| end.saturating_sub(begin));
         let flight = pass.borrow_mut().close(end_us);
+        // The span stays the tenure's open span until the samples hold its closing line.
         self.left.samples.end(end_us)?;
+        self.left.cut_span = None;
         self.left.spans.push(Spanned {
             phase,
             length_us: end_us.saturating_sub(begin_us),
@@ -751,6 +808,8 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             encode_us: None,
             intact: false,
             cut: None,
+            ended: None,
+            cut_span: None,
         },
     };
     let cut = match slots {
@@ -759,7 +818,7 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             .err(),
         None => Some(Cut::new("concurrency")),
     };
-    let early = arm.left.cut.take();
+    let early = arm.left.ended.clone();
     Captured {
         cut: cut.or(early),
         ..arm.left

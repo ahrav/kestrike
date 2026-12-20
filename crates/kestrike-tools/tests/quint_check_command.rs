@@ -5,6 +5,8 @@
 //! that holds the stand-ins `quint`, `bin/java` and `bin/git` and the row's `entries`. The row holds the
 //! exit status, both streams and `written`, each entry the start made under the scratch directory: a
 //! directory, a file's text, or the SHA-256 and byte length of a text longer than 4096 characters.
+//! The head's `note` names each row that the frozen script gave again over a model that changed after
+//! that commit, and `models` holds that model's blob.
 //!
 //! [`held`] builds one scratch copy of the tool's inputs: the checkout's `scripts/tool.sh`, a workflow
 //! file with one `STABLE` pin, each regular file of the checkout's `quint/`, and a link to the test
@@ -73,8 +75,8 @@ const SCRIPT: &str = "quint/check.py";
 const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];
 const ROWS: usize = 66;
 const MACHINE: &str = "aarch64";
-/// The members of the document's head, in the recorder's order.
-const HEAD: [&str; 10] = [
+/// The members of the document's head, in the recorder's order, and the note behind them.
+const HEAD: [&str; 11] = [
     "commit",
     "blob",
     "python",
@@ -85,6 +87,7 @@ const HEAD: [&str; 10] = [
     "start",
     "environment",
     "models",
+    "note",
 ];
 /// The environment of each recorded start, to which a row's `environment` is added.
 const ENVIRONMENT: [(&str, &str); 2] =
@@ -307,7 +310,7 @@ fn row(value: &Value, at: usize) -> Result<Row, String> {
 
 /// `recorded` reads the document and refuses a head whose members differ from [`HEAD`], a head that
 /// names another commit, another blob of the script, another interpreter, machine, locale, recorder,
-/// start or environment, a list without rows, a row [`row`] refuses, a row name held twice, and a row
+/// start or environment, a note that is no text, a list without rows, a row [`row`] refuses, a row name held twice, and a row
 /// that names a model the head lacks.
 fn recorded(document: &Value) -> Result<Recorded, String> {
     let whole = object(document, "the document")?;
@@ -331,6 +334,7 @@ fn recorded(document: &Value) -> Result<Recorded, String> {
             ));
         }
     }
+    stated("note")?;
     let recorder = object(member(head, "recorder", "recorded")?, "recorded.recorder")?;
     if text(
         member(recorder, "name", "recorded.recorder")?,

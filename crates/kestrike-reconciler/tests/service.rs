@@ -316,11 +316,18 @@ mod init {
         assert_eq!(fs::read(&watermark).unwrap(), recorded);
     }
 
+    /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
+    /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         let scratch = Scratch::new("refused-config");
         let config = scratch.config(|config| config["tick_us"] = json!(0));
-        for name in ["init", "run"] {
+        let inputs = || {
+            ["config.json", "directory.json", "status.key"]
+                .map(|name| fs::read(scratch.path().join(name)).unwrap())
+        };
+        let original = inputs();
+        for name in ["init", "run", "verdict"] {
             let output = command(name, &config);
             assert_eq!(output.status.code(), Some(2), "{name}");
             assert!(
@@ -328,8 +335,10 @@ mod init {
                 "{name}: {}",
                 stderr(&output)
             );
+            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            assert!(inputs() == original, "{name}: a fixture file changed");
         }
-        assert!(!scratch.path().join("state").exists());
     }
 
     #[test]
@@ -338,6 +347,22 @@ mod init {
         let config = scratch.config(|_| {});
         assert_eq!(command("actuate", &config).status.code(), Some(2));
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
+    }
+
+    /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
+    /// usage names each of the three commands on a line of its own.
+    #[test]
+    fn verdict_with_no_config_exits_2_with_a_usage_that_names_three_commands() {
+        let output = binary(&["verdict".as_ref()]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: expected `--config <file>` after the command\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n"
+        );
     }
 }
 

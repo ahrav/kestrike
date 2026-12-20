@@ -27,6 +27,7 @@ use crate::python;
 use crate::stream::Unbuffered;
 use crate::temp_dir::{TempDirError, make_temp_dir};
 use crate::text::{Text, newlines, text};
+use crate::tla_check::command::{Untaken, created, first_made, scratch_parents};
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
@@ -306,7 +307,8 @@ fn run(
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
-            created(&path).map_err(|error| failed(&path, &error))?;
+            created(&path, &fs::DirBuilder::new())
+                .map_err(|error| failed(error.path(), error.error()))?;
             path
         }
         None => scratch(setting.environ)?,
@@ -728,57 +730,28 @@ fn pure(given: &OsStr) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&paths::pure_os(given.as_bytes())))
 }
 
-fn created(path: &Path) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let parent = pure(OsStr::from_bytes(&paths::parent_os(
-                path.as_os_str().as_bytes(),
-            )));
-            if parent == path {
-                return Err(error);
-            }
-            fs::create_dir_all(&parent)?;
-            fs::create_dir(path)
-        }
-        made => made,
-    }
+fn scratch(environ: &Environ) -> Result<PathBuf, Stop> {
+    first_made(scratch_parents(environ), |parent| {
+        make_temp_dir(PREFIX, parent)
+    })
+    .map_err(unmade)
 }
 
-fn scratch(environ: &Environ) -> Result<PathBuf, Stop> {
-    let named = ["TMPDIR", "TEMP", "TMP"]
-        .into_iter()
-        .filter_map(|name| environ::get(environ, name))
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let fixed = ["/tmp", "/var/tmp", "/usr/tmp"].map(PathBuf::from);
-    let working = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut tried = Vec::new();
-    for directory in named.chain(fixed).chain([working]) {
-        let directory = if directory == Path::new(".") {
-            directory
-        } else {
-            let joined = if directory.is_relative() {
-                std::env::current_dir().map_or(directory.clone(), |at| at.join(&directory))
-            } else {
-                directory
-            };
-            PathBuf::from(OsStr::from_bytes(&paths::normalize(
-                joined.as_os_str().as_bytes(),
-            )))
-        };
-        match make_temp_dir(PREFIX, &directory) {
-            Ok(made) => return Ok(made),
-            Err(TempDirError::Create(_)) => {
-                tried.push(Value::String(Text::from_os(directory.as_os_str())));
-            }
-            Err(error) => return Err(Stop::Failed(text!(directory, ": ", error.to_string()))),
+fn unmade(untaken: Untaken) -> Stop {
+    match untaken {
+        Untaken::Random { parent, error } => failed(&parent, &error),
+        Untaken::Exhausted { parent } => {
+            Stop::Failed(text!(parent, ": ", TempDirError::Exhausted.to_string()))
+        }
+        Untaken::Refused(tried) => {
+            let tried = tried
+                .iter()
+                .map(|parent| Value::String(Text::from_os(parent.as_os_str())))
+                .collect();
+            let listed = python::repr_3_9(&Value::Array(tried));
+            Stop::Failed(text!("No usable temporary directory found in ", listed))
         }
     }
-    let listed = python::repr_3_9(&Value::Array(tried));
-    Err(Stop::Failed(text!(
-        "No usable temporary directory found in ",
-        listed
-    )))
 }
 
 fn isoformat(now: SystemTime) -> Result<String, Stop> {

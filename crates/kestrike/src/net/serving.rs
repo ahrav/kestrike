@@ -259,15 +259,22 @@ impl Drop for Serving {
 /// among them.
 ///
 /// What stands behind the drop follows from those two calls. Where the restore took effect, a later SIGTERM
-/// meets the action the install replaced, whatever it was: it ends the process only where that action is the
-/// default one and a thread has the signal open. Where the restore was refused, the close handler stays the
-/// signal's action with no guard to read its flag. A caller that takes custody of a device installs the guard
-/// ahead of that custody and keeps it until its last release has ended.
+/// meets the action the install replaced, whatever it was, as the signal's delivery and the threads' masks
+/// have it: the default action ends the process once a thread has the signal open, an ignored signal does
+/// nothing, and a handler does what it does, which can be to end the process or, for the close handler that
+/// an earlier guard's refused restore left as the action, to set the request word. Where the restore was
+/// refused, the close handler stays the signal's action with no guard to read its flag. A caller that takes
+/// custody of a device installs the guard ahead of that custody and keeps it until its last release has
+/// ended.
 ///
-/// A statement that checks the install's result and names no guard drops the guard where the statement ends,
+/// A statement that checks the install's result and binds no guard drops the guard where the statement ends,
 /// and the drop gives the signal up again. The type is `must_use`, so a build that denies unused values
-/// refuses that statement and takes the one that names the guard. Both blocks are compiled where this item
-/// is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds neither:
+/// refuses the statement that leaves the value unused, `LabStop::install()?;`, as the second block below
+/// shows. It does not refuse `let _ = LabStop::install()?;`: the lint takes the value of a `let` statement
+/// as used, and the pattern `_` binds nothing, so that statement compiles, drops the guard where it ends
+/// and has the drop try to put back the replaced action. The guard holds the signal only while a binding
+/// with a name keeps it, as `_stop` does in the first block. Both blocks are compiled where this item is,
+/// under the lab cfg alone, so a run of the documentation's cases without that cfg holds neither:
 ///
 /// ```no_run
 /// #![deny(unused_must_use)]
@@ -302,8 +309,9 @@ impl LabStop {
     /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
     ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
     ///   a start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that
-    ///   action, which the holder may still install, fail to install or put back, and its caller holds no
-    ///   guard and no flag.
+    ///   action, which the holder may still install, fail to install or put back. The refused call returns no
+    ///   guard and no flag, and it leaves a guard its caller already holds, with that guard's flag and the
+    ///   request it reads, as they stood.
     /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
     /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
     ///   the install has tried to put the replaced action back, with no report of that attempt.
@@ -319,8 +327,12 @@ impl LabStop {
     /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
     /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
     /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
-    /// guards dates a request to a guard's life: a SIGTERM that was pending when the install opened the
-    /// signal reaches the handler inside the install, and the flag reads it.
+    /// guards dates a request to a guard's life: a SIGTERM that was pending for the installing thread when the
+    /// install opened the signal reaches the handler inside the install, and the flag reads it, and one
+    /// pending for the process does so while every other thread blocks it and no signal wait or `signalfd`
+    /// read on another thread takes it first. A SIGTERM pending for another thread stays pending there, so a
+    /// flag that reads unset at the install's return shows that no handler ran, and not that no SIGTERM is
+    /// pending.
     pub fn flag(&self) -> &AtomicBool {
         &REQUESTED
     }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use kestrike_tools::python::hexdigest;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, ran_within, top};
+use super::{Ran, Scratch, body, declaration, lane_script, listed, made, ran, ran_within, top};
 use crate::pre_push_checks::push::BINARY;
 use crate::rust_lane::tool::supervising;
 
@@ -122,7 +122,7 @@ impl Lane {
 
 fn lane(plan: &Plan<'_>) -> Lane {
     let script = lane_script();
-    let scratch = Scratch::new();
+    let scratch = made();
     let at = |name: &str| scratch.0.join(name);
     fs::create_dir(at("bin")).expect("the stand-ins' directory is made");
     fs::write(at("bin/cargo"), STAND_IN_CARGO).expect("the stand-in cargo is written");
@@ -1121,7 +1121,7 @@ fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and
         eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
         return;
     }
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let fifo = evidence.join("summary.md");
@@ -1144,7 +1144,7 @@ fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and
 
 #[test]
 fn an_owned_summary_that_fail_cannot_create_ends_fail_with_its_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("absent");
     let reason = "a refusal of the lane";
     let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
@@ -1183,7 +1183,7 @@ fn a_fifo_at_failure_txt_that_the_unlink_leaves_ends_fail_with_its_line_and_no_w
         eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
         return;
     }
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let fifo = evidence.join("failure.txt");
@@ -1212,7 +1212,7 @@ fn a_fifo_at_failure_txt_that_the_unlink_leaves_ends_fail_with_its_line_and_no_w
 /// `rm -f` exits 0 for a name under an absent directory, so the create is the step that fails.
 #[test]
 fn a_failure_txt_that_fail_cannot_create_ends_fail_with_its_line_and_the_summary_s() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("absent");
     let reason = "a refusal of the lane";
     let Ran { code, out, err } =
@@ -1252,7 +1252,7 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
     let mut ended = Vec::new();
     let mut expected = Vec::new();
     for put in rows {
-        let scratch = Scratch::new();
+        let scratch = made();
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
         let outside = scratch.0.join("outside.txt");
@@ -1326,7 +1326,7 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
 /// directory. If `fail` resolves `rm` to the cached stand-in for `summary.md`, the stale
 /// `summary.md` remains, and rm-calls.txt names that file.
 fn assert_fail_unlinks_by_the_standard_path_s_rm(owned: bool) {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(evidence.join("failure.txt"), "stale\n").expect("the stale record is written");
@@ -1406,7 +1406,7 @@ fn an_entry_at_the_staging_name_of_failure_txt_stays_and_fail_ends_with_the_crea
     let mut ended = Vec::new();
     let mut expected = Vec::new();
     for put in rows {
-        let scratch = Scratch::new();
+        let scratch = made();
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
         let outside = scratch.0.join("outside.txt");
@@ -1455,7 +1455,7 @@ fn an_entry_at_the_staging_name_of_failure_txt_stays_and_fail_ends_with_the_crea
 
 #[test]
 fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it_stands() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(scratch.0.join("other.txt"), "another writer's file\n")
@@ -1496,7 +1496,7 @@ fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it
 /// substitution of `fail`, so the write of the reason fails with `EFBIG`.
 #[test]
 fn a_failed_write_of_the_reason_leaves_failure_txt_in_place_and_fail_ends_with_the_create_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let reason = "a refusal of the lane";
