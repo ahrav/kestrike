@@ -132,8 +132,9 @@ pub(crate) enum Scenario {
     /// s3's volume stalls and the control plane reports it impaired to the end of the run; the stall clears after
     /// [`STALL_ROUNDS`] rounds.
     Impaired,
-    /// s3's volume stalls for [`BRIEF_ROUNDS`] rounds, short of a suspicion, and the control plane reports it impaired
-    /// for [`IMPAIRED_ROUNDS`] rounds.
+    /// s3's volume stalls for [`BRIEF_ROUNDS`] rounds and the control plane reports it impaired for
+    /// [`IMPAIRED_ROUNDS`] rounds. The stall ends in a hold: the standby is nominated while the owner's host reads
+    /// held, and each nomination, on the record ahead of the restart's bump, is refused `Stale`.
     ImpairedBrief,
     /// The faults of [`Scenario::ImpairedBrief`], with each running host rereading its zone's shard records every
     /// [`REREAD_ROUNDS`] rounds.
