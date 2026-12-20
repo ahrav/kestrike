@@ -493,8 +493,7 @@ pub(crate) fn host_silent() -> Twin<Members> {
     }
 }
 
-pub(crate) fn budget_attempts() -> Twin<Members> {
-    let limit = u64::from(crate::failover::records::ATTEMPTS_MAX);
+fn nine_tenths(limit: u64) -> Twin<Members> {
     let at = (limit * 9).div_ceil(10);
     Twin {
         fault: members(at, limit),
@@ -502,13 +501,16 @@ pub(crate) fn budget_attempts() -> Twin<Members> {
     }
 }
 
+pub(crate) fn budget_attempts() -> Twin<Members> {
+    nine_tenths(u64::from(crate::failover::records::ATTEMPTS_MAX))
+}
+
 pub(crate) fn budget_generation() -> Twin<Members> {
-    let limit = u64::from(u32::MAX) - 1;
-    let at = (limit * 9).div_ceil(10);
-    Twin {
-        fault: members(at, limit),
-        clean: members(at - 1, limit),
-    }
+    nine_tenths(u64::from(u32::MAX) - 1)
+}
+
+pub(crate) fn budget_lsn() -> Twin<Members> {
+    nine_tenths(crate::storage::LSN_LIMIT + 1)
 }
 
 pub(crate) fn store_regression_reconciler() -> Twin<StoreAlarm> {
@@ -744,7 +746,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 70] = [
+    let rows: [(&'static str, Build); 71] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1043,6 +1045,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("budget_generation", |row, f| {
             let generation = budget_generation().pick(f);
             zones(span(row), |_, z| z.budgets.generation = generation)
+        }),
+        ("budget_lsn", |row, f| {
+            let lsn = budget_lsn().pick(f);
+            zones(span(row), |_, z| z.budgets.lsn = lsn)
         }),
         ("store_regression_reconciler", |row, f| {
             let alarm = store_regression_reconciler().pick(f);

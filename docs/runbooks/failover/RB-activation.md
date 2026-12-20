@@ -520,23 +520,28 @@ default build opens the gate, and step 13 decides it.
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
   owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
-  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
-  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
-  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
-  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
+  real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
+  stages nothing, applies the read at the next pick and opens warm with the root gate's two root reads, writing nothing
+  to the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
+  checkpoint and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme`
+  record under a committed label that names the format ID of the tenure's roots, and the attach gate opens on the
+  driver's single-reach statement
+  (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
+  Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
   the next poll below that budget
   (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
-  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
-  read loading behind it and opens warm with the gate's two root reads
+  over the reserving test double, whose spent pick models the driver's false `drained` and runs no native poll, keeps
+  an overdue read loading behind it and opens warm with the root gate's two root reads
   (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
   and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
   the overdue probe read stays outstanding and applies at the next pick
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
-  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
-  through the real tick, stands in no test of this tree; until it and the real-device measurement stand, no gate
-  rests on the bound over the SPDK driver.
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
+  measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's

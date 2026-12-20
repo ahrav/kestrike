@@ -133,6 +133,9 @@ fn unmade(why: &dyn std::fmt::Display) -> Fault {
 
 /// A run's scratch directory with the worktree `tree` in it, and the judged commit the
 /// worktree was added at.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is code of
+/// the crate's `tools` test executable, and this type is library code of the receipt verifier,
+/// which cannot use a test target's module.
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,

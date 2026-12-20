@@ -13,8 +13,8 @@ use kestrike_tools::python::hexdigest;
 
 use crate::host_stop_support::step_one::{Change, ROWS, Reader, TEXTS};
 use crate::host_stop_support::{
-    START, Scratch, TARGET, bounds, gd2_mut, json, met, object, operator, package, past_limit,
-    rewrite, set, value,
+    START, TARGET, bounds, gd2_mut, json, met, object, operator, package, past_limit, rewrite,
+    scratch, set, snapshot, value, write,
 };
 
 /// A change of a JSON value.
@@ -26,8 +26,8 @@ type Boxed = Box<dyn Fn(&mut Value)>;
 /// file and the package's check, or the package's read past the limit, read in a scratch directory
 /// that holds the operator file beside a copy of the snapshot.
 fn read_row(change: Change) -> Result<(), Refusal> {
-    let scratch = Scratch::new("step-one");
-    scratch.snapshot();
+    let scratch = scratch("step-one");
+    snapshot(&scratch);
     let mut catalog = met();
     let (mut o, mut raw) = (operator(), package());
     let mut text = None;
@@ -59,13 +59,17 @@ fn read_row(change: Change) -> Result<(), Refusal> {
                 read_bytes(&path, &Text::from("a file within the limit"), limit)
                     .expect("the catalog and the operator file are read within the limit");
             }
-            let path = scratch.write("package.json", &raw);
+            let path = write(&scratch, "package.json", &raw);
             return read_bytes(&path, &Text::from("the package"), limit).map(drop);
         }
         Change::Evidence(evidence) => unreachable!("the run decides the row {evidence:?}"),
     }
     let gd2 = gd2_of(&catalog)?;
-    let path = scratch.write("operator.json", text.unwrap_or_else(|| json(&o)).as_bytes());
+    let path = write(
+        &scratch,
+        "operator.json",
+        text.unwrap_or_else(|| json(&o)).as_bytes(),
+    );
     let operator = read_operator(&path, &gd2, FILE_LIMIT)?;
     check_run(&raw, &operator, Number::from(START), &bounds()).map(drop)
 }
@@ -180,8 +184,8 @@ fn the_committed_fixtures_say_they_are_synthetic() {
 /// path with a NUL byte is refused with the library's words for it.
 #[test]
 fn values_exactly_at_their_bounds_are_admitted() {
-    let scratch = Scratch::new("bounds");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("bounds");
+    let snapshot = snapshot(&scratch);
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     let mut o = operator();
@@ -195,7 +199,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
         &["alarms", TEXTS[2]],
         Value::String(Text::from(alarm)),
     );
-    let path = scratch.write("operator.json", json(&o).as_bytes());
+    let path = write(&scratch, "operator.json", json(&o).as_bytes());
     let read = read_operator(&path, &gd2, FILE_LIMIT).expect("the bounds are admitted");
     let named = read
         .alarm(&Text::from(TEXTS[2]))
@@ -210,7 +214,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
     set(&mut admitted, &["deadline_seconds"], value("300"));
     let absolute = Text::from(snapshot.to_str().expect("a UTF-8 path"));
     set(&mut admitted, &["snapshot"], Value::String(absolute));
-    let path = scratch.write("admitted.json", json(&admitted).as_bytes());
+    let path = write(&scratch, "admitted.json", json(&admitted).as_bytes());
     let admitted = read_operator(&path, &gd2, FILE_LIMIT).expect("the operator file is admitted");
     assert_eq!(
         admitted.snapshot(),
@@ -271,7 +275,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
     assert_eq!(counters, limits);
 
     let limit = u64::try_from(raw.len()).expect("a length fits");
-    let path = scratch.write("package.json", &raw);
+    let path = write(&scratch, "package.json", &raw);
     let what = Text::from("the package");
     assert_eq!(
         read_bytes(&path, &what, limit).expect("a file of the limit"),
@@ -450,10 +454,10 @@ fn values_exactly_at_their_bounds_are_admitted_and_one_past_each_is_refused() {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     for (name, path, new, expected) in rows {
-        let scratch = Scratch::new("edges");
+        let scratch = scratch("edges");
         let mut o = operator();
         set(&mut o, path, value(&new));
-        let file = scratch.write("operator.json", json(&o).as_bytes());
+        let file = write(&scratch, "operator.json", json(&o).as_bytes());
         let found = read_operator(&file, &gd2, FILE_LIMIT)
             .and_then(|o| check_run(&package(), &o, Number::from(START), &bounds()));
         match (found, expected) {
@@ -474,14 +478,14 @@ fn values_exactly_at_their_bounds_are_admitted_and_one_past_each_is_refused() {
 /// instance the statuses lack is left out, and so is the standby of a shard another host owns.
 #[test]
 fn too_few_roles_or_an_unhealthy_or_unread_standby_aborts_on_reach_with_no_stop() {
-    let scratch = Scratch::new("standbys");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("standbys");
+    let snapshot = snapshot(&scratch);
     rewrite(&snapshot.join("hosts.jsonl"), |rows| {
         set(&mut rows[1], &["report"], Value::Null)
     });
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&operator()).as_bytes());
+    let path = write(&scratch, "operator.json", json(&operator()).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the fixture is admitted");
     let run = check_run(&package(), &o, Number::from(START), &bounds()).expect("admitted");
     let read = read_snapshot(
@@ -628,11 +632,11 @@ fn the_operator_bounds_are_admitted_at_their_edges_and_refused_past_them() {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     let outcome = |change: &dyn Fn(&mut Value)| {
-        let scratch = Scratch::new("bound-edges");
+        let scratch = scratch("bound-edges");
         let mut o = operator();
         edges(&mut o);
         change(&mut o);
-        let path = scratch.write("operator.json", json(&o).as_bytes());
+        let path = write(&scratch, "operator.json", json(&o).as_bytes());
         read_operator(&path, &gd2, FILE_LIMIT)
             .and_then(|o| check_run(&package(), &o, Number::from(START), &bounds()))
     };
@@ -676,8 +680,8 @@ fn the_operator_bounds_are_admitted_at_their_edges_and_refused_past_them() {
 /// admits a time exactly that age before the read and refuses one a second older.
 #[test]
 fn the_operator_bounds_read_as_their_own_keys() {
-    let scratch = Scratch::new("bounds-apart");
-    scratch.snapshot();
+    let scratch = scratch("bounds-apart");
+    snapshot(&scratch);
     let mut o = operator();
     for (bound, seconds) in [
         ("snapshot_max_age_seconds", "90"),
@@ -689,7 +693,7 @@ fn the_operator_bounds_read_as_their_own_keys() {
     }
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&o).as_bytes());
+    let path = write(&scratch, "operator.json", json(&o).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the deadline holds the two");
     let read = [
         o.snapshot_max_age_seconds(),
@@ -723,8 +727,8 @@ const ROLES: &str = r#"{"package_sha256":"30759c81708af91aa8ad1e953f902fb6001cb6
 /// refused as the mark is built.
 #[test]
 fn the_roles_mark_is_the_controllers_for_the_snapshot() {
-    let scratch = Scratch::new("roles");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("roles");
+    let snapshot = snapshot(&scratch);
     rewrite(&snapshot.join("shards.jsonl"), |rows| {
         for row in rows.iter_mut() {
             set(row, &["time"], value("100.25"));
@@ -736,7 +740,7 @@ fn the_roles_mark_is_the_controllers_for_the_snapshot() {
     });
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&operator()).as_bytes());
+    let path = write(&scratch, "operator.json", json(&operator()).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the fixture is admitted");
     let run = check_run(&package(), &o, Number::from(START), &bounds()).expect("admitted");
     let now = Number::from(START + 0.2);

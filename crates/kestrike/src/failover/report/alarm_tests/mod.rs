@@ -1682,9 +1682,31 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 70);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 71);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
+}
+
+/// `budget-lsn`, `budget-attempts` and `budget-generation` share one row form parameterized by `id`, `signal`,
+/// `control` and `clean`.
+#[test]
+fn the_lsn_budget_row_holds_its_siblings_form() {
+    let catalog = catalog();
+    let lsn = row(&catalog, "budget-lsn");
+    for (id, budget) in [
+        ("budget-attempts", "attempts"),
+        ("budget-generation", "generation"),
+    ] {
+        let mut sibling = row(&catalog, id);
+        assert_eq!(sibling["signal"], format!("zones.budgets.{budget}"));
+        assert_eq!(sibling["control"], format!("budget_{budget}"));
+        assert_eq!(sibling["clean"], format!("budget_{budget}.clean"));
+        sibling["id"] = "budget-lsn".into();
+        sibling["signal"] = "zones.budgets.lsn".into();
+        sibling["control"] = "budget_lsn".into();
+        sibling["clean"] = "budget_lsn.clean".into();
+        assert_eq!(sibling, lsn, "{id}");
+    }
 }
 
 /// The rows that page, a chosen subset of the protocol events whose numbers are all derived; the other such rows
@@ -3969,14 +3991,45 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         if row["source"] != "status" || !fed || unread.contains(&signal) {
             continue;
         }
-        let control = controls::history(row, row["control"].as_str().unwrap());
-        let mut gap = controls::history(row, row["clean"].as_str().unwrap()).remove(0);
-        let controls::Step::Status(parts) = &mut gap else {
+        let complete = |steps: &mut Vec<controls::Step>| {
+            for step in steps {
+                if let controls::Step::Status(parts) = step {
+                    for part in parts {
+                        part.flags.reports = true;
+                        part.flags.instances = true;
+                        part.flags.volumes = true;
+                    }
+                }
+            }
+        };
+        let mut control = controls::history(row, row["control"].as_str().unwrap());
+        complete(&mut control);
+        let mut gap = vec![controls::history(row, row["clean"].as_str().unwrap()).remove(0)];
+        complete(&mut gap);
+        let whole = gap.clone();
+        let controls::Step::Status(parts) = &mut gap[0] else {
             panic!("a status row")
         };
         parts[0].flags.store = false;
-        let steps = [control.clone(), vec![gap], control.clone()].concat();
+        let ended = [control.clone(), whole, control.clone()].concat();
+        assert_eq!(
+            fired(row, &ended).len(),
+            2,
+            "{signal}: a clean tick that read its store ends the run"
+        );
+        let steps = [control.clone(), gap, control.clone()].concat();
         assert_eq!(fired(row, &steps).len(), 1, "{signal}");
+        let mut partial = control.clone();
+        for step in &mut partial {
+            if let controls::Step::Status(parts) = step {
+                parts.iter_mut().for_each(|part| part.flags.store = false);
+            }
+        }
+        assert_eq!(
+            fired(row, &partial).len(),
+            1,
+            "{signal}: a control whose every tick reads the store flag false raises the row"
+        );
         let mut unguarded = row.clone();
         let store = |filter: &&Value| !COMPLETENESS.contains(&filter["field"].as_str().unwrap());
         let kept: Vec<Value> = filters(&row["guard"])
@@ -3988,7 +4041,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 17, "{covered:?}");
+    assert_eq!(covered.len(), 18, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

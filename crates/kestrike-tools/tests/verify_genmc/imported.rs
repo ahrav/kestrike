@@ -13,7 +13,7 @@ use super::{
     positive, put, read_json, sha256, shown, with,
 };
 use crate::fis_support::absent;
-use crate::genmc_declaration::{Scratch, array, member, object, string, text};
+use crate::genmc_declaration::{Stage, array, member, object, string, text};
 
 fn pr_cases() -> Vec<&'static str> {
     array(member(member(&EXPECTED, "profiles"), "pr"))
@@ -101,7 +101,7 @@ fn declared_inputs() -> Vec<String> {
 /// forged credit for evidence that yields a refusal.
 #[test]
 fn an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it() {
-    let scratch = Scratch::new("verify-imported");
+    let scratch = Stage::new("verify-imported");
     let host = Host::new(scratch.path().join("host"));
     let evidence = host.judged("pr", &[]);
     let verdict = host.credit("pr", "receipt.json");
@@ -301,7 +301,7 @@ fn marking(marker: &Path) -> String {
 /// stand-in cannot hide a start during the import.
 #[test]
 fn an_imported_checker_receipt_runs_and_reads_no_tool_its_identity_names() {
-    let scratch = Scratch::new("verify-tools");
+    let scratch = Stage::new("verify-tools");
     let host = Host::new(scratch.path().join("host"));
     let evidence = host.judged("pr", &[]);
     let (ldd_ran, rustc_ran) = (host.dir.join("ran-ldd"), host.dir.join("ran-rustc"));
@@ -344,7 +344,7 @@ fn an_imported_checker_receipt_runs_and_reads_no_tool_its_identity_names() {
 /// modules.
 #[test]
 fn a_scheduled_genmc_receipt_credits_every_record_its_run_judges() {
-    let scratch = Scratch::new("verify-scheduled");
+    let scratch = Stage::new("verify-scheduled");
     let host = Host::new(scratch.path().join("host"));
     host.judged("scheduled", &[]);
     let verdict = host.credit("scheduled", "receipt.json");

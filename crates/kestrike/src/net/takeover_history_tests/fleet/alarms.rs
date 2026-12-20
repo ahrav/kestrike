@@ -359,7 +359,9 @@ const ZONE_LOST: &[&str] = &[
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
-/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); a loss while
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); the flip to the
+/// replacement waits for the lost volume's detach to settle, and the shard has no live owner for longer than six
+/// statuses (`shard-silent`); a loss while
 /// another volume of the zone reads impaired holds the replacement until the operator releases it
 /// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
 /// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
@@ -423,7 +425,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Impaired => &["hold-device", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
-        LostAlone => &["hold-device", "volume-lost"],
+        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
         Correlated => &[
             "hold-device",
             "replacement-held",
