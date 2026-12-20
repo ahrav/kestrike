@@ -6289,6 +6289,29 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+#[test]
+fn a_lone_loss_whose_spare_s_host_is_lost_in_the_fence_wait_keeps_the_displaced_volume_active() {
+    let script = lost_alone_then_h0_crashes(|fleet| fleet.fencing(), None);
+    let crash = script.len() - 1;
+    let report = scripted(&Config::lost_alone(1), script);
+    assert!(report.hosts.fired[crash].is_some(), "H0's crash fired");
+    let shard = hosts::FAULTED as u32 + 1;
+    let volumes = &report.volumes;
+    assert_eq!((volumes.flipped, &volumes.cold), (0, &vec![]));
+    let displaced = report.shards[hosts::FAULTED].placement.volume;
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(
+        (last.generation.get(), last.active, last.owner.get()),
+        (3, displaced, H0)
+    );
+    assert_eq!((last.attempts, last.standby), (6, None));
+    assert!(last.spare.is_some_and(|(_, host)| host.get() == H0));
+    assert_eq!(recoveries_on_the_replacement(&report), []);
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    let unsettled = Verdict::Fail(oracles::UNSETTLED, format!("shard {shard}"));
+    assert_eq!(report.verdicts.settles, unsettled, "{}", report.summary());
+}
+
 /// A crash that drops the rising tenure of a fresh activation leaves the replacement's cold start to the return's
 /// restart. s3's volume is lost alone, and H0 crashes in the round its fresh activation acquired `(g 4, a 2)`,
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
