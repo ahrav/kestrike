@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "unit": "ebs-hit-path",
+  "independence": "single-session",
+  "rows": {
+    "ebs-hit-path-busy": {
+      "verdict": "sound",
+      "reason": "All five questions hold. 1: the metric's clock readings stand outside the surface, in the timed loop of the cell's harness, which the driver starts through check verify. crates/kestrike/src/storage/device/spdk/hardware_tests/cell/timed.rs reads the clock ahead of each poll at line 320, polls the volume at line 326, marks the turn busy or idle at line 327 and closes a busy turn at the next reading (lines 316 and 321). The three surface files read no clock. The region is the busy turns of the saturation's loop, which hold the volume's tick, the harness's settle with its byte comparison and the starts that follow, as the row's timing and policy.md state. The load, the parse of the samples file, the digest and the prints stand outside it. campaign-perf/bench/src/main.rs starts the check at line 226, takes busy_ns and hits from the BUSY line (src/verify.rs:204) and divides at line 253. The stretch of CAMPAIGN_SLOW is processor time spent behind the run (src/slow.rs:63, main.rs:247), added to busy_ns at main.rs:248 from the reading that ends the spend. The readings stand in the cell's harness and in no file under campaign-perf/bench/, which is where policy.md places the count; the driver digest of this entry does not cover timed.rs, which the freeze commit fixes for both arms. 2: main.rs:208 reads CAMPAIGN_SEED, main.rs:222 takes seeds[CAMPAIGN_SEED mod n] of campaign-perf/bench/workload.json and src/verify.rs:59 passes it as --seed. The measure builds its tape from that seed and the owner's workload file, and no statement tests for one seed or one input. 3: src/work.rs:9 folds the judge's seed, the samples header's kind, seed and workload digest, each distinct row (op, key, bytes, outcome) of the load, saturation and refill phases and each distinct pair (op, outcome) of the steady and restart phases, from every row of the run's samples file (src/samples.rs:165). A row's outcome is the harness's verdict on what the surface returned for that call (cell/ops.rs:607: a hit only where every chunk matched its key's pattern and the identity and the lengths hold), so a wrong result of any call adds a row that is no hit and moves the digest, and check verify ends such a run before a WORK line. The digest leaves out how many gets the saturation completed, which differs between runs of one seed. 4: mutant 1 stands on crates/kestrike/src/storage/volume/read.rs:242, which the run executes for each chunk the harness compares (cell/ops.rs:551), and the assertion at campaign-perf/bench/check/src/measuring.rs:250 rejects it. 5: metric busy_ns_per_hit, direction lower, min_effect 0.005, design_effect 0.0075, max_block_regression 0.05 and the guardrails hit_throughput higher 0.01, fill_throughput higher 0.01, verified_hits higher 0.01 and hit_p99_us lower 0.01 equal the owner's block.",
+      "row_sha256": "1c8067d7ad86d075db11f3530b3a5501d384bccc98701cf7594cf5aa34954d0d",
+      "inputs": {
+        "driver": {
+          "campaign-perf/bench/.gitignore": "100644 b83d22266ac8aa2f8df2edef68082c789727841d",
+          "campaign-perf/bench/Cargo.lock": "100644 4a84be9e6ce52bfef79056be9204041ec72a4677",
+          "campaign-perf/bench/Cargo.toml": "100644 1218a3c99bd9306d6335605cdca3dc9680cc2468",
+          "campaign-perf/bench/check/.gitignore": "100644 b83d22266ac8aa2f8df2edef68082c789727841d",
+          "campaign-perf/bench/check/Cargo.lock": "100644 c60c5702153968fd2ba91bd48310168a740c1295",
+          "campaign-perf/bench/check/Cargo.toml": "100644 63e123e7f19e24caa85d146f629ac8b4d3d86e9e",
+          "campaign-perf/bench/check/src/building.rs": "100644 e9412ca967e4a5b92d6f9db4d772e3c773e9ab01",
+          "campaign-perf/bench/check/src/building_tests.rs": "100644 88d12339f64bcff6c3e2dff3c5c12c29dbe749b5",
+          "campaign-perf/bench/check/src/contract_tests.rs": "100644 859a9e61d5aa1acee853cfba7d8d24ecb7dc2ff2",
+          "campaign-perf/bench/check/src/custody.rs": "100644 f15d84f47708ea02468252b5acb97eeca9299060",
+          "campaign-perf/bench/check/src/custody_tests.rs": "100644 ecb2570897302bd8f0b1fdf4a0694b0610664805",
+          "campaign-perf/bench/check/src/main.rs": "100644 61c8e6de67f3329e0cb0aad4ec4a75e70f1e3c3b",
+          "campaign-perf/bench/check/src/main_tests.rs": "100644 c059aeca7b9265f5cc75cb75899df6336460f5bf",
+          "campaign-perf/bench/check/src/measuring.rs": "100644 e9876e4e690205065729599bcd39cb77e75017d1",
+          "campaign-perf/bench/check/src/measuring_tests.rs": "100644 8cabbf0112d35ccec8409cc451556ed6aa2fcf25",
+          "campaign-perf/bench/check/src/recipe.rs": "100644 fe91f8b7c34d3ef39abd56d4dccd3097b852d6c0",
+          "campaign-perf/bench/check/src/recipe_tests.rs": "100644 475f75b9b998b9df028da933a1a3f7a74f8982d2",
+          "campaign-perf/bench/check/src/samples.rs": "100644 37d5bca51bab64a5019e1b90287b2c55b63cbd50",
+          "campaign-perf/bench/check/src/samples_tests.rs": "100644 b49c66a75d5bd4d54ee030055eb925c0bf92b762",
+          "campaign-perf/bench/check/src/system.rs": "100644 80e0e8e48a143acde7a24aa6e79818a65101f027",
+          "campaign-perf/bench/check/src/system_tests.rs": "100644 c864cc871fd037c2c33ad13c7fafc86f3b98f3a7",
+          "campaign-perf/bench/check/src/tree.rs": "100644 a6a440da5e5a8633027d9bcf4f772958374d5df0",
+          "campaign-perf/bench/check/src/tree_tests.rs": "100644 e0f714ac666c6dcc84bdaa4ba19ce5e478be120e",
+          "campaign-perf/bench/ebs-hit-path/run.json": "100644 1f737433729c031ef3f4c6db32313dac3fc83785",
+          "campaign-perf/bench/shape.json": "100644 1698ef278763163b89438009ccc2c64b7d9f9c93",
+          "campaign-perf/bench/src/json.rs": "100644 881ae39796a6a8f4d2c5c5d9597e9686e5184ee3",
+          "campaign-perf/bench/src/json_tests.rs": "100644 fa80ffce3e138b4428f80bd79954c8fdd6a0f7d2",
+          "campaign-perf/bench/src/main.rs": "100644 90e58b284696dfa7b9de615222a2dd9834439e7e",
+          "campaign-perf/bench/src/main_tests.rs": "100644 d7ac183517a7cb93ba4a3fbcbd717e40a9920eda",
+          "campaign-perf/bench/src/samples.rs": "100644 4e7e7fba0651e274169bb92b0cbf5e8f14d281ef",
+          "campaign-perf/bench/src/samples_tests.rs": "100644 278d584afb911bcbfd63edba5b69fc959f4a18b4",
+          "campaign-perf/bench/src/sha256.rs": "100644 c7c7a4589d259e1bf5f9db0ddd237f4cc4e3687f",
+          "campaign-perf/bench/src/sha256_tests.rs": "100644 974bf07ff11f1c731b38fad6537271cf0864bd5e",
+          "campaign-perf/bench/src/slow.rs": "100644 e65ad1f06a673b4b7bfd7b44ab676a32fc1b5373",
+          "campaign-perf/bench/src/slow_tests.rs": "100644 92c630d3b8a667d2bdac2c8db366e974b344481d",
+          "campaign-perf/bench/src/verify.rs": "100644 3d9dffd1af791d58abe37675ef7b21db7c5a9885",
+          "campaign-perf/bench/src/verify_tests.rs": "100644 2dc15f76d57b8f3f6576da553287bdbc615bbea8",
+          "campaign-perf/bench/src/work.rs": "100644 3d29a4bf167d05865d7d62339f8247d089d6ad43",
+          "campaign-perf/bench/src/work_tests.rs": "100644 3789a287f515c71d5defea7b1450d5c36c5d613e",
+          "campaign-perf/bench/workload.json": "100644 91b2af36568bc6106d027b7bb6f63df9b28b2dcf"
+        },
+        "build": {
+          "commands.build": "3b3d4f2b665aa5a067c8e5810266cf9cd79b7e1c5fcf82a9e65a319279ad3539",
+          "commands.correctness": "7d9989966d3ddb6fe69435bd3aebeae11b6a4cf8ffd5909731842a20119a2429",
+          "env": "a96d064cf949ea3201af7f4292c83a24736b2de217733a9657781509499c7c97",
+          "env_pass": "294c95128509f1ba0384b8c0367113d465ace530bf2f994c19303d54d6fa5d2c",
+          "host": "48f32a2382d670f8876a2dcb9e432910f7da95b00eb1038e3bfaef0844dba9a2",
+          "measure": "0393ab26cc65281eb9b1a5c0fc68cd2f8fd68bf0129d451d9f54219b30e2392a",
+          "tools": "0f0b4ab008740959efa354b53c5f2a9b1354ee70e4e5fcfd0d4b0ef57bfdd41e",
+          "unit": "ef9d0475e818e78d20ee1079726427538ebc8b557705795c59d60390eabc7372"
+        },
+        "scripts": {
+          "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md": "100644 569178ff8caedcbb04b68cffcd130bc6513aa68d"
+        },
+        "mutants": [
+          "627c8ff754f4b66e87c31bfcd636e4c8753b88cf09477adc56a7d2a1a1da54ea"
+        ],
+        "surface": "f53dc0ee81efca9f31bc19b7ac851e04d8d08dc858179611a7492346c1673387"
+      }
+    }
+  }
+}
