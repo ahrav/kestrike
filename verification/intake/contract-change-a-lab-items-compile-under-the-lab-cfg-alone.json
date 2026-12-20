@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-lab-items-compile-under-the-lab-cfg-alone",
+  "kind": "contract-change",
+  "changed": "The lab door gains one item, the provision (lab_provision in host/provision.rs, with the value LabProvision it returns, whose methods write a lab host's three files and reset a cycle's records behind the admission of the configuration's places), and the provision calls the assignment's signer, which now compiles for tests and under the lab cfg (failover/assignment.rs) and is the crate's own. The invariant of a-lab-items-compile-under-the-lab-cfg-alone gains two clauses: the signer is left out of what a build with neither test nor the lab cfg compiles of its file, so no default build signs an assignment, and each fn sign of that file is declared pub(crate) fn sign, so a lab build's binary signs through the provision alone. The clauses on the lab items, the door and the fixture clock stand as they were and now hold the new item.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-lab-items-compile-under-the-lab-cfg-alone",
+    "reason": "The record held the lab items of the file store's client, the configured listing, the SIGTERM guard and the lab clock. A lab build's init signs an assignment for its own host, so the record now also holds the signer to tests and the lab cfg, with two controls that plant the signer under a widened attribute and with its attribute on another item and one that plants it declared pub fn, and it lists the provision and the value it returns among the items with a control for each."
+  }
+}
