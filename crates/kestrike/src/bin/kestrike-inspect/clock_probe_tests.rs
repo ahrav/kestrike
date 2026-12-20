@@ -1,7 +1,7 @@
 //! The word's decisions, over words and readings the cases write out and a clock that only the cases move: the
 //! lines `report` prints with the exit status they stand for, how long `take` goes on reading, what `words`
 //! takes from a command line, the wait that `wait` builds from it, and the report `reported` writes over two
-//! inputs that give nothing.
+//! inputs that give nothing and over a fresh segment that the case writes behind the reader's construction.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -387,4 +387,135 @@ fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
             )
         );
     }
+}
+
+/// The monotonic clock's sample, in nanoseconds since its origin.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the case stamps a segment for the production reader, which compares it with the host's own monotonic clock: the use lies outside simulation"
+)]
+fn monotonic_ns() -> u64 {
+    let mut sample = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `sample` is a valid `timespec`, which the call writes and nothing else reads meanwhile.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut sample) };
+    assert_eq!(read, 0, "the monotonic clock reads");
+    u64::try_from(sample.tv_sec).unwrap() * 1_000_000_000 + u64::try_from(sample.tv_nsec).unwrap()
+}
+
+/// The 80 bytes of a protocol v2 segment behind an update of the daemon at the monotonic instant `as_of`:
+/// generation 4, void an hour behind `as_of`, a bound of 500 µs, the marker `MARKER`, a drift rate of zero,
+/// the status synchronized and disruption support on. A trusted reading of it is twice the bound wide.
+fn fresh_segment(as_of: u64) -> Vec<u8> {
+    let mut bytes = vec![0; 80];
+    bytes[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
+    bytes[8..12].copy_from_slice(&80u32.to_le_bytes());
+    bytes[12..14].copy_from_slice(&2u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&4u16.to_le_bytes());
+    let void_after = as_of + 3_600_000_000_000;
+    for (at, instant) in [(16, as_of), (32, void_after)] {
+        bytes[at..at + 8].copy_from_slice(&(instant / 1_000_000_000).to_le_bytes());
+        bytes[at + 8..at + 16].copy_from_slice(&(instant % 1_000_000_000).to_le_bytes());
+    }
+    bytes[48..56].copy_from_slice(&BOUND.to_le_bytes());
+    bytes[56..64].copy_from_slice(&MARKER.to_le_bytes());
+    bytes[68..72].copy_from_slice(&1i32.to_le_bytes());
+    bytes[72] = 1;
+    bytes
+}
+
+/// The bound of the fresh segment's snapshot, in nanoseconds.
+const BOUND: u64 = 500_000;
+const MARKER: u64 = 0xD15C;
+
+/// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
+/// case constructs the reader over two files it owns and then writes the segment with an `as_of` sampled behind
+/// that construction, so the writer's update stands behind the reader's floor, and calls `reported` with a
+/// bound of zero and a clock that stands still. On x86-64 the reading is trusted and twice the bound wide: with
+/// that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1 as wider. On
+/// AArch64 the reader withholds trust by the writer's order, and the run ends 1 behind two passing reads.
+#[test]
+fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "kestrike-clock-probe-fresh-{}-{}",
+        std::process::id(),
+        monotonic_ns()
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    let mut device = [0; 24];
+    device[..4].copy_from_slice(&0x4B4C_4356u32.to_le_bytes());
+    device[16..].copy_from_slice(&MARKER.to_le_bytes());
+    std::fs::write(&marker, device).unwrap();
+    std::fs::write(&segment, fresh_segment(0)).unwrap();
+    let arch = std::env::consts::ARCH;
+    for (width, inside) in [(2 * BOUND, true), (2 * BOUND - 1, false)] {
+        let settings = format!(
+            "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 100000000 --max-uncertainty-ns {width} --wait-ms 0"
+        );
+        let paths = [
+            "--segment".into(),
+            segment.clone().into_os_string(),
+            "--marker".into(),
+            marker.clone().into_os_string(),
+        ];
+        let words = words(
+            paths
+                .into_iter()
+                .chain(settings.split(' ').map(OsString::from)),
+        )
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let reader = SegmentV2::open(
+            &words.segment,
+            &words.marker,
+            words.scale.1,
+            words.read_attempts,
+            words.bracket_limit_ns,
+        )
+        .unwrap();
+        std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
+        let mut out = Vec::new();
+        let status = reported(
+            &words,
+            reader,
+            arch,
+            &mut out,
+            || Duration::ZERO,
+            |_| panic!("a bound of zero is followed by no pause"),
+        )
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 4, "{out}");
+        assert_eq!(
+            lines[0],
+            format!(
+                "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=100000000 max-uncertainty-ns={width} wait-ms=0 arch={arch}"
+            )
+        );
+        assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");
+        if cfg!(target_arch = "x86_64") {
+            let judged = if inside { "inside" } else { "wider" };
+            assert!(
+                lines[3].starts_with("read=3 trust=trusted cause=none earliest="),
+                "{out}"
+            );
+            assert!(
+                lines[3].ends_with(&format!(" width={judged} readings=1 waited-ms=0")),
+                "{out}"
+            );
+            assert_eq!(status, u8::from(!inside), "{out}");
+        } else {
+            assert_eq!(
+                lines[3],
+                "read=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0"
+            );
+            assert_eq!(status, 1);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

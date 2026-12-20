@@ -247,8 +247,8 @@ fn a_writerless_fifo_is_refused_without_blocking() {
 ///
 /// The reader trusts a snapshot only where the writer's update falls between the reader's construction and its
 /// reading, which no file written before the program's start can show. So no case here reads `trusted` or
-/// `UnorderedWriter`: the library's cases over the reader and the unit cases of the word's two functions hold
-/// those results.
+/// `UnorderedWriter`: the library's cases over the reader and the cases of the program's unit target hold those
+/// results, one of them over a segment it writes behind the reader's construction in its own thread.
 mod clock_probe {
     use std::ffi::{OsStr, OsString};
     use std::fs;
