@@ -4981,7 +4981,8 @@ impl<'c> Fleet<'c> {
             let accepted = serving.unrouted == flight.unrouted;
             let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
             let world = &mut self.cells[at].world;
-            serving.record(world, n, &[first(n)], (outcome, flight.bytes, accepted));
+            let got = (outcome, flight.bytes, accepted);
+            serving.record(world, n, &[first(n)], got, flight.surfaced);
             if exact && accepted {
                 assert_eq!(
                     serving.tenure, flight.tenure,

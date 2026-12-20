@@ -15236,6 +15236,90 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     assert_eq!(bytes, &[7]);
 }
 
+/// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
+/// its client surfaced join the shard's history as one read cut short. s1's owner takes a neighbour GET of object 6
+/// and, two turns behind the send, has its one DATA fragment on the link. It then withdraws under a recorded
+/// holder, as its duties withdraw it once the volume record ends its attach, and sends no COMPLETE. The client
+/// hands the fragment to the application in the next turn, and its retries run out against the withdrawn owner.
+/// The read is judged against the object's content under the GET's tenure, with the route's high-water and the
+/// client's admission of the turn the bytes surfaced: the shard's history passes with it, and the GET settles
+/// unserved.
+#[test]
+fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_short() {
+    use super::super::{Answer, Event, content, first};
+    use crate::failover::serving::{Cause, Event as Authority};
+    let (at, n) = (1, 6);
+    let config = Config::lost_alone(10);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let mut met = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let (events, settled) = (
+            fleet.cells[at].world.events.len(),
+            fleet.neighbours.len(),
+        );
+        fleet.send(live, at, n, Purpose::Neighbour);
+        let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
+            let gets = fleet.flights.iter().filter(|get| get.at == at);
+            gets.map(|get| get.bytes.clone()).collect()
+        };
+        fleet.turn(live);
+        fleet.turn(live);
+        assert_eq!(
+            surfaced(fleet),
+            [Vec::<u8>::new()],
+            "premise: two turns behind the send the GET is in flight with no byte surfaced"
+        );
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+        (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+        fleet.turn(live);
+        assert_eq!(
+            surfaced(fleet),
+            std::slice::from_ref(&whole),
+            "premise: the client surfaced the DATA the owner sent ahead of its withdrawal, with no outcome"
+        );
+        fleet.drain(live)?;
+        let judged = fleet.cells[at].judged();
+        let reads: Vec<Event> = fleet.cells[at].world.events.drain(events..).collect();
+        let gets: Vec<(usize, bool)> = (fleet.neighbours[settled..].iter())
+            .map(|get| (get.at, get.served))
+            .collect();
+        met = Some((tenure, reads, gets, judged));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (tenure, reads, gets, judged) = met.expect("the GET settled");
+    let [
+        Event::Read {
+            n: read,
+            tenure: of,
+            high_water,
+            accepted,
+            answer: Answer::Cut(label, bytes),
+        },
+    ] = &reads[..]
+    else {
+        panic!("the GET added no single read cut short to the history");
+    };
+    assert_eq!(
+        (*read, *of, *high_water, *accepted),
+        (n, tenure, Some(tenure), true)
+    );
+    assert!(*label == first(n), "the object's first label");
+    assert_eq!(bytes, &whole, "the one fragment the client surfaced");
+    assert_eq!(gets, [(at, false)], "the GET settles unserved");
+    assert_eq!(judged, Judged::Passed, "the shard's history with the cut");
+}
+
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
 /// delayed rounds for each delay drawn, each at least `LINK_ROUNDS` and together the run's delayed rounds, and one
 /// message at least; a run that drew none delayed neither a round nor a message. Equal totals do not pass for a

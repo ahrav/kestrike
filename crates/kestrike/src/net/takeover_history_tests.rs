@@ -219,7 +219,9 @@ enum Answer {
     /// The owner found the label's record and its header failed the read's checks; no byte was surfaced.
     Unreadable(Label),
     /// The client surfaced these bytes, a prefix of the label's content, and the read then ended without its
-    /// completion.
+    /// completion. The history states the read to the oracle as the owner's read delivered it: the owner hands off
+    /// verified chunks alone, so bytes that reach the record's last byte are a complete delivery, and bytes short
+    /// of it a failed read over its prefix.
     Cut(Label, Vec<u8>),
     Missing,
     /// Any other outcome, with no byte surfaced.
@@ -375,8 +377,12 @@ impl Event {
                     }
                     Answer::Cut(label, bytes) => {
                         let op = script.lookup(key, Outcome::Hit, Some(*label));
-                        let lost = Outcome::Damaged(Failure::Lost);
-                        script.deliver_sized(op, key, *label, lengths, lost, bytes.clone());
+                        let whole = bytes.len() as u64 == u64::from(METADATA) + BODY;
+                        let delivered = match whole {
+                            true => Outcome::Complete,
+                            false => Outcome::Damaged(Failure::Lost),
+                        };
+                        script.deliver_sized(op, key, *label, lengths, delivered, bytes.clone());
                     }
                     Answer::Missing => {
                         script.lookup(key, Outcome::Missing, None);
@@ -2597,25 +2603,40 @@ impl<'w> Serving<'w> {
 
     /// Records the outcome of a GET of object `n`, with the route's high-water now and whether the client admitted
     /// the response: a complete read as a hit of the label of `labels` whose bytes it returned, or of the first when
-    /// it returned none of them; a failed header check as an unreadable hit of the first label; a miss; any other
-    /// outcome as a refusal. Only a complete read may have surfaced bytes. Returns whether the read completed.
+    /// it returned none of them; a failed header check as an unreadable hit of the first label; a miss; a read that
+    /// ended `Incomplete` behind bytes its client surfaced as a read cut short; any other outcome as a refusal. A
+    /// read cut short is judged as of its cut: it names the label of `labels` whose content its bytes begin, or the
+    /// first when they begin none of them, and carries the high-water and the admission of `cut`, the turn its
+    /// first byte surfaced. A caller whose rounds ran no other actor between that turn and this call passes no
+    /// `cut`, and the read is judged as of the call. Only a complete read and a read cut short may have surfaced
+    /// bytes. Returns whether the read completed.
     fn record(
         &self,
         world: &mut World,
         n: u8,
         labels: &[Label],
         got: (Fetched, Vec<u8>, bool),
+        cut: Option<(Option<Tenure>, bool)>,
     ) -> bool {
         let (outcome, bytes, accepted) = got;
         let complete = outcome == Fetched::Complete;
+        let cut_short = matches!(outcome, Fetched::Incomplete(_)) && !bytes.is_empty();
         assert!(
-            complete || bytes.is_empty(),
+            complete || cut_short || bytes.is_empty(),
             "object {n}: {outcome:?} surfaced bytes"
         );
+        let (high_water, accepted) = match cut {
+            Some(seen) if cut_short => seen,
+            _ => (world.high_water(), accepted),
+        };
         let answer = match outcome {
             Fetched::Complete => {
                 let returned = labels.iter().find(|&&label| content(n, label) == bytes);
                 Answer::Hit(*returned.unwrap_or(&labels[0]), bytes)
+            }
+            Fetched::Incomplete(_) if cut_short => {
+                let begun = (labels.iter()).find(|&&label| content(n, label).starts_with(&bytes));
+                Answer::Cut(*begun.unwrap_or(&labels[0]), bytes)
             }
             Fetched::Failed(Status::IntegrityError) => Answer::Unreadable(labels[0]),
             Fetched::Missing => Answer::Missing,
@@ -2624,7 +2645,7 @@ impl<'w> Serving<'w> {
         world.events.push(Event::Read {
             n,
             tenure: self.tenure,
-            high_water: world.high_water(),
+            high_water,
             accepted,
             answer,
         });
@@ -2635,7 +2656,7 @@ impl<'w> Serving<'w> {
     fn read(&mut self, world: &mut World, n: u8, labels: &[Label]) -> bool {
         let id = self.send(object_key(n));
         let got = self.finish(id);
-        self.record(world, n, labels, got)
+        self.record(world, n, labels, got, None)
     }
 
     /// Reads every object the history knows; returns the objects that completed, ascending.
@@ -4035,6 +4056,47 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     assert_eq!(world.evidence(), before);
 }
 
+/// A read cut short is held to one version of its object. C serves the cut, and a GET of object 1 is recorded as
+/// ended `Incomplete(OwnerUnavailable)` behind bytes its client surfaced. The first label's whole record passes the
+/// history. Bytes that begin as the first label's content and go on as the object's content under a second label
+/// fail it: at the record's length as a complete delivery of other bytes, and short of it as a failed read outside
+/// the verified prefix.
+#[test]
+fn a_read_cut_short_over_bytes_that_splice_two_versions_fails_the_history() {
+    let (whole, other) = (content(1, first(1)), content(1, Label(101)));
+    let (at, short) = (whole.len() / 2, whole.len() - 4);
+    let splice = |len: usize| [&whole[..at], &other[at..len]].concat();
+    let bytes_rule = "a complete read returned bytes other than the label's content";
+    let prefix_rule = "a failed read exposed bytes outside the verified prefix";
+    let arms = [
+        (whole.clone(), None),
+        (splice(whole.len()), Some((Obligation::Bytes, bytes_rule))),
+        (splice(short), Some((Obligation::Contain, prefix_rule))),
+    ];
+    for (bytes, rule) in arms {
+        assert_eq!(
+            whole.starts_with(&bytes),
+            rule.is_none(),
+            "premise: the two versions differ behind the splice"
+        );
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let cut = (Fetched::Incomplete(Status::OwnerUnavailable), bytes, true);
+            let complete = c.record(world, 1, &[first(1)], cut, None);
+            assert!(!complete, "a read cut short is no complete read");
+        });
+        match rule {
+            Some(rule) => assert_eq!(violated(world.judged()), rule),
+            None => drop(
+                world
+                    .judged()
+                    .unwrap_or_else(|verdict| panic!("{verdict:?}")),
+            ),
+        }
+    }
+}
+
 /// What the client's route does with a reply of a deposed tenure, and the control "omit session check", under each
 /// owner clock strategy. C takes the volume over and serves. A GET's reply is read from the device and waits on the
 /// link while C stops answering its peers; the reconciler designates D, D takes the volume over and preempts C, and
@@ -4106,7 +4168,7 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
                 assert_eq!(got.1, content(1, first(1)), "the reply's bytes surfaced");
             }
             if complete || !planted {
-                let surfaced = c.record(world, 1, &[first(1)], got);
+                let surfaced = c.record(world, 1, &[first(1)], got, None);
                 assert_eq!(surfaced, planted, "the deposed reply is surfaced");
             } else {
                 // The client surfaced the reply's bytes and the read ended incomplete.
