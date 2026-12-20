@@ -102,22 +102,26 @@ fn uploaded(scene: &mut Scene<'_, '_>, name: u8, label: Label) -> (Recorder, Vec
 }
 
 /// The index bindings and raw media of a fresh scene and of one after a live
-/// upload agree with the registry.
+/// upload agree with the registry, and a lookup by key finds each bound key
+/// among the two bindings and no key the index does not bind.
 #[test]
 fn bindings_and_raw_media_agree_with_the_registry() {
     scene(&PRINCIPALS, |mut scene| {
         let mut registry = registry();
         assert_eq!(checked(&scene, &registry), Ok(1));
+        assert!(bound(&scene, 1) && !bound(&scene, 6));
         let (_, object) = uploaded(&mut scene, 6, Label(6));
         registry.register(key(6), Label(6), 0, object);
         assert_eq!(checked(&scene, &registry), Ok(2));
+        assert!(bound(&scene, 1) && bound(&scene, 6) && !bound(&scene, 2));
     });
 }
 
 /// A binding whose key has no registered content fails `History`; one
 /// byte changed anywhere in a bound record's header, chunk table or payload
-/// fails `Bytes`; a verified record whose payload is not the key's
-/// registered content fails `Bytes` by its own rule.
+/// fails `Bytes` and leaves its key unbound to a lookup; a verified record
+/// whose payload is not the key's registered content fails `Bytes` by its
+/// own rule.
 #[test]
 fn an_unexpected_binding_and_a_raw_corruption_fail_their_obligations() {
     scene(&PRINCIPALS, |mut scene| {
@@ -129,6 +133,7 @@ fn an_unexpected_binding_and_a_raw_corruption_fail_their_obligations() {
         scene(&PRINCIPALS, |scene| {
             flip(&scene, at);
             assert_eq!(checked(&scene, &registry()), Err(RECORD), "byte {at}");
+            assert!(!bound(&scene, 1), "byte {at}");
         });
     }
     scene(&PRINCIPALS, |scene| {

@@ -1254,15 +1254,14 @@ struct Mixed<'w, 's, 'm> {
     scratch: Scratch,
 }
 
-/// The storage lenses' output buffers, reused across turns so reading a
-/// binding allocates only while a buffer grows. This `Scratch` stays apart
-/// from the tools crate's checked helper: it holds buffers and names no
-/// directory.
+/// The storage lenses' output buffers, reused across turns so listing the
+/// bindings and the slots' facts allocates only while a buffer grows. This
+/// `Scratch` stays apart from the tools crate's checked helper: it holds
+/// buffers and names no directory.
 #[derive(Default)]
 struct Scratch {
     bindings: Vec<crate::storage::lenses::Binding>,
     facts: Vec<crate::storage::lenses::SlotFact>,
-    record: Vec<u8>,
 }
 
 /// Whether `bindings` hold the record at the slot and incarnation
@@ -1456,9 +1455,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         let Some(record) = self.planted else {
             return;
         };
-        let Scratch {
-            bindings, facts, ..
-        } = &mut self.scratch;
+        let Scratch { bindings, facts } = &mut self.scratch;
         let media = self.scene.media();
         let storage = media.storage();
         if !self.exposed
@@ -1546,21 +1543,13 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
     /// The slot and incarnation key `name` is bound to, when the index
     /// binds it to a verified record of that key.
     fn binding(&mut self, name: u8) -> Option<(u32, u32)> {
-        let Scratch {
-            bindings,
-            facts,
-            record,
-        } = &mut self.scratch;
+        let Scratch { bindings, facts } = &mut self.scratch;
         let media = self.scene.media();
         let storage = media.storage();
         storage.bindings_into(bindings).ok()?;
         storage.slot_facts_into(facts).ok()?;
         let wanted = key(name);
-        let found = bindings.iter().find(|&&binding| {
-            media
-                .bound_record(binding, facts, record)
-                .is_ok_and(|(key, _, _)| key == wanted)
-        })?;
+        let found = media.binding_of(&wanted, bindings, facts)?;
         let slot = found.identity.slot;
         Some((slot, facts[slot as usize].incarnation))
     }

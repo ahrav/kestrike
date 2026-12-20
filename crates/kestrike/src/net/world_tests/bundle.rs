@@ -1854,20 +1854,15 @@ pub(super) fn bound_media(
     scene: &super::Scene<'_, '_>,
     name: u8,
 ) -> Option<std::ops::Range<usize>> {
-    let (mut bindings, mut facts, mut buffer) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut bindings, mut facts) = (Vec::new(), Vec::new());
     let media = scene.media();
     let storage = media.storage();
     if storage.bindings_into(&mut bindings).is_err() || storage.slot_facts_into(&mut facts).is_err()
     {
         return None;
     }
-    let wanted = super::key(name);
-    let found = bindings.iter().find(|&&binding| {
-        media
-            .bound_record(binding, &facts, &mut buffer)
-            .is_ok_and(|(key, _, _)| key == wanted)
-    });
-    found.and_then(|binding| facts[binding.identity.slot as usize].media())
+    let found = media.binding_of(&super::key(name), &bindings, &facts)?;
+    facts[found.identity.slot as usize].media()
 }
 
 /// Changes one payload byte of the record whose media is `range`: the byte

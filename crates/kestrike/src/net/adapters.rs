@@ -662,17 +662,13 @@ pub(super) fn bound(scene: &Scene<'_, '_>, name: u8) -> bool {
 }
 
 pub(super) fn binding(scene: &Scene<'_, '_>, name: u8) -> Option<Binding> {
-    let (mut bindings, mut facts, mut buffer) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut bindings, mut facts) = (Vec::new(), Vec::new());
     let media = scene.media();
     let storage = media.storage();
     storage.bindings_into(&mut bindings).ok()?;
     storage.slot_facts_into(&mut facts).ok()?;
     let wanted = super::owner_tests::key(name);
-    bindings.into_iter().find(|&binding| {
-        media
-            .bound_record(binding, &facts, &mut buffer)
-            .is_ok_and(|(key, _, _)| key == wanted)
-    })
+    media.binding_of(&wanted, &bindings, &facts)
 }
 
 /// The length of an upload of three fragments, the last one short.

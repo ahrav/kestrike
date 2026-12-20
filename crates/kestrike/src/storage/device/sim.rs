@@ -2767,18 +2767,26 @@ impl SimControl {
     /// leaving `out` as it was. `out` grows only once the range is known to
     /// lie inside the store.
     pub(crate) fn try_device_into(&self, range: std::ops::Range<usize>, out: &mut Vec<u8>) -> bool {
-        let Ok(core) = self.0.try_borrow() else {
-            return false;
-        };
-        let Ok(media) = core.store.try_borrow() else {
-            return false;
-        };
-        let Some(bytes) = media.get(range) else {
-            return false;
-        };
-        out.clear();
-        out.extend_from_slice(bytes);
-        true
+        self.try_device_with(range, |bytes| {
+            out.clear();
+            out.extend_from_slice(bytes);
+        })
+        .is_some()
+    }
+
+    /// What `read` returns for the device bytes of `range`, read where the
+    /// store holds them, passively: `None`, with `read` not run, when the
+    /// device is borrowed elsewhere or `range` passes its store. `read`
+    /// runs while the device is borrowed as shared: it may read the device
+    /// through this control, and a write through it panics.
+    pub(crate) fn try_device_with<R>(
+        &self,
+        range: std::ops::Range<usize>,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let core = self.0.try_borrow().ok()?;
+        let media = core.store.try_borrow().ok()?;
+        media.get(range).map(read)
     }
 
     /// Mirrors a host write into the modeled shadow.

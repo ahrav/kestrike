@@ -204,6 +204,8 @@ const DUPLICATE: &str = "two bindings name one slot";
 
 const NOT_RESIDENT: &str = "a binding names a slot holding no resident object at its incarnation";
 
+const UNAVAILABLE: &str = "the device media was unavailable";
+
 /// Why a check did not pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -318,26 +320,45 @@ impl<'w> Media<'w> {
         facts: &[SlotFact],
         buffer: &'b mut Vec<u8>,
     ) -> Result<([u8; 32], u32, &'b [u8]), Failure> {
-        let identity = binding.identity;
-        let Some(fact) = facts
-            .get(identity.slot as usize)
-            .filter(|fact| fact.resident && fact.incarnation as u16 == identity.incarnation_low)
-        else {
-            return Err(Failure::Violation(Obligation::History, NOT_RESIDENT));
-        };
-        let Some(range) = fact.media() else {
-            return Err(Failure::Violation(
-                Obligation::Bytes,
-                "a bound slot's extent lies outside the device",
-            ));
-        };
+        let (fact, range) = extent(binding, facts)?;
         if !self.control.try_device_into(range, buffer) {
-            return Err(Failure::Unsuccessful("the device media was unavailable"));
+            return Err(Failure::Unsuccessful(UNAVAILABLE));
         }
+        self.checked(binding, fact, buffer)
+    }
+
+    /// The key of the record `binding` names, by the checks of
+    /// [`bound_record`](Self::bound_record) and with its errors, read where
+    /// the device holds it: no byte of the extent is copied.
+    fn bound_key(&self, binding: Binding, facts: &[SlotFact]) -> Result<[u8; 32], Failure> {
+        let (fact, range) = extent(binding, facts)?;
+        let key = |media: &[u8]| self.checked(binding, fact, media).map(|(key, _, _)| key);
+        self.control
+            .try_device_with(range, key)
+            .unwrap_or(Err(Failure::Unsuccessful(UNAVAILABLE)))
+    }
+
+    /// The key, the metadata's length and the payload of the record `media`
+    /// holds, where `media` is the whole extent of the slot `binding` names
+    /// and `fact` is that slot's fact.
+    ///
+    /// # Errors
+    ///
+    /// A record whose header or chunks fail their checks for the slot's
+    /// allocation and this session fails `Bytes`. A key that routes to
+    /// another shard, tag or fingerprint than the binding and its slot hold
+    /// fails `History`. A storage that is no longer live is unsuccessful.
+    fn checked<'m>(
+        &self,
+        binding: Binding,
+        fact: &SlotFact,
+        media: &'m [u8],
+    ) -> Result<([u8; 32], u32, &'m [u8]), Failure> {
+        let identity = binding.identity;
         let allocation = AllocationId::new(SlotIndex(identity.slot as usize), fact.incarnation);
         let Some((key, metadata, payload)) =
             self.storage
-                .record_payload(buffer, allocation.record_tag(), fact, self.session)
+                .record_payload(media, allocation.record_tag(), fact, self.session)
         else {
             return Err(Failure::Violation(Obligation::Bytes, UNCHECKED_RECORD));
         };
@@ -352,6 +373,61 @@ impl<'w> Media<'w> {
         }
         Ok((key, metadata, payload))
     }
+
+    /// The first of `bindings` whose record holds `wanted` and passes the
+    /// checks of [`bound_record`](Self::bound_record), or `None` when none
+    /// does or the storage is no longer live. A record that passes under a
+    /// binding holds a key that routes to the binding's shard and tag and
+    /// to its slot's fingerprint, so a binding the route of `wanted` does
+    /// not name holds another key or fails those checks, and its record is
+    /// left unread. A record that is read is checked where the device
+    /// holds it, with no copy.
+    pub(crate) fn binding_of(
+        &self,
+        wanted: &[u8; 32],
+        bindings: &[Binding],
+        facts: &[SlotFact],
+    ) -> Option<Binding> {
+        let (shard, tag, fingerprint) = self.storage.fingerprint_of(wanted)?;
+        bindings.iter().copied().find(|&binding| {
+            let identity = binding.identity;
+            binding.shard == shard
+                && identity.tag == tag
+                && facts
+                    .get(identity.slot as usize)
+                    .is_some_and(|fact| fact.fingerprint == fingerprint)
+                && self
+                    .bound_key(binding, facts)
+                    .is_ok_and(|key| key == *wanted)
+        })
+    }
+}
+
+/// The fact of the slot `binding` names and the byte range of its extent on
+/// the device.
+///
+/// # Errors
+///
+/// A slot that holds no resident object at the binding's incarnation fails
+/// `History`, and an extent that overflows the address space fails `Bytes`.
+fn extent(
+    binding: Binding,
+    facts: &[SlotFact],
+) -> Result<(&SlotFact, std::ops::Range<usize>), Failure> {
+    let identity = binding.identity;
+    let Some(fact) = facts
+        .get(identity.slot as usize)
+        .filter(|fact| fact.resident && fact.incarnation as u16 == identity.incarnation_low)
+    else {
+        return Err(Failure::Violation(Obligation::History, NOT_RESIDENT));
+    };
+    let Some(range) = fact.media() else {
+        return Err(Failure::Violation(
+            Obligation::Bytes,
+            "a bound slot's extent lies outside the device",
+        ));
+    };
+    Ok((fact, range))
 }
 
 /// Compares every index binding of `media`'s storage, the slot it names and
