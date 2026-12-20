@@ -239,9 +239,8 @@ exit 3
 use rustix::process::{getpgrp, setpgid};
 
 use crate::chaos_receipt_replay::collected;
-use crate::fis_support::process::report;
 use crate::pre_push_checks::push::{self, waited};
-use crate::process_support::{Pinned, Stat, marker};
+use crate::process_support::{Pinned, Stat, marker, report};
 use crate::stand_in::executable as script;
 
 /// The absolute path of `bash` on the test process's own `PATH`, resolved against the test process's

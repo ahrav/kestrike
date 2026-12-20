@@ -20,6 +20,10 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
+/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
+/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
+/// edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
@@ -98,6 +102,26 @@ pub(crate) fn scripted<T>(
     let value = act();
     let script = SCRIPT.with(|slot| slot.borrow_mut().take());
     (value, script.expect("the script this call set").reached)
+}
+
+pub(super) fn link_step() -> RecordStep {
+    writer_step("Link")
+}
+
+pub(super) fn writer_step(name: &str) -> RecordStep {
+    static STEPS: std::sync::OnceLock<Vec<RecordStep>> = std::sync::OnceLock::new();
+    let steps = STEPS.get_or_init(|| {
+        let read = std::thread::spawn(|| {
+            let scratch = Scratch::new();
+            let publish = || state::publish(scratch.path(), "record", b"one\n");
+            let (published, reached) = scripted(vec![], Box::new(|_| {}), publish);
+            published.expect("the premise: the publish succeeds");
+            reached.into_iter().map(|(step, _)| step).collect()
+        });
+        read.join().expect("the thread that reads the steps")
+    });
+    let found = steps.iter().find(|step| format!("{step:?}") == name);
+    *found.unwrap_or_else(|| panic!("the record writer takes no step {name}: {steps:?}"))
 }
 
 /// `owned` writes a scope line for `line` using the simulated rig's run, cycle, and `bytes`, then writes `line` to the owner file. Device authorization stays unchanged.
@@ -1313,15 +1337,35 @@ impl<O: Ops> Ops for Counted<'_, O> {
     }
 }
 
-/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+fn idle_room<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    values: super::shape::Values,
+) -> u32 {
+    let lent = std::cell::Cell::new(0);
+    super::binding::head_form! {
+        let facts = volume.attach_facts().expect("the simulated device's attach facts");
+        if facts.read_share == crate::storage::device::ReadShare::Lent {
+            lent.set(values.read_commands.saturating_sub(1));
+        }
+    }
+    let kept = u32::from(values.table_depth).checked_sub(values.read_commands);
+    let room = kept.expect("a table deeper than the read share") + lent.get();
+    assert_eq!(volume.write_room(), room, "the write room");
+    room
+}
+
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    closed_load(None);
+}
+
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+/// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
+fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
     use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
     const BOUND: u64 = 64;
     const WRITES: u64 = 9000;
-    const ROOM: u32 = 4;
-    const LOAD_POLLS: u64 = WRITES / ROOM as u64 + 1;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1360,10 +1404,11 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let scratch = Scratch::new();
     let arena = tuned.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &tuned);
+    rig.facts = facts;
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-    assert_eq!(tenure.volume().write_room(), ROOM, "the write room");
+    let room = idle_room(tenure.volume(), tuned.values());
     let control = rig.control().expect("the simulated device").clone();
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
@@ -1413,14 +1458,35 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     ends.sort_unstable();
     let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
     assert_eq!(overtaken, None, "a fill ended behind a later fill");
-    let needed = WRITES / u64::from(ROOM);
+    let needed = WRITES.div_ceil(u64::from(room));
     assert!(
-        (needed..=LOAD_POLLS).contains(&spent),
+        (needed..=needed + 1).contains(&spent),
         "the load took {spent} polls"
     );
     load(Op::Get, Outcome::Hit);
     drop(counted);
     stop(&mut rig, tenure).unwrap();
+    room
+}
+
+super::binding::head_form! {
+    fn kept_share(capacity: u64) -> Option<crate::storage::AttachFacts> {
+        let facts = crate::storage::volume_fixture::facts_for(capacity, BUFFER_BYTES);
+        Some(crate::storage::AttachFacts {
+            read_share: crate::storage::device::ReadShare::Kept,
+            ..facts
+        })
+    }
+
+    /// `ReadShare::Kept` reserves four of the eight command slots for reads, leaving four for fills.
+    #[test]
+    fn a_closed_load_on_a_kept_read_share_holds_its_order_and_its_64_polls_at_four_write_slots() {
+        assert_eq!(
+            closed_load(Some(kept_share)),
+            4,
+            "the room of a kept read share"
+        );
+    }
 }
 
 #[test]
@@ -1436,6 +1502,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = idle_room(tenure.volume(), wide.values());
     let control = rig.control().expect("the simulated device").clone();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
     let keys = [0u64, 2, 1, 3, 5];
@@ -1445,7 +1512,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let mut ended = Vec::new();
     ops.step(&mut ended);
     let writes = control.ready(Stage::Execute);
-    assert_eq!((writes.len(), ended.len()), (4, 0), "{ended:?}");
+    assert_eq!((writes.len(), ended.len()), (room as usize, 0), "{ended:?}");
     control.hold(writes[0]);
     control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
     ops.step(&mut ended);
@@ -1729,8 +1796,9 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
-fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+fn a_publish_that_meets_a_file_planted_at_the_staging_name_as_its_create_begins_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     let scratch = Scratch::new();
     let dir = scratch.path();
     state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
@@ -1753,11 +1821,11 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::Create, None)),
-        "{reached:?}"
-    );
+    let refused_at = match start_form {
+        true => RecordStep::Create,
+        false => link_step(),
+    };
+    assert_eq!(reached.last(), Some(&(refused_at, None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         (
@@ -1859,6 +1927,31 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
 }
 
 #[test]
+fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_record() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+    std::fs::write(dir.join("record.tmp"), b"a cut publish's file\n").unwrap();
+    let error = state::publish(dir, "record", b"two\n").unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    assert_eq!(
+        std::fs::read(dir.join("record.tmp")).unwrap(),
+        b"a cut publish's file\n"
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1876,8 +1969,8 @@ fn a_failed_publish_leaves_no_staged_file() {
     }
 }
 
-/// Another file takes the staging name as the publish's file sync is reached. The writer refuses before renaming.
-/// `state::publish` preserves the inode and bytes of the file at the staging name.
+/// When another file occupies the staging name at `RecordStep::Link`, `state::publish` returns `AlreadyExists`
+/// before renaming and preserves the inode and bytes of that file.
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
@@ -1888,8 +1981,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);
         let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync && seen.get().is_none() {
-                std::fs::remove_file(&staging).unwrap();
+            if step == link_step() && seen.get().is_none() {
                 std::fs::write(&staging, b"another writer's file").unwrap();
                 seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
             }
@@ -1918,13 +2010,9 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             state::foreign_staging(&error),
             state::replaced(&error)
         ),
-        (std::io::ErrorKind::InvalidData, true, false)
+        (std::io::ErrorKind::AlreadyExists, true, false)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::FileSync, None)),
-        "{reached:?}"
-    );
+    assert_eq!(reached.last(), Some(&(link_step(), None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         left(dir),

@@ -59,6 +59,17 @@ fn judgement(survey: &Survey, number: u32) -> VolumeJudgement {
     view.records.as_ref().unwrap().as_ref().unwrap().judgement
 }
 
+/// The judgement of a shard whose active volume reads lost.
+fn judged_lost(others: usize, complete: bool, streak: u32, confirmed: bool) -> VolumeJudgement {
+    VolumeJudgement {
+        health: Some(Health::Lost),
+        others,
+        complete,
+        streak,
+        confirmed,
+    }
+}
+
 fn held() -> (ShardState, Option<Blocker>) {
     (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold))
 }
@@ -269,18 +280,39 @@ fn an_isolated_loss_provisions_after_a_run_of_complete_views() {
     let mut fixture = roomy_fixture(6, 2);
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
+    assert_eq!(judgement(&survey, 2), judged_lost(0, true, 10, true));
     assert_eq!(state(&survey, 2), replacing());
     fixture.world.volume(volume(1), unvalued());
     let survey = surveyed(&mut fixture, START + 100 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, false, 0, true),
+        "an incomplete view"
+    );
     assert_eq!(state(&survey, 2), unconfirmed(), "an incomplete view");
     fixture.world.volume(volume(1), in_use());
     let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 1, true),
+        "one complete view"
+    );
     assert_eq!(state(&survey, 2), unconfirmed(), "one complete view");
     let survey = surveyed(&mut fixture, START + 111 * S);
     assert_eq!(judgement(&survey, 2).streak, 1, "a repeat inside the tick");
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 1, true),
+        "a repeat inside the tick"
+    );
     assert_eq!(state(&survey, 2), unconfirmed(), "a repeat inside the tick");
     let survey = surveyed(&mut fixture, START + 120 * S);
     assert_eq!(judgement(&survey, 2).streak, 2);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 2, true),
+        "two complete views"
+    );
     assert_eq!(state(&survey, 2), replacing(), "two complete views");
     let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START + 130 * S);
     assert!(refused.observation().zone.is_err());
@@ -308,10 +340,25 @@ fn a_retry_inside_a_tick_after_a_failed_read_of_the_shard_earns_no_credit() {
     assert!(shards[1].records.is_err(), "shard 2's records are unread");
     let survey = surveyed(&mut fixture, START + 101 * S);
     assert_eq!(judgement(&survey, 2).streak, 0, "a retry inside the tick");
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 0, false),
+        "a retry inside the tick"
+    );
     assert_eq!(state(&survey, 2), unconfirmed());
     let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 1, false),
+        "one complete view"
+    );
     assert_eq!(state(&survey, 2), unconfirmed(), "one complete view");
     let survey = surveyed(&mut fixture, START + 120 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 2, true),
+        "two complete views"
+    );
     assert_eq!(state(&survey, 2), replacing(), "two complete views");
 }
 
@@ -391,8 +438,14 @@ fn a_change_of_active_volume_restarts_the_run() {
     let judged = judgement(&survey, 2);
     assert_eq!((judged.health, judged.others), (Some(Health::Lost), 0));
     assert_eq!(judged.streak, 1);
+    assert_eq!(judged, judged_lost(0, true, 1, false), "one complete view");
     assert_eq!(state(&survey, 2), unconfirmed(), "one complete view");
     let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(0, true, 2, true),
+        "two complete views"
+    );
     assert_eq!(state(&survey, 2), replacing(), "two complete views");
 }
 
@@ -411,12 +464,27 @@ fn a_correlated_loss_holds_only_once_confirmed() {
     assert_eq!(state(&survey, 2), unconfirmed(), "never a complete view");
     fixture.world.volume(volume(1), in_use());
     let survey = surveyed(&mut fixture, START + 100 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(1, true, 1, false),
+        "one complete view"
+    );
     assert_eq!(state(&survey, 2), unconfirmed(), "one complete view");
     let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(1, true, 2, true),
+        "two complete views"
+    );
     assert_eq!(state(&survey, 2), held(), "two complete views");
     fixture.world.volume(volume(1), unvalued());
     let survey = surveyed(&mut fixture, START + 120 * S);
     assert!(!judgement(&survey, 2).complete);
+    assert_eq!(
+        judgement(&survey, 2),
+        judged_lost(1, false, 0, true),
+        "a confirmed loss on an incomplete view"
+    );
     assert_eq!(
         state(&survey, 2),
         held(),
@@ -1117,11 +1185,21 @@ fn a_correlated_loss_confirms_on_the_configured_run() {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
         let judged = judgement(&survey, 2);
         assert_eq!((judged.streak, judged.confirmed), (views, false));
+        assert_eq!(
+            judged,
+            judged_lost(1, true, views, false),
+            "{views} complete views"
+        );
         assert_eq!(state(&survey, 2), unconfirmed(), "{views} complete views");
     }
     let survey = surveyed(&mut fixture, START + 120 * S);
     let judged = judgement(&survey, 2);
     assert_eq!((judged.streak, judged.confirmed), (3, true));
+    assert_eq!(
+        judged,
+        judged_lost(1, true, 3, true),
+        "three complete views"
+    );
     assert_eq!(state(&survey, 2), held(), "three complete views");
 }
 
