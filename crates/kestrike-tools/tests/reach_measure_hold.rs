@@ -1968,7 +1968,8 @@ fn drained_under(
     );
     let mut command = Command::new("unshare");
     command.args(SPACES).args(["sh", "-c", &mounted, BINARY]);
-    command.args([".", "reach-measure", "hold", "--group", "3", "4", "true"]);
+    command.args([".", "reach-measure", "hold", "--group", "3", "4"]);
+    command.args(["sh", "-c", "exit 3"]);
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::through(&case, command, (false, err.into()), pipe(), |_| {});
     let tick = hold.read_within(PROMPT, |bytes| !bytes.is_empty());
@@ -2032,8 +2033,8 @@ fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
     let Some((line, took, log, code)) = drained_under("hidepid=1", &shown) else {
         return;
     };
-    assert_eq!(line.as_deref(), Some("0\n"), "{took:?}: {log}");
-    assert_eq!(code, Some(0), "{log}");
+    assert_eq!(line.as_deref(), Some("3\n"), "{took:?}: {log}");
+    assert_eq!(code, Some(3), "{log}");
 }
 
 #[test]
