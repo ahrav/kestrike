@@ -1234,10 +1234,7 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
     use crate::storage::store_tests::{client, shard};
-    for step in WRITE
-        .into_iter()
-        .filter(|step| *step != RecordStep::TemporaryUnlink)
-    {
+    for step in WRITE {
         let setup = owner_setup();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         let log = Log::default();
@@ -1665,11 +1662,19 @@ fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
 
 /// The durable replacement's steps, which a write of the local record takes.
 const WRITE: [RecordStep; 7] = [
-    RecordStep::TemporaryUnlink,
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
+    RecordStep::Link,
     RecordStep::Rename,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+
+const EXCLUSIVE: [RecordStep; 5] = [
+    RecordStep::Create,
+    RecordStep::Write,
+    RecordStep::FileSync,
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
 ];
@@ -3330,10 +3335,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let path = hold_path(&setup, &own);
     let earlier = [0x5a; 64];
     for standing in [false, true] {
-        for step in WRITE
-            .into_iter()
-            .filter(|step| *step != RecordStep::TemporaryUnlink)
-        {
+        for step in WRITE {
             if standing {
                 local.hold(&own).unwrap();
                 fs::write(&path, earlier).unwrap();
@@ -3528,14 +3530,9 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
-    for (second, stands) in [
-        (RecordStep::Create, false),
-        (RecordStep::Write, false),
-        (RecordStep::FileSync, false),
-        (RecordStep::Rename, false),
-        (RecordStep::DirectoryOpen, true),
-        (RecordStep::DirectorySync, true),
-    ] {
+    // If the staged write-back fails before its rename, the exclusively created hold remains at the hold path; if it
+    // fails after the rename, the renamed hold remains there.
+    for second in WRITE {
         for through_the_lock in [false, true] {
             let at = format!("{second:?} through the lock: {through_the_lock}");
             local.hold(&own).unwrap();
@@ -3554,23 +3551,25 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
             };
-            let left = SCRIPT.take().unwrap().outcomes;
+            let script = SCRIPT.take().unwrap();
+            let left = script.outcomes;
             assert!(left.is_empty(), "{at}: a fault was left: {left:?}");
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+            let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+            let tail = match second {
+                RecordStep::DirectoryOpen | RecordStep::DirectorySync => {
+                    vec![second, RecordStep::Create]
+                }
+                _ => [&[second][..], &EXCLUSIVE[..]].concat(),
+            };
+            assert!(steps.ends_with(&tail), "{at}: {steps:?} ends with {tail:?}");
             assert_eq!(
-                fs::symlink_metadata(&path).err().map(|error| error.kind()),
-                (!stands).then_some(std::io::ErrorKind::NotFound),
-                "a write-back that fails at {at}"
+                LocalRecord::decode(&fs::read(&path).unwrap()),
+                Ok(own.clone()),
+                "{at}: the written-back hold reads as its record"
             );
-            if stands {
-                assert_eq!(
-                    LocalRecord::decode(&fs::read(&path).unwrap()),
-                    Ok(own.clone()),
-                    "{at}: the written-back hold reads as its record"
-                );
-                assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
-                assert_eq!(local.held(&own), Ok(true), "{at}");
-            }
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+            assert_eq!(local.held(&own), Ok(true), "{at}");
             assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
             assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
             assert_eq!(local.held(&own), Ok(false), "{at}");
@@ -3583,6 +3582,101 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             );
         }
     }
+}
+
+#[test]
+fn a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hold_at_its_own_name()
+{
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let mut staging = path.clone().into_os_string();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    let planted = [0x5a; 64];
+    fs::write(&staging, planted).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    let script = SCRIPT.take().unwrap();
+    let left = script.outcomes;
+    assert!(left.is_empty(), "a fault was left: {left:?}");
+    assert_eq!(released, Err(AdmissionError::DurableWrite));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    let tail = [&[RecordStep::Link][..], &EXCLUSIVE[..]].concat();
+    assert!(steps.ends_with(&tail), "{steps:?} ends with {tail:?}");
+    assert_eq!(
+        LocalRecord::decode(&fs::read(&path).unwrap()),
+        Ok(own.clone()),
+        "the exclusive create writes the hold back at its own name"
+    );
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(local.held(&own), Ok(true));
+    assert_eq!(
+        fs::read(&staging).unwrap(),
+        planted,
+        "the entry at the staging name keeps its bytes"
+    );
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+    fs::remove_file(&staging).unwrap();
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(local.held(&own), Ok(false));
+}
+
+#[test]
+fn a_release_whose_removal_and_both_write_backs_fail_leaves_no_hold_and_a_later_hold_and_release_succeed()
+ {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+            (RecordStep::Create, Scripted::Errno(libc::EIO)),
+            (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        ],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    let script = SCRIPT.take().unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "a fault was left: {:?}",
+        script.outcomes
+    );
+    assert_eq!(released, Err(AdmissionError::DurableWrite));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    assert!(
+        steps.ends_with(&[
+            RecordStep::DirectorySync,
+            RecordStep::Probe,
+            RecordStep::Create,
+            RecordStep::Create
+        ]),
+        "{steps:?}"
+    );
+    assert_eq!(
+        fs::symlink_metadata(&path)
+            .map(drop)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(local.held(&own), Ok(false));
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+    local.hold(&own).unwrap();
+    assert_eq!(local.held(&own), Ok(true));
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(local.held(&own), Ok(false));
 }
 
 #[test]
@@ -6429,4 +6523,47 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
             "{name}"
         );
     }
+}
+
+#[test]
+fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_open_names_it() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "staged", 0o700);
+    super::prepare_state_dir(&state, owner).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    mappings_tests::sample(None)
+        .write(&state.join("mappings"))
+        .unwrap();
+    let cut = &record().encode().unwrap()[..100];
+    private(&state.join("authority.tmp"), cut);
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    let kept: Vec<String> = lock.take_kept().iter().map(ToString::to_string).collect();
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = lock.persist_local(&record());
+    let reached = SCRIPT.take().unwrap().reached;
+    let left = (
+        fs::read(state.join("authority.tmp")).unwrap(),
+        state.join("authority").exists(),
+    );
+    drop(lock);
+    fs::remove_dir_all(&state).unwrap();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(written, Err(AdmissionError::DurableWrite));
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Link, None)),
+        "{reached:?}"
+    );
+    assert!(
+        !reached.contains(&(RecordStep::Rename, None)),
+        "{reached:?}"
+    );
+    assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
 }
