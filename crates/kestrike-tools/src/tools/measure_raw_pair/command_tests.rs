@@ -1251,8 +1251,13 @@ mod on_files {
              set than its digest, also where the two files agree with each other",
             "The digest of a reference is taken from the commit's objects, ahead of the samples and never \
              from the files of a build tree",
-            "git archive COMMIT crates/spdk-sys/native/patches | tar -x -C NEW, for a new directory NEW, then \
-             bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native",
+            "git --no-replace-objects ls-tree COMMIT crates/spdk-sys/native/patches/ lists the commit's \
+             patches, each line as 100644 blob, an object's id and the path",
+            "git --no-replace-objects cat-file blob ID writes each object's bytes into a file of its name \
+             under NEW/crates/spdk-sys/native/patches, for a new directory NEW",
+            "bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native then prints the digest",
+            "An entry that is listed otherwise, a link or a directory among them, has no reference by this \
+             recipe, which reads no attribute, no replacement object and no file of a work tree",
             "The tool checks no signature: a reference is as good as the party that wrote it",
             "in the record's last member, reference, an object of commit and patches",
         ] {

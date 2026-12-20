@@ -656,6 +656,7 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
 /// SHA-256 of those lines and where the lane states no measure, and is withheld for another
 /// measure, for a measure of no bytes and for a record with no such line under any measure.
+/// A measure that is no UTF-8 gives what no measure gives, as Cargo keys the variable.
 /// The opener reads the type again of the file it opened: it hands on no opened FIFO, which it
 /// does not wait on, and no opened directory, and it hands on an opened record.
 #[test]
@@ -709,8 +710,18 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         assert_eq!(lines, Some(archives), "{text:?}");
     }
     // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
-    // record's `Archive: ` lines, and with no measure stated.
-    let handed = |archives, measured| agreed(APPLIED.to_string(), archives, measured);
+    // record's `Archive: ` lines, and with no measure stated. A value that is no UTF-8 is read as
+    // Cargo keys it, as no value.
+    let handed =
+        |archives, measured: Option<&OsStr>| agreed(APPLIED.to_string(), archives, measured);
+    let unread = std::os::unix::ffi::OsStrExt::from_bytes(&[0x66, 0xff][..]);
+    for archives in [Some(INPUTS), None] {
+        assert_eq!(
+            handed(archives, Some(unread)),
+            handed(archives, None),
+            "{archives:?} under a value that is no UTF-8"
+        );
+    }
     for (archives, measured, agrees) in [
         (Some(INPUTS), Some(INPUTS), true),
         (Some(INPUTS), None, true),
@@ -722,7 +733,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     ] {
         let row = std::format!("{archives:?} under {measured:?}");
         assert_eq!(
-            handed(archives, measured),
+            handed(archives, measured.map(OsStr::new)),
             agrees.then(|| APPLIED.to_string()),
             "{row}"
         );
@@ -863,7 +874,9 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// lines the variable states, the record under the prefix stating the prefix's own; under that
 /// link they hold no value with the variable unset either, since the linked archives are not
 /// the prefix's own; nor do they where one linked archive of the copy's own `lib` is a link to
-/// a file outside the prefix, under a record whose lines the variable states. With the
+/// a file outside the prefix, under a record whose lines the variable states, nor where a
+/// library that the link takes by a bare name has an entry of its archive's name in that `lib`
+/// which leads nowhere, with the variable unset. With the
 /// archives moved under another name than `lib` and the metadata's library directory renamed
 /// with them, the record under the unchanged prefix, which states the measured lines, gives no
 /// value: it is no record of the linked archives. A build script that handed the commit's digest
@@ -891,6 +904,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
             lines.lines().any(|held| held == line),
             "{digest:?}: {lines}"
         );
+        lines
     };
     // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
     // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
@@ -965,9 +979,18 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     let outside = warm.tree.0.join("libspdk_nvme.a");
     std::fs::rename(&archive, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &archive).unwrap();
-    handed(measured, "");
+    let printed = handed(measured, "");
     std::fs::remove_file(&archive).unwrap();
     std::fs::rename(&outside, &archive).unwrap();
+    // A library the link takes by a bare name has an entry of its archive's name in the prefix's own
+    // `lib`, a link that leads nowhere, and the lane states no measure: the library directory is a
+    // search path of the link, and that entry is not the prefix's own.
+    let mut bare = printed.lines();
+    let bare = bare.find_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="));
+    let bare = warm.lib.join(std::format!("lib{}.a", bare.unwrap()));
+    std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
+    handed(None, "");
+    std::fs::remove_file(&bare).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
     // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
     // is no record of the linked archives.
@@ -1033,7 +1056,9 @@ fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
 /// holds a selected name that is no UTF-8 or holds a carriage return, and a FIFO or a directory
 /// under a selected name: a writer waits at the FIFO to hand a reader bytes, which a build or a
 /// word that read it would take for a patch. A refused build ends at status 1 with the path and
-/// the cause on standard error and hands cargo no digest. A build that dropped the sort or
+/// the cause on standard error and hands cargo no digest. Every run of the build names
+/// `native/patches` to cargo as a rerun input of its own beside `native`. A build that dropped
+/// the sort or
 /// either filter, wrote a name unescaped, passed over a name the word refuses, read an entry
 /// that is no regular file, or refused a directory with no patch in it, fails here.
 #[test]
@@ -1045,10 +1070,20 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     let patches = native.join("patches");
     std::fs::create_dir(&native).unwrap();
     let script = build_script();
-    // The build's status, the digest it hands cargo and the end of its standard error.
+    // The build's status, the digest it hands cargo and the end of its standard error. Every run
+    // names the patch directory to cargo as a rerun input of its own, beside `native`.
     let built = || {
         let run = bindings_only_run(&script, NATIVE, &tree.0);
         let lines = String::from_utf8(run.stdout).unwrap();
+        let named = |path: &str| {
+            let line = std::format!("cargo::rerun-if-changed={path}");
+            lines.lines().filter(|held| **held == line).count()
+        };
+        assert_eq!(
+            (named("native"), named("native/patches")),
+            (1, 1),
+            "{lines}"
+        );
         let digest = lines.lines().find_map(|line| line.strip_prefix(LINE));
         let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
         (run.status.code(), digest.map(String::from), stderr)
