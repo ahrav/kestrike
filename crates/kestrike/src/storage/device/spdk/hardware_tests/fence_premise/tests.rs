@@ -467,7 +467,8 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(steps, [&json!("first"), &json!("held")]);
     // The fence's meeting as the record holds it: both writes in flight, each ended by the preempt's abort, and
     // no write set up behind it.
-    let endings = json!({"aborted": 2, "conflict": 0, "none": 0, "other": 0, "success": 0});
+    let endings =
+        json!({"aborted": 2, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
     let met = json!({"at": met.at, "in_flight": 2, "endings": endings, "ready_ahead": true, "behind": writer.writes.len()});
     assert_eq!(
         (&line["writes"]["fence_met"], &line["writes"]["depth"]),

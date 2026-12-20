@@ -32,7 +32,10 @@
 //! a counted trial differs with the form. In the other keys' form it is a write in flight at the fence's
 //! meeting that the fence aborted. In this form the meeting is the earlier incarnation's disable, which ends
 //! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
-//! was outstanding at the disable, and no status of the fence.
+//! was outstanding at the disable, and no status of the fence. In either form a write in flight at the meeting
+//! that a controller's event ended, generic status 0x07 or 0x08, takes the trial's credit: something beside the
+//! fence acted on the trial's writes, so the trial reads `apart`, also beside a witness, and its meeting counts
+//! the event apart from every other status.
 //!
 //! Each case starts as root, alone in its process on one test thread, by `--exact`, its own name and
 //! `--test-threads=1`, in a boot of its host in which no attach under another host identifier came first: a host

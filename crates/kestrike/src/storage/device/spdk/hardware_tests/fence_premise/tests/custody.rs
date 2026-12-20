@@ -510,3 +510,73 @@ fn a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_count
         );
     }
 }
+
+/// The planted history of a controller's event: a trial whose writes the fence did not end alone reads no
+/// counted trial, through the holder's loop, its record and its `RESULT`. Past the twentieth millisecond the
+/// holder's three writes at the device end in one poll: the first and the third with the preempt's abort
+/// status, and the second with a submission queue's deletion, generic code 0x08. The issuer's word on the
+/// trial reads `counted` and stands from the fence on, so by the issuer's record alone the trial counts. The
+/// holder's trial reads `apart`: its line counts the event apart from the two aborts, its `TRIAL` line says
+/// `apart`, the record's end and `RESULT` count no counted trial and one apart, and the side ends at status 0
+/// behind the issuer's word, as a side with an apart trial does. With the event's count taken out of the
+/// reading, the two aborts alone would count the trial.
+#[test]
+fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_counted_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 3);
+    let word = Handoff {
+        trial: 0,
+        seed: 9,
+        holders: vec![side.nonce],
+        issuer: 0x15,
+        read: Word::Counted,
+    };
+    let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
+    let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if now > 20 * MS && !fenced && ready.len() == 3 {
+            fenced = true;
+            // Posted in this order, so the first abort is where the fence meets the writer and both other
+            // writes are in flight there.
+            for (write, end) in ready.iter().zip([PREEMPT_ABORTED, 0x08, PREEMPT_ABORTED]) {
+                device.fault(*write, Fault::Status(status(end)));
+                device.post(*write);
+            }
+            std::fs::write(&file, format!("{}\n", word.line())).unwrap();
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 3, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of the trial has its terminal"
+    );
+    assert_eq!(settle(&mut side, &mut table, None, 50 * MS), Some(0));
+    assert!(side.end(), "an apart trial ends the side at status 0");
+    let (_, lines) = rig.record("holder");
+    let [_, line, found, end] = lines.as_slice() else {
+        panic!("a header, one trial, the word ahead of the stop and an end: {lines:?}");
+    };
+    let met = &line["writes"]["fence_met"];
+    let endings =
+        json!({"aborted": 2, "conflict": 0, "event": 1, "none": 0, "other": 0, "success": 0});
+    assert_eq!(
+        (&line["word"], &met["in_flight"], &met["endings"]),
+        (&json!("apart"), &json!(3), &endings),
+        "a controller's event beside the fence's aborts"
+    );
+    let counted = found["word_ahead_of_stop"]["word"].as_str();
+    assert!(
+        counted.is_some_and(|word| word.ends_with(" read=counted")),
+        "{found}"
+    );
+    assert_eq!(
+        end["counts"],
+        json!(["counted=0", "apart=1", "landing=0", "failure=0"])
+    );
+    let said = rig.said();
+    let trial = said.contains("\nTRIAL other-keys 0 apart writes=");
+    let result = said.contains("\nRESULT other-keys counted=0 apart=1 landing=0 failure=0 ");
+    assert!(trial && result, "{said}");
+}

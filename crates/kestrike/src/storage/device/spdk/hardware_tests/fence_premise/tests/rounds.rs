@@ -262,7 +262,8 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
     assert!(side.end(), "a counted trial ends the side at status 0");
     let (_, lines) = rig.record("holder");
     let met = &lines[1]["writes"]["fence_met"];
-    let endings = json!({"aborted": 1, "conflict": 1, "none": 0, "other": 0, "success": 0});
+    let endings =
+        json!({"aborted": 1, "conflict": 1, "event": 0, "none": 0, "other": 0, "success": 0});
     assert_eq!(
         (&met["in_flight"], &met["endings"], &met["ready_ahead"]),
         (&json!(2), &endings, &json!(true))
@@ -278,11 +279,12 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
 /// a completion that came ahead of the fence. Of three writes behind the side's `READY`, the first ends with a
 /// reservation conflict and the two others with success in one poll; the writes set up behind the meeting are
 /// refused in their turn. An abort under another status than the preempt's is no witness either: with the one
-/// write in flight ended by an abort request, generic code 0x07, the trial reads `apart` as well.
+/// write in flight ended by an abort for a power loss notification, generic code 0x05, which is no controller's
+/// event either, the trial reads `apart` as well, and the meeting counts that write under `other`.
 #[test]
 fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apart() {
     // The statuses of the writes in flight behind the first, and how many of them end with another status.
-    for (ends, other) in [(vec![None, None], 0), (vec![Some(0x07)], 1)] {
+    for (ends, other) in [(vec![None, None], 0), (vec![Some(0x05)], 1)] {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         let depth = ends.len() + 1;
@@ -314,7 +316,10 @@ fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apar
             (endings.success, endings.other),
             (met.in_flight - other, other)
         );
-        assert_eq!(endings.aborted + endings.conflict + endings.none, 0);
+        assert_eq!(
+            endings.aborted + endings.conflict + endings.event + endings.none,
+            0
+        );
         trial.writes = Some(writer);
         assert_eq!(side.record.trial(&trial), Word::Apart, "{endings:?}");
         assert!(side.end(), "an apart trial ends the side at status 0");
