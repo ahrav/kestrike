@@ -3805,11 +3805,12 @@ impl<'c> Fleet<'c> {
         self.round * H
     }
 
-    /// Reads the shard record of every cell of host `member`'s zone into the host's record views, at its boot and at
-    /// its resume. The reads model the host agent's sync of its zone's records, which every returning host makes
-    /// whatever recovery is open. [`Fleet::read_record`] counts each as a record view: `Fleet::hosts_requests`
-    /// subtracts them, and the untouched-shard rule (`oracles::STORE_REQUEST`) holds a watched shard to the requests
-    /// left.
+    /// Reads the shard record of every cell of host `member`'s zone into the host's record views. A host reads them
+    /// at its boot, at its resume and, in a scenario that states a reread period ([`Scenario::reread`]), at each
+    /// round the period names, and at no other time. The reads model the host agent's sync of its zone's records,
+    /// which every returning host makes whatever recovery is open. [`Fleet::read_record`] counts each as a record
+    /// view: `Fleet::hosts_requests` subtracts them, and the untouched-shard rule (`oracles::STORE_REQUEST`) holds a
+    /// watched shard to the requests left.
     pub(super) fn read_records(&mut self, member: usize) {
         let zone = self.topology.members[member].zone;
         let shards: Vec<usize> = (0..self.cells.len())
