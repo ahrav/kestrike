@@ -65,6 +65,8 @@ mod crash_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
+mod outside_budget_tests;
+#[cfg(test)]
 mod tests;
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
