@@ -6,8 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::json::{self, Value};
 
-use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, report};
+use crate::fis_support::process::{Fixture, LIMIT, Ran, Run};
 use crate::fis_support::role_aws::{get, object, string};
+use crate::process_support::report;
 
 use super::case_support::{
     held, observe, observe_with, plan_on_the_volume, read_json, text, verdict,
