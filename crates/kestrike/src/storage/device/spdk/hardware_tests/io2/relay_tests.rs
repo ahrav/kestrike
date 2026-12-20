@@ -11,9 +11,9 @@ use super::super::cell::tools;
 use super::judged::resulted;
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copied, Copies, Driven, NONE, Owed, REPEATED, RETIRED, SUFFIX, Saturated, Windowed,
-    amended, capture_withheld, copies, copy_of, line_value, none_withheld, owed_of, record,
-    renamed,
+    CAPTURED, Copied, Copies, Driven, NONE, Owed, Phased, REPEATED, RETIRED, SUFFIX, Saturated,
+    Windowed, amended, capture_withheld, copies, copy_of, line_value, none_withheld, owed_of,
+    record, renamed,
 };
 use super::tenure::{Captured, Counted, CutSpan, SHARE_PERCENT, Spanned};
 
@@ -497,6 +497,26 @@ fn driven(saturation: Option<Saturated>, install_run: usize) -> Driven {
     }
 }
 
+/// The five closed spans a run's driver counts from samples whose judge prints a line of each measure of the arm "none" and of the two recovery events: an acknowledged fill in `load`, a hit and a get that missed with its acknowledged fill in `steady`, a hit in `saturation`, a hit in `restart` and an acknowledged fill in `refill`. The restart span is `restart_us` long and the refill span `refill_us`, and each of the others a second.
+fn closed(restart_us: u64, refill_us: u64) -> Vec<Phased> {
+    let span = |phase: &'static str, length_us: u64, (completed, hits): (u64, u64)| Phased {
+        phase,
+        length_us,
+        rows: Counted {
+            completed,
+            hits,
+            ..Counted::default()
+        },
+    };
+    vec![
+        span("load", 1_000_000, (1, 0)),
+        span("steady", 1_000_000, (3, 1)),
+        span("saturation", 1_000_000, (1, 1)),
+        span("restart", restart_us, (1, 1)),
+        span("refill", refill_us, (1, 0)),
+    ]
+}
+
 /// One arm's member of a record's `arms`: printed where `withheld` is `None`, with the ids it relayed and the ids it owes.
 fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: &Option<Vec<String>>) -> Value {
     json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
@@ -823,7 +843,12 @@ fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
     let whole = held();
     let digest = "5a".repeat(32);
     let arm = Some((&whole, Some(digest.as_str())));
-    let run = amended(ended(0, &given), arm, Some(&capture), driven(None, 16));
+    // The driver hands the spans it counts from the samples of such lines: the checker holds each relayed row to an entry of its phase.
+    let driven = Driven {
+        spans: closed(120_000_000, 1_000_000),
+        ..driven(None, 16)
+    };
+    let run = amended(ended(0, &given), arm, Some(&capture), driven);
 
     assert_eq!(run.measures[..5], none[..], "the judge's lines as printed");
     let printed: Vec<String> = (run.measures.iter())
@@ -869,7 +894,7 @@ fn recovery_stated(text: &str) -> (Value, Value, Value) {
     )
 }
 
-/// With `high` at `u64::MAX` or `u64::MAX + 1`, the record preserves the exact `refill_time` value and sets `seen.refill_time` to `true`, up to a figure of 2^32 seconds, the most the record's checker takes. A figure above that bound, here `u64::MAX` under the larger bound, is refused by the member's name: the record states null for it and no word of its event. Each record is handed to the checker, which prints its line for all four and restates the figure where the record states one.
+/// With `high` at `u64::MAX` or `u64::MAX + 1`, the record preserves the exact `refill_time` value and sets `seen.refill_time` to `true`, up to a figure of 2^32 seconds, the most the record's checker takes. A figure above that bound, here `u64::MAX` under the larger bound, is refused by the member's name: the record states null for it and no word of its event. Each record is handed to the checker, which prints its line for all four and restates the figure where the record states one. The driver hands each record the spans it counts from the samples of such lines ([`closed`]), with a refill span as long as the figure: the checker holds a seen refill to one.
 #[test]
 fn a_refill_line_whose_bound_lies_past_64_bits_keeps_its_figure_up_to_the_checker_s_bound() {
     let (most, past) = (u64::MAX.to_string(), "18446744073709551616");
@@ -883,7 +908,12 @@ fn a_refill_line_whose_bound_lies_past_64_bits_keeps_its_figure_up_to_the_checke
         .concat();
         let none = taken(&text);
         let given: Vec<&str> = none.iter().map(String::as_str).collect();
-        let run = amended(ended(0, &given), None, None, driven(None, 16));
+        let seconds: u64 = value.parse().expect("an integer of 64 bits");
+        let driven = Driven {
+            spans: closed(120_000_000, seconds.saturating_mul(1_000_000)),
+            ..driven(None, 16)
+        };
+        let run = amended(ended(0, &given), None, None, driven);
         let result = checked(&run);
         let line = line_value(&none, "io2", ("refill-time", "refill_time"));
         (recovery_stated(&text), line, result["refill_s"].clone())

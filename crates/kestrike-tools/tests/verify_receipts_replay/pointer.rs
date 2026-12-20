@@ -25,7 +25,7 @@ use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 /// from.
 pub(super) const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CATALOG: &str = "verification/obligations.json";
-const RECORD: &str = "binder-unlink-only-after-restores-model";
+pub(super) const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
 const B: &str = "verification/b/ledger.json";
 const F: &str = "formal/ledger.json";
@@ -35,8 +35,8 @@ const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json
 const LIST: &str = "verification/ledgers.txt";
 const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
-const EXPECTED: &str = "verification/quint/expected.json";
-const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+pub(super) const EXPECTED: &str = "verification/quint/expected.json";
+pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
 pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 
@@ -48,7 +48,7 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
 
 /// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
 /// runner's writer of one entry, which follows no symbolic link.
-fn write(top: &Path, path: &str, text: &str) {
+pub(super) fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
 }
 
@@ -59,7 +59,7 @@ fn copied(top: &Path, path: &str) {
 
 /// `fixture` writes the good checkout: every link of its three ledgers resolves, each row reads
 /// `open` and the property `unchecked`.
-fn fixture(top: &Path) {
+pub(super) fn fixture(top: &Path) {
     let Value::Object(recorded) = document(ADMIT) else {
         panic!("the recorded file holds an object");
     };

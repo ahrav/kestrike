@@ -142,7 +142,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
 /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`: `/proc/self`
 /// names the thread-group leader, whose credentials can differ. `Owner` where that owner or the kernel's
 /// overflow user ID cannot be read, and where [`mapped`] refuses the two.
-fn user() -> Result<u32, FileError> {
+pub(super) fn user() -> Result<u32, FileError> {
     let user = fs::metadata("/proc/thread-self")
         .map_err(|_| FileError::Owner)?
         .uid();
