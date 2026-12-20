@@ -29,6 +29,7 @@ use std::fs;
 
 use kestrike_tools::classes::{SPACE, WORD, captures_bounded, compiled};
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::judge_quint::SHARDS;
 use regex::{Captures, Regex};
 
 use selector::Selector;
@@ -285,20 +286,31 @@ fn checkouts(job: &str) -> Vec<workflow::Keyed> {
     steps
         .iter()
         .filter(checkout)
-        .map(|step| {
-            let members: Vec<&str> = step
-                .find("with")
-                .unwrap_or("")
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    line.strip_prefix("          ")
-                        .unwrap_or_else(|| panic!("{line:?} is no member of a with block"))
-                })
-                .collect();
-            workflow::workflow_keys(&members.join("\n")).expect("the with block reads")
-        })
+        .map(|step| members(step.find("with").unwrap_or(""), 10))
         .collect()
+}
+
+/// `members` returns the keys of the mapping `nested`: the value that [`workflow::steps`] or
+/// [`workflow::job_keys`] gives a key whose members stand on the lines below it, `indent`
+/// blanks deep. A line without a character stays a line, so a literal block of the mapping
+/// keeps its blank lines.
+///
+/// # Panics
+///
+/// `members` panics with the line that holds a character behind fewer than `indent` blanks, and
+/// where the lines read as no mapping.
+fn members(nested: &str, indent: usize) -> workflow::Keyed {
+    let blanks = " ".repeat(indent);
+    let lines: Vec<&str> = nested
+        .lines()
+        .map(|line| match line {
+            "" => line,
+            _ => line
+                .strip_prefix(blanks.as_str())
+                .unwrap_or_else(|| panic!("{line:?} is no member of the mapping")),
+        })
+        .collect();
+    workflow::workflow_keys(&lines.join("\n")).expect("the mapping's members read")
 }
 
 fn checkout_paths(job: &str) -> Result<(String, String), String> {
@@ -335,6 +347,39 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
     Ok((revision, gate))
 }
 
+/// `keyed_step` returns the keys of the step of `job` named `name`.
+///
+/// # Panics
+///
+/// `keyed_step` panics with the name where `job` holds no such step.
+fn keyed_step(job: &str, name: &str) -> workflow::Keyed {
+    workflow::steps(job)
+        .expect("the job's steps read")
+        .into_iter()
+        .find(|step| step.find("name") == Some(name))
+        .unwrap_or_else(|| panic!("the job has no step {name}"))
+}
+
+/// `step_names` returns the name of each step of `job`, in the job's order, and for a step
+/// without one the action it uses, without the `@` and the pin behind it.
+///
+/// # Panics
+///
+/// `step_names` panics where a step holds neither a name nor an action.
+fn step_names(job: &str) -> Vec<String> {
+    workflow::steps(job)
+        .expect("the job's steps read")
+        .iter()
+        .map(|step| {
+            let action = || step.find("uses").map(|uses| before(uses, "@"));
+            step.find("name")
+                .or_else(action)
+                .expect("a step without a name uses an action")
+                .to_owned()
+        })
+        .collect()
+}
+
 /// `named_step` returns the `working-directory` of the step of `job` named `name`, the empty
 /// string for a step without one, and the lines of the step's `run` value.
 ///
@@ -342,11 +387,7 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
 ///
 /// `named_step` panics with the name where `job` holds no such step.
 fn named_step(job: &str, name: &str) -> (String, String) {
-    let steps = workflow::steps(job).expect("the job's steps read");
-    let step = steps
-        .iter()
-        .find(|step| step.find("name") == Some(name))
-        .unwrap_or_else(|| panic!("the job has no step {name}"));
+    let step = keyed_step(job, name);
     let run = step.find("run").expect("the step has a run value");
     let script = match run.strip_prefix("|\n") {
         Some(block) => block
@@ -917,14 +958,75 @@ fn every_rust_job_installs_toolchains_before_its_lane() {
 
 #[test]
 fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
+    const MODELS: &str = "Quint models under the pinned JDK, Node.js, Apalache and Quint";
+    const JUDGE: &str = "Judge all Quint shards";
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
-    assert!(
-        shard.contains("    strategy:\n      fail-fast: false\n"),
-        "one shard's failure leaves the other's cases running"
+    // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
+    // leg, and one shard's failure leaves the other's cases running.
+    let keys = workflow::job_keys(shard).expect("the shard job's keys read");
+    let strategy = members(keys.get("strategy"), 6);
+    assert_eq!(strategy.get("fail-fast"), "false");
+    let indices = format!("{SHARDS:?}");
+    assert_eq!(
+        members(strategy.get("matrix"), 2)
+            .iter()
+            .collect::<Vec<_>>(),
+        [("shard", indices.as_str())]
     );
+    // The shard job's first step makes one directory and hands it on as the lane's `EVIDENCE`
+    // and as its own output `path`. The models' step runs the matrix's shard into `EVIDENCE`,
+    // and the upload stands behind it and takes the output's directory, so each raw run holds
+    // the cases of the shard its name gives. The first step holds its id, the shard's index
+    // and its command, the models' step the index and its command, and neither a key more, so
+    // each runs its command under no condition and in the runner's own shell.
+    assert_eq!(
+        step_names(shard),
+        [
+            "Prepare shard evidence",
+            "actions/checkout",
+            "Pinned toolchains",
+            MODELS,
+            "Raw shard evidence"
+        ]
+    );
+    assert_eq!(
+        prepared(
+            shard,
+            "Prepare shard evidence",
+            &["env", "id", "name", "run"]
+        ),
+        format!(
+            "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-shard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$QUINT_SHARD.XXXXXXXX\")\n{HANDED_ON}"
+        )
+    );
+    let models = keyed_step(shard, MODELS);
+    assert_eq!(sorted(models.names()), ["env", "name", "run"]);
+    for step in ["Prepare shard evidence", MODELS] {
+        assert_eq!(
+            members(keyed_step(shard, step).get("env"), 10)
+                .iter()
+                .collect::<Vec<_>>(),
+            [("QUINT_SHARD", "${{ matrix.shard }}")],
+            "{step}"
+        );
+    }
+    assert!(
+        models
+            .get("run")
+            .ends_with(" bash scripts/rust-lane.sh quint \"$QUINT_SHARD\""),
+        "{models:?}"
+    );
+    // The shard job's upload names each raw run for its shard's index, the run and the attempt
+    // and takes the shard's one evidence directory, so the join's download matches both runs
+    // and gives each the directory name the Quint judge asks under `shards/`.
     assert_in(
-        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n",
+        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n        \
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        \
+         with:\n          name: >-\n            \
+         quint-shard-${{ matrix.shard }}-${{ github.run_id\n            \
+         }}-${{ github.run_attempt }}\n          \
+         path: ${{ steps.prepare.outputs.path }}\n",
         shard,
     );
     assert_in(
@@ -938,16 +1040,41 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ["summary"],
         "the join runs no case"
     );
-    let (before_judge, judge) = join
-        .split_once("      - name: Judge all Quint shards\n")
-        .expect("the join judges its shards");
+    // The join's first step makes one directory with `shards` in it and hands it on the same
+    // way, so the download and the two uploads, which read the output, and the judge, which
+    // reads `EVIDENCE`, stand in one directory. The first step holds its id and its command
+    // and the judge its command alone, so no condition, shell or environment of a step stands
+    // between either command and that directory. The download stands ahead of the judge,
+    // which reads the directories it fills, and the upload behind the judge and the credit
+    // step, which write the files it lists.
+    assert_eq!(
+        step_names(join),
+        [
+            "Prepare Quint receipt",
+            "actions/checkout",
+            "This attempt's Quint shards",
+            "Pinned toolchain",
+            JUDGE,
+            "Summary",
+            "Obligation receipt and credit",
+            "Evidence",
+            "Raw shards of a refused judgment"
+        ]
+    );
+    assert_eq!(
+        prepared(join, "Prepare Quint receipt", &["id", "name", "run"]),
+        format!(
+            "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.XXXXXXXX\")\nmkdir \"$evidence/shards\"\n{HANDED_ON}"
+        )
+    );
     assert_in(
         "rustup toolchain install \"$STABLE\" --profile minimal",
-        before_judge,
+        keyed_step(join, "Pinned toolchain").get("run"),
     );
-    assert!(
-        judge.starts_with("        run: bash scripts/tool.sh judge-quint judge "),
-        "{judge}"
+    assert_eq!(sorted(keyed_step(join, JUDGE).names()), ["name", "run"]);
+    assert_eq!(
+        named_step(join, JUDGE).1,
+        "bash scripts/tool.sh judge-quint judge --evidence \"$EVIDENCE\"\n"
     );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
@@ -964,6 +1091,135 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     ));
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
+    // The join's download takes the shard runs of this run and attempt alone and merges none, so
+    // the pinned action gives each of the two a directory of its name under `shards/`, the
+    // names the Quint judge asks there.
+    let download = keyed_step(join, "This attempt's Quint shards");
+    assert_eq!(sorted(download.names()), ["name", "uses", "with"]);
+    assert_eq!(
+        download.get("uses"),
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+    );
+    assert_eq!(
+        members(download.get("with"), 10).iter().collect::<Vec<_>>(),
+        [
+            (
+                "pattern",
+                "quint-shard-*-${{ github.run_id }}-${{ github.run_attempt }}"
+            ),
+            ("path", "${{ steps.prepare.outputs.path }}/shards"),
+            ("merge-multiple", "false")
+        ]
+    );
+    // Where the gate judges the lane a second time, it reads the join's artifact, so the
+    // upload lists the join's five saved files and the directory of both raw shard runs, in
+    // the `with` mapping the action reads.
+    let upload = keyed_step(join, "Evidence");
+    let with = members(upload.get("with"), 10);
+    let carried = [
+        "report.json",
+        "receipt.json",
+        "credit.json",
+        "pins.txt",
+        "quint-shards.json",
+        "shards",
+    ]
+    .map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}"));
+    assert_eq!(path_list(&with), carried, "{with:?}");
+    // A blank line ends no literal block, and the upload action reads an entry behind one, so
+    // the committed mapping with a blank line and an exclusion behind the line of its shards
+    // entry reads as the six paths, the blank and the exclusion.
+    let excluded = "!${{ steps.prepare.outputs.path }}/shards/**";
+    let mut planted = String::new();
+    for line in upload.get("with").lines() {
+        planted.push_str(line);
+        planted.push('\n');
+        if line.trim() == carried[5] {
+            let blanks = &line[..line.len() - line.trim_start().len()];
+            planted.push_str(&format!("\n{blanks}{excluded}\n"));
+        }
+    }
+    let mut read = carried.to_vec();
+    read.extend([String::new(), excluded.to_owned()]);
+    assert_eq!(path_list(&members(&planted, 10)), read, "{planted}");
+    // The mapping holds the list beside three inputs and no other. The gate's download matches
+    // the join's artifact by its whole name, and the aggregate reads the lane from the
+    // directory of that name.
+    assert_eq!(
+        sorted(with.names()),
+        ["if-no-files-found", "name", "path", "retention-days"]
+    );
+    assert_eq!(
+        with.get("name"),
+        "evidence-quint-${{ github.run_id }}-${{ github.run_attempt }}"
+    );
+    assert_eq!(
+        with.get("retention-days"),
+        "${{ job.status == 'success' && 14 || 90 }}"
+    );
+    assert_eq!(with.get("if-no-files-found"), "error");
+    // The step holds its guard, the action and that mapping, and no key beside them. It runs
+    // wherever the first step made the directory, so a join whose judge refused uploads what
+    // it holds. The action at this commit roots the listed paths at the directory they share
+    // and uploads files alone, so the artifact holds the five files beside `shards/`.
+    assert_eq!(sorted(upload.names()), ["if", "name", "uses", "with"]);
+    assert_eq!(
+        upload.get("if"),
+        "always() && steps.prepare.outputs.path != ''"
+    );
+    assert_eq!(
+        upload.get("uses"),
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    );
+}
+
+/// The lines by which a job's first step hands its directory `$evidence` on: as `EVIDENCE` to
+/// the commands of the job's later steps, and as the step's output `path` to the expressions
+/// of the job's upload and download steps.
+const HANDED_ON: &str = "printf 'EVIDENCE=%s\\n' \"$evidence\" >> \"$GITHUB_ENV\"\nprintf 'path=%s\\n' \"$evidence\" >> \"$GITHUB_OUTPUT\"\n";
+
+/// `prepared` returns the lines of the `run` value of the step of `job` named `name`, the step
+/// that makes the job's evidence directory.
+///
+/// # Panics
+///
+/// `prepared` panics where the step's keys, in the order of their names, are not `keys`, and
+/// where its `id` is not `prepare`, the id under which the job's expressions read the step's
+/// output.
+fn prepared(job: &str, name: &str, keys: &[&str]) -> String {
+    let step = keyed_step(job, name);
+    assert_eq!(sorted(step.names()), keys, "{name}");
+    assert_eq!(step.get("id"), "prepare", "{name}");
+    named_step(job, name).1
+}
+
+/// `path_list` is the entries of the literal block under `path` in `with`, the members of an
+/// upload step's `with` mapping, each without the blanks around it, as the upload action reads
+/// a listed line. A line without a character ends no literal block, so it is an entry of its
+/// own, the empty one, and the entries behind it are read.
+///
+/// # Panics
+///
+/// `path_list` panics where `with` holds no literal block under `path`, and with a line that
+/// holds a character and stands less deep than the block's first line, which is no line of
+/// the block.
+fn path_list(with: &workflow::Keyed) -> Vec<&str> {
+    let block = with
+        .get("path")
+        .strip_prefix("|\n")
+        .expect("the path is a literal block");
+    let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = block.lines().find(|line| !line.is_empty()).map_or(0, depth);
+    block
+        .lines()
+        .map(|line| {
+            assert!(
+                line.is_empty() || depth(line) >= first,
+                "{line:?} stands less deep than the block's first line"
+            );
+            line.trim()
+        })
+        .collect()
 }
 
 #[test]
@@ -1286,15 +1542,38 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
         "{reconcile}"
     );
-    assert_in(
-        "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
-        gate,
+    // The download merges no artifact, so the pinned action gives each of several matched
+    // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
+    let download = keyed_step(gate, "This attempt's lane evidence");
+    assert_eq!(
+        download.get("uses"),
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
     );
-    assert_in(
-        "uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
-        gate,
+    assert_eq!(
+        members(download.get("with"), 10).iter().collect::<Vec<_>>(),
+        [
+            (
+                "pattern",
+                "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}"
+            ),
+            ("path", "lanes")
+        ]
     );
-    assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    // The step holds its guard and its command and no other key, so the runner's own shell
+    // runs the command and the step ends as the command does. The command is the aggregate
+    // alone, over the directory the download fills and for the revision, the run and the
+    // attempt of this workflow run.
+    let aggregate = "Every selected lane credited its declared domain";
+    assert_eq!(
+        sorted(keyed_step(gate, aggregate).names()),
+        ["if", "name", "run"]
+    );
+    assert_eq!(
+        named_step(gate, aggregate).1,
+        "bash scripts/tool.sh verify-receipts aggregate --lanes lanes \
+         --event \"$GITHUB_EVENT_NAME\" --revision \"$GITHUB_SHA\" \
+         --run \"$GITHUB_RUN_ID\" --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n"
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
