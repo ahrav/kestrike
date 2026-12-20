@@ -4444,6 +4444,46 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
     assert!(idle());
 }
 
+/// PAGE: a whole run ends at whichever of its readings finds the device lost. The run polls the admin queue
+/// once for each reading, so a driver whose poll fails behind a count of answered ones loses its device at
+/// the reading of that count: behind one, at the open part's close reading; behind two, at the open reading
+/// of `read-1`; behind nine, at the close reading of the last part. Each run ends with the refusal that names
+/// that part and that place, with the lines of the parts before it in the file and no line of the part whose
+/// reading found the loss, takes no data command behind the failed poll and leaves none outstanding.
+#[test]
+fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
+    let order = ["open", "read-1", "read", "write-1", "write"];
+    // A run's case, the admin polls answered ahead of the failed one, the part and the place of the reading
+    // that finds the loss, and how many of the parts stand in the file.
+    let runs = [
+        ("lost-open-close", 1, ("open", "close"), 0),
+        ("lost-read-1-open", 2, ("read-1", "open"), 1),
+        ("lost-write-close", 9, ("write", "close"), 4),
+    ];
+    for (case, answered, (name, at), before) in runs {
+        let (arena, mut disk) = scripted(case, 256 << 10);
+        SCRIPT.with_borrow_mut(|script| {
+            script.admin_rc.extend(vec![1; answered]);
+            script.admin_rc.push_back(-libc::ENXIO);
+        });
+        let mut out = Vec::new();
+        let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+        let refusal = format!(
+            "the driver's device is lost behind the {at} reading of the part {name}, which reads \
+             {{\"page\":\"{at}\",\"failed\":\"the driver's device is gone with the code 6\"}}"
+        );
+        assert_eq!(ended, Err(refusal), "{case}");
+        let text = String::from_utf8(out).unwrap();
+        let written = parts(&text);
+        let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(named, order[..before], "{case}");
+        let log = calls();
+        let failed = log.iter().rposition(|call| *call == Call::Admin);
+        let behind = &log[failed.expect("the run polled the admin queue")..];
+        assert!(!behind.contains(&Call::Submit) && idle(), "{case}");
+    }
+}
+
 /// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it.
 #[test]
 #[should_panic(expected = "a page is asked while a command is outstanding")]
