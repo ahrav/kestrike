@@ -251,7 +251,18 @@ in this file or beside it.
 - The build's and the probe's output stand in the start tree's `target` directory, `measure-build.log` and
   `measure-probe.log`, which the start commit's ignore rules cover with the build's own output. A build
   that fails writes the last 40 lines of its log on the tool's standard error ahead of the refusal, and a
-  probe that fails its output.
+  probe that fails its output. The tool writes no byte on either standard stream while Cargo runs, and
+  the log stands still for most of the build: Cargo writes its lines for the packages the library needs
+  inside the first half minute, and the compiler's one process of the library's test target then runs
+  to the build's end with no line added, about 25 minutes on one core of an aarch64 worker.
+- A signal that ends the tool's process alone, as `kill` of its process id sends it, ends the tool
+  with no line and leaves Cargo and the compiler running, with nothing published. The start tree then
+  still has a writer: hold that no `cargo` or
+  `rustc` process names the tree before `git worktree remove --force` removes it, since a compiler
+  that runs on keeps the tree's path as its output directory, the path a new start tree made there
+  has. The terminal's interrupt reaches the tool's process group and ends the tool, Cargo and
+  the compiler together; so does `kill` of that group, and so does GNU `timeout` around the launcher,
+  which signals its own group.
 - What the tool does not hold: it reads the start tree once, ahead of the build, so a change made in it
   while the build runs is not seen; it authenticates neither Cargo nor the compiler, which it takes from
   the caller's `PATH`; it reads the names of a Cargo configuration file outside the tree once, ahead of

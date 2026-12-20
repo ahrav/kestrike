@@ -191,19 +191,45 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
     );
     fs::remove_file(top.join("untracked")).unwrap();
 
+    let outside = |file: &Path| {
+        let file = file.display();
+        refused(&format!(
+            "{file} is a Cargo configuration file outside the start tree"
+        ))
+    };
+    let configured = root.join(".cargo");
+    fs::create_dir(&configured).unwrap();
+    let file = configured.join("config.toml");
+    fs::write(&file, "[profile.release]\nopt-level = 1\n").unwrap();
+    assert_eq!(run([tree, into], &[]), outside(&file));
+    fs::remove_dir_all(&configured).unwrap();
+
+    // If an ancestor of `root` contains `.cargo/config.toml` or `.cargo/config`, `baseline-executor`
+    // refuses that path before Git attempts to create the worktree.
+    let above = root
+        .ancestors()
+        .flat_map(|directory| {
+            ["config.toml", "config"].map(|name| directory.join(".cargo").join(name))
+        })
+        .find(|file| fs::symlink_metadata(file).is_ok());
     let startless = run([tree, into], &[]);
     assert_eq!((startless.0, startless.1.as_str()), (Some(1), ""));
     let worktree = "worktree add --detach";
-    assert!(
-        startless.2.starts_with("baseline-executor: git -C "),
-        "{}",
-        startless.2
-    );
-    assert!(
-        startless.2.contains(worktree),
-        "a checkout that lacks the start commit: {}",
-        startless.2
-    );
+    match above {
+        Some(file) => assert_eq!(startless, outside(&file)),
+        None => {
+            assert!(
+                startless.2.starts_with("baseline-executor: git -C "),
+                "{}",
+                startless.2
+            );
+            assert!(
+                startless.2.contains(worktree),
+                "a checkout that lacks the start commit: {}",
+                startless.2
+            );
+        }
+    }
 
     assert!(fs::symlink_metadata(tree).is_err(), "no start tree");
     assert_eq!(

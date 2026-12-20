@@ -3205,6 +3205,15 @@ limit and gives each Git its directory by `-C`, so the caller's working director
 holds no descriptor of the staged file that is open for writing, so its start of that file meets no
 `ETXTBSY` from this process, in a test process of several threads as well.
 
+A build of the kind's start commit is one compiler process for most of its length, the library's test
+target at one codegen unit. The tool writes no byte on either standard stream until its pass line or
+its refusal, and `measure-build.log` in the start tree's `target` directory takes Cargo's lines inside
+the first half minute and none more until the build's last two. The tool forwards no signal to its
+children: a signal sent to its process alone ends it with no line and leaves Cargo and the compiler
+running in the start tree, and a signal sent to its process group, the terminal's
+interrupt among them, ends all three. The recipe states what to hold before a start tree of such a run
+is removed.
+
 The cases of `cargo test -p kestrike-tools --lib -- tools::baseline_executor::` run the tool's core,
 `built` of `executor.rs`, which takes a kind's constants as a value, over a scratch checkout of two
 commits with stand-ins for Cargo, the compiler and the built executable on the children's `PATH`: a pass
