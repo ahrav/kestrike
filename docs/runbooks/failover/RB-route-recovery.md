@@ -167,7 +167,9 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 [the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
 entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`,
 where `shard-blocked` does not count it, and `metadata-unsupported` tickets it;
-open RB-blocker at step 1 the same way.
+open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting`, `standby` or
+`closing` classes the shard the same way and fires no row: read by hand on a host report, it opens RB-blocker at
+step 1 as well.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
 version wrote, with no valid root of this build's version beside it. Every attach probes both root slots before any

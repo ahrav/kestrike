@@ -182,43 +182,51 @@ default build opens the gate, and step 13 decides it.
   that the runbook is revised to name them. Confirm also that an alarm row or a named monitor opens each procedure
   whose Entry points row names a state that only a report entry shows. Five such states exist today, and a row of
   the alarm catalog reads each, at ticket severity. `retirement-parked-fresh` reads a fresh acquisition that
-  parked at `E = 0` with a retirement request: its entry reads `entries.ended` `retire`, kind `fresh`,
-  `entries.flip` false and class `fresh`, so neither `retirement-requested` nor `shard-blocked` fires on it
-  ([RB-retirement](RB-retirement.md)). `fresh-refused` reads a fresh acquisition that refuses with no retirement
-  request and reruns at `E = 0`: it reads class `fresh`, kind `fresh`, outcome `refused` and `next` `stop` on
-  each attempt (a fresh refusal reads `next` `restart` only beside a record whose `E` is above 0), so neither
-  `shard-blocked` nor `recovery-stuck` fires on it, and the row fires on three consecutive reports of it
+  parked at `E = 0` with a retirement request: its entry reads `entries.ended` `retire`, kind `fresh`, `next`
+  `flip`, `entries.flip` false and class `fresh`, so neither `retirement-requested` nor `shard-blocked` fires on
+  it ([RB-retirement](RB-retirement.md)). The row reads `next` `flip` so that it stays silent on the successor of
+  the parked incarnation, which carries the label `retire` on its own entry and requests nothing once it acquires
+  its tenure. `fresh-refused` reads a fresh acquisition that refuses with no retirement request and reruns at
+  `E = 0`: it reads class `fresh`, kind `fresh`, outcome `refused` and `next` `stop` on each attempt (a fresh
+  refusal reads `next` `restart` only beside a record whose `E` is above 0), so neither `shard-blocked` nor
+  `recovery-stuck` fires on it, and the row fires on three consecutive reports of it
   ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). `owner-stalled` reads an owner
   that stalls while its health bit reads true, which keeps `entries.served` flat on fresh reports
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)). Its window is six
-  consecutive reports of one tenure that show no rise behind the tenure's first report, the baseline: six times
-  the zone's configured `report_period_us`, which is 60 s at a period of 10 s. The six is an assumed number of
-  the alarm catalog, ruled in the owner's place by an entry of the campaign's decision ledger that
-  `docs/DECISIONS.md` records with its terms; no measured span stands behind it, and the owner has adopted no
-  value. The report holds no count of reads offered, so the row also fires on an idle owner, and step T1 of the
-  stall procedure tells the two apart from the client's side. `owner-ended-fault` reads an owner entry that reads
-  `entries.ended` `fault`, which is a refused root area or another setup fault, and `metadata-unsupported` reads
-  an entry that reads `entries.metadata` `unsupported` outside phase held, which classes `recovering` or
-  `withdrawn` ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Of the five rows,
-  `owner-stalled` alone reads an entry that code of this tree publishes: the serving duties publish a serving
-  owner's entry, and the host agent seals it. The other four read the entry the report contract carries, and no
-  code of this tree publishes it yet: a fresh acquisition's park
-  publishes its exit's label with no entry, a refusal that reruns publishes nothing behind its `Starting` status,
-  and the supervisor that sets the entry and the exit label of a bring-up that parked, held or faulted ships on
-  no tree. None of the four fires in a deployment until a build seals its entry.
+  consecutive reports of one tenure that show no rise behind a baseline report: six times the zone's configured
+  `report_period_us`, which is 60 s at a period of 10 s. The baseline is the tenure's first report, a report
+  whose count rose, or the first report behind one that stood outside the row's filter or carried no count, and
+  it is none of the six. The six is an assumed number of the alarm catalog, ruled in the owner's place by an
+  entry of the campaign's decision ledger that `docs/DECISIONS.md` records with its terms; no measured span
+  stands behind it, and the owner has adopted no value. The report holds no count of reads offered, so the row
+  also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
+  `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
+  another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
+  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn`
+  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
+  `unsupported` in phase `starting`, `standby` or `closing` classes the shard the same way, and no row reads it:
+  it shows on a host report read by hand. Of the five rows, `owner-stalled` alone reads an entry that code of
+  this tree publishes: the serving duties publish a serving owner's entry, and the host agent seals it. The
+  other four read the entry the report contract carries, and no code of this tree publishes it yet: a fresh
+  acquisition's park publishes its exit's label with no entry, a refusal that reruns publishes nothing behind
+  its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up that parked,
+  held or faulted ships on no tree. None of the four fires in a deployment until a build seals its entry.
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
-  or a named monitor that opens its procedure. The stall row names its window with a value, six consecutive
-  reports of one tenure, and the operator file's `{stall_window}` states that window for the zone as six times
-  its configured `report_period_us`.
+  that reads an entry the change's build seals, or a named monitor, that opens its procedure. The stall row names
+  its window with a value, six consecutive reports of one tenure, and the operator file's `{stall_window}` states
+  that window for the zone as six times its configured `report_period_us`.
 - **Timeout:** none.
 - **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
-  no alarm row and no named monitor, or the stall row names no window: the gate stays closed.
+  no alarm row and no named monitor, or the stall row names no window: the gate stays closed. A row reads an
+  entry that the change's build does not seal: the row fires on no report of that build, its state has no alarm
+  there, and the gate stays closed until the build seals the entry or a named monitor reads the state.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the revised runbooks; for each state named above, the id of its alarm row or the name and
-  definition of its monitor; and the stall row's window with its basis as the Action states it: six reports, an
-  assumed number ruled in the owner's place, with no measured span.
+- **Evidence:** the revised runbooks; for each state named above, the id of its alarm row and the function of
+  the change's build that seals the entry the row reads, or the name and definition of its monitor; and the stall
+  row's window with its basis as the Action states it: six reports, an assumed number ruled in the owner's place,
+  with no measured span.
 
 ### Step 6: Registrant room
 
