@@ -1267,3 +1267,54 @@ fn a_panicking_placement_keeps_the_attempts_record_occupied() {
     assert_eq!(service(&storage).released, 0);
     assert_eq!(records(&storage), occupied);
 }
+
+const GRANT: u32 = 131_072;
+
+#[test]
+fn a_full_extent_fill_over_a_131_072_grant_writes_131_072_and_126_976_bytes_the_header_segment_last()
+ {
+    let storage = storage();
+    let arena = super::volume_fixture::pools_on(
+        TestPlatform::heap(4096),
+        (4, GRANT),
+        (4, GRANT),
+        super::volume_fixture::maintenance_len(),
+    );
+    let mut dev = Device::granting(&storage, &arena, (GRANT, 8));
+    let payload = bytes(EXTENT_PAYLOAD as usize, 0x3131);
+    let mut fill = reserve(&storage, &key(0x31), &payload);
+    dev.control.set_capture_bound(1 << 16);
+    dev.control.clear_capture();
+    let mut data: Vec<CommandToken> = Vec::new();
+    stream(&mut dev, &mut fill, &payload, |_, _, token| {
+        data.push(token)
+    });
+    let ready = fill.is_ready(&dev.volume);
+    let lease = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget()))
+        .expect("the ready fill publishes");
+    let delivered = read_back(&mut dev.volume, &dev.control, &lease);
+    let events = dev.control.events();
+    let executed = |wanted: &dyn Fn(&CommandToken) -> bool| -> Vec<usize> {
+        (events.iter())
+            .filter_map(|event| match event {
+                Event::Executed { token, len, .. } if wanted(token) => Some(*len),
+                _ => None,
+            })
+            .collect()
+    };
+    let segments: Vec<usize> = (data.iter())
+        .map(|token| executed(&|seen| seen == token))
+        .map(|lens| lens.iter().sum())
+        .collect();
+    let (read, bytes) = (delivered.status, delivered.bytes == payload);
+    drop(lease);
+    drop(dev);
+    assert!(ready, "premise: the fill was ready before its publish");
+    assert_eq!(
+        segments,
+        [126_976, 131_072],
+        "the record's 258,048 bytes go as the tail segment, then the header segment"
+    );
+    assert_eq!(63 * IO_UNIT, 126_976 + 131_072);
+    assert_eq!((read, bytes), (ReadStatus::Complete, true));
+}
