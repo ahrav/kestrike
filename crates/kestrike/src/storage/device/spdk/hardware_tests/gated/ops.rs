@@ -9,8 +9,10 @@
 //! - HIT-ON-COMPLETE: a get reads `Hit` only where the client's get ended `Complete` with its fragments taken in
 //!   order. `Getting::step` builds a `Verified` from the taken bytes only for a `Hit`.
 //! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
-//! - JUDGED-BEHIND-LATE: in a tenure that was given `late`, and in no other, a get whose read the owner refused
-//!   at its integrity check ends in the judged-error form, `Error` beside a version-0 `Verified` with no bytes.
+//! - JUDGED-BEHIND-LATE: in a tenure that was given `late`, and in no other, a get that the owner ended with
+//!   the status `IntegrityError` ends in the judged-error form, `Error` beside a version-0 `Verified` with no
+//!   bytes. A first extent whose header names another key is no such end: the owner answers it as a miss in
+//!   every tenure.
 //!   In every tenure a complete get past the shape's caps or of another split than its class takes that form
 //!   too, and each other end of a get that is no hit and no miss is an `Error` with no `Verified`.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
@@ -433,8 +435,9 @@ pub(super) fn judged(outcome: Outcome, over: bool, bytes: Vec<u8>) -> (Outcome, 
 }
 
 /// `refuted` reads whether a get ended because the owner refused the object at its integrity check: the
-/// owner's status for a header or a chunk that its verification refused and for a layout or a manifest that
-/// is not the object's, with bytes handed out ahead of the refusal or with none.
+/// owner's status `IntegrityError` for a header or a chunk that its verification refused and for a layout or a
+/// manifest that is not the object's, with bytes handed out ahead of the refusal or with none. A first extent
+/// whose header names another key is no such end: the owner answers it as a miss.
 pub(super) fn refuted(outcome: Fetched) -> bool {
     let refused = Status::IntegrityError;
     outcome == Fetched::Failed(refused) || outcome == Fetched::Incomplete(refused)
