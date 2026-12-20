@@ -9,8 +9,9 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -561,6 +562,72 @@ fn differing(name: &str, ran: &Outcome, recorded: &Outcome) -> Result<(), String
     Ok(())
 }
 
+/// `manifests` writes a package manifest for each crate directory of `top` that holds
+/// `src/lib.rs` and no `Cargo.toml`. The frozen script read no manifest, so a recorded checkout
+/// holds none, and the verifier reads a record of a lane that runs one crate's library from
+/// that library by the crate's manifest. [`ran`] writes the files behind a row's base commit, so
+/// each commit id of a recorded result is that of the recorded files alone.
+///
+/// `manifests` checks the file type of `crates`, each crate entry, its `src`, and its
+/// `src/lib.rs`, using each entry's own metadata. A crate qualifies when its entry and `src`
+/// are directories and `src/lib.rs` is a regular file. If any of the four entries is a
+/// symbolic link, `manifests` reports its path relative to `top` and ends: a manifest for that
+/// crate could land outside the checkout if `crates` or the crate entry redirected creation.
+/// Exclusive creation preserves every existing `Cargo.toml` entry, including a dangling
+/// symbolic link.
+///
+/// # Errors
+///
+/// `manifests` returns an error that names the path for a symbolic link at `crates`, at a
+/// crate's name, at the crate's `src` or at the crate's `src/lib.rs`, and for a metadata error
+/// other than `NotFound` on one of those paths. On a creation error other than `AlreadyExists`,
+/// or on a write error, `manifests` reports the crate's name. It also returns an error for a
+/// crate name outside UTF-8. On a `read_dir` error for `crates`, or an error on one of the
+/// listing's entries, `manifests` reports `crates`. If `crates` is missing, `manifests` returns
+/// `Ok(())`.
+pub(crate) fn manifests(top: &Path) -> Result<(), String> {
+    let own = |path: &Path| {
+        let place = path.strip_prefix(top).unwrap_or(path).display();
+        match fs::symlink_metadata(path) {
+            Ok(status) if status.file_type().is_symlink() => Err(format!(
+                "{place} is a symbolic link, and a manifest is written for no crate behind one"
+            )),
+            Ok(status) => Ok(Some(status.file_type())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{place} cannot be read: {error}")),
+        }
+    };
+    let directory = |path: &Path| Ok::<_, String>(own(path)?.is_some_and(|kind| kind.is_dir()));
+    let crates = top.join("crates");
+    if own(&crates)?.is_none() {
+        return Ok(());
+    }
+    let unlisted = |error: std::io::Error| format!("crates cannot be listed: {error}");
+    for entry in fs::read_dir(&crates).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
+        let package = entry.path();
+        let source = package.join("src");
+        if !(directory(&package)? && directory(&source)?) {
+            continue;
+        }
+        if !own(&source.join("lib.rs"))?.is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("a crate's name is no text")?;
+        let text =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        let failed =
+            |error: std::io::Error| format!("the manifest of {name} cannot be written: {error}");
+        match fs::File::create_new(package.join("Cargo.toml")) {
+            Ok(mut manifest) => manifest.write_all(text.as_bytes()).map_err(failed)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    Ok(())
+}
+
 /// `member_planted` plants the files that the member `name` of `holder` holds, where it holds
 /// one, below `root`.
 fn member_planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), String> {
@@ -574,7 +641,9 @@ fn member_planted(root: &Path, holder: &Object, name: &str, what: &str) -> Resul
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
 /// with the `base` files over it and then writes the checkout's files again, so a `base` file
-/// that replaced a file of the checkout stands in that commit alone. A run that changes the
+/// that replaced a file of the checkout stands in that commit alone. A crate of the checkout
+/// that holds a library root and no manifest gets one by [`manifests`], behind that commit. A
+/// run that changes the
 /// checkout triggers an error.
 fn ran(
     seam: &dyn Seam,
@@ -598,6 +667,7 @@ fn ran(
         plant(&places.top, checkout)?;
     }
     member_planted(&places.top, row, "files", name)?;
+    manifests(&places.top).map_err(|error| format!("{name}: {error}"))?;
     member_planted(&places.work, row, "work", name)?;
     let (held, before) = (snapshot(&places.top), snapshot(&places.work));
     let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];
@@ -966,6 +1036,14 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
     assert_eq!(refused(empty), "no case: the document lists no row");
 }
 
+/// `link` is the member that [`plant`] writes as a symbolic link to `target`.
+fn link(target: &Path) -> Value {
+    let mut link = Object::new();
+    let target = target.to_str().expect("a scratch path is UTF-8");
+    link.insert("link", Value::String(target.into()));
+    Value::Object(link)
+}
+
 /// `planting` holds that [`plant`] keeps each write and each removal below its root. A replay of
 /// `recorded`, a document of `command`, whose checkout holds a symbolic link to a directory
 /// beside the root and a member below that link ends at that member. With the link planted, a
@@ -983,12 +1061,6 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
     }
     let kept = outside.join("kept");
     fs::write(&kept, "kept").expect("the file beside the root is written");
-    let link = |target: &Path| {
-        let mut link = Object::new();
-        let target = target.to_str().expect("a scratch path is UTF-8");
-        link.insert("link", Value::String(target.into()));
-        Value::Object(link)
-    };
     let tried = |name: &str, value: Value| {
         let mut files = Object::new();
         files.insert(name, value);
@@ -1054,6 +1126,125 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         Err("\"\" names no place below its directory".to_owned())
     );
     assert!(root.is_dir());
+}
+
+/// [`manifests`] creates a missing `Cargo.toml` for a crate with a library root and keeps the
+/// bytes of an existing one. A second call preserves the checkout. [`manifests`] skips regular
+/// files in `crates`, a directory without `src` and a crate without `src/lib.rs`. If `crates`,
+/// `crates/<crate>`, `src`, or `src/lib.rs` on the crate path is a symbolic link, [`manifests`]
+/// reports the link's checkout-relative path. [`manifests`] preserves a dangling `Cargo.toml`
+/// symlink. Each call preserves the contents of `outside`.
+pub(super) fn manifesting(seam: &dyn Seam) {
+    let (scratch, _removed) = seam.scratch();
+    let text = |text: &str| Value::String(text.into());
+    let checkout = |name: &str, files: &[(&str, Value)]| {
+        let top = scratch.join(name);
+        fs::create_dir(&top).expect("the directory is made");
+        let mut planted = Object::new();
+        for (name, value) in files {
+            planted.insert(*name, value.clone());
+        }
+        plant(&top, &planted).expect("the files are planted");
+        top
+    };
+    let outside = checkout("outside", &[("crates/behind/src/lib.rs", text(""))]);
+    let held = snapshot(&outside);
+    let plain = checkout(
+        "plain",
+        &[
+            ("crates/made/src/lib.rs", text("")),
+            ("crates/kept/src/lib.rs", text("")),
+            ("crates/kept/Cargo.toml", text("own\n")),
+            ("crates/rootless/src/main.rs", text("")),
+            ("crates/sourceless/notes", text("")),
+            ("crates/notes", text("")),
+        ],
+    );
+    let mut expected = snapshot(&plain);
+    let manifest = "[package]\nname = \"made\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    expected.insert(
+        "crates/made/Cargo.toml".to_owned(),
+        Entry::File(manifest.into()),
+    );
+    for _ in 0..2 {
+        assert_eq!(manifests(&plain), Ok(()));
+        assert_eq!(snapshot(&plain), expected);
+    }
+    let behind = outside.join("crates/behind");
+    for (name, linked, target) in [
+        ("linked-crates", "crates", outside.join("crates")),
+        ("linked-crate", "crates/behind", behind.clone()),
+        ("linked-source", "crates/behind/src", behind.join("src")),
+        (
+            "linked-root",
+            "crates/behind/src/lib.rs",
+            behind.join("src/lib.rs"),
+        ),
+    ] {
+        let top = checkout(name, &[(linked, link(&target))]);
+        let planted = snapshot(&top);
+        let refused = manifests(&top);
+        assert_eq!(snapshot(&outside), held, "{linked}");
+        assert_eq!(snapshot(&top), planted, "{linked}");
+        assert_eq!(
+            refused,
+            Err(format!(
+                "{linked} is a symbolic link, and a manifest is written for no crate behind one"
+            )),
+        );
+    }
+    let dangling = checkout(
+        "dangling",
+        &[
+            ("crates/made/src/lib.rs", text("")),
+            ("crates/made/Cargo.toml", link(&outside.join("absent.toml"))),
+        ],
+    );
+    let planted = snapshot(&dangling);
+    let passed = manifests(&dangling);
+    assert_eq!(snapshot(&outside), held);
+    assert_eq!(snapshot(&dangling), planted);
+    assert_eq!(passed, Ok(()));
+}
+
+/// If `crates` is missing, [`manifests`] returns `Ok(())`. If `crates` is a regular file, or a
+/// directory this process lacks permission to list, [`manifests`] reports `crates`.
+pub(super) fn scanning(seam: &dyn Seam) {
+    let (scratch, _removed) = seam.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the directory is made");
+    assert_eq!(manifests(&top), Ok(()));
+    assert_eq!(snapshot(&top), Tree::new());
+    let unlisted = |found: Result<(), String>| {
+        let named = matches!(&found, Err(error) if error.starts_with("crates cannot be listed: "));
+        assert!(named, "{found:?}");
+    };
+    let crates = top.join("crates");
+    fs::write(&crates, "").expect("the file is written");
+    unlisted(manifests(&top));
+    fs::remove_file(&crates).expect("the file is removed");
+    let mut files = Object::new();
+    files.insert(
+        "crates/made/src/lib.rs",
+        Value::String(String::new().into()),
+    );
+    plant(&top, &files).expect("the files are planted");
+    let planted = snapshot(&top);
+    let mode = |mode| {
+        fs::set_permissions(&crates, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o000);
+    let closed = fs::read_dir(&crates).is_err();
+    let found = manifests(&top);
+    mode(0o700);
+    if closed {
+        unlisted(found);
+        assert_eq!(snapshot(&top), planted);
+    } else {
+        eprintln!("this process passes permission checks, so no denial is exercised");
+    }
+    assert_eq!(manifests(&top), Ok(()));
+    assert!(top.join("crates/made/Cargo.toml").is_file());
 }
 
 /// A seam whose rows run in a directory of the given name, made in a scratch directory of the
