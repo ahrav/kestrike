@@ -3718,6 +3718,33 @@ fn bash_s_own_error_line_to_a_refusing_standard_error_leaves_the_script_s_exit()
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `declare -n lines=answer` redirects assignments to `lines` into `answer`.
+#[test]
+fn a_name_reference_under_another_name_of_the_script_ends_it_with_2() {
+    let mut wrong = Vec::new();
+    for lines in [
+        "declare -n lines=answer",
+        "declare -n campaign=answer",
+        "declare -n out=answer",
+        "readonly lines",
+        "readonly out",
+    ] {
+        let mut host = Host::new("refused-other-name");
+        let mut command = host.measure_behind(lines);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let said = stderr.contains("is a name reference or a read-only variable");
+        let campaign = host.root.join("bin/campaign").exists();
+        let left = host.temporary();
+        if code != Some(2) || !said || !campaign || !left.is_empty() {
+            wrong.push(format!(
+                "{lines}: exit {code:?}, the campaign's executable stands {campaign}, \
+                 the script's files {left:?}: {stderr}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {
