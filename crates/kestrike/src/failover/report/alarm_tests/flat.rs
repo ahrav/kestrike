@@ -8,7 +8,9 @@
 use serde_json::{Value, json};
 
 use super::controls::Step;
-use super::{Deltas, Refusal, at, catalog, controls, evaluate, firings, report, row_at, validate};
+use super::{
+    Deltas, Refusal, at, catalog, controls, evaluate, firing_times, report, row_at, validate,
+};
 use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::config::{FRESH_PERIODS, SILENT_PERIODS};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -100,15 +102,17 @@ fn the_validator_holds_a_flat_row_to_a_counter_and_a_window_in_reports() {
 
 /// The window the evaluator's cases run under, in reports.
 const WINDOW: usize = 6;
+/// The terms the shipped window rests on: it is the zone loop's default count of silent periods, at which a host
+/// that reports nothing reads as lost, and it is longer than the fresh window, so one quiet fresh window raises
+/// nothing.
+const _: () = assert!(WINDOW as u32 == SILENT_PERIODS && WINDOW as u32 > FRESH_PERIODS);
 /// The time between two records the fixture seals, 10 s: the report period of the reconciler's fixture
 /// configuration.
 const PERIOD_US: u64 = 10_000_000;
 
 /// The row the evaluator's cases read, the shipped `owner-stalled`: `flat` on the count of a tenure's completed
 /// reads, over [`WINDOW`] reports of an owner entry in phase `serving`. Its window is an assumed number, so the row
-/// ships at ticket severity, and it reads an unavailable count as quiet. The window is the zone loop's default
-/// count of silent periods, at which a host that reports nothing reads as lost, and it is longer than the fresh
-/// window, so one quiet fresh window raises nothing.
+/// ships at ticket severity, and it reads an unavailable count as quiet.
 fn stalled() -> Value {
     let row = super::row(&catalog(), "owner-stalled");
     assert_eq!(row["condition"], json!({"op": "flat"}));
@@ -119,8 +123,6 @@ fn stalled() -> Value {
         (row["severity"].as_str(), row["missing"].as_str()),
         (Some("ticket"), Some("quiet"))
     );
-    assert_eq!(WINDOW as u32, SILENT_PERIODS);
-    assert!(WINDOW as u32 > FRESH_PERIODS);
     row
 }
 
@@ -154,19 +156,18 @@ fn reports(served: &[u64]) -> Vec<Step> {
 fn a_flat_count_fires_at_its_window_and_not_one_report_before() {
     let row = stalled();
     let steps = reports(&[7; WINDOW + 3]);
-    let (on, times) = firings(&row, &steps);
+    let (on, times) = firing_times(&row, &steps);
     assert_eq!(on, [times[WINDOW]], "the sixth report behind the baseline");
-    assert_eq!(times[1] - times[0], PERIOD_US, "one report a period");
     assert_eq!(
-        times[WINDOW] - times[0],
-        60_000_000,
-        "six periods of 10 s behind the baseline"
+        on[0] - times[0],
+        6 * PERIOD_US,
+        "the firing stands six report periods behind the baseline, 60 s at the fixture's period"
     );
-    let (on, _) = firings(&row, &steps[..WINDOW]);
+    let (on, _) = firing_times(&row, &steps[..WINDOW]);
     assert_eq!(on, Vec::<u64>::new(), "one report before the window");
     let mut five = row.clone();
     five["window"]["reports"] = 5.into();
-    let (on, times) = firings(&five, &steps[..WINDOW]);
+    let (on, times) = firing_times(&five, &steps[..WINDOW]);
     assert_eq!(on, [times[5]], "a window of five fires one report earlier");
 }
 
@@ -179,10 +180,10 @@ fn a_rise_inside_the_window_ends_the_run() {
     let row = stalled();
     let mut served = vec![7; WINDOW];
     served.extend([8; WINDOW + 1]);
-    let (on, times) = firings(&row, &reports(&served));
+    let (on, times) = firing_times(&row, &reports(&served));
     assert_eq!(times.len(), 2 * WINDOW + 1);
     assert_eq!(on, [times[2 * WINDOW]], "six reports behind the rise");
-    let (on, _) = firings(&row, &reports(&served[..2 * WINDOW]));
+    let (on, _) = firing_times(&row, &reports(&served[..2 * WINDOW]));
     assert_eq!(
         on,
         Vec::<u64>::new(),
@@ -190,7 +191,7 @@ fn a_rise_inside_the_window_ends_the_run() {
     );
     let mut again = vec![7; WINDOW + 3];
     again.extend([9; WINDOW + 1]);
-    let (on, times) = firings(&row, &reports(&again));
+    let (on, times) = firing_times(&row, &reports(&again));
     assert_eq!(on, [times[WINDOW], times[2 * WINDOW + 3]]);
 }
 
@@ -206,7 +207,7 @@ fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
     let mut steps = vec![boot(2), report(entry(Some(7), 2)), boot(1)];
     steps.extend([report(entry(Some(5), 2)), boot(2)]);
     steps.extend(reports(&[7; WINDOW - 1]));
-    let (on, times) = firings(&row, &steps);
+    let (on, times) = firing_times(&row, &steps);
     assert_eq!(times.len(), WINDOW + 1);
     assert_eq!(on, [times[WINDOW]]);
 }
@@ -214,7 +215,8 @@ fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
 /// A change of tenure starts a new series: the first report of the new tenure is its baseline, whatever its count
 /// reads beside the old tenure's, so five flat reports of one tenure and the first six of the next raise nothing,
 /// and the sixth report behind the new baseline fires. The control is the reset-blind evaluator, which counts the
-/// new tenure's first reading against the old tenure's and fires on it.
+/// new tenure's first reading against the old tenure's and fires on it. A run holds one tenure: behind one report
+/// of another tenure, a report of the earlier tenure is a baseline again, whatever that tenure read before.
 #[test]
 fn a_change_of_tenure_starts_a_new_series() {
     let row = stalled();
@@ -222,9 +224,14 @@ fn a_change_of_tenure_starts_a_new_series() {
         let old = (0..WINDOW).map(|_| report(entry(Some(7), 2)));
         let new = (0..=WINDOW).map(|_| report(entry(Some(first), 4)));
         let steps: Vec<Step> = old.chain(new).collect();
-        let (on, times) = firings(&row, &steps);
+        let (on, times) = firing_times(&row, &steps);
         assert_eq!(on, [times[2 * WINDOW]], "a new tenure at {first}");
     }
+    let mut back = reports(&[7; WINDOW]);
+    back.push(report(entry(Some(7), 4)));
+    back.extend(reports(&[7; WINDOW + 1]));
+    let (on, times) = firing_times(&row, &back);
+    assert_eq!(on, [times[2 * WINDOW + 1]], "back at the earlier tenure");
     let old = (0..WINDOW).map(|_| report(entry(Some(7), 2)));
     let new = (0..=WINDOW).map(|_| report(entry(Some(0), 4)));
     let steps: Vec<Step> = old.chain(new).collect();
@@ -255,7 +262,7 @@ fn a_record_outside_the_filter_ends_the_run() {
         let mut steps = reports(&[7; WINDOW]);
         steps.push(report(outside));
         steps.extend(reports(&[7; WINDOW + 1]));
-        let (on, times) = firings(&row, &steps);
+        let (on, times) = firing_times(&row, &steps);
         assert_eq!(times.len(), 2 * WINDOW + 2);
         assert_eq!(on, [times[2 * WINDOW + 1]], "{:?}", outside.phase);
     }
@@ -264,8 +271,8 @@ fn a_record_outside_the_filter_ends_the_run() {
 /// An unavailable counter follows `missing`. Under `quiet` a report whose count reads null, whose entry holds no
 /// tenure, or that omits the entry ends the run, so the next reading is a baseline and the sixth report behind it
 /// fires. Under `breach` the same report counts as one with no rise and fills the window, and six reports whose
-/// count reads null fire with no baseline at all, where the quiet row stays silent. Under `breach` the first
-/// reading behind unavailable reports is a baseline like any other: it ends their run, so five unavailable reports
+/// count reads null fire with no baseline at all, where the quiet row stays silent. Under `breach` a series' first
+/// reading, with only unavailable reports before it, is a baseline: it ends their run, so five unavailable reports
 /// and two readings raise nothing, and a row that fired on six unavailable reports fires again on the sixth
 /// report behind that baseline.
 #[test]
@@ -292,19 +299,19 @@ fn an_unavailable_count_follows_the_missing_policy() {
         let mut steps = reports(&[7; WINDOW]);
         steps.push(gap);
         steps.extend(reports(&[7; WINDOW + 1]));
-        let (on, times) = firings(&quiet, &steps);
+        let (on, times) = firing_times(&quiet, &steps);
         assert_eq!(on, [times[2 * WINDOW + 1]], "quiet: {name} ends the run");
-        let (on, times) = firings(&breach, &steps);
+        let (on, times) = firing_times(&breach, &steps);
         assert_eq!(on, [times[WINDOW]], "breach: {name} counts as no rise");
     }
     let nulls: Vec<Step> = (0..WINDOW).map(|_| report(entry(None, 2))).collect();
-    let (on, _) = firings(&quiet, &nulls);
+    let (on, _) = firing_times(&quiet, &nulls);
     assert_eq!(on, Vec::<u64>::new(), "quiet: no reading, no run");
-    let (on, times) = firings(&breach, &nulls);
+    let (on, times) = firing_times(&breach, &nulls);
     assert_eq!(on, [times[WINDOW - 1]], "breach: six unavailable reports");
     let mut behind = nulls[..WINDOW - 1].to_vec();
     behind.extend(reports(&[7; 2]));
-    let (on, _) = firings(&breach, &behind);
+    let (on, _) = firing_times(&breach, &behind);
     assert_eq!(
         on,
         Vec::<u64>::new(),
@@ -312,6 +319,6 @@ fn an_unavailable_count_follows_the_missing_policy() {
     );
     let mut again = nulls;
     again.extend(reports(&[7; WINDOW + 1]));
-    let (on, times) = firings(&breach, &again);
+    let (on, times) = firing_times(&breach, &again);
     assert_eq!(on, [times[WINDOW - 1], times[2 * WINDOW]]);
 }

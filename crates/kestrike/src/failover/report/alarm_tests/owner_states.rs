@@ -11,8 +11,7 @@ use serde_json::Value;
 
 use super::controls::Step;
 use super::{
-    Deltas, Input, catalog, controls, evaluate, report_rows_fired, report_rows_firing, row,
-    with_value,
+    Deltas, catalog, controls, evaluate, report_rows_fired, report_rows_firing, row, with_value,
 };
 
 /// The five rows, in catalog order.
@@ -30,14 +29,14 @@ fn firing(catalog: &Value, steps: &[Step]) -> Vec<String> {
     fired.into_iter().map(|(id, _)| id).collect()
 }
 
-/// The sealed records of the clean twin of `id`, each with `field` set to `value`.
-fn clean_with(catalog: &Value, id: &str, field: &str, value: Value) -> (Value, Vec<Input>) {
-    let row = row(catalog, id);
-    let clean = controls::history(&row, row["clean"].as_str().unwrap());
-    let (inputs, refused) = controls::sealed(&clean);
-    assert_eq!(refused, [], "{id}: every clean record is accepted");
-    let inputs = with_value(&inputs, field, &value);
-    (row, inputs)
+/// How many times `row` fires over the sealed `steps` with each field of `edits` set to its value in every entry.
+fn fires_with(row: &Value, steps: &[Step], edits: &[(&str, Value)]) -> usize {
+    let (mut inputs, refused) = controls::sealed(steps);
+    assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
+    for (field, value) in edits {
+        inputs = with_value(&inputs, field, value);
+    }
+    evaluate(row, &inputs, Deltas::ResetAware).len()
 }
 
 /// Each of the five rows ships at ticket severity over the host report, and its control history fires that row
@@ -72,19 +71,11 @@ fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_re
     let refused = row(&catalog, "fresh-refused");
     let bumped = controls::history(&refused, "fresh_refused.clean");
     assert_eq!(firing(&catalog, &bumped), Vec::<String>::new());
-    let id = "retirement-parked-fresh";
-    let (rule, inputs) = clean_with(&catalog, id, "entries.flip", false.into());
-    let inputs = with_value(&inputs, "entries.recovery.next", &"flip".into());
-    assert_eq!(
-        evaluate(&rule, &inputs, Deltas::ResetAware).len(),
-        1,
-        "{id}"
-    );
-    let id = "fresh-refused";
-    let (rule, inputs) = clean_with(&catalog, id, "entries.recovery.next", "stop".into());
-    assert_eq!(
-        evaluate(&rule, &inputs, Deltas::ResetAware).len(),
-        1,
-        "{id}"
-    );
+    let as_control: [(&str, Value); 2] = [
+        ("entries.flip", false.into()),
+        ("entries.recovery.next", "flip".into()),
+    ];
+    assert_eq!(fires_with(&parked, &requested, &as_control), 1);
+    let as_control: [(&str, Value); 1] = [("entries.recovery.next", "stop".into())];
+    assert_eq!(fires_with(&refused, &bumped, &as_control), 1);
 }

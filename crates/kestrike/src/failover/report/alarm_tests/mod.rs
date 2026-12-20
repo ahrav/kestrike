@@ -443,11 +443,17 @@ fn validate_row(
         (Some(op @ ("delta" | "flat")), false) => {
             refuse(out, id, format!("{op} on {signal}, which is no counter"))
         }
-        (Some("positive" | "above" | "in"), true) => refuse(
-            out,
-            id,
-            format!("{signal} is a counter, which only delta and flat read"),
-        ),
+        (Some("positive" | "above" | "in"), true) => {
+            let readers = match row["source"].as_str() {
+                Some("report") => "delta and flat read",
+                _ => "delta reads",
+            };
+            refuse(
+                out,
+                id,
+                format!("{signal} is a counter, which only {readers}"),
+            )
+        }
         _ => {}
     }
     // The `flat` arm keeps a report counter's high-water within one reset identity. A status count restarts
@@ -1355,9 +1361,9 @@ pub(crate) fn row(catalog: &Value, id: &str) -> Value {
     rows.iter().find(|row| row["id"] == id).unwrap().clone()
 }
 
-/// The consecutive records on which a row with a window of reports first fires: its window, and one more under
-/// `flat`, whose first record is a baseline.
-pub(crate) fn records_to_fire(row: &Value) -> Option<u64> {
+/// A row's window of reports, and one more under `flat`, whose first record is a baseline: the consecutive
+/// records on which a run row first fires.
+fn records_to_fire(row: &Value) -> Option<u64> {
     let baseline = u64::from(row["condition"]["op"] == "flat");
     (row["window"]["reports"].as_u64()).map(|window| window + baseline)
 }
@@ -1371,7 +1377,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 
 /// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
 /// which the readers accept.
-fn firings(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
+fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
     let (inputs, refused) = controls::sealed(steps);
     assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
     let on = evaluate(row, &inputs, Deltas::ResetAware);
@@ -1379,16 +1385,17 @@ fn firings(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
     (on, inputs.iter().map(at).collect())
 }
 
-/// Each report row of `catalog` that fires over `steps`, with its count of firings, in catalog order.
+/// Each report row of `catalog` that fires over `steps`, with its count of firings, in catalog order. Every record
+/// of `steps` is one the readers accept.
 fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, usize)> {
+    let (inputs, refused) = controls::sealed(steps);
+    assert_eq!(refused, [], "every record is accepted");
     let rows = catalog["rows"].as_array().unwrap();
     (rows.iter())
         .filter(|row| row["source"] == "report")
         .map(|row| {
-            (
-                row["id"].as_str().unwrap().to_owned(),
-                fired(row, steps).len(),
-            )
+            let fired = evaluate(row, &inputs, Deltas::ResetAware);
+            (row["id"].as_str().unwrap().to_owned(), fired.len())
         })
         .filter(|(_, count)| *count > 0)
         .collect()
@@ -2351,7 +2358,7 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "report-forged",
-            "zones.events.refused.tag is a counter, which only delta and flat read",
+            "zones.events.refused.tag is a counter, which only delta reads",
             &|c| {
                 set(c, "report-forged", "condition", json!({"op": "positive"}));
                 set(
@@ -3838,11 +3845,11 @@ fn an_incomplete_tick_fires_on_a_proven_count_and_holds_the_rest() {
         part.flags.store = store;
         controls::Step::Status(vec![part])
     };
-    let (on, at) = firings(&held, &[status(1, true), status(1, false), status(1, true)]);
+    let (on, at) = firing_times(&held, &[status(1, true), status(1, false), status(1, true)]);
     assert_eq!(on, [at[0]]);
-    let (on, at) = firings(&held, &[status(0, true), status(1, false), status(0, true)]);
+    let (on, at) = firing_times(&held, &[status(0, true), status(1, false), status(0, true)]);
     assert_eq!(on, [at[1]]);
-    let (on, at) = firings(
+    let (on, at) = firing_times(
         &held,
         &[status(1, false), status(1, false), status(1, false)],
     );

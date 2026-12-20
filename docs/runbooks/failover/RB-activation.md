@@ -204,29 +204,33 @@ default build opens the gate, and step 13 decides it.
   another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
   phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn`
   ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
-  `unsupported` in phase `starting`, `standby` or `closing` classes the shard the same way, and no row reads it:
-  it shows on a host report read by hand. Of the five rows, `owner-stalled` alone reads an entry that code of
-  this tree publishes: the serving duties publish a serving owner's entry, and the host agent seals it. The
-  other four read the entry the report contract carries, and no code of this tree publishes it yet: a fresh
-  acquisition's park publishes its exit's label with no entry, a refusal that reruns publishes nothing behind
-  its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up that parked,
-  held or faulted ships on no tree. None of the four fires in a deployment until a build seals its entry.
+  `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
+  it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
+  one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` alone reads an
+  entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
+  seals it. The other four read the entry the report contract carries, and no code of this tree publishes it
+  yet: a fresh acquisition's park publishes its exit's label with no entry, a refusal that reruns publishes
+  nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up
+  that parked, held or faulted ships on no tree. None of the four fires in a deployment until a build seals its
+  entry.
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
-  that reads an entry the change's build seals, or a named monitor, that opens its procedure. The stall row names
-  its window with a value, six consecutive reports of one tenure, and the operator file's `{stall_window}` states
-  that window for the zone as six times its configured `report_period_us`.
+  whose entry the change's build, or the build an earlier change shipped, publishes and seals, or a named
+  monitor, that opens its procedure. The stall row names its window with a value, six consecutive reports of one
+  tenure, and the operator file's `{stall_window}` states that window for the zone as six times its configured
+  `report_period_us`.
 - **Timeout:** none.
 - **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
   no alarm row and no named monitor, or the stall row names no window: the gate stays closed. A row reads an
-  entry that the change's build does not seal: the row fires on no report of that build, its state has no alarm
-  there, and the gate stays closed until the build seals the entry or a named monitor reads the state.
+  entry that neither the change's build nor the build an earlier change shipped publishes: no report of that
+  build carries the entry, the row fires on none, its state has no alarm there, and the gate stays closed until
+  a build publishes the entry or a named monitor reads the state.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the revised runbooks; for each state named above, the id of its alarm row and the function of
-  the change's build that seals the entry the row reads, or the name and definition of its monitor; and the stall
-  row's window with its basis as the Action states it: six reports, an assumed number ruled in the owner's place,
-  with no measured span.
+- **Evidence:** the revised runbooks; for each state named above, the id of its alarm row with the function that
+  publishes the entry in the row's state and the one that seals it, or the name and definition of its monitor;
+  and the stall row's window with its basis as the Action states it: six reports, an assumed number ruled in the
+  owner's place, with no measured span.
 
 ### Step 6: Registrant room
 

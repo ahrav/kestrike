@@ -725,10 +725,10 @@ fn zones(n: u64, edit: impl Fn(u64, &mut ZonePart)) -> Vec<Step> {
         .collect()
 }
 
-/// The records a row needs to meet its window: its report count, or enough records one step apart to span its
-/// duration, and at least three.
+/// The records a row needs to meet its window: its report count, and one more under `flat`, or enough records one
+/// step apart to span its duration, and at least three.
 fn span(row: &Value) -> u64 {
-    let reports = row["window"]["reports"].as_u64();
+    let reports = super::records_to_fire(row);
     let us = row["window"]["us"].as_u64();
     reports.or(us.map(|us| us / STEP + 2)).unwrap_or(1).max(3)
 }
