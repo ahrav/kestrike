@@ -299,20 +299,18 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
         Arm::Lost => {}
         Arm::Completed => unreachable!("the sibling holds no write"),
     }
-    let at_the_kill: Vec<_> = (serving.control.held().iter())
-        .map(|command| {
-            (
-                command.token,
-                command.operation,
-                command.moved,
-                command.posted,
-            )
-        })
-        .collect();
-    assert_eq!(
-        at_the_kill,
-        [(token, Operation::Write, arm == Arm::Landed, false)],
-        "premise: the owner dies with the picked write alone on its device, its completion not posted"
+    let held = serving.control.held();
+    let at_the_kill = (held.iter()).map(|command| {
+        (
+            command.token,
+            command.operation,
+            command.moved,
+            command.posted,
+        )
+    });
+    assert!(
+        at_the_kill.eq([(token, Operation::Write, arm == Arm::Landed, false)]),
+        "premise: the owner dies with the picked write alone on its device, its completion not posted: {held:?}"
     );
     unit
 }
@@ -637,13 +635,10 @@ fn journal_arms(root: u64) -> String {
         ),
         "Lost under root {root}: the fills of block {block} answer missing and every other object is served"
     );
-    let offered: Vec<(u64, u64)> = (below > 0)
-        .then_some((lost.session, block))
-        .into_iter()
-        .collect();
+    let offered = (below > 0).then_some((lost.session, block));
     assert_eq!(
-        (lost.report.warm.suffix_tails, &lost.ends),
-        (1, &offered),
+        (lost.report.warm.suffix_tails, lost.ends.as_slice()),
+        (1, offered.as_slice()),
         "Lost under root {root}: block {block} ends the suffix's unflushed tail and no end above it is offered"
     );
     let blocks = below + 1;
