@@ -1761,13 +1761,37 @@ pub(super) fn misses(
 /// result. It reads no settle record: `settle` refuses a start that was not armed with `late`, and behind such
 /// a start no command reads one.
 ///
+/// It lists the armed records and the owner's records of the directory and reads those at or below `last`, by
+/// rising ordinal, so the first mark it names is the lowest start's and its cost follows the directory's
+/// entries, whatever the ordinal of the last start.
+///
 /// # Errors
 ///
-/// `late_marked` returns the refusal of a record it reads.
+/// `late_marked` returns the failure of either listing, the refusal of a record it reads, and an error for a
+/// record that a listing named and that is absent at its read: the mark of such a start is unread.
 pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<String>, String> {
-    for start in 1..=last {
+    let listed = |kind: &str| {
+        let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
+        let found = ordinals(dir, kind).map_err(unlisted)?;
+        let below = found.into_iter().filter(|start| *start <= last);
+        Ok::<BTreeSet<u64>, String>(below.collect())
+    };
+    let (arms, records) = (listed("armed")?, listed("instant")?);
+    let left = |kind: &str, start: u64| {
+        format!(
+            "{} left its name behind the listing of the {kind} records",
+            record_name(kind, start)
+        )
+    };
+    for &start in arms.union(&records) {
         let armed = Armed::read(dir, base, start)?;
         let record = Record::read(dir, base, start)?;
+        if armed.is_none() && arms.contains(&start) {
+            return Err(left("armed", start));
+        }
+        if record.is_none() && records.contains(&start) {
+            return Err(left("instant", start));
+        }
         let mark = if armed.is_some_and(|armed| armed.instant == Instant::Late) {
             "was armed with late"
         } else if record.is_some_and(|record| record.late.is_some()) {

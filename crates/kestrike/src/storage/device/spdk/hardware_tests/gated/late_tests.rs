@@ -3459,6 +3459,131 @@ fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant
 }
 
 #[test]
+fn the_lowest_marked_start_is_named_by_its_armed_record_first_and_a_listing_that_fails_is_refused()
+{
+    let counts = line(&asked_record(Some(1), 0, Some(counted_late(1, 0, false))));
+    let instant = record_name("instant", 1);
+    let rising = Cycle::new();
+    rising.started(1, &Given::default());
+    state::publish(rising.dir(), &instant, counts.as_bytes()).unwrap();
+    rising.started(2, &late(TIMEOUT_US));
+    rising.started(3, &Given::default());
+    let marked = late_marked(rising.dir(), rising.base(), 3).unwrap();
+    let wanted = "start 1 has an owner's record that keeps the counts of late, and start 3 stands behind no \
+                  interrupted start";
+    assert_eq!(
+        marked.as_deref(),
+        Some(wanted),
+        "the counts at start 1 stand below the armed record of start 2"
+    );
+    let both = Cycle::new();
+    both.started(1, &late(TIMEOUT_US));
+    state::publish(both.dir(), &instant, counts.as_bytes()).unwrap();
+    both.started(2, &Given::default());
+    let marked = late_marked(both.dir(), both.base(), 2).unwrap();
+    let wanted = "start 1 was armed with late, and start 2 stands behind no interrupted start";
+    assert_eq!(marked.as_deref(), Some(wanted), "one start with both marks");
+    let above = Cycle::new();
+    above.started(1, &Given::default());
+    above.started(2, &late(TIMEOUT_US));
+    assert_eq!(
+        late_marked(above.dir(), above.base(), 1),
+        Ok(None),
+        "a mark above the judged start is none of its history"
+    );
+    for kind in ["armed", "instant"] {
+        let unlisted = Cycle::new();
+        unlisted.started(1, &Given::default());
+        unlisted.started(2, &Given::default());
+        std::fs::write(unlisted.dir().join(format!("cell-{kind}.x")), b"").unwrap();
+        assert_eq!(
+            late_marked(unlisted.dir(), unlisted.base(), 2),
+            Err(format!("the {kind} records: InvalidData")),
+            "a name under the records' prefix that holds no ordinal fails the listing"
+        );
+    }
+}
+
+#[test]
+fn a_check_of_a_distant_last_start_reads_the_marks_of_late_from_the_records_that_stand() {
+    // A distant `last` tests whether `late_marked` meets the child's 20-second deadline by
+    // reading only the listed `armed` and `instant` starts at or below `last`.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::late_tests::a_check_of_a_distant_last_start_reads_the_marks_of_late_from_the_records_that_stand",
+        Duration::from_secs(20),
+        checks_behind_a_distant_last_start,
+    );
+}
+
+fn checks_behind_a_distant_last_start() {
+    use super::super::cell::exercise::{Ended, end_record};
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let delay = Delay::of(LATENCY);
+    let started = |ordinal: u64| Started {
+        ordinal,
+        given: &given,
+        boot: None,
+        counts: None,
+    };
+    let (first, sent) = tenure(&cycle, (&mut rig, &mut doubled), started(1), &delay, |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "start 1 fills and stops clean: {first:?}"
+    );
+    let end = end_record(base, 1, Ended::Clean);
+    state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+    let far = 1 << 40;
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let read = |(exit, out): (i32, String)| (exit, tagged(&out, "RESULT"), check_report(dir, far));
+    let (second, (unmarked, lodged, marked)) = tenure(
+        &cycle,
+        (&mut rig, &mut doubled),
+        started(far),
+        &delay,
+        |_| {
+            let unmarked = read(check(exercise));
+            let lodged = Armed::lodged(dir, base, 1, &late(TIMEOUT_US));
+            (unmarked, lodged, read(check(exercise)))
+        },
+    );
+    assert_eq!(
+        (second.open, &second.stopped, lodged),
+        (Opened::Warm, &Stopped::Clean, Ok(())),
+        "the distant start opens behind the clean stop of start 1: {second:?}"
+    );
+    let (exit, result, report) = &unmarked;
+    let ok = result.as_ref().and_then(|result| result["ok"].as_bool());
+    assert_eq!(
+        (
+            *exit,
+            ok,
+            report.get("no_result"),
+            report.get("interrupted")
+        ),
+        (0, Some(true), None, None),
+        "no start holds a mark of late: the standing lines pass, and the report holds no member of the \
+         crash: {unmarked:?}"
+    );
+    assert!(
+        no_result(
+            &marked,
+            "start 1 was armed with late, and start 1099511627776 stands behind no interrupted start"
+        ),
+        "the mark of start 1 is named across the gap to the judged start: {marked:?}"
+    );
+}
+
+#[test]
 fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), cycle.base());
