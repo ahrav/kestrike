@@ -482,13 +482,16 @@ fn body_of_free() -> [u8; BODY] {
     free
 }
 
-/// Writes `bytes` to a new file at `path` with mode 0600, the mode of a log file.
+/// Writes `bytes` to a new file at `path` with mode 0600, the mode of a log file, whatever the umask of the
+/// process that runs the case took from the mode its create asked for.
 fn put(path: &Path, bytes: &[u8]) {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
+        .unwrap();
+    file.set_permissions(PermissionsExt::from_mode(0o600))
         .unwrap();
     file.write_all(bytes).unwrap();
 }
