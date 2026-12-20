@@ -185,7 +185,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,757 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -193,6 +193,63 @@ alone. A run records each completed case in
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
 for the runner and judge contracts.
+
+### One family, and a case that ends red
+
+`cases` and `cases --fields` each print one JSON array on one line, 84 MB
+and 1.6 MB at this revision, and no word of `quint-check` selects a family.
+List a family's case names, here those of `gate`, with
+
+```sh
+bash scripts/tool.sh quint-check cases --fields | jq -r '.[] | select(.family == "gate") | .name'
+```
+
+and give the runner one `--case NAME` pair for each. `--quint` takes the
+executable's path. The runner searches no `PATH` for it, so a bare name or
+an empty word resolves from the working directory: at the checkout's top
+`quint` is this directory, and the start ends with
+`--version did not start: Permission denied`. `--output DIR` names a
+directory that does not exist yet, which the runner makes with its missing
+ancestors; without it the runner makes a directory `kestrike-quint-*` under
+`TMPDIR`. Either way its first line on standard output is `Evidence:` and
+the directory's path. The runner records the version lines of Quint and of
+Java in `results.json` and refuses neither. Where `QUINT_HOME` is unset,
+Quint downloads Apalache 0.62.1 into `.quint` under the home directory at
+the first TLC case.
+
+The runner stops at the first case whose outcome is not the declared one,
+and the cases behind it do not run: a second red case shows in a later
+start. Standard error then holds one line, `quint-check: <case>: <reason>`,
+at exit 1:
+
+| Reason | What ended the case |
+|---|---|
+| `expected a completed check without violation (exit 1)` | A case that declares `ok` found a violation. |
+| `expected a completed check without violation (exit 0)` | Quint exited 0 and its log holds no completed search. |
+| `expected 'Error: Invariant q_inv is violated.' (exit 0)` | A case that declares a violation completed its search with none: the model no longer reaches the witness, or the property no longer rejects the mutant. |
+| `expected 'Error: Invariant q_inv is violated.' (exit 1)` | Quint exited 1 and its log holds no such line, as where Quint refused the case's text for a witness the model no longer declares. |
+| `the model does not typecheck` | Quint's parser or its type checker refused the model. |
+| `mutation target is not unique` | The text a mutant replaces stands in the model no times, or more than once. The family's file under `crates/kestrike-tools/src/quint_check/` holds that text. The case prints no `RUN` line. |
+
+`q_inv` is the name Quint gives the checked property in TLC's report. For a
+case that checks a temporal property the two rows above quote
+`Error: Temporal property q_temporalProps was violated.` in its place. The
+property a case checks is the `invariant` or the `temporal` of its entry in
+`cases --case NAME`. `DIR/<case>/quint.log` holds Quint's own error with its
+line and column, or TLC's report with the trace to the violation; a trace
+names each step by a line of the TLA+ module Quint generates. `DIR/<case>/`
+also holds the model and `case.qnt` as the case ran them, a mutant's
+replacement among them.
+
+A case that passes its deadline, or whose command a signal ends, ends the
+runner at exit 124 with no line on standard error. `failure.reason` of
+`DIR/results.json` then reads `<case>: incomplete command exit <status>`,
+with 124 for the deadline and the negated signal number for a signal. A
+runner that SIGINT, SIGTERM or SIGHUP ends stops the case's processes,
+records `the runner stopped on a signal` there and exits with 128 plus the
+signal's number.
+
+Run a red case again alone with `--case NAME` and a new `--output`.
 
 ### Writing replay traces
 
