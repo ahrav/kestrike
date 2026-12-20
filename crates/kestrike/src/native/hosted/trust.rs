@@ -1,13 +1,14 @@
 //! The rule of trust a hosted start holds its directories and its mappings file to: the program `kestrike-client` for its state directory, its records and its mappings, and a linked [`start`](super::start) for the mappings it is given.
 //!
-//! Invariant owned by this module:
+//! Invariants owned by this module:
 //!
 //! - ONE RULE OF OWNER: a start takes its devices and its peers' next hops from the mappings file, so that file, the directory it stands in and every directory above it are ones only root and the starting thread's user own and can write, and no path to them reads an entry of a proc file system. An owner that reads as the kernel's overflow user ID is one an unmapped user may be, and is trusted for no directory and no file. Both starts call the functions here and neither holds a copy of the rule.
+//! - A CLIENT'S INVENTORY: a hosted start is a client's, and a client binds its network interface alone, so the mappings a start decodes record that interface and no storage controller. The native environment may attach every device an inventory records, an owner's controller among them, and the list of those devices is made with no role; the two starts are where the role is known, so both hold the mappings they decoded to [`client_inventory`], under the lock and ahead of every native stage.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{Host, Trusted};
+use crate::bind::{Host, Mappings, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -72,4 +73,34 @@ pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
 /// directories are held to, for the file a start takes its facts from.
 pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+}
+
+/// Refuses `mappings` unless they are a client's inventory: its network
+/// interface and no storage controller. An inventory that records a
+/// controller is an owner's, whose environment may attach that controller,
+/// and one that records no interface gives a client no port.
+///
+/// # Errors
+///
+/// The line of each rule the inventory met, the controller's first, joined
+/// by `; `: a controller beside no interface reads both.
+pub(super) fn client_inventory(mappings: &Mappings) -> Result<(), String> {
+    let rules = [
+        (
+            mappings.nvme.is_some(),
+            "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone",
+        ),
+        (
+            mappings.eni.is_none(),
+            "the inventory records no network interface",
+        ),
+    ];
+    let met: Vec<&str> = rules
+        .into_iter()
+        .filter_map(|(met, line)| met.then_some(line))
+        .collect();
+    if met.is_empty() {
+        return Ok(());
+    }
+    Err(met.join("; "))
 }

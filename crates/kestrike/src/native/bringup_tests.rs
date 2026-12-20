@@ -1132,6 +1132,7 @@ fn bench(
         let process = Process::under(latch);
         let Hooks { between, crossed } = prepare(&process);
         hosted::Bench {
+            placed: Ok(()),
             stages: process.stages,
             platform: TestPlatform::heap(4096),
             supervisor: process.supervisor,
