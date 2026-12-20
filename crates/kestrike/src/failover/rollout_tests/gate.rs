@@ -543,38 +543,27 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
-fn with_status(set: FormatSet, schema: u32) -> FormatSet {
-    let rows = Family::ALL.map(|family| match format!("{family:?}").as_str() {
-        "Status" => Versions::one(schema),
-        _ => set.versions(family),
-    });
-    FormatSet::new(rows).unwrap()
+fn status_schema_lines(source: &str) -> Vec<&str> {
+    (source.lines())
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .filter(|code| code.contains("status::SCHEMA"))
+        .collect()
 }
 
-/// The test exercises a schema change only when `Family::ALL` contains a family whose debug name is `Status`.
-/// Otherwise, both calls to `compatible` compare identical sets.
 #[test]
-fn a_wave_and_a_rollback_across_a_status_schema_step_are_admitted() {
-    let current = FormatSet::current();
-    let sealed = u32::from(crate::failover::report::status::SCHEMA);
-    let earlier = with_status(current, sealed - 1);
-    assert_eq!(compatible(&earlier, &current), Ok(()));
-    assert_eq!(compatible(&current, &earlier), Ok(()));
-    let restart = ActionKind::Restart {
-        release: 2,
-        digest: NEW,
-    };
-    for (what, back, present, target) in [
-        ("a start over the earlier build", false, earlier, current),
-        ("a rollback to the earlier build", true, current, earlier),
-    ] {
-        let outcome = sent(back, present, target);
-        assert_eq!(outcome.decisions, [Decision::Accepted], "{what}");
-        assert!(!outcome.admitted.is_empty(), "{what}");
-        for action in &outcome.admitted {
-            assert_eq!(action.kind, restart, "{what}");
-        }
-    }
+fn the_format_table_s_source_names_no_status_schema() {
+    let source = include_str!("../rollout/formats.rs");
+    assert!(source.contains("pub fn current() -> Self"));
+    assert_eq!(status_schema_lines(source), [""; 0]);
+    let row = "Family::Probe => Versions::one(version(detect::probe::VERSION)),";
+    let bound = "Family::Probe => Versions::one(version(report::status::SCHEMA)),";
+    let planted = source.replacen(row, bound, 1);
+    let reported: Vec<&str> = (status_schema_lines(&planted).into_iter())
+        .map(str::trim)
+        .collect();
+    assert_eq!(reported, [bound]);
+    let comment = "//! A step of `report::status::SCHEMA` changes a row.";
+    assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
 fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
