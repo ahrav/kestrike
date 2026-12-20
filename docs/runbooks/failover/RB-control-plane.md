@@ -241,7 +241,7 @@
   unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
   `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
   last run. Read step R1's evidence again immediately ahead of each start that a responder issues in this step,
-  by whatever road the responder reached the step: the start for exit 1 or a stop, the start behind each repair
+  by whatever road the responder reached the step: the start for exit 1 or a stop, each start behind a repair
   and the `Log` start of exit 3 are among them. Where a record of step R1 holds the unit at that read, start
   nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
   follows it. That read shows the records of step R1 that stand when it is made and none that is written
