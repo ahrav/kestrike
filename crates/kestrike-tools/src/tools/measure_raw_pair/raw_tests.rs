@@ -1952,7 +1952,7 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 #[test]
 fn the_reader_opens_the_headers_the_raw_cases_fixtures_hold() {
     let small = Workload::read(SMALL.as_bytes()).unwrap();
-    let members = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+    let members = r#""kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8""#;
     let planned =
         r#""plan_sha256":"e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5""#;
     let edged =
@@ -1972,7 +1972,7 @@ raw_flush false
         assert_eq!(format!("\"plan_sha256\":\"{digest}\""), member);
     }
     let taped =
-        r#""tape_sha256":"c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f""#;
+        r#""tape_sha256":"f97fa1e13ce1cb544b0c9b17ad03fc85a3e875b998031a300ef51b4e0448a32a""#;
     let written = tape_sha256(&small, 1);
     assert_eq!(format!("\"tape_sha256\":\"{written}\""), taped);
     assert_eq!(Schedule::of(&small, 1).unwrap().tape_sha256(), written);
