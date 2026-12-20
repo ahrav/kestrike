@@ -1154,9 +1154,9 @@ fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
 /// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
 /// entries, as the fence of a tenure's start does: the tenure withdraws, keeps the page's known value, adopts
 /// nothing of the page and commits no write. The page is planted under the tenure's own fence and then under a
-/// fence one below it, each read through a client that holds no mark of the page. The second arm holds the order as
-/// the code has it today, the form check ahead of the re-read's test of the fence; a later change of that order
-/// turns this arm.
+/// fence one below it, each read through a client that holds no mark of the page. The second arm holds the form
+/// check ahead of the re-read's test of the fence: a page below the tenure's fence that fails the form check answers
+/// `Withdraw::Malformed`, not a store regression, and the arm fails where the fence's test answers first.
 #[test]
 fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
     let malformed = Err(Withdraw::Malformed { page: 0 });
