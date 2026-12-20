@@ -3828,7 +3828,6 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
     use std::os::unix::fs::MetadataExt;
     let state = state("receipt-path-limit");
     let outside = state.with_extension("receipts");
-    fs::create_dir(&outside).unwrap();
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
     let room = |parent: &Path| limit.saturating_sub(parent.as_os_str().len() + 1);
     let mut parent = outside.clone();
@@ -3837,7 +3836,6 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
     }
     let room = room(&parent);
     if room < 2 {
-        fs::remove_dir(&outside).unwrap();
         remove(&state);
         let _written = writeln!(
             std::io::stderr(),
@@ -3845,6 +3843,7 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
         );
         return;
     }
+    fs::create_dir(&outside).unwrap();
     fs::create_dir_all(&parent).unwrap();
     let [over, at, under] = [room + 1, room, room - 1].map(|len| parent.join("r".repeat(len)));
     let lengths = [&over, &at, &under].map(|path| path.as_os_str().len());
