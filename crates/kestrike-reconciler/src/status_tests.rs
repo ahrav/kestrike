@@ -516,6 +516,7 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
         include_str!("status.rs"),
         include_str!("state.rs"),
         include_str!("verdict.rs"),
+        include_str!("process.rs"),
     ];
     for source in sources {
         for call in [

@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::rc::Rc;
@@ -328,7 +329,8 @@ mod init {
 
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
-    /// A refused command prints nothing on standard output.
+    /// A refused command prints nothing on standard output, and on standard error the one line that names the
+    /// configuration's path and its first failed check, and nothing more.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         let scratch = Scratch::new("refused-config");
@@ -338,15 +340,15 @@ mod init {
                 .map(|name| fs::read(scratch.path().join(name)).unwrap())
         };
         let original = inputs();
+        let line = format!(
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            config.display()
+        );
         for name in ["init", "run", "verdict"] {
             let output = command(name, &config);
             assert_eq!(output.status.code(), Some(2), "{name}");
             assert!(output.stdout.is_empty(), "{name}: {output:?}");
-            assert!(
-                stderr(&output).contains("zone configuration refused: Zero(TickUs)"),
-                "{name}: {}",
-                stderr(&output)
-            );
+            assert_eq!(stderr(&output), line, "{name}");
             let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
             assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
             assert!(inputs() == original, "{name}: a fixture file changed");
@@ -1202,7 +1204,8 @@ mod verdicts {
         }
     }
 
-    /// A volume source that gives the listing [`LISTING`] names and counts its calls by zone.
+    /// A volume source that gives the listing [`LISTING`] names and counts its calls by zone. A second call fails
+    /// the child at once, so a run that reads its source again ends with libtest's status and not in a loop.
     struct Injected {
         answer: Result<Vec<ListedVolume>, Unlisted>,
         calls: Vec<Zone>,
@@ -1210,37 +1213,94 @@ mod verdicts {
 
     impl VolumeSource for Injected {
         fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            assert!(self.calls.is_empty(), "a second call of the volume source");
             self.calls.push(zone);
             self.answer.clone()
         }
+
+        /// A failed listing offers one sighting, as the service's listing offers the rows it read ahead of its
+        /// refusal. The command prints no line of it.
+        fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+            match self.answer {
+                Ok(_) => Vec::new(),
+                Err(Unlisted) => {
+                    let instance = "i-0000000000000000b".to_owned();
+                    vec![(VolumeId::new("vol-0a").unwrap(), vec![instance])]
+                }
+            }
+        }
     }
 
-    /// The child process: loads the configuration in the scratch directory [`CHILD`] names, runs
-    /// `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not call
-    /// its source once, for the configured zone, fails this case, so the child then exits with libtest's status
-    /// and no code of the command. Without [`CHILD`] it returns at once.
+    /// The line the child writes on standard output ahead of the command's own output.
+    const STARTED: &str = "verdicts::child runs the command";
+
+    /// The child process: loads the configuration in the scratch directory [`CHILD`] names, writes [`STARTED`],
+    /// runs `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not
+    /// call its source once, for the configured zone, fails this case, so the child then exits with libtest's
+    /// status and no code of the command. It runs only where the command line selects this case by its exact
+    /// name; in any other run of the suite, and without [`CHILD`], it returns at once.
     #[test]
     fn child() {
+        let words: Vec<String> = std::env::args().collect();
+        let selected = ["verdicts::child", "--exact"].map(|word| words.iter().any(|w| w == word));
         let Some(scratch) = std::env::var_os(CHILD).map(PathBuf::from) else {
             return;
         };
+        if selected != [true, true] {
+            return;
+        }
         let name = std::env::var(LISTING).unwrap();
         let service = config::load(&scratch.join("config.json")).unwrap();
         let mut volumes = Injected {
             answer: listing(&name),
             calls: Vec::new(),
         };
+        println!("{STARTED}");
         let code = process::verdict(service.bounds(), &mut volumes);
         assert_eq!(volumes.calls, [service.bounds().config().zone]);
         std::process::exit(i32::from(code));
     }
 
+    /// What the scratch directory holds: each entry's name, device, inode, mode, modification time and bytes,
+    /// and the directory's own modification time. Every entry is a regular file.
+    fn held(scratch: &Scratch) -> (Vec<(String, [u64; 3], SystemTime, Vec<u8>)>, SystemTime) {
+        let mut files: Vec<_> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let meta = fs::symlink_metadata(entry.path()).unwrap();
+                assert!(meta.is_file(), "{name} is no regular file");
+                let identity = [meta.dev(), meta.ino(), u64::from(meta.mode())];
+                let bytes = fs::read(entry.path()).unwrap();
+                (name, identity, meta.modified().unwrap(), bytes)
+            })
+            .collect();
+        files.sort();
+        let touched = fs::metadata(scratch.path()).unwrap().modified().unwrap();
+        (files, touched)
+    }
+
     /// One run of the child over the configuration in `scratch` and the listing `name`: what the command wrote
-    /// on standard output, what the process wrote on standard error, and its exit code. Under `--nocapture`
-    /// libtest writes `test verdicts::child ... ` ahead of the case's first output, and the child exits before
-    /// libtest writes more, so the command's standard output is what follows those words.
+    /// on standard output, what the process wrote on standard error, and its exit code. The child is this
+    /// process's own image. The command's standard output is what follows the line [`STARTED`], and the child
+    /// exits before libtest writes more.
+    ///
+    /// No write: ahead of the run the helper sets each scratch file's modification time, and then the scratch
+    /// directory's, to a fixed past value, and behind the run it holds the directory to what it held: the same
+    /// entries with their identity, mode, time and bytes, and the directory's own time, which an entry made and
+    /// removed inside the run would move.
     fn run(scratch: &Scratch, name: &str) -> (String, String, Option<i32>) {
-        let output = Command::new(std::env::current_exe().unwrap())
+        let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for entry in fs::read_dir(scratch.path()).unwrap() {
+            let file = fs::File::open(entry.unwrap().path()).unwrap();
+            file.set_modified(past).unwrap();
+        }
+        let directory = fs::File::open(scratch.path()).unwrap();
+        directory.set_modified(past).unwrap();
+        let before = held(scratch);
+        assert_eq!(before.1, past);
+        let output = Command::new("/proc/self/exe")
             .args([
                 "verdicts::child",
                 "--exact",
@@ -1252,10 +1312,14 @@ mod verdicts {
             .env(LISTING, name)
             .output()
             .unwrap();
+        assert!(
+            held(scratch) == before,
+            "{name}: the run changed the scratch directory"
+        );
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let (_, written) = stdout
-            .split_once("test verdicts::child ... ")
-            .unwrap_or_else(|| panic!("the child ran no case: {stdout}"));
+            .split_once(&format!("{STARTED}\n"))
+            .unwrap_or_else(|| panic!("the child ran no command: {stdout}"));
         (written.to_owned(), stderr(&output), output.status.code())
     }
 

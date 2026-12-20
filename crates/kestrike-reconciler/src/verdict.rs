@@ -9,8 +9,8 @@
 //! `volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>`, each value under its variant
 //! name. An incomplete read prints no volume line.
 //!
-//! - COMPLETE-AS-THE-LOOP: a run makes the loop's own volume read, `observe::volume_read`, the one feed of a
-//!   volume memory for `ZoneLoop::observe` and for this module. A read is therefore complete as
+//! - COMPLETE-AS-THE-LOOP: a run makes the loop's own volume read, `observe::volume_read`, the one function that
+//!   feeds a listing to a volume memory, for `ZoneLoop::observe` and for this module. A read is therefore complete as
 //!   `Completeness::volumes` of a tick is: the source returned a whole listing, the listing names each volume in
 //!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
 //!   module holds no listing code, no one-form test and no verdict rule.
@@ -50,8 +50,8 @@ pub enum Exit {
     Complete,
     /// The listing failed or named a volume in two forms, and the run printed no volume line.
     Incomplete,
-    /// The boot clock failed to read. The run called no source and wrote no line to its writer; the binary names
-    /// the error on standard error.
+    /// The boot clock failed to read. The run called no source and wrote no line to its writer;
+    /// `process::verdict` names the error on standard error, in the words of [`Exit::diagnostic`].
     Clock(io::Error),
 }
 
@@ -62,6 +62,15 @@ impl Exit {
             Self::Complete => cli::EXIT_OK,
             Self::Incomplete => cli::EXIT_INCOMPLETE,
             Self::Clock(_) => cli::EXIT_OPEN,
+        }
+    }
+
+    /// What this end owes standard error, without the program's prefix: `the boot clock: <error>` for a boot
+    /// clock that failed to read, and nothing for a read that was made, complete or incomplete.
+    pub fn diagnostic(&self) -> Option<String> {
+        match self {
+            Self::Complete | Self::Incomplete => None,
+            Self::Clock(error) => Some(format!("the boot clock: {error}")),
         }
     }
 }
@@ -77,25 +86,26 @@ fn line(volume: VolumeId, condition: VolumeCondition, verdict: Option<Health>) -
 }
 
 /// A run's one observation: a volume memory made here and fed `listed` once, as observation [`OBSERVATION`] at
-/// loop time `now_us`, with the condition of each volume the memory took, `None` for an incomplete read.
+/// loop time `now_us`, with the condition of each volume the memory took; `None` for an incomplete read, whose
+/// memory holds nothing to print.
 /// ONE-OBSERVATION rests on the memory being new: no run before this one fed it, so a volume's `error` run counts
 /// this listing alone.
 fn observe(
     bounds: &ZoneBounds,
     listed: Result<Vec<ListedVolume>, Unlisted>,
     now_us: u64,
-) -> (VolumeMemory, Option<BTreeMap<VolumeId, VolumeCondition>>) {
+) -> Option<(VolumeMemory, BTreeMap<VolumeId, VolumeCondition>)> {
     let mut memory = VolumeMemory::new(bounds);
-    let taken = volume_read(&mut memory, listed, OBSERVATION, now_us);
-    let rows =
-        (taken.ok()).map(|rows| BTreeMap::from_iter(rows.iter().map(|v| (v.volume, v.condition))));
-    (memory, rows)
+    let taken = volume_read(&mut memory, listed, OBSERVATION, now_us).ok()?;
+    let rows = BTreeMap::from_iter(taken.iter().map(|v| (v.volume, v.condition)));
+    Some((memory, rows))
 }
 
 /// Reads the volumes of the zone of `bounds` once through `volumes` and writes the run's lines to `out`. A write
 /// that `out` refuses leaves the returned end as it is.
 ///
-/// `clock` gives the observation's time in microseconds on the loop's clock; the binary passes `signal::boot_us`.
+/// `clock` gives the observation's time in microseconds on the loop's clock; `process::verdict` passes
+/// `signal::boot_us`.
 /// The volume memory keeps the time for the gap test of a later observation, and a run makes none, so no line
 /// depends on its value. A read of it that fails ends the run ahead of the source's call.
 pub fn report(
@@ -109,9 +119,9 @@ pub fn report(
         Err(error) => return Exit::Clock(error),
     };
     let config = bounds.config();
-    let (memory, rows) = observe(bounds, volumes.volumes(config.zone), now_us);
-    let (word, tail, exit) = match &rows {
-        Some(rows) => {
+    let observed = observe(bounds, volumes.volumes(config.zone), now_us);
+    let (word, tail, exit) = match &observed {
+        Some((memory, rows)) => {
             let lines: String = (rows.iter())
                 .map(|(&volume, &condition)| {
                     line(volume, condition, memory.health(volume, OBSERVATION))

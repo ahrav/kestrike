@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -32,6 +32,18 @@ impl VolumeSource for FakeVolumes {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.calls.push(zone);
         self.answer.clone()
+    }
+
+    /// A failed listing offers one sighting, as the service's listing offers the rows it read ahead of its
+    /// refusal. A run prints no line of it.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        match self.answer {
+            Ok(_) => Vec::new(),
+            Err(Unlisted) => {
+                let instance = "i-0000000000000000b".to_owned();
+                vec![(VolumeId::new("vol-0a").unwrap(), vec![instance])]
+            }
+        }
     }
 }
 
@@ -241,13 +253,30 @@ fn a_volume_in_a_state_other_than_in_use_or_available_prints_impaired_under_ok()
 /// name it in two forms, with a third volume's row between the pair. The loop's own volume read refuses the
 /// listing the command takes, and the run reads that listing incomplete behind its one call and lists no second
 /// time. The same listing with the second row in the first's form reads complete with its two volumes, so the
-/// differing row alone ends the read.
+/// differing row alone ends the read. A refused read, of a listing in two forms or of a failed one, counts no
+/// observation: a whole listing fed to the same memory under the same observation number behind it still counts
+/// as that number's first, and starts an `error` run.
 #[test]
 fn a_volume_named_in_two_forms_reads_incomplete() {
     let scratch = Scratch::new("verdict-two-forms");
     let service = load(&scratch.config(|_| {})).unwrap();
     let first = || volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok);
     let other = || volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
+    let errored = || volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok);
+    let unspent = |memory: &mut VolumeMemory, case: &str| {
+        assert_eq!(
+            volume_read(memory, Ok(vec![errored()]), 1, NOW_US),
+            Ok(vec![errored()]),
+            "{case}"
+        );
+        assert!(memory.erring(errored().volume, 1), "{case}");
+    };
+    let mut memory = VolumeMemory::new(&service.bounds);
+    assert_eq!(
+        volume_read(&mut memory, Err(Unlisted), 1, NOW_US),
+        Err(Unlisted)
+    );
+    unspent(&mut memory, "a failed listing");
     let seconds = [
         volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Warning),
         ListedVolume {
@@ -275,16 +304,18 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
         let mut memory = VolumeMemory::new(&service.bounds);
         let taken = volume_read(&mut memory, Ok(listing.clone()), 1, NOW_US);
         assert_eq!(taken, Err(Unlisted), "{second:?}");
+        unspent(&mut memory, &format!("{second:?}"));
         let (text, code) = read(&service, NOW_US, Ok(listing));
         assert_eq!(text, head("incomplete", None), "{second:?}");
         assert_eq!(code, 5, "{second:?}");
     }
 }
 
-/// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, the one feed of the volume
-/// memory in `ZoneLoop::observe`) takes one listing at the loop's first tick, and the run over that listing
-/// prints, for each row the read returned, the health that memory holds for the volume: `Available`, `Impaired`,
-/// or `none` where it holds no value. The three healths are pinned, so the two do not agree on an empty memory.
+/// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, which feeds a listing to the
+/// volume memory in `ZoneLoop::observe`) takes one listing at the loop's first tick, and the run over that
+/// listing prints, for each volume the read returned, the health that memory holds for it: `Available`,
+/// `Impaired`, or `none` where it holds no value. The healths are pinned on the memory and the lines are
+/// written out, so the two do not agree on an empty memory.
 #[test]
 fn each_volume_line_carries_the_health_the_loops_volume_read_holds_for_the_volume() {
     let scratch = Scratch::new("verdict-health");
@@ -313,20 +344,14 @@ fn each_volume_line_carries_the_health_the_loops_volume_read_holds_for_the_volum
         None,
     ];
     assert_eq!(held, pinned);
-    let mut listed: Vec<&ListedVolume> = rows.iter().collect();
-    listed.sort_by_key(|row| row.volume);
-    listed.dedup_by_key(|row| row.volume);
-    let lines: String = (listed.iter())
-        .map(|row| {
-            let VolumeCondition { state, status } = row.condition;
-            let verdict = (memory.health(row.volume, 1))
-                .map_or_else(|| "none".to_owned(), |health| format!("{health:?}"));
-            let id = row.volume.as_str();
-            format!("volume={id} state={state:?} status={status:?} verdict={verdict}\n")
-        })
-        .collect();
+    let lines = [
+        "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+        "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
+        "volume=vol-0c state=Error status=Ok verdict=Impaired\n",
+        "volume=vol-0d state=Available status=InsufficientData verdict=none\n",
+    ];
     let (text, code) = read(&service, NOW_US, Ok(listing));
-    assert_eq!(text, head("complete", Some(4)) + &lines);
+    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
     assert_eq!(code, 0);
 }
 
@@ -345,8 +370,15 @@ fn a_boot_clock_that_fails_to_read_ends_1_with_no_line_on_its_writer_and_no_call
     let exit = report(&service.bounds, &mut volumes, clock, &mut out);
     assert!(matches!(exit, Exit::Clock(_)), "{exit:?}");
     assert_eq!(exit.code(), 1);
+    assert_eq!(
+        exit.diagnostic().as_deref(),
+        Some("the boot clock: no clock")
+    );
     assert!(out.is_empty());
     assert!(volumes.calls.is_empty());
+    for made in [Exit::Complete, Exit::Incomplete] {
+        assert_eq!(made.diagnostic(), None, "{made:?}");
+    }
 }
 
 /// A writer that refuses every write, as a standard output whose reader closed does.
@@ -393,11 +425,11 @@ fn each_run_observes_on_a_memory_no_earlier_run_fed() {
     let id = VolumeId::new("vol-0e").unwrap();
     let in_use = volume("vol-0e", ListedVolumeState::InUse, VolumeStatus::Ok);
     let errored = volume("vol-0e", ListedVolumeState::Error, VolumeStatus::Ok);
-    let (first, _) = observe(bounds, Ok(vec![in_use]), NOW_US);
+    let (first, _) = observe(bounds, Ok(vec![in_use]), NOW_US).unwrap();
     assert!(first.listed(id, OBSERVATION));
     assert!(!first.erring(id, OBSERVATION));
-    let (second, rows) = observe(bounds, Ok(vec![errored.clone()]), NOW_US + tick_us);
-    assert_eq!(rows.map(|rows| rows.len()), Some(1));
+    let (second, rows) = observe(bounds, Ok(vec![errored.clone()]), NOW_US + tick_us).unwrap();
+    assert_eq!(rows.len(), 1);
     assert!(second.erring(id, OBSERVATION));
     assert_eq!(second.health(id, OBSERVATION), Some(Health::Impaired));
     let mut carried = VolumeMemory::new(bounds);
@@ -421,8 +453,10 @@ fn each_run_observes_on_a_memory_no_earlier_run_fed() {
 /// observation number prints `Impaired` here as a new one does;
 /// `each_run_observes_on_a_memory_no_earlier_run_fed` holds the run's memory new. The case also sets the scratch
 /// directory's own modification time to that past value ahead of the load and compares it behind the load and
-/// behind each run. Making an entry in a directory moves that time and removing one moves it again, so an entry
-/// that a run makes and removes inside the run shows, though the entries that stand behind the run are the same.
+/// behind each run, through one handle on the directory, opened as a directory and through no link. Making an
+/// entry in a directory moves that time and removing one moves it again, so an entry that a run makes and
+/// removes inside the run shows, though the entries that stand behind the run are the same; a run that set the
+/// directory's time back itself would pass.
 /// What the case holds is the scratch directory: its entries, its modification time, the three files and the
 /// absent `state` path. A write a run makes outside that directory, or below an entry of it, is outside this
 /// case.
@@ -449,7 +483,11 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     };
     let original = inputs();
     assert!(original.iter().all(|file| file.3 == past));
-    let directory = fs::File::open(scratch.path()).unwrap();
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(scratch.path())
+        .unwrap();
     directory.set_modified(past).unwrap();
     let service = load(&config).unwrap();
     let state = scratch.path().join("state");
@@ -464,7 +502,7 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     };
     let unchanged = |run: &str| {
         assert_eq!(entries(), files, "{run}");
-        let touched = fs::metadata(scratch.path()).unwrap().modified().unwrap();
+        let touched = directory.metadata().unwrap().modified().unwrap();
         assert_eq!(touched, past, "{run}: an entry was made or removed");
         assert!(inputs() == original, "{run}: a fixture file changed");
         let absent = fs::symlink_metadata(&state).unwrap_err();
