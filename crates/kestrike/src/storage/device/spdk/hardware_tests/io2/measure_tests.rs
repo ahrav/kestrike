@@ -220,11 +220,22 @@ pub(super) struct Run {
     /// The sealed copies of the arm "none"'s samples and of the capture samples.
     copies: (Option<Pinned>, std::cell::OnceCell<Option<Pinned>>),
     tools: Result<Tools, String>,
+    /// Whether the run's end states the arm "none"'s closed spans, counted from its samples, as a run's driver hands them over: set for a run made with samples of its own ([`Run::sampled`]).
+    spanned: bool,
 }
 
 impl Run {
     /// `abandon_us` abandons the capture tenure's pass at that reading.
     pub(super) fn new(abandon_us: Option<u64>) -> Self {
+        Self::made(abandon_us, None)
+    }
+
+    /// [`new`](Self::new) with `samples` as the arm "none"'s samples in the place of the simulated rig's. The run publishes and seals that text, and its end states under `spans` and `saturation` what `phased` and `saturated` count from it, as the driver of a run hands them to its end.
+    pub(super) fn sampled(abandon_us: Option<u64>, samples: Samples) -> Self {
+        Self::made(abandon_us, Some(samples))
+    }
+
+    fn made(abandon_us: Option<u64>, samples: Option<Samples>) -> Self {
         let (state, device) = (Dir::new(), Dir::new());
         let hook = |storage: &crate::storage::Storage<TestPlatform>| {
             super::cell_form::membership(storage).unwrap().abandon();
@@ -233,7 +244,11 @@ impl Run {
             Some(at_us) => hooked(&plan(), &device, at_us, hook),
             None => played(&plan(), &device),
         };
-        let none = five(&device);
+        let mut none = five(&device);
+        let spanned = samples.is_some();
+        if let Some(samples) = samples {
+            none.samples = samples;
+        }
         let sealing =
             OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
         let samples = super::super::cell::record::SAMPLES;
@@ -245,6 +260,7 @@ impl Run {
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
             tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+            spanned,
         }
     }
 
@@ -261,6 +277,10 @@ impl Run {
         capture: bool,
         shape: Option<Value>,
     ) -> Ended {
+        // A run's driver counts the closed spans from the samples of a tenure that ran, and hands its end none for one that did not.
+        let counted = (ran.as_ref().ok()).filter(|_| self.spanned);
+        let spans = counted.map_or(Vec::new(), |ran| phased(&ran.samples));
+        let saturation = counted.and_then(|ran| saturated(&ran.samples, &spans, |_, _| None));
         let end = End {
             inputs,
             kind: "made",
@@ -270,8 +290,8 @@ impl Run {
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
             restart_span_s: 120,
-            saturation: None,
-            spans: &[],
+            saturation,
+            spans: &spans,
             seal: &Pinned::of,
         };
         let released = Ok("ok".to_owned());
@@ -2945,7 +2965,15 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     assert!(freed.is_ok(), "freed with the guard still held");
 }
 
-/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it.
+/// The entry's refusal of a directory that the state rule refuses, asked again while the guard reads as held. The entry takes its guard ahead of the rule, and a parallel case that forks while an earlier entry's guard is open can keep a copy of that guard until its child's `exec`: the entry then answers [`HELD_BY_A_RUN`] ahead of the rule's refusal. Every other answer is returned at once and as it is, so a caller's comparison with the rule's own words accepts no other refusal.
+fn refused_once_free(ask: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let held = |entry: &Result<(), String>| {
+        (entry.as_ref()).is_err_and(|held| held.as_str() == HELD_BY_A_RUN)
+    };
+    once_free(ask, held)
+}
+
+/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it. Each refused entry is asked again while a copy of an earlier entry's guard reads as held ([`refused_once_free`]), and is held to the rule's own words all the same.
 #[test]
 fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_lock_and_gains_no_entry()
  {
@@ -2968,7 +2996,7 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
     mode(0o755);
     let rule = state_rule(state.path(), user).expect_err("premise: the rule refuses mode 0755");
     let before = entries(state.path());
-    let refused = entered(&base, user, probe).map(|_| ());
+    let refused = refused_once_free(|| entered(&base, user, probe).map(|_| ()));
     assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
     assert_eq!(entries(state.path()), before, "no lock file is made");
@@ -2977,7 +3005,7 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
     mode(0o700);
     let other = user.wrapping_add(1);
     let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
-    let refused = entered(&base, other, probe).map(|_| ());
+    let refused = refused_once_free(|| entered(&base, other, probe).map(|_| ()));
     assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
     assert_eq!(entries(state.path()), before, "no lock file is made");
@@ -2994,6 +3022,38 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
         "the lifecycle lock file of an admitted run"
     );
     drop(lock);
+}
+
+/// A refused directory's entry holds against a guard that another holder keeps for a moment. The holder here is a second open of the directory with the guard's own lock on it, which stands as a forked child's inherited copy of a released guard stands until its `exec`. One ask of the entry under that lock reads the guard's refusal ahead of the rule's, and the entry asked again through [`refused_once_free`] reads the rule's own words once the holder lets go, with no probe called.
+#[test]
+fn a_refused_directory_s_entry_is_asked_again_behind_a_guard_that_another_holder_keeps_for_a_moment()
+ {
+    use super::super::cell::measure::state_rule;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let other = user.wrapping_add(1);
+    let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
+
+    let holder = std::fs::File::open(state.path()).expect("the directory opens");
+    holder
+        .try_lock()
+        .expect("the holder takes the guard's lock");
+    let at_once = entered(&base, other, probe).map(|_| ());
+    assert_eq!(at_once, Err(HELD_BY_A_RUN.to_owned()), "one ask under it");
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(holder);
+    });
+    let refused = refused_once_free(|| entered(&base, other, probe).map(|_| ()));
+    released.join().expect("the holder lets go");
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
 
 /// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
@@ -3062,7 +3122,7 @@ fn a_guarded_directory_beside_the_device_directory_is_admitted() {
     drop(lock);
 }
 
-/// Under its guard and ahead of every lock, a run compares its inputs with the entry at the owner lock's name in the guarded directory (`locked_input`). An input that is a second name of a lock file that stands is refused by its variable with no probe called and every entry of the directory as it stood: no lifecycle lock file is made, and the lock file keeps its mode, which the owner lock's acquisition would set. Inputs beside the entry are admitted, and so are all where no entry stands at the name.
+/// Under its guard and ahead of every lock, a run compares its inputs with the entry at the owner lock's name in the guarded directory (`locked_input`). An input that is a second name of a lock file that stands is refused by its variable with no probe called and every entry of the directory as it stood: no lifecycle lock file is made, and the lock file keeps its mode. In a candidate's executor the owner lock's acquisition sets the mode of a lock file it opened to 0600 where that file is a regular file of the expected owner with one link; in the baseline's executor, over the start form of the cell, the acquisition sets no mode on a lock file that stands. Inputs beside the entry are admitted, and so are all where no entry stands at the name.
 #[test]
 fn an_input_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahead_of_every_lock() {
     use super::measure::{entered_beside, locked_input};
@@ -3251,7 +3311,7 @@ fn a_run_the_guard_refuses_on_a_fresh_directory_makes_no_owner_lock_file() {
     );
 }
 
-/// The admission's lock is held to the directory the run's guard was taken on, inside the admission's probe. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused with its probe never called: the device is not read, the guard's directory stays empty, and the lock's directory holds no identity record and no entry but the lock file that the acquisition by name made. So a run of another cycle, which a claim of the refused run would keep out, is admitted there under the guard of the state directory itself, with the guard and the lock on one directory by their numbers.
+/// The admission takes its owner lock through the directory the run's guard was taken on, and holds the state path to that directory inside the admission's probe. An admission under a guard that was taken on another directory than the one the state path names is refused with its probe never called: the device is not read, the directory the path names stays as it stood, with no lock file made in it, and the guard's directory holds no identity record and no entry but the lock file that the acquisition through the guard made. So a run of another cycle, which a claim of the refused run would keep out, is admitted under the guard of the state directory itself, with the guard and the lock on one directory by their numbers.
 #[test]
 fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
     use super::super::cell::record::IDENTITY;
@@ -3268,12 +3328,16 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
     let refused = elsewhere.admitting(&base, user, probe);
     assert_eq!(refused.map(|_| ()), Err(GUARDED_ELSEWHERE.to_owned()));
     assert_eq!(probes.get(), 0, "the probe is not called");
-    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(state.path()).unwrap().count(),
+        0,
+        "the directory the state path names gains no entry"
+    );
     assert!(
-        !state.path().join(IDENTITY).exists(),
+        !other.path().join(IDENTITY).exists(),
         "no identity is claimed in the lock's directory"
     );
-    let left = entries(state.path());
+    let left = entries(other.path());
     let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
     assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
 
@@ -3290,6 +3354,80 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
     assert_eq!(probes.get(), 1, "the admitted run's probe");
     assert!(guard.identity().is_some());
     assert_eq!(identity(&admitted.lock), guard.identity());
+}
+
+/// A state path that is led to another directory between the run's check of its inputs against the owner lock's file and its admission leaves that other directory as it stood. The state path goes through a link above the state directory. Under the guard, the input check reads the guarded directory, which holds no lock file, and passes; the link is then pointed at a second directory, whose state directory holds a regular file of one link at the owner lock's name, with the mode 0755 and the bytes of an operator's file. The admission takes its owner lock through the guarded directory and holds the state path to the guard inside its probe: the run is refused with the device unread, the file in the second directory keeps its mode, its bytes and its numbers, and that directory gains no entry. An admission that took its lock by the path's name would open that file as the owner lock's and, in a candidate's executor, set its mode to 0600 ahead of the refusal.
+#[test]
+fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_s_lock_file_as_it_stood()
+ {
+    use super::measure::{GUARDED_ELSEWHERE, entered_beside, locked_input};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let (root, outside) = (Dir::new(), Dir::new());
+    let private = |path: &Path| {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    private(&first.join("state"));
+    private(&second.join("state"));
+    let above = root.path().join("above");
+    symlink(&first, &above).unwrap();
+    let standing = second.join("state").join("bind.lock");
+    std::fs::write(&standing, "an operator's file\n").unwrap();
+    std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let given = inputs(&above.join("state"), false);
+    let user = owner(&first.join("state"));
+    let device = outside.path().join("no-device-directory");
+    let stood = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).unwrap();
+        let numbers = (entry.dev(), entry.ino(), entry.nlink());
+        (numbers, entry.mode() & 0o7777, std::fs::read(path).unwrap())
+    };
+    let before = stood(&standing);
+    assert_eq!(
+        (before.0.2, before.1),
+        (1, 0o755),
+        "premise: one link, 0755"
+    );
+    let owned = std::fs::symlink_metadata(&standing).unwrap().uid();
+    assert_eq!(owned, user, "premise: the run's user owns it");
+    let listed = entries(&second.join("state"));
+
+    let probes = Cell::new(0u32);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&given))
+    };
+    let led = Cell::new(false);
+    // The run's own check of its inputs, and behind it the change of the path: ahead of the lifecycle lock and of the owner lock's open.
+    let unlocked = |held: &Path| {
+        let refused = locked_input(&unset, &given, held);
+        std::fs::remove_file(&above).unwrap();
+        symlink(&second, &above).unwrap();
+        led.set(true);
+        refused
+    };
+    let entry = entered_beside(&given.base(), user, &device, unlocked, probe);
+    assert!(
+        led.get(),
+        "premise: the input check passed and the path was led"
+    );
+    assert_eq!(entry.map(|_| ()), Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(probes.get(), 0, "no device is read and no identity claimed");
+    assert_eq!(
+        stood(&standing),
+        before,
+        "the other directory's file keeps its mode, its bytes and its numbers"
+    );
+    assert_eq!(
+        entries(&second.join("state")),
+        listed,
+        "the other directory gains no entry"
+    );
+    let made = entries(&first.join("state"));
+    let made: Vec<_> = made.iter().map(|(name, ..)| name.as_path()).collect();
+    let own = [Path::new("bind.lock"), Path::new("cell-lifecycle.lock")];
+    assert_eq!(made, own, "the guarded directory's two lock files alone");
 }
 
 /// The hold inside the admission's probe also keeps an input that stands in a directory the state path is led to behind the run's earlier check of its inputs and ahead of its entry. The state path goes through a link above the state directory, and the workload stands at the claim mark's name of another directory, so the earlier check, which reads the inputs against the directory the path leads to then, passes. The link is then pointed at that other directory's parent, so the run's guard and its owner lock are both taken on the directory that holds the input, where the cell's admission would remove the entry at the mark's name as a stale mark. The run is refused by the input's variable with the device unread; the input is the entry it was, by its device and inode numbers, its one link and its bytes, and no identity is claimed there.
@@ -3711,7 +3849,7 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     assert_eq!(calls("= admit(base, owner, probe)?;\n    let line = "), 1);
     assert_eq!(calls(" admitted_held("), 2, "its definition and one call");
     assert_eq!(
-        calls("= admitted_held(base, owner, held);\n        if elsewhere.get() {"),
+        calls("= admitted_held(&through, owner, held);\n        if elsewhere.get() {"),
         1
     );
     assert_eq!(calls(".admitting("), 1);
@@ -3904,7 +4042,7 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
     );
 }
 
-/// The admission compares its owner lock's directory with one read of the guard's numbers, by its source: the guard is read once, ahead of the admission, and the lock's numbers are held to that reading inside the admission's probe, ahead of the one call of the run's probe, and once more behind the admission, so an unread guard and an unread lock each refuse and two reads that both fail do not compare equal.
+/// The admission compares its owner lock's directory and the state path with one read of the guard's numbers, by its source: the guard is read once, ahead of the admission, and the lock's numbers and the numbers at the state path's name are held to that reading inside the admission's probe, ahead of the one call of the run's probe, and once more behind the admission, so an unread guard, an unread lock and an unread path each refuse and two reads that both fail do not compare equal. The admission is handed the state as the guard's held form, so its lock is the guarded directory's.
 #[test]
 fn the_admission_holds_its_lock_to_one_read_of_the_guard_s_numbers() {
     let source = include_str!("measure.rs");
@@ -3912,7 +4050,11 @@ fn the_admission_holds_its_lock_to_one_read_of_the_guard_s_numbers() {
     let admitting = admitting.expect("the admission under the guard");
     let admitting = admitting.split("\n    }\n").next().unwrap();
     assert_eq!(admitting.matches("self.identity()").count(), 1);
-    let read = "let guarded = self.identity();\n        let here = |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded;";
+    let read = "let here =\n            |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded && named() == guarded;";
+    let path = "let named = std::fs::symlink_metadata(&base.state).ok();\n            named.map(|named| (named.dev(), named.ino()))";
+    let through = "let through = Base {\n            state: self.held().join(\".\"),\n            ..base.clone()\n        };\n        let admitted = admitted_held(&through, owner, held);";
+    assert_eq!(admitting.matches(path).count(), 1, "the state path's read");
+    assert_eq!(admitting.matches(through).count(), 1, "the held form");
     let inside =
         "let held = |lock: &OwnerLock| match here(lock) {\n            true => probe(lock),";
     let held = "match here(&admitted.lock) {";
@@ -5547,7 +5689,7 @@ fn a_get_row_of_a_word_outside_the_reader_s_outcomes_and_the_list_counts_under_c
     assert_eq!(counted(&novel), [("steady", unlisted)]);
 }
 
-/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
+/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs. The counts of the rig's own timed loop are those the checker holds a record's entries to: the refill counts the load's rows, which are acknowledged fills alone, and the steady, the saturation and the restart entry each count a hit, with their hits, refused and failed gets together at or below their rows.
 #[test]
 fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
     let none = five(&Dir::new());
@@ -5570,6 +5712,19 @@ fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states
         if span.phase != "restart" {
             assert_eq!(span.rows.hits == 0, fills_alone, "{}", span.phase);
         }
+    }
+    let (load, refill) = (spans[0].rows, spans[4].rows);
+    assert_eq!(load, refill, "the refill counts the load's rows");
+    let acked = Counted {
+        completed: load.completed,
+        ..Counted::default()
+    };
+    assert_eq!(load, acked, "acknowledged fills alone");
+    for span in &spans[1..4] {
+        let rows = span.rows;
+        let gets = rows.hits + rows.refused + rows.failed;
+        let hit = rows.hits >= 1 && gets <= rows.completed;
+        assert!(hit, "{}: {rows:?}", span.phase);
     }
     let saturation =
         saturated(&none.samples, &spans, |_, _| None).expect("a closed saturation span");
