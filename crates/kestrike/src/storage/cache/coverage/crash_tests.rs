@@ -715,7 +715,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
     let done = Ok(Progress::Done);
     let every: &[u64] = &[0, 4, 5, 9, 10, u64::MAX];
     let none: &[Entry] = &[];
-    for (row, fence, saturated, entries, fenced, covered) in [
+    for (row, fence, saturated, entries, answer, covered) in [
         ("row two", lower, true, none, done, every),
         ("row three", lower, false, &[held][..], done, &[5, 9][..]),
         ("row four", above, true, &[held][..], newer, &[][..]),
@@ -737,10 +737,10 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
         let mut successor = process(&store, &MemLog::default());
         assert_eq!(
             fencing.fence(&mut successor, 0),
-            fenced,
+            answer,
             "{row}: the fence of the planted page"
         );
-        assert_eq!(fencing.known(0).is_some(), fenced.is_ok(), "{row}");
+        assert_eq!(fencing.known(0).is_some(), answer.is_ok(), "{row}");
         for &version in every {
             assert_eq!(
                 fencing.partial().covers(&held.0, CacheVersion(version)),
@@ -748,7 +748,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
                 "{row}: version {version}"
             );
         }
-        let stored = match fenced {
+        let stored = match answer {
             Ok(_) => CoveragePage {
                 fence: later().get(),
                 ..planted
@@ -761,12 +761,12 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
         assert_eq!(page(&store, 0), stored, "{row}");
         assert_eq!(
             commits(&store, 0),
-            before + usize::from(fenced.is_ok()),
+            before + usize::from(answer.is_ok()),
             "{row}"
         );
         assert_eq!(
             fencing.fence(&mut successor, 1),
-            fenced,
+            answer,
             "{row}: the next page"
         );
     }
