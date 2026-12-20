@@ -119,10 +119,41 @@ fn procfs_user(entry: &str) -> io::Result<u32> {
     fs::metadata(entry).map(|meta| meta.uid())
 }
 
-/// `sweep` uses the owner UID of `/proc/thread-self` as the required staging-file owner.
+fn filesystem_user() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some((scripted, user)) = PROCFS_USER.get()
+        && scripted == "/proc/thread-self"
+    {
+        return Ok(user);
+    }
+    let status = fs::read_to_string("/proc/thread-self/status")?;
+    filesystem_uid(&status).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "/proc/thread-self/status holds no one Uid line of four numbers",
+        )
+    })
+}
+
+pub(super) fn filesystem_uid(status: &str) -> Option<u32> {
+    let mut lines = status.lines().filter_map(|line| line.strip_prefix("Uid:"));
+    let (ids, None) = (lines.next()?, lines.next()) else {
+        return None;
+    };
+    let ids: Vec<&str> = ids.split_ascii_whitespace().collect();
+    match ids[..] {
+        [real, effective, saved, filesystem] => [real, effective, saved, filesystem]
+            .map(|id| canonical_number::<u32>(id.as_bytes()))
+            .into_iter()
+            .collect::<Option<Vec<u32>>>()
+            .map(|ids| ids[3]),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family<'_>]) -> Vec<KeptStaging> {
-    match procfs_user("/proc/thread-self") {
+    match filesystem_user() {
         Ok(user) => swept(directory, user, families),
         Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
     }

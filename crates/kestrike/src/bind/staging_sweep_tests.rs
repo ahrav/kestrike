@@ -312,6 +312,34 @@ fn the_sweep_keeps_and_names_a_device_node_of_the_owner_at_a_staging_name() {
 }
 
 #[test]
+fn the_owner_sweep_s_user_is_the_one_filesystem_uid_of_a_status_s_uid_line() {
+    use super::mappings::filesystem_uid;
+    let rows = [
+        ("Uid:\t1000\t1001\t1002\t1003\n", Some(1003)),
+        ("Uid:\t0\t0\t0\t4294967295\n", Some(u32::MAX)),
+        ("Uid:\t1000\t1001\t1002\n", None),
+        ("Uid:\t1000\t1001\t1002\t1003\t1004\n", None),
+        ("Uid:\t1000\t1001\t1002\t01003\n", None),
+        ("Uid:\t1000\t1001\t1002\t-1\n", None),
+        ("Uid:\t1000\t1001\t1002\t4294967296\n", None),
+        ("Uid:\t1000\tx\t1002\t1003\n", None),
+        ("Uid:\t1\t1\t1\t1\nUid:\t2\t2\t2\t2\n", None),
+        ("", None),
+    ];
+    let seen = rows.map(|(uid, _)| {
+        let status = format!("Name:\tkestrike\nUmask:\t0022\n{uid}Gid:\t7\t7\t7\t8\n");
+        (uid, filesystem_uid(&status))
+    });
+    assert_eq!(seen, rows, "(the status's Uid lines, the filesystem UID)");
+    let own = fs::read_to_string("/proc/thread-self/status").unwrap();
+    assert_eq!(
+        filesystem_uid(&own),
+        Some(fs::metadata("/proc/thread-self").unwrap().uid()),
+        "this thread set no filesystem UID of its own, so it reads as the thread's effective UID"
+    );
+}
+
+#[test]
 fn a_sweep_whose_listing_fails_reports_it_and_removes_nothing() {
     if super::fixture::euid() == 0 {
         return super::fixture::not_run("root reads a directory whatever its mode");
