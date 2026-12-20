@@ -2,6 +2,16 @@
 //! `key=value` line per field, written to a temporary file, synced and
 //! renamed into place, so a reader sees either the old file or the new one.
 //!
+//! A record write publishes its staging file in one of two forms, and its caller chooses by what a standing
+//! record means to it. The replacing form ([`Mappings::write`], [`Mappings::write_bytes`],
+//! [`Mappings::write_kept`], [`Mappings::write_bytes_in`]) renames the staging file over whatever the record's
+//! name links: the form of a caller that owns the record and writes its next state. The create-only form
+//! (`Mappings::create_bytes`, `Mappings::create_bytes_in`, in the module `record_create` beside this one)
+//! renames it only where the name links nothing
+//! and refuses with the cause `Taken` where an entry stands there, which is left as it stood: the form of a
+//! caller that writes a record only when it is absent and must replace no file, whoever put it there. Both
+//! forms share every step but the rename (`Mappings::published_in`).
+//!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
@@ -187,7 +197,7 @@ impl Unsynced {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
 
-    fn error(failed: io::Error) -> io::Error {
+    pub(super) fn error(failed: io::Error) -> io::Error {
         io::Error::new(failed.kind(), Self(failed))
     }
 }
@@ -199,6 +209,11 @@ impl std::fmt::Display for Unsynced {
 }
 
 impl std::error::Error for Unsynced {}
+
+/// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
+/// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
+/// leaves a standing entry.
+pub(super) type Publication = fn(&HeldDirectory, &OsStr, &OsStr) -> io::Result<()>;
 
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
@@ -641,6 +656,21 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
+        Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)
+    }
+
+    /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for both forms of
+    /// the record write. A failure ahead of a completed rename, a create-only rename's refusal of a taken name
+    /// among them, leaves the record's name as it stood and unlinks the staging file where the staging name
+    /// still links it. With `read`, the rename runs only where `name` links that file.
+    pub(super) fn published_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+        read: Option<&File>,
+        publication: Publication,
+    ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -664,9 +694,9 @@ impl Mappings {
                 false => Err(Unconfirmed::Staging.error()),
             })
             .and_then(|()| match read.map(|read| directory.links(name, read)) {
-                None | Some(Ok(true)) => {
-                    step(RecordStep::Rename, || directory.rename(&staging, name))
-                }
+                None | Some(Ok(true)) => step(RecordStep::Rename, || {
+                    publication(directory, &staging, name)
+                }),
                 Some(Ok(false)) => Err(Unconfirmed::Displaced.error()),
                 Some(Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
                     Err(Unconfirmed::Displaced.error())
@@ -687,7 +717,7 @@ impl Mappings {
     /// another file than the one written refuses ahead of the sync's own result.
     /// When `installed` fails, `confirmed` returns the `synced` error if both failed, or the `installed` error if
     /// `synced` succeeded.
-    fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
+    pub(super) fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
         match installed {
             Ok(true) => synced,
             Ok(false) => Err(Unconfirmed::Installed.error()),
@@ -736,7 +766,7 @@ impl Mappings {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
-    fn synced(readable: io::Result<File>) -> io::Result<()> {
+    pub(super) fn synced(readable: io::Result<File>) -> io::Result<()> {
         let readable = readable?;
         super::record_step::sync_directory(&readable)
     }

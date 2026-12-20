@@ -114,7 +114,7 @@ use super::super::observe::{Lenses, tables};
 use super::super::owner_tests::collect;
 use super::super::requests::RequestId;
 use super::{
-    Event, Label, MAX_KEYS, Script, Serving, Source, World, add_account, hold, interval, publish,
+    Event, Label, Script, Serving, Source, World, add_account, hold, interval, publish,
     restart_tests, serve, serve_taken,
 };
 
@@ -2773,13 +2773,22 @@ struct Judgment {
 const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
 
 /// The oracle's judgment of a run: the client acceptances over the whole history, then the positive-preservation
-/// judgment of every tenure and every group of `MAX_KEYS` objects. Each slot of the judgment holds the first rule
-/// of its kind the oracle returned; the oracle returns one violation a history, so a slot names one rule a run.
-/// Every damage row of a run is recorded at rest, after the reads of the tenure before it, which the judgment
-/// asserts. The checker judges its retention rules after every other rule, so a history that fails by a `Restart`
-/// rule passed the rules before them; a checker loss rule can stop a history before its uncaptured-restore rules,
-/// and only [`UNSERVED`] runs after the whole checker passed.
+/// judgment of every tenure and every key group of the world ([`World::key_groups`]), the groups the whole-history
+/// judgment judges. Each slot of the judgment holds the first rule of its kind the oracle returned; the oracle
+/// returns one violation a history, so a slot names one rule a run. Every damage row of a run is recorded at rest,
+/// after the reads of the tenure before it, which the judgment asserts. The checker judges its retention rules
+/// after every other rule, so a history that fails by a `Restart` rule passed the rules before them; a checker
+/// loss rule can stop a history before its uncaptured-restore rules, and only [`UNSERVED`] runs after the whole
+/// checker passed.
+///
+/// # Panics
+///
+/// When an event names an object the world does not list otherwise than as a read that missed or was refused
+/// ([`World::only_missed_or_refused_reads_name_unlisted_objects`]): no key group's window holds a row of such
+/// an object, so the judgment would pass over each entry a cut captured of it. When a damage row lies between
+/// two reads of one tenure.
 fn judged(world: &World) -> Judgment {
+    world.only_missed_or_refused_reads_name_unlisted_objects();
     let mut judgment = Judgment {
         accounts: Vec::new(),
         other: None,
@@ -2809,7 +2818,7 @@ fn judged(world: &World) -> Judgment {
         .filter(|(_, event)| matches!(event, Event::Activate { .. }))
         .map(|(at, _)| at);
     let starts: Vec<usize> = activations.chain([world.events.len()]).collect();
-    let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+    let groups = world.key_groups();
     let row = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
     for window in starts.windows(2) {
         // Each tenure's opening sweep looks every retained key up before any damage row of its window, so a
@@ -2830,7 +2839,7 @@ fn judged(world: &World) -> Judgment {
             Event::Activate { tenure, .. } => Some(tenure),
             _ => None,
         };
-        for group in numbers.chunks(MAX_KEYS) {
+        for group in &groups {
             match preserved(&windowed(world, group, &(window[0]..window[1]))) {
                 Ok(judged) => {
                     for account in judged {
