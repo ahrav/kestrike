@@ -3834,3 +3834,27 @@ fn a_command_of_a_row_above_the_storage_s_bound_is_refused_ahead_of_the_driver()
         assert_eq!(refused_command(&mut rig, row, false, 0), above);
     }
 }
+
+/// HELD: the held read counts for no row, so a part's begin asks every queue entry free beside the rows' count.
+/// The held read is submitted and a rate part is entered with the read outstanding.
+#[test]
+#[should_panic(expected = "a part begins while the held read is outstanding")]
+fn a_part_that_begins_with_the_held_read_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("held-begun", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold();
+    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped());
+}
+
+/// HELD: the rig holds one read at a time. A second submit beside the first, which no pick returned, ends the
+/// case.
+#[test]
+#[should_panic(expected = "a held read is submitted beside another")]
+fn a_held_read_submitted_beside_one_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("held-twice", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold();
+    rig.hold();
+}

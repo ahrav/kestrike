@@ -869,12 +869,15 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Panics
     ///
-    /// When a command is outstanding: its completion names a row of the storage.
+    /// When a command is outstanding: a row's, whose completion names a row of the storage, or the held read,
+    /// which counts for no row and holds a queue entry.
     fn renew(&mut self) {
         assert!(
             self.live == 0,
             "a part begins while a command of an earlier row is outstanding"
         );
+        let idle = self.free.len() == self.buffers.len();
+        assert!(idle, "a part begins while the held read is outstanding");
         self.rows.clear();
     }
 
@@ -1006,11 +1009,12 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Panics
     ///
-    /// When the run holds no read, and as [`command`](Self::command).
+    /// When the run holds no read, when a held read is outstanding, and as [`command`](Self::command).
     fn hold(&mut self) {
         let Some(held) = &mut self.held else {
             unreachable!("a run that holds no read submits none")
         };
+        assert!(!held.flying, "a held read is submitted beside another");
         held.flying = true;
         let (row, at, block) = (self.limit as u64, self.shape.span, self.shape.sector);
         // SAFETY: the read is one block of the device, by the shape `Rig::new`'s caller vouched for. Its row is
