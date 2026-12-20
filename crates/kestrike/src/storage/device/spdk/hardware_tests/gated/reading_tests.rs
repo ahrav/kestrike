@@ -1473,7 +1473,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
 }
 
 /// A directory of the case's own under the temporary base that no user but root and the case's own can rename
-/// an entry of, removed with its entries at the drop.
+/// an entry of, removed with its entries at the drop. This `Scratch` stays apart from the tools crate's checked
+/// helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {

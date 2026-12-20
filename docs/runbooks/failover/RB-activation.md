@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -468,23 +468,28 @@ default build opens the gate, and step 13 decides it.
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
   owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
-  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
-  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
-  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
-  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
+  real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
+  stages nothing, applies the read at the next pick and opens warm with the root gate's two root reads, writing nothing
+  to the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
+  checkpoint and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme`
+  record under a committed label that names the format ID of the tenure's roots, and the attach gate opens on the
+  driver's single-reach statement
+  (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
+  Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
   the next poll below that budget
   (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
-  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
-  read loading behind it and opens warm with the gate's two root reads
+  over the reserving test double, whose spent pick models the driver's false `drained` and runs no native poll, keeps
+  an overdue read loading behind it and opens warm with the root gate's two root reads
   (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
   and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
   the overdue probe read stays outstanding and applies at the next pick
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
-  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
-  through the real tick, stands in no test of this tree; until it and the real-device measurement stand, no gate
-  rests on the bound over the SPDK driver.
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
+  measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's

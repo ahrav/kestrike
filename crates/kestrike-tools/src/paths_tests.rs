@@ -67,17 +67,22 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir` or a mode step
-    /// that fails for another reason than a taken name, which it passes over for the next: an
-    /// error of the system's kind that reads as the path, a colon and the system's text, and holds
-    /// no system error code.
+    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir`, a mode step
+    /// or the one read of the made entry that fails for another reason than a taken name,
+    /// which it passes over for the next: an error of the system's kind that reads as the path, a
+    /// colon and the system's text, and holds no system error code. For a made entry that does
+    /// not read as a directory of mode 0700 behind its mode step, and for a made directory that
+    /// does not belong to the real user id, it returns the refusal of the helper's `narrow` or
+    /// `foreign`, which judge the status that one read returned, the same way: an error of the
+    /// kind `PermissionDenied` that reads as the path, a
+    /// colon and the helper's sentence, with the mode that was read or with both ids.
     ///
     /// # Panics
     ///
     /// `made` panics as `unchecked` of the helper's text does: before any `mkdir`, for a relative
     /// `parent` and for a label that holds `/`.
     pub(crate) fn made(parent: &Path, label: &str) -> io::Result<Self> {
-        Self::unchecked(parent, label)
+        Self::unchecked(parent, label, real_uid())
     }
 
     /// `under` is [`Scratch::made`] for a caller that takes no error.
@@ -1225,7 +1230,7 @@ fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
     let sentence = "the scratch parent absent/parent is relative; pass an absolute path: the drop \
                     removes the directory by the spelling it was made at";
     assert_eq!(said, sentence);
-    let said = refusal(parent, || Scratch::unchecked(parent, "paths"));
+    let said = refusal(parent, || Scratch::unchecked(parent, "paths", real_uid()));
     assert_eq!(said, sentence, "the entry that holds the refusal");
 }
 
@@ -1319,14 +1324,16 @@ fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
 }
 
 /// A case that removes its scratch ahead of its end hands the value to `removed`, the entry for a
-/// holder whose own tree still stands at the made path; a holder that renamed or replaced its
-/// directory hands the value to `released`. The entry
-/// removes the tree and returns the removal's result, and it consumes the value: a directory
-/// made with a file at the name it gave up stands behind the end of the scope that held the
-/// value. Where the directory has left its name, the entry returns the error that the drop
-/// ignores, of the kind `NotFound`. The entry takes the made path and not the first field: the
-/// case writes another directory's path into that field ahead of the call, and that directory
-/// stands behind it.
+/// holder whose own tree still stands at the made path. The entry removes the tree and returns
+/// the removal's result, and it consumes the value. What the case holds of that: nothing removes
+/// the name behind the call's return. A directory made with a file at the name it gave up,
+/// behind the return, stands behind the end of the scope that held the value. The case plants
+/// nothing inside the call, so it does not tell one removal inside the call from two. The entry
+/// takes the made path and not the first field: the case writes another directory's path into
+/// that field ahead of the call, and that directory stands behind it. A holder that renames its
+/// directory away gives the path up through the other entry, `released`, ahead of the rename.
+/// The case's last lines rename under a live value on purpose and hand such a value to `removed`
+/// all the same, to read the error the drop ignores, of the kind `NotFound`.
 #[test]
 fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up() {
     let outer = Scratch::new("paths-removed");
@@ -1352,7 +1359,10 @@ fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up
 }
 
 /// A case that takes its directory from its name by hand gives the value to `released`, which
-/// returns the path the directory was made at and removes nothing. The first value's directory is
+/// returns the path the directory was made at and removes nothing; the helper's rule puts that
+/// call ahead of the first act by hand. This case acts first, under a live value and on purpose,
+/// to show that `released` removes nothing at a name the directory has left. The first value's
+/// directory is
 /// renamed away and the second one's is removed under its live value; at each old name the case
 /// then makes another directory with a file in it. Behind the end of the scope that held the
 /// values, each of those directories stands with its file, and so does the renamed tree. The
@@ -1408,14 +1418,90 @@ fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_pas
     assert_eq!(names_in(&path), ["kept"]);
 }
 
-/// The constructor passes over a taken name and leaves it. The case reads the counter at the end
-/// of a first scratch's name and plants a directory with a file at each of the next `HELD` names.
-/// Other cases of the process draw counters between the two calls here, far fewer than `HELD`, so
-/// the second call meets a planted name. Its scratch lies past every planted name, its directory
-/// is gone behind its drop, and every planted file stands.
+const TAKEN: &str = "KESTRIKE_PATHS_TAKEN_ROLE";
+const TAKEN_FILTER: &str = "paths::tests::role_that_meets_a_taken_name";
+/// The words a start of the role carries, which the role holds its own start to.
+const TAKEN_WORDS: [&str; 3] = ["--exact", TAKEN_FILTER, "--test-threads=1"];
+
+/// The constructor passes over a taken name and leaves it. The helper's counter is the process's,
+/// one for every label, and a taken name leaves no trace, so beside other cases no reading of
+/// counters tells a taken name met from a counter another thread drew. The case therefore runs
+/// its two makings in a child of this executable, [`role_that_meets_a_taken_name`], which is the
+/// one case of its process: there a second counter exactly two past the first shows that the call
+/// drew the planted name, left it and took the next. A filter that matches no case ends with
+/// success as well, so the case reads what the role left in its scratch: the planted directory
+/// with its file, and no other entry.
 #[test]
 fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
-    const HELD: usize = 512;
+    let scratch = Scratch::new("paths-taken");
+    let (passed, printed) = taken_role(&scratch.0);
+    assert!(passed, "{printed}");
+    let left = names_in(&scratch.0);
+    let [planted] = left.as_slice() else {
+        panic!("the role left {left:?}: {printed}");
+    };
+    assert!(planted.starts_with("kestrike-tools-taken-"), "{planted}");
+    assert_eq!(names_in(&scratch.0.join(planted)), ["kept"]);
+}
+
+/// `taken_role` starts this executable again as [`role_that_meets_a_taken_name`], with `parent`
+/// in the role's variable and the null device as its standard input, and returns whether the
+/// child succeeded and what it printed.
+fn taken_role(parent: &Path) -> (bool, String) {
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(TAKEN_WORDS)
+        .env(TAKEN, parent)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), printed)
+}
+
+/// The role takes its parent from its variable, so it makes its scratches by the checking entry:
+/// a start with a parent that group and others can write, with no sticky bit, fails with the
+/// entry's refusal, which names that parent, and leaves it empty and unentered: its modification
+/// time is the one the case set ahead of the start, so nothing was made in it and removed.
+#[test]
+fn the_role_that_meets_a_taken_name_makes_nothing_in_a_parent_that_others_can_write() {
+    let scratch = Scratch::new("paths-taken-open");
+    let open = scratch.0.join("open");
+    private(&open);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    aged(&open);
+    let (passed, printed) = taken_role(&open);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert!(!passed, "{printed}");
+    let refusal = format!(
+        "the scratch parent {0} lies in {0}, which another account owns or which group or others \
+         can write without the sticky bit",
+        open.display()
+    );
+    assert!(printed.contains(&refusal), "{printed}");
+    assert!(names_in(&open).is_empty(), "{printed}");
+    assert!(unentered(&open), "an entry was made and removed");
+}
+
+/// The role of [`the_constructor_passes_over_a_taken_name_and_leaves_it`]: it returns at once
+/// unless it was started as that case starts it. Alone in its process, it makes a first scratch
+/// by [`Scratch::within`], which checks the lineage of the parent its variable names, plants a
+/// directory with a file at the one next name in the first scratch's own parent, and makes a
+/// second scratch there, whose counter must be exactly two past the first. The second is gone
+/// behind its drop and the planted file stands; the first goes with the role's end, so the
+/// planted directory is all the role leaves.
+#[test]
+fn role_that_meets_a_taken_name() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != TAKEN_WORDS {
+        return;
+    }
+    let Some(parent) = std::env::var_os(TAKEN) else {
+        return;
+    };
     let counter = |path: &Path| -> (String, usize) {
         let name = path.file_name().and_then(OsStr::to_str);
         let (stem, at) = name
@@ -1423,17 +1509,15 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
             .expect("a counter");
         (stem.to_owned(), at.parse().expect("a counter"))
     };
-    let scratch = Scratch::new("paths-taken");
-    let first = Scratch::under(&scratch.0, "taken");
+    let first = Scratch::within(Path::new(&parent), "taken");
+    let parent = first.0.parent().expect("a scratch has a parent").to_owned();
     let (stem, at) = counter(&first.0);
-    let planted = |next: usize| scratch.0.join(format!("{stem}-{next}"));
-    for next in at + 1..=at + HELD {
-        private(&planted(next));
-        fs::File::create_new(planted(next).join("kept")).expect("a file is planted");
-    }
-    let second = Scratch::under(&scratch.0, "taken");
+    let planted = parent.join(format!("{stem}-{}", at + 1));
+    private(&planted);
+    fs::File::create_new(planted.join("kept")).expect("a file is planted");
+    let second = Scratch::within(&parent, "taken");
     let made = second.0.clone();
-    assert!(counter(&made).1 > at + HELD, "{}", made.display());
+    assert_eq!(counter(&made), (stem, at + 2), "{}", made.display());
     drop(second);
     let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
     assert_eq!(
@@ -1442,15 +1526,15 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
         "{}",
         made.display()
     );
-    for next in at + 1..=at + HELD {
-        assert!(planted(next).join("kept").is_file(), "{next}");
-    }
+    assert!(planted.join("kept").is_file(), "{}", planted.display());
 }
 
 /// Where the making fails for another reason than a taken name, `made` returns the error with the
 /// system's kind and a text that is the path it tried, a colon and the system's text: here the
 /// parent is a file. The path is the whole one the constructor tried: the parent, the helper's
-/// name with the label and this process's id, and a counter, which the case reads as a number.
+/// name with the label and this process's id, and a counter, which the case reads as a number
+/// and holds to no value: the counter is the process's own, and the other cases of the executable
+/// move it.
 #[test]
 fn a_making_that_fails_gives_made_the_error_with_its_kind_and_the_path() {
     let scratch = Scratch::new("paths-error");
@@ -1474,10 +1558,14 @@ fn a_making_that_fails_gives_made_the_error_with_its_kind_and_the_path() {
 fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left() {
     let scratch = Scratch::new("paths-private");
     let path = scratch.0.join("made");
-    let refused = made_private(&path, |made| {
-        assert!(made.is_dir(), "the mode step runs behind the mkdir");
-        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
-    });
+    let refused = made_private(
+        &path,
+        |made| {
+            assert!(made.is_dir(), "the mode step runs behind the mkdir");
+            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        },
+        |_| panic!("a failed mode step gets no judgment"),
+    );
     assert_eq!(
         refused.map_err(|error| error.raw_os_error()),
         Err(Some(libc::ENOTSUP))
@@ -1487,7 +1575,8 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
     let mode = fs::metadata(&path).expect("the directory reads").mode();
     assert_eq!(mode & 0o7777, 0o700);
     fs::File::create_new(path.join("kept")).expect("an entry under the taken name");
-    let taken = made_private(&path, |_| panic!("a taken name gets no mode step"));
+    let unmade = |_: &Path| -> io::Result<()> { panic!("a taken name gets no mode step") };
+    let taken = made_private(&path, unmade, |_| Ok(()));
     assert_eq!(
         taken.map_err(|error| error.kind()),
         Err(io::ErrorKind::AlreadyExists)
@@ -1502,12 +1591,111 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
 fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
     let scratch = Scratch::new("paths-foreign");
     let path = scratch.0.join("made");
-    let refused = made_private(&path, |_| foreign(8, 7)).expect_err("another owner is refused");
+    let tight = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o700));
+    let refused = made_private(&path, tight, |_| foreign(8, 7));
+    let refused = refused.expect_err("another owner is refused");
     let sentence = "the directory that was made belongs to the user id 8 and not to this \
                     process's real user id 7, the one a lineage is checked for";
     assert_eq!(refused.to_string(), sentence);
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
     assert!(foreign(7, 7).is_ok());
+}
+
+/// A mode step that reports success proves no mode. The making reads the entry behind the step
+/// and refuses one that is no directory whose permission bits are exactly 0700, by a sentence
+/// that names the mode it read, and removes the directory it made: here the step leaves the
+/// modes 0755, 0500 and 01700 in turn, and the judgment of the owner is not asked. A step that
+/// puts a regular file of mode 0700 in the directory's place is refused the same way; that file
+/// is no directory the making could remove, and the case removes it. The same name is then made
+/// with a step that sets the mode: the judgment is handed a status of the made entry, a
+/// directory of mode 0700 with the inode the name reads. The case does not tell one read of
+/// that entry from two.
+#[test]
+fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
+    let scratch = Scratch::new("paths-mode");
+    let path = scratch.0.join("made");
+    let unasked = |_: &fs::Metadata| -> io::Result<()> { panic!("another mode gets no judgment") };
+    let said = |mode: u32| {
+        format!(
+            "the entry that was made reads as mode {mode:o} behind its mode step, or as no \
+             directory, and not as a directory of mode 700"
+        )
+    };
+    for mode in [0o755, 0o500, 0o1700] {
+        let loose = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(mode));
+        let refused = made_private(&path, loose, unasked).expect_err("another mode is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+        assert_eq!(refused.to_string(), said(mode));
+        assert_eq!(names_in(&scratch.0), Vec::<String>::new(), "{mode:o}");
+    }
+    let filed = |made: &Path| {
+        fs::remove_dir(made)?;
+        fs::File::create_new(made)?;
+        fs::set_permissions(made, fs::Permissions::from_mode(0o700))
+    };
+    let refused = made_private(&path, filed, unasked).expect_err("a file is refused");
+    assert_eq!(refused.to_string(), said(0o700));
+    fs::remove_file(&path).expect("the file is removed");
+    let tight = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o700));
+    let mut judged = None;
+    let seen = |status: &fs::Metadata| {
+        judged = Some((status.is_dir(), status.mode() & 0o7777, status.ino()));
+        Ok(())
+    };
+    made_private(&path, tight, seen).expect("a step that sets the mode passes");
+    let named = fs::symlink_metadata(&path).expect("the directory reads");
+    assert_eq!(judged, Some((true, 0o700, named.ino())));
+}
+
+/// Cases write a scratch's path into a `PATH` value and other text by its display form, which
+/// names another path where the bytes are no UTF-8 text. The checking entry refuses a parent
+/// that resolves to such a path, reached here through a link with a plain name, ahead of any
+/// `mkdir`: the directory stays empty and keeps the modification time the case set. The refusal
+/// names the parent with the byte that is no text escaped, and not by its display form.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_parent_that_resolves_to_a_path_that_is_no_utf_8_text_is_refused_before_mkdir() {
+    let scratch = Scratch::new("paths-bytes");
+    let odd = scratch.0.join(OsStr::from_bytes(b"odd-\xff"));
+    private(&odd);
+    aged(&odd);
+    let link = scratch.0.join("via");
+    symlink(&odd, &link).expect("the link is made");
+    let said = refusal(&link, || Scratch::within(&link, "paths-bytes"));
+    let sentence = format!(
+        "the scratch parent {odd:?} is no UTF-8 text, and cases write a scratch's path into a \
+         PATH value and other text, where it would read as another path; use a directory whose \
+         path is UTF-8 text"
+    );
+    assert_eq!(said, sentence);
+    assert!(said.contains(r"/odd-\xFF"), "{said}");
+    assert!(names_in(&odd).is_empty());
+    assert!(unentered(&odd), "an entry was made and removed");
+}
+
+/// The making compares the owner of the directory it made with the id it is handed, which each
+/// entry passes as the real user id. Handed the simulated other user's id, it refuses the
+/// directory it made, which is this user's: the error reads as the path it tried, a colon and the
+/// sentence with both ids, and the directory is gone. A making whose check left the comparison
+/// out, swapped its ids or read another id than the one it is handed fails the case.
+#[test]
+fn a_making_handed_another_user_s_id_refuses_the_directory_it_made_and_removes_it() {
+    let scratch = Scratch::new("paths-handed");
+    let (uid, other) = (real_uid(), stranger());
+    let refused = Scratch::unchecked(&scratch.0, "made", other);
+    let error = refused.err().expect("the making is refused");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    let said = error.to_string();
+    let stem = format!("{}/kestrike-tools-made-", scratch.0.display());
+    let sentence = format!(
+        ": the directory that was made belongs to the user id {uid} and not to this process's \
+         real user id {other}, the one a lineage is checked for"
+    );
+    assert!(
+        said.starts_with(&stem) && said.ends_with(&sentence),
+        "{said}"
+    );
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
 }
 
 #[test]
@@ -1527,9 +1715,15 @@ fn role_that_makes_a_scratch() {
         .expect("the note is written");
 }
 
-/// The checking entries check a lineage for one user, the real one, and `mkdir` makes the scratch
-/// for the effective one. With the two ids apart the helper refuses, by the sentence that names
-/// both; with the two equal it reads that id.
+/// The checking entries check a lineage for one user, the real one, and refuse a process whose
+/// effective user id differs from it. With the two ids apart `one_user` refuses, by the sentence
+/// that names both; with the two equal it returns that id. Which two ids the helper's own
+/// `real_uid`, the private function of `tests/paths/scratch.rs`, hands to `one_user` is held by
+/// no case; the `real_uid` this file imports from the library's `ownership` module reads the
+/// real id alone and calls no `one_user`. An unprivileged test process cannot arrange a real and
+/// an effective user id that differ, and no case changes its process's credentials, so no case
+/// makes that call refuse: this case hands `one_user` its ids itself, and the helper has no seam
+/// for the reading.
 #[test]
 fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
     let said = refusal(Path::new("the ids 7 and 8"), || one_user(7, 8));
@@ -1549,8 +1743,12 @@ fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
 /// user's above it where the temporary directory lies in one, or the first directory that reads as
 /// the overflow id in a user namespace that leaves the root unmapped. Which of them it is depends
 /// on the host's temporary directory and on its id map, so the case names the member by its place
-/// in the lineage and by its owner, and not by a path. Where this user is 0 the lineage can be the
-/// root's own throughout, and the case asserts nothing of the walk for another user.
+/// in the lineage and by its owner, and not by a path. A leaf, a directory of this user's made
+/// inside the scratch, shows that the walk reads the members above the last one: on the leaf it
+/// names the same member as on the scratch, which is not the leaf and which the leaf's path
+/// starts with. Where this user is 0
+/// the lineage can be the root's own throughout, and the case asserts nothing of the walk for
+/// another user.
 #[test]
 fn the_walk_names_a_member_that_another_account_owns() {
     let scratch = Scratch::new("paths-walk-owner");
@@ -1566,20 +1764,39 @@ fn the_walk_names_a_member_that_another_account_owns() {
     let owner = fs::symlink_metadata(&member).map(|status| status.uid());
     let owner = owner.expect("the member reads");
     assert!(![other, 0].contains(&owner), "{}", member.display());
+    let leaf = scratch.0.join("leaf");
+    private(&leaf);
+    let above = exposed(&leaf, other, other);
+    assert_eq!(
+        above.as_deref(),
+        Some(member.as_path()),
+        "the walk on the leaf"
+    );
 }
 
 /// The further root id comes from a file that the kernel serves and from no other. An ordinary
 /// file of mode 0600, in a scratch, stands in for the sysctl, with the scratch as the root: the
 /// root lies on no procfs, so no name is opened beneath it, the stand-in's owner is not read and
 /// the id is 0, which adds no id to the ones the rule trusts. With that id in the root's place, a
-/// simulated other user still finds this user's directory exposed. Where the test runs as the id
-/// 0, the case gives the stand-in to that other user, so a reading that took the stand-in's owner
-/// would differ from 0 there as well. A user namespace that maps no second id refuses that change
-/// as an invalid argument: the stand-in then stays this user's, the two readings of the id do not
-/// differ, and the assertion on `on_procfs` alone shows that the stand-in is not read. An absent
-/// name gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of
-/// a procfs and the file opens on it, `root_id` is that file's owner, and in every other case
-/// `root_id` is 0.
+/// simulated other user still finds this user's directory exposed where this user is not 0;
+/// where the test runs as the id 0 the scratch is the id 0's own, which the rule trusts for
+/// every user, and the case asserts that it is not exposed. Where the test runs as the id
+/// 0, the case tries to give the stand-in to that other user, so a reading that took the
+/// stand-in's owner would differ from 0 there as well. That change can be refused: a user
+/// namespace that maps no second id refuses it as an invalid argument, and a process with no
+/// right to change owners, or a file system that takes no change of owner, refuses it for want
+/// of permission. Whatever the failure, the stand-in then stays this user's and the case goes on
+/// with every assertion: where the owner could not be set, the two readings of the id do not
+/// differ, and the case shows nothing of the stand-in's reading in that state. An absent name
+/// gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of a
+/// procfs, whatever process that procfs numbers as its own, which the case takes from readings
+/// of its own that call nothing of the helper, and the file opens beneath it as a regular file
+/// on that procfs, `root_id` is that file's owner; where the case's readings find no such root
+/// or no such file, `root_id` is 0. That last assertion has two limits. The case reads the file
+/// by its names beneath the root it holds, each with no link followed, a lookup of its own
+/// beside the helper's, so the two can read different files where a name changes between them.
+/// And where the file belongs to the id 0, as on a host outside a user namespace, a `root_id`
+/// that returned a constant 0 would pass it.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let scratch = Scratch::new("paths-root-id");
@@ -1587,13 +1804,10 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     fs::write(&stand_in, "65534\n").expect("the stand-in is written");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o600)).expect("set to 0600");
     let (uid, other) = (real_uid(), stranger());
-    if uid == 0 {
-        match std::os::unix::fs::chown(&stand_in, Some(other), None) {
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {}
-            given => given.expect("the owner is set"),
-        }
-    }
     let opened = fs::File::open(&stand_in).expect("the stand-in opens");
+    if uid == 0 {
+        let _ = std::os::unix::fs::chown(&stand_in, Some(other), None);
+    }
     assert!(!on_procfs(&opened), "an ordinary file lies on no procfs");
     let read = kernel_owner(&scratch.0, &["overflowuid"]);
     assert_eq!(read, 0, "an ordinary file's owner is taken as the root");
@@ -1604,23 +1818,121 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
         "the stand-in's owner gains the trust of the root"
     );
     assert_eq!(kernel_owner(&scratch.0, &["absent"]), 0);
-    let top = |root: &fs::File| root.metadata().is_ok_and(|status| status.ino() == 1);
-    let root = fs::File::open("/proc").ok();
-    let root = root.filter(|root| on_procfs(root) && top(root));
-    let kernel = root.and_then(|_| fs::File::open("/proc/sys/kernel/overflowuid").ok());
-    let owner = kernel
-        .filter(|kernel| on_procfs(kernel))
-        .map_or(0, |kernel| {
-            let status = kernel.metadata().expect("the kernel's file reads");
-            status.uid()
-        });
-    assert_eq!(root_id(), owner);
+    let kernel = procfs_root(Path::new("/proc")).and_then(|root| {
+        let file = beneath(root, &["sys", "kernel", "overflowuid"])?;
+        let status = file.metadata().ok()?;
+        (status.is_file() && served(&file)).then_some((file, status))
+    });
+    if let Some((file, _)) = &kernel {
+        assert!(
+            on_procfs(file),
+            "the kernel's file reads as one on a procfs"
+        );
+    }
+    assert_eq!(root_id(), kernel.map_or(0, |(_, status)| status.uid()));
 }
 
-/// A FIFO with no writer gives no id and holds no caller, at the root's place and at the last
-/// name beneath an ordinary root: each call returns 0. The calls run on a thread whose answer
-/// the case awaits for five seconds, so an open that waits fails the case where it would
-/// otherwise hang it.
+/// `beneath` opens `names` one by one beneath the held directory `root`, each for reading with
+/// no link followed and no wait for a writer, as `kernel_owner` opens its names, and returns the
+/// last one it opened. A link or an absent name on the way gives `None`. Each name is one plain
+/// name, which the function asserts: a name of more components would follow a link above its
+/// last.
+fn beneath(root: fs::File, names: &[&str]) -> Option<fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let plain = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut held = std::os::fd::OwnedFd::from(root);
+    for name in names {
+        let one = !name.is_empty() && !name.contains('/') && ![".", ".."].contains(name);
+        assert!(one, "{name:?} is no single plain name");
+        held = openat(&held, *name, plain | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    }
+    Some(fs::File::from(held))
+}
+
+/// `procfs_root` returns `root`, opened as `kernel_owner` opens its root, as a directory with no
+/// link followed and no wait, where that descriptor is the root of a procfs: the state in which
+/// `kernel_owner` reads beneath it, whatever process that procfs numbers as its own. It opens
+/// first and gives `None` where the open fails, as it does for a link, a FIFO or a directory
+/// this process may not read. It then takes the state from readings of that descriptor that
+/// call nothing of the helper: its inode is 1 and its file system's type is the procfs's, by
+/// [`served`]. In that state the helper's predicate must read the root as a procfs, so a
+/// predicate that read none fails the case that asks and does not skip its reading. Another
+/// file system at that name gives `None`, and no name holds the caller. The readings stand for
+/// the descriptor at the call: `kernel_owner` opens the name again by itself.
+#[cfg(target_os = "linux")]
+fn procfs_root(root: &Path) -> Option<fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let held = open(
+        root,
+        flags | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let held = fs::File::from(held);
+    let top = held.metadata().is_ok_and(|status| status.ino() == 1);
+    if !(top && served(&held)) {
+        return None;
+    }
+    assert!(on_procfs(&held), "the root of a procfs reads as one");
+    Some(held)
+}
+
+/// Where the system is not Linux the helper reads no procfs, and the gate gives none.
+#[cfg(not(target_os = "linux"))]
+fn procfs_root(_: &Path) -> Option<fs::File> {
+    None
+}
+
+/// `numbered` holds where the procfs whose root `root` is spells this process's id at its link
+/// `self`, read beneath the descriptor: that procfs then numbers this process by the id the
+/// process reads of itself, and the directory of that number beneath the root is this
+/// process's. It matches a spelling and authenticates no process namespace.
+fn numbered(root: &fs::File) -> bool {
+    let id = std::process::id().to_string();
+    let named = rustix::fs::readlinkat(root, "self", Vec::new());
+    named.is_ok_and(|to| to.as_bytes() == id.as_bytes())
+}
+
+/// `served` holds where `file` lies on a procfs, by the cases' own reading of its file system's
+/// type, which calls nothing of the helper.
+#[cfg(target_os = "linux")]
+fn served(file: &fs::File) -> bool {
+    rustix::fs::fstatfs(file).is_ok_and(|system| system.f_type == rustix::fs::PROC_SUPER_MAGIC)
+}
+
+/// Where the system is not Linux no file reads as one on a procfs.
+#[cfg(not(target_os = "linux"))]
+fn served(_: &fs::File) -> bool {
+    false
+}
+
+/// The cases' own gate takes a name for the root of a procfs by no open that follows a link or
+/// waits for a writer: a link to `/proc` and a FIFO with no writer each give none. The calls run
+/// on a thread whose answer the case awaits for five seconds, so a gate that waited would fail
+/// the case and not hang it.
+#[test]
+fn the_cases_own_gate_takes_no_link_and_no_fifo_for_the_root_of_a_procfs() {
+    let scratch = Scratch::new("paths-gate");
+    let link = scratch.0.join("proc");
+    symlink("/proc", &link).expect("the link is made");
+    let fifo = scratch.0.join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        answer.send((procfs_root(&link).is_some(), procfs_root(&fifo).is_some()))
+    });
+    let gates = read.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(gates, Ok((false, false)), "a gate follows a link or waits");
+}
+
+/// A FIFO with no writer gives no id, at the root's place and at the last name beneath an
+/// ordinary root: each call returns 0. Neither call opens the FIFO. At the root's place the open
+/// as a directory refuses it, and beneath an ordinary root the procfs test returns ahead of any
+/// name's open. The calls run on a thread whose answer the case awaits for five seconds, so a
+/// call that did not return would fail the case and not hang it.
 #[test]
 fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
     let scratch = Scratch::new("paths-fifo");
@@ -1640,18 +1952,34 @@ fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
 
 /// A link gives no id, at the root's place and at a name beneath the root, and neither does a
 /// directory of a procfs below its root. Each path here leads to the `status` file of this
-/// process, which this user owns: through a link to `/proc` as the root, through `/proc/self` as
-/// the root, through the name `self` beneath `/proc`, and through this process's directory as the
-/// root. A reading that followed a link, or took a directory below the root for the root, would
-/// give this user's id as the root's. Where the test runs as the id 0, or where `/proc` is no
-/// procfs, each reading is 0 for another cause and the case shows nothing.
+/// process: through a link to `/proc` as the root, through `/proc/self` as the root, through the
+/// name `self` beneath `/proc`, and through this process's directory as the root. A reading that
+/// followed a link, or took a directory below the root for the root, would give that file's
+/// owner as the root's, which is this user's id for an ordinary process. Where that owner is 0,
+/// or where `/proc` is no procfs, each reading is 0 for another cause and the case shows
+/// nothing. Where `/proc` is the root of a procfs that numbers this process by its own id, which
+/// the case takes from readings that call nothing of the helper, the case first opens that
+/// `status` file itself, name by name beneath the root it holds, and holds the helper's reading
+/// by the plain names, this process's id and `status`, to the owner that descriptor reports: the
+/// one arm of `kernel_owner` that returns an id, without which the four readings of 0 show no
+/// refusal. The kernel gives that file to the id 0 for a process it does not let others inspect,
+/// and an owner of 0 there shows nothing of the arm: a reader that returned a constant 0 would
+/// pass. In that state the helper's predicate must read the root as a procfs, so a predicate
+/// that read none fails the case and does not skip the reading.
 #[test]
 fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
+    let id = std::process::id().to_string();
+    let own = PathBuf::from(format!("/proc/{id}"));
+    let root = procfs_root(Path::new("/proc")).filter(numbered);
+    let status = root.and_then(|root| beneath(root, &[id.as_str(), "status"]));
+    let status = status.filter(served).and_then(|file| file.metadata().ok());
+    if let Some(status) = status.filter(fs::Metadata::is_file) {
+        let plain = kernel_owner(Path::new("/proc"), &[id.as_str(), "status"]);
+        assert_eq!(plain, status.uid(), "this process's file beneath the root");
+    }
     let scratch = Scratch::new("paths-link");
     let link = scratch.0.join("proc");
     symlink("/proc", &link).expect("the link is made");
-    let id = std::process::id().to_string();
-    let own = PathBuf::from(format!("/proc/{id}"));
     assert_eq!(
         kernel_owner(&link, &[id.as_str(), "status"]),
         0,

@@ -41,7 +41,11 @@ fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_a
     // H1's recovery counts its rounds from the round its wait read the role change, with no crash before it.
     let last = report.shards[HANDOFF_CELL].recoveries.last();
     let last = last.expect("H1's load");
-    assert_eq!((last.after_crash, last.rounds), (false, 20));
+    assert_eq!(
+        (last.after_crash, last.rounds),
+        (false, 21),
+        "H1's load reads its suffix's tail once more, one round"
+    );
 }
 
 pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm_on(

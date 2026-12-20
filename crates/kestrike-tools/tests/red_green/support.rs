@@ -1,8 +1,9 @@
 //! A case's fixture: a scratch directory of its own under `CARGO_TARGET_TMPDIR`, mode 0700, holding the
-//! stand-ins' state, a repository with a base and a head commit, and the temporary directory the run
-//! gets as `TMPDIR`. The run is this test executable started again in the role [`role`], with the
-//! fixture's environment, which removes the caller's `GIT_`, `GITHUB_` and `CARGO_` variables and points
-//! Git's system and global configuration at nothing and a file of the fixture.
+//! stand-ins' state and the directory of their starts, a repository with a base and a head commit, and
+//! the temporary directory the run gets as `TMPDIR`. The run is this test executable started again in
+//! the role [`role`], with the fixture's environment, which removes the caller's `GIT_`, `GITHUB_` and
+//! `CARGO_` variables and points Git's system and global configuration at nothing and a file of the
+//! fixture.
 //! [`Fixture::hashed`] also drops each inherited variable whose name starts with `RED_GREEN_`. Fixture
 //! Git defaults to the files ref store and uses a `HOME` inside the scratch directory. The fixture
 //! gives `git init` an explicit object format, branch and empty template setting. Its `PATH` is
@@ -161,18 +162,30 @@ fn role() {
         spawn: &spawner,
         interrupt: &INTERRUPT,
     };
-    // SAFETY: the wrapper opens descriptor 3 as the caller's standard output, and nothing else in this
-    // process owns it; `dup2` and `close` take integers.
-    unsafe {
-        assert_eq!(
-            libc::dup2(3, 1),
-            1,
-            "the caller's standard output is descriptor 3"
-        );
-        assert_eq!(libc::close(3), 0);
-    }
+    // SAFETY: this process claimed the token of its start, so the wrapper of `Fixture::start` started
+    // it and opened descriptor 3, which nothing else in the process owns, as the caller's standard
+    // output.
+    unsafe { restored(3, 1) };
     let code = run_with(Path::new(top), rest, &facts);
     std::process::exit(i32::from(code));
+}
+
+/// `restored` puts the descriptor `handed` on the descriptor `own`, which closes what `own` named, and
+/// closes `handed`. A role calls it for a stream of its caller that the role's wrapper handed over as
+/// `handed`, while libtest wrote its own lines to `/dev/null` on `own`.
+///
+/// # Safety
+///
+/// `handed` is an open descriptor above 2 that no `File`, `OwnedFd` or other owner in this process
+/// holds, and `own` is this process's standard output or standard error, which the caller means to
+/// replace for the whole process.
+pub unsafe fn restored(handed: i32, own: i32) {
+    // SAFETY: `dup2` takes two integers, and the caller's contract covers both descriptors.
+    let put = unsafe { libc::dup2(handed, own) };
+    assert_eq!(put, own, "the caller's stream is descriptor {handed}");
+    // SAFETY: `close` takes an integer, and by the caller's contract nothing else owns `handed`.
+    let closed = unsafe { libc::close(handed) };
+    assert_eq!(closed, 0, "descriptor {handed} closes");
 }
 
 /// `me` is this process's real user ID.
@@ -305,6 +318,9 @@ pub fn words(words: &[&str]) -> Vec<OsString> {
 pub struct Fixture {
     pub root: PathBuf,
     pub state: PathBuf,
+    /// The directory in which each stand-in the fixture lays, and the recorder, claims the token of
+    /// its start.
+    pub starts: PathBuf,
     pub repo: PathBuf,
     pub tmp: PathBuf,
     pub base: String,
@@ -372,11 +388,11 @@ impl Fixture {
             .canonicalize()
             .expect("the scratch directory resolves");
         let (state, repo, tmp) = (root.join("state"), root.join("repo"), root.join("tmp"));
-        for directory in [&state, &repo, &tmp, &root.join("home")] {
+        let starts = root.join("standin-starts");
+        for directory in [&state, &repo, &tmp, &root.join("home"), &starts] {
             private_dir(directory);
         }
-        executable(&state.join("kestrike"), &standins::executable());
-        executable(&state.join("cargo"), &standins::cargo());
+        standins::lay(&state, &starts);
         executable(
             &state.join("rustc"),
             "#!/bin/sh\necho 'rustc 1.99.0 (00000000 2026-01-01)'\n",
@@ -413,6 +429,7 @@ impl Fixture {
         let mut fixture = Self {
             root,
             state,
+            starts,
             repo,
             tmp,
             base: String::new(),
@@ -1028,7 +1045,7 @@ pub fn tree_keys(value: &Value) -> Vec<kestrike_tools::text::Text> {
 }
 
 /// `code_of` is the exit code of `status`, or the negated signal that ended it.
-fn code_of(status: std::process::ExitStatus) -> i32 {
+pub fn code_of(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()

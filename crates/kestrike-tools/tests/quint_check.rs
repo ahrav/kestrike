@@ -67,22 +67,22 @@ pub(super) fn tool(top: &Path) -> Command {
     command
 }
 
-/// `start` runs `command` in `dir` with `dir/bin` prepended to the inherited `PATH`.
-fn start(command: Command, dir: &Path, workers: &str) -> Child {
+/// `start` runs `command` on `case` in `dir` with `dir/bin` prepended to the inherited `PATH`.
+pub(super) fn start(command: Command, dir: &Path, workers: &str, case: &str) -> Child {
     let mut searched = dir.join("bin").into_os_string();
     searched.push(":");
     searched.push(std::env::var_os("PATH").unwrap_or_default());
-    started(command, dir, workers, &searched)
+    started(command, dir, workers, case, &searched)
 }
 
 /// `started` runs `command` in `dir` with `PATH` set to `path`, as the leader of a new process group,
-/// with `--workers` set to `workers` and `--case` set to `typecheck`.
-fn started(mut command: Command, dir: &Path, workers: &str, path: &OsStr) -> Child {
+/// with `--workers` set to `workers` and `--case` set to `case`.
+fn started(mut command: Command, dir: &Path, workers: &str, case: &str, path: &OsStr) -> Child {
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     command
         .arg("--quint")
         .arg(dir.join("quint"))
-        .args(["--workers", workers, "--case", "typecheck", "--output"])
+        .args(["--workers", workers, "--case", case, "--output"])
         .arg(dir.join("out"))
         .current_dir(dir)
         .env("PATH", path)
@@ -274,9 +274,15 @@ fn run_typecheck(
     let mut child = if alone {
         std::os::unix::fs::symlink("/usr/bin/echo", dir.0.join("bin/echo"))
             .expect("the link is made");
-        started(command, &dir.0, workers, dir.0.join("bin").as_os_str())
+        started(
+            command,
+            &dir.0,
+            workers,
+            "typecheck",
+            dir.0.join("bin").as_os_str(),
+        )
     } else {
-        start(command, &dir.0, workers)
+        start(command, &dir.0, workers, "typecheck")
     };
     stop(&mut child, &dir.0);
     ended(child, &dir.0)

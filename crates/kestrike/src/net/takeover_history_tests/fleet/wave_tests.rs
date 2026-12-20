@@ -1013,7 +1013,8 @@ fn differs(planted: &Report, unplanted: &Report) -> bool {
 /// the planned handoff read unplanted and the five other runs read planted; under `HealthyAtBump` each of the seven
 /// runs reads planted. In the apart case under `HealthyAtBump` the gate reads the first color done inside a bring-up
 /// of the cell that the case restarts outside the gate, and the controller sends that restart once that bring-up
-/// has ended (`Fleet::control_wave`). The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// and its recovery's sweep have ended (`Fleet::control_wave`). Under `UnrestartedHealthy`, the refused wave stalls
+/// before reporting.
 /// Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide wave and the apart and
 /// unenrolled cases under it the sink comes to withhold none, so they read planted from the changed grade alone. In
 /// the planned handoff the sink withholds a request, so that row reads planted with or without the grade branch's

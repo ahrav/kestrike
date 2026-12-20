@@ -7,7 +7,11 @@
 //!
 //! The rows hold the script's rules as they stood when it was frozen. A change that departs from
 //! one of those rules by intent removes the rows that rule decides in the same change and names
-//! them with its reason.
+//! them with its reason. The admit rows `violation-outside-expected-text` and
+//! `unreadable-expected-text` state a rule the tool adds to the script's, as a difference. The
+//! script left the tree before they were written, so each holds under `script` a copy, written
+//! by hand, of the result of the row `committed`, which the script's rules give the row's
+//! checkout, and says so in its `difference`. A case below holds each copy to that row.
 
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
@@ -87,12 +91,119 @@ const ADMIT_CASE: &str =
 
 #[test]
 fn admit_replays_its_recorded_rows_through_the_command_line() {
-    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(67));
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(69));
 }
 
 #[test]
 fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
+}
+
+/// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
+/// the result of the row `committed`. The replay compares a run with the tool's stated result
+/// alone, so this case holds each copy to that row: its whole `script` member equals the row's.
+#[test]
+fn a_hand_written_script_result_of_an_admit_row_is_the_committed_row_s() {
+    let document = document(ADMIT);
+    let script = |name: &str| {
+        let json::Value::Object(document) = &document else {
+            panic!("the recorded file is an object");
+        };
+        let Some(json::Value::Array(rows)) = document.get("rows") else {
+            panic!("the recorded file holds its rows");
+        };
+        let quoted = format!("\"{name}\"");
+        let found = rows.iter().find_map(|row| match row {
+            json::Value::Object(row)
+                if row.get("name").map(json::line).as_deref() == Some(quoted.as_str()) =>
+            {
+                row.get("script")
+            }
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("the recorded file holds the row {name} with its script"))
+    };
+    for copied in [
+        "violation-outside-expected-text",
+        "unreadable-expected-text",
+    ] {
+        assert_eq!(script(copied), script("committed"), "{copied}");
+    }
+}
+
+/// How the admission's `saved-join-only` notice opens on standard error.
+const NOTICE: &str = "verify-receipts: saved-join-only: ";
+
+/// How the line of a crash opens on standard error.
+const CRASH: &str = "verify-receipts: crash: ";
+
+/// Over the fixture's one Quint record, which no gate withholds, the admission prints the
+/// `saved-join-only` notice and lists the record under that name in its report while the path
+/// list of the workflow's `evidence-quint` upload names no shards directory, and does neither
+/// while the list names one.
+/// The checkout is the pointer cases' fixture, whose one Quint record is the binder's, with
+/// the `blocked` mapping of its Quint declaration emptied, so no gate withholds that record.
+/// Under the fixture's workflow, whose upload lists the directory, the run prints no such
+/// notice and its report lists no record. With the upload's one listed path replaced by the
+/// join's report, the run prints one notice line that counts the one record and its report
+/// lists that record, under the same exit status. Under either upload, a `blocked` mapping that
+/// names a case the declaration does not list ends the run at exit 2 with the crash line of
+/// the lane's validation and no report of the records, so the command holds the mapping to
+/// that validation whether or not the upload lists the directory.
+#[test]
+fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory()
+ {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    pointer::fixture(&top);
+    let read = |path: &str| fs::read_to_string(top.join(path)).expect("the planted file reads");
+    let Ok(json::Value::Object(declared)) = json::parse(&read(pointer::EXPECTED)) else {
+        panic!("the Quint declaration is an object");
+    };
+    let declare = |blocked: &str| {
+        let mut declared = declared.clone();
+        declared.insert(
+            "blocked",
+            json::parse(blocked).expect("the mapping is JSON"),
+        );
+        let declared = json::line(&json::Value::Object(declared));
+        pointer::write(&top, pointer::EXPECTED, &declared);
+    };
+    let admitted = || {
+        let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+        let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+        let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+        let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
+        let Ok(json::Value::Object(report)) = json::parse(&stdout) else {
+            panic!("the run prints a report: {stdout} {stderr}");
+        };
+        let listed = report.get("saved-join-only").map(json::line);
+        let said = stderr
+            .lines()
+            .filter(|line| line.starts_with(NOTICE) || line.starts_with(CRASH));
+        (code, listed, said.map(str::to_owned).collect::<Vec<_>>())
+    };
+    declare("{}");
+    assert_eq!(admitted(), (0, Some("[]".to_owned()), Vec::new()));
+    let crash = format!("{CRASH}the blocked mapping names an undeclared case or empty gate");
+    declare(r#"{"binder-no-such-case": "an external gate"}"#);
+    assert_eq!(admitted(), (2, None, vec![crash.clone()]));
+    let workflow = read(pointer::WORKFLOW);
+    let shards = "            ${{ env.EVIDENCE }}/shards\n";
+    let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+    assert_ne!(
+        unlisted, workflow,
+        "the fixture's upload lists the directory"
+    );
+    pointer::write(&top, pointer::WORKFLOW, &unlisted);
+    assert_eq!(admitted(), (2, None, vec![crash]));
+    declare("{}");
+    let notice = format!(
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
+    );
+    let listed = format!(r#"["{}"]"#, pointer::RECORD);
+    assert_eq!(admitted(), (0, Some(listed), vec![notice]));
 }
 
 const CREDIT: &str = include_str!("credit_replay_recorded.json");
@@ -134,7 +245,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 
 #[test]
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
-    escaping(&CommandLine, "admit", ADMIT, 67);
+    escaping(&CommandLine, "admit", ADMIT, 69);
     escaping(&CommandLine, "credit", CREDIT, 70);
     escaping(&CommandLine, "aggregate", CHILDREN, 22);
 }

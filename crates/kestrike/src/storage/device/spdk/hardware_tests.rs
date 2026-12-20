@@ -70,6 +70,8 @@ pub(crate) use cell::owner::cpus_of;
 pub use cell::subcommands::main as measure;
 
 #[cfg(test)]
+use std::io::Write;
+#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -1073,6 +1075,11 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
+/// Each diagnostic is one write that standard error may refuse, and a
+/// refusal is dropped: an unwind between the disable's start and its proof
+/// would end the process with writes outstanding. The two census checks
+/// ahead of the proof still unwind: a census that differs is the driver's
+/// defect and not an output's.
 #[cfg(test)]
 fn stop_outstanding<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
@@ -1083,7 +1090,7 @@ fn stop_outstanding<'a, N: Native>(
     let mut reports = Vec::new();
     let leased = table.driver_witness().leased;
     let mut progress = table.quiesce(out);
-    eprintln!("first stop call: {progress:?}");
+    let _ = writeln!(std::io::stderr(), "first stop call: {progress:?}");
     let first_outstanding = match progress {
         QuiesceProgress::Draining { outstanding } if outstanding > 0 => outstanding,
         _ => return Err(StopFailure::NotDraining(progress)),
@@ -1091,9 +1098,12 @@ fn stop_outstanding<'a, N: Native>(
     loop {
         let report = table.driver_witness().stop;
         if let Some(report) = report {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "registers: CC {:#010x} CSTS {:#010x} proven {}",
-                report.cc, report.csts, report.proven
+                report.cc,
+                report.csts,
+                report.proven
             );
             reports.push(report);
         }
@@ -1124,7 +1134,10 @@ fn stop_outstanding<'a, N: Native>(
         _ => 0,
     };
     while let QuiesceProgress::Delivering { remaining } = progress {
-        eprintln!("delivering after the proof: {remaining} remaining");
+        let _ = writeln!(
+            std::io::stderr(),
+            "delivering after the proof: {remaining} remaining"
+        );
         progress = table.quiesce(out);
     }
     assert_eq!(progress, QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
@@ -1138,7 +1151,8 @@ fn stop_outstanding<'a, N: Native>(
 
 #[cfg(test)]
 impl Stopped {
-    /// Sorts the terminals in `out` by how they ended.
+    /// Sorts the terminals in `out` by how they ended. Its one diagnostic is a write that standard error may
+    /// refuse, and a refusal is dropped: an unwind behind the proof would lose the stop's terminals.
     fn sorted(
         reports: Vec<StopReport>,
         first_outstanding: u32,
@@ -1168,9 +1182,12 @@ impl Stopped {
                 other => stopped.completed.push(other.token()),
             }
         }
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "returns after stop: completed {:?}, quiesced reads {:?}, writes of unknown outcome {:?}",
-            stopped.completed, stopped.quiesced_reads, stopped.unknown_writes
+            stopped.completed,
+            stopped.quiesced_reads,
+            stopped.unknown_writes
         );
         stopped
     }
@@ -1570,6 +1587,27 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     drop(guard);
 }
 
+/// A scripted table that holds no command, its driver leased from `registration`; its polls complete every
+/// command unless the script queues poll results.
+#[cfg(test)]
+fn scripted_table<'a>(
+    arena: &'a BufferArena<TestPlatform>,
+    registration: &mut ArenaRegistration<'_>,
+    address: &str,
+) -> SpdkTable<'a, 'a, Scripted> {
+    SCRIPT.take();
+    let mut disk =
+        SpdkDisk::<Scripted>::scripted_leased(address, limits(CONFIG.queue_depth), registration);
+    disk.set_reservation_limits(crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap());
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(SPAN).unwrap());
+    drop(probe);
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap()
+}
+
 /// A scripted table holding the dispatched schedule, its driver leased
 /// from `registration`; its polls complete
 /// every command unless the script queues poll results.
@@ -1579,17 +1617,7 @@ fn scripted<'a>(
     registration: &mut ArenaRegistration<'_>,
     address: &str,
 ) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
-    SCRIPT.take();
-    let mut disk =
-        SpdkDisk::<Scripted>::scripted_leased(address, limits(CONFIG.queue_depth), registration);
-    disk.set_reservation_limits(crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap());
-    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
-    disk.mark_verified(probe.range(SPAN).unwrap());
-    drop(probe);
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    let mut table = scripted_table(arena, registration, address);
     let tokens = dispatch_of(&mut table, arena, READS, WRITES);
     (table, tokens)
 }
@@ -2566,17 +2594,72 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
+    let (lock, env) = bound();
+    let host = Host::system();
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let clock = crate::storage::BootClock::default();
+    let (restarted, released, _) =
+        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, limits);
+    let watchdog = stop_released(released, registration, Duration::from_secs(30))
+        .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
+    env.finish(&watchdog).unwrap();
+    let attempts = restarted
+        .expect("the restart reaches the fencing boundary")
+        .session()
+        .target()
+        .attempts;
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    assert_eq!(attempts, 2);
+}
+
+/// Ends what a fencer released through the shared proven stop: its driver, or its table that still owns a command.
+#[cfg(test)]
+fn stop_released<N: Native>(
+    released: crate::host::fencer::Release<'_, SpdkDisk<'_, N>>,
+    registration: ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<Watchdog, String> {
+    use crate::host::fencer::Release;
+    match released {
+        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
+        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
+        Release::Unconnected => Err("the fencer never attached".to_owned()),
+    }
+}
+
+/// The same-host restart through the host fencer and `connect_restart` on the bound volume, under `limits` and the
+/// local record a production attach wrote, over the unmapped `registration`: the one sequence of the standing
+/// restart case and of the fence premise's restart form. Every device step passes through a
+/// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
+/// the caller's proven stop, and what the wrapper saw.
+#[cfg(test)]
+fn restart_through_the_fencer<'a, 'l>(
+    lock: &'l OwnerLock,
+    host: &Host,
+    (arena, clock): (&'a BufferArena<TestPlatform>, &'a crate::storage::BootClock),
+    registration: &mut ArenaRegistration<'_>,
+    limits: crate::storage::ReservationLimits,
+) -> (
+    Result<crate::failover::restart::Restarted, crate::failover::restart::Refused>,
+    crate::host::fencer::Release<'a, SpdkDisk<'l>>,
+    fence_premise::tap::Taps,
+) {
     use crate::failover::attachments::InstanceId;
     use crate::failover::poll::Holder;
     use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
     use crate::failover::restart::LocalSource;
     use crate::failover::restart::tests::{self as restart_tests, store};
-    use crate::host::fencer::{Fencer, Release};
+    use crate::host::fencer::Fencer;
     use crate::host::inputs::{Inputs, restart};
-    use crate::storage::ReservationLimits;
     use crate::storage::store_tests::{client, shard};
-    let (lock, env) = bound();
-    let host = Host::system();
     let record = lock
         .local()
         .expect("the local record a production attach wrote");
@@ -2587,7 +2670,6 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
         host: restart_tests::host(),
         instance: InstanceId::new(&record.binding().instance).unwrap(),
     };
-    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let bounds = crate::storage::gate_fixture::bounds_of(limits);
     let enrolled = VolumeRecord {
         volume,
@@ -2604,57 +2686,28 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
         },
         enrolled,
     );
-    let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let mut registration = ArenaRegistration::register(
-        &env,
-        &arena,
-        DmaPolicy {
-            allow_no_iommu: true,
+    let mut fencer = Fencer::new(
+        &crate::host::HostGate::qualified(),
+        move || {
+            super::connect::connect_restart::<Spdk>(
+                host,
+                lock,
+                registration,
+                CONFIG,
+                record,
+                limits,
+            )
         },
-    )
-    .unwrap();
-    let clock = crate::storage::BootClock::default();
-    let (restarted, released) = {
-        let (lock, host, registration) = (&lock, &host, &mut registration);
-        let mut fencer = Fencer::new(
-            &crate::host::HostGate::qualified(),
-            move || {
-                super::connect::connect_restart::<Spdk>(
-                    host,
-                    lock,
-                    registration,
-                    CONFIG,
-                    record,
-                    limits,
-                )
-            },
-            limits,
-            &arena,
-            &clock,
-        );
-        let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
-            .expect("the bounds repeat the limits' registrants and Report deadline");
-        let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut fencer);
-        (restarted, fencer.release())
-    };
-    let patience = Duration::from_secs(30);
-    let stopped = |released| match released {
-        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
-        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => panic!("the restart never attached: {restarted:?}"),
-    };
-    let watchdog = stopped(released).unwrap();
-    env.finish(&watchdog).unwrap();
-    let attempts = restarted
-        .expect("the restart reaches the fencing boundary")
-        .session()
-        .target()
-        .attempts;
-    assert!(matches!(
-        arena.release(),
-        Ok(crate::storage::Released::Complete)
-    ));
-    assert_eq!(attempts, 2);
+        limits,
+        arena,
+        clock,
+    );
+    let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
+        .expect("the bounds repeat the limits' registrants and Report deadline");
+    let mut tapped = fence_premise::tap::Tapped::new(&mut fencer);
+    let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut tapped);
+    let taps = tapped.into_taps();
+    (restarted, fencer.release(), taps)
 }
 
 #[test]

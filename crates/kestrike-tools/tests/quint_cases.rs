@@ -16,6 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
+const RECORD_SHA256: &str = "cf84d1ca7e3de778c8698ca8a6758e1d86e0e3612c66568f9591460d54aae021";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,6 +57,7 @@ fn cases(top: &Path, operands: &[&str]) -> Output {
 }
 
 fn rows(member: &str) -> Vec<Value> {
+    assert_eq!(hexdigest(RECORD.as_bytes()), RECORD_SHA256);
     let Ok(Value::Object(document)) = json::parse_unique(RECORD) else {
         panic!("the recording is a JSON object");
     };
@@ -122,6 +124,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let Ok(Value::Array(listed)) = json::parse_unique(text) else {
         panic!("the listing is an array");
     };
+    let listed = recorded_only(listed);
     let recorded = rows("rows");
     assert_eq!(recorded.len(), 2723);
     assert_eq!(listed.len(), recorded.len());
@@ -243,13 +246,22 @@ fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
     }
 }
 
+fn recorded_only(listed: Vec<Value>) -> Vec<Value> {
+    let born = crate::quint_starts::born_in_rust();
+    let own = |case: &Value| {
+        born.iter()
+            .any(|b| b.family == text(member(case, "family")))
+    };
+    listed.into_iter().filter(|case| !own(case)).collect()
+}
+
 /// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
 /// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
 /// each as the frozen listing records it.
 #[test]
 fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
     let recorded = rows("rows");
-    let fields = listed(&cases(&tree(), &["--fields"]));
+    let fields = recorded_only(listed(&cases(&tree(), &["--fields"])));
     assert_eq!(fields.len(), recorded.len());
     for (case, row) in fields.iter().zip(&recorded) {
         let (name, _) = pair(row);
@@ -300,7 +312,7 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
     let top = copied("tenure.qnt");
     let place = top.0.to_str().expect("the scratch path is text");
     let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
-    let fields = listed(&cases(&top.0, &["--fields"]));
+    let fields = recorded_only(listed(&cases(&top.0, &["--fields"])));
     assert_eq!(fields.len(), rows("rows").len());
     let tenure = fields
         .iter()

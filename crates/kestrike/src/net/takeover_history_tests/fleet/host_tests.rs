@@ -1063,10 +1063,21 @@ fn a_sweep_row_fills_the_gap_only_from_its_recoverys_end_or_the_end_the_row_befo
     let taken = hosts::TAKEN as u32 + 1;
     let incarnations = report.degraded.restarts.incarnations.iter();
     let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
-    let before = ran.map(|of| of.round).filter(|&round| round < first).max();
-    let before = before.expect("a refused takeover before the gap");
-    assert!(before < first - 1, "takeover {before}, sweep {first}");
+    let ran: Vec<u64> = (ran.map(|of| of.round))
+        .filter(|&round| round < first)
+        .collect();
+    let [.., behind, before] = ran[..] else {
+        panic!("two refused takeovers before the gap: {ran:?}");
+    };
+    assert!(
+        behind < before - 1 && before == first - 1,
+        "takeovers {behind} and {before}, sweep {first}"
+    );
     let mut early = report.clone();
+    let mut incarnations = early.degraded.restarts.incarnations.iter_mut();
+    let last = incarnations.find(|of| of.takeover && of.shard == taken && of.round == before);
+    last.expect("the takeover before the gap").round = before - 1;
+    assert_eq!(hosts::expected(&early), Verdict::Pass);
     early.hosts.sweeps[0] = (1, first - 1, ended);
 
     let copies = [("relocated", relocated), ("early", early)];
@@ -5726,17 +5737,39 @@ fn held_recoveries(
     host: u64,
     shard: u32,
 ) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    held_on(report, (host, shard), None)
+}
+
+fn replacement_held(
+    report: &Report,
+    host: u64,
+    shard: u32,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    let history = &report.evidence.histories[shard as usize - 1].1;
+    let active = history.last().expect("the shard's last record").active;
+    held_on(report, (host, shard), Some(active))
+}
+
+fn held_on(
+    report: &Report,
+    (host, shard): (u64, u32),
+    volume: Option<crate::failover::records::VolumeId>,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
     let log = &report.hosts;
     assert_eq!(log.held.len(), log.held_recovery.len());
-    (log.held.iter().zip(&log.held_recovery))
-        .filter(|((_, of, at), _)| (*of, *at) == (host, shard))
-        .map(|(&(round, ..), &recovery)| {
-            let gauge = (log.headrooms.iter())
-                .rfind(|(at, of, _)| *of == host && *at <= round)
-                .map(|(.., gauges)| gauges[2]);
-            (round, recovery, gauge)
-        })
-        .collect()
+    assert_eq!(log.held.len(), log.held_volume.len());
+    let held = (log.held.iter().zip(&log.held_recovery)).zip(&log.held_volume);
+    held.filter(|(((_, of, at), _), on)| {
+        (*of, *at) == (host, shard) && volume.is_none_or(|v| v == **on)
+    })
+    .map(|((&(round, ..), &recovery), _)| (round, recovery))
+    .map(|(round, recovery)| {
+        let gauge = (log.headrooms.iter())
+            .rfind(|(at, of, _)| *of == host && *at <= round)
+            .map(|(.., gauges)| gauges[2]);
+        (round, recovery, gauge)
+    })
+    .collect()
 }
 
 /// The recovery of a held entry whose attempt of `kind` still runs: no refusing check, no next step and no store
@@ -5756,7 +5789,9 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 /// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
     let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
-    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && fleet.hosts[0].held.contains(&4)
+    let active = fleet.record_now(hosts::FAULTED).active;
+    let reported = fleet.hosts[0].held_volumes.contains(&(4, active));
+    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reported
 }
 
 /// [`s3_fresh_held_by_h0`] fires when H0 holds s3 as an activation's hold and H0's report carries s3, and in no case
@@ -5787,6 +5822,12 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         ("H1's fresh hold", vec![(1, fresh)], 4, false),
         ("H0's held restart", vec![(0, restart)], 4, false),
         (
+            "H0's fresh hold beside a report of another volume",
+            vec![(0, fresh)],
+            5,
+            false,
+        ),
+        (
             "H0's fresh hold outside its report",
             vec![(0, fresh)],
             1,
@@ -5805,7 +5846,14 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         for (member, hold) in holds {
             fleet.held(hosts::FAULTED, member, hold);
         }
-        fleet.hosts[0].held = vec![reported];
+        let active = fleet.record_now(hosts::FAULTED).active;
+        let volume = match reported {
+            5 => fleet.record_now(0).active,
+            _ => active,
+        };
+        let shard = reported.min(4);
+        fleet.hosts[0].held = vec![shard];
+        fleet.hosts[0].held_volumes = vec![(shard, volume)];
         assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
     }
 }
@@ -5896,7 +5944,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };
@@ -5950,7 +5998,7 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
 
 /// The recovery kind of each start of H0's held entry for s3, in order.
 fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
-    (held_recoveries(report, H0, 4).iter())
+    (replacement_held(report, H0, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
@@ -6113,7 +6161,7 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };
@@ -7937,12 +7985,13 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
  {
     const H2: u64 = 1003;
     const H4: u64 = 1005;
+    const BOOT_SHARE: u64 = 32_768;
     for root in [1, 2] {
         let limited = passing(&Config::limited(root));
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
-            assert_eq!(recovery.share.bytes, 32_768, "root {root} s{at}");
+            assert_eq!(recovery.share.bytes, 36_864, "root {root} s{at}");
             assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
@@ -7957,13 +8006,24 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(within, &Verdict::Pass, "root {root}");
         let used = &limited.evidence.host_use;
         let h3 = used.iter().find(|used| used.host.get() == H3);
-        assert_eq!(h3.map(|used| used.peak_bytes), Some(65_536), "root {root}");
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(73_728), "root {root}");
         let most = used.iter().map(|used| used.peak_bytes).max();
-        assert_eq!(most, Some(65_536), "root {root}: {used:?}");
+        assert_eq!(most, Some(73_728), "root {root}: {used:?}");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = limited.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.owners);
             assert_eq!(alone, (host, 1), "root {root} s{at}");
+            assert_eq!(boot.saturated, 0, "root {root} s{at}: {boot:?}");
+        }
+        let mut whole = Config::limited(root);
+        whole.shape.share_bytes = BOOT_SHARE;
+        let booted = scripted(&whole, Vec::new());
+        let within = &booted.verdicts.within_share;
+        assert_eq!(within, &Verdict::Pass, "root {root}");
+        for (at, host) in [(4, H2), (5, H4)] {
+            let boot = booted.shards[at].recoveries[0];
+            let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
+            assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
         }
     }
@@ -7985,13 +8045,13 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     assert!(report.hosts.overlapped >= 1, "{}", report.summary());
     let loads = h3_takeovers(&report);
     for (at, recovery) in loads.iter().enumerate() {
-        assert_eq!(recovery.share.bytes, 32_768, "s{at}");
+        assert_eq!(recovery.share.bytes, 36_864, "s{at}");
         assert_eq!(
             recovery.saturated, 0,
             "s{at} met a refused window under the bypass: {recovery:?}"
         );
     }
-    let at_host = format!("host {H3} share 32768 over 3");
+    let at_host = format!("host {H3} share 36864 over 3");
     assert_eq!(
         oracles::meets_limiter(&loads),
         Verdict::Fail(unrefused, at_host)
@@ -8682,7 +8742,7 @@ fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charg
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
         let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
-        assert_eq!(refused.share.bytes, 32_768, "root {root}");
+        assert_eq!(refused.share.bytes, 36_864, "root {root}");
         assert!(refused.saturated > 0, "root {root}: {refused:?}");
         let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
@@ -16134,7 +16194,12 @@ fn overlapping_takeover_loads_report_the_rounds_until_their_own_sessions_became_
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!(report.hosts.overlapped, 1);
     let rounds = [0, 1, 2].map(|at| report.shards[at].recoveries.last().unwrap().rounds);
-    assert_eq!(rounds, [24, 24, 24], "{}", report.summary());
+    assert_eq!(
+        rounds,
+        [25, 25, 25],
+        "each load reads its suffix's tail once more, one round: {}",
+        report.summary()
+    );
 }
 
 /// A recovery's sweep logs its row (`HostLog::sweeps`) from the hosts' start on, whatever round they started in.
