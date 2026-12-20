@@ -69,6 +69,8 @@ const VICTIM: u8 = 1;
 const HELD_ROUNDS: u64 = 8;
 /// The most blocks the journal history's fills are sealed in; the last block is the picked one.
 const BLOCKS: usize = 2;
+/// The units the checkpoint history's stage holds; the picked write is the write of one of them.
+const UNITS: usize = 2;
 /// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16: each lies above 16,
 /// since a root list holds no root twice. Under the first, which the tests of one kind run, the journal history's
 /// picked block is the second of two, so a lost block leaves a served fill below it.
@@ -314,8 +316,9 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
         Arm::Lost => {}
         Arm::Completed => unreachable!("the sibling holds no write"),
     }
-    let held = serving.control.held();
-    let at_the_kill = (held.iter()).map(|command| {
+    let commands = serving.control.held();
+    let expected = (token, Operation::Write, arm == Arm::Landed, false);
+    let at_the_kill = (commands.iter()).map(|command| {
         (
             command.token,
             command.operation,
@@ -324,8 +327,9 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
         )
     });
     assert!(
-        at_the_kill.eq([(token, Operation::Write, arm == Arm::Landed, false)]),
-        "premise: the owner dies with the picked write alone on its device, its completion not posted: {held:?}"
+        at_the_kill.eq([expected]),
+        "premise: the owner dies with the picked write alone on its device, its completion not posted: \
+         {commands:?} against {expected:?}"
     );
     unit
 }
@@ -364,7 +368,7 @@ fn journal(
         assert_eq!(
             durable(serving),
             lsn,
-            "the block of a held journal write is never durable"
+            "{arm:?} under {pick:?}: the block of a held journal write is never durable"
         );
     }
     let landed = if arm == Arm::Lost { below } else { FILLS.len() };
@@ -423,7 +427,11 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
     let mut staged = StagedCheckpoint::new(seal, &mut possible, (checkpoint, &entries), &budget)
         .expect("premise: the pass stages its checkpoint in a free slot");
     let units = staged.units().len() as u32;
-    let picked = pick.among(units as usize) as u32;
+    assert_eq!(
+        units as usize, UNITS,
+        "premise: the stage holds the {UNITS} units a pick's write chooses among"
+    );
+    let picked = pick.among(UNITS) as u32;
     let unit = (layout().prefix_unit(staged.slot(), picked))
         .expect("premise: the picked unit lies in the reserved slot") as u32;
     for at in 0..units {
@@ -437,7 +445,7 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
             let ended = serving.owner.take_unit_for(&mut staged);
             assert!(
                 ended.is_none(),
-                "the unit of a held checkpoint write never ends: {ended:?}"
+                "{arm:?} under {pick:?}: the unit of a held checkpoint write never ends: {ended:?}"
             );
             return unit;
         }
@@ -781,11 +789,12 @@ fn long_run_roots() -> Vec<u64> {
     PINNED.into_iter().chain(1..=16).collect()
 }
 
-/// The long-run worker case's closing line, which counts its `roots` roots.
-fn closing_line(roots: usize) -> String {
+/// The long-run worker case's closing line, which counts its roots.
+fn closing_line() -> String {
     format!(
-        "held-write: {} pinned roots and roots 1 to 16, {roots} roots, each as declared",
-        PINNED.len()
+        "held-write: {} pinned roots and roots 1 to 16, {} roots, each as declared",
+        PINNED.len(),
+        long_run_roots().len()
     )
 }
 
@@ -800,9 +809,8 @@ fn closing_line(roots: usize) -> String {
     reason = "its one caller, the simulation worker's case `held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16`, builds in the `sim_worker` target alone"
 )]
 pub(crate) fn pinned_and_discovery_roots() -> Result<Vec<String>, String> {
-    let roots = long_run_roots();
-    let mut lines = on_roots(&roots)?;
-    lines.push(closing_line(roots.len()));
+    let mut lines = on_roots(&long_run_roots())?;
+    lines.push(closing_line());
     Ok(lines)
 }
 
@@ -898,7 +906,8 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 /// pass their kind's judgment, and on each payload pick the control ends in its rule: 40 picks by three arms and 8
 /// controls, 128 histories, which the test counts as they start. The judgments' texts name 40 distinct picks, 16 of
 /// the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes that came to one block or one
-/// unit, as both do on a stage of one unit, would print one text.
+/// unit would print one text. A text states its pick's rounds as the pick gives them: no judgment reads how many
+/// rounds an owner served.
 #[test]
 fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
     let before = RUNS.get();
@@ -1142,37 +1151,41 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
 
 /// The long-run worker case's roots, its closing line and each root's picks, held with no history run. The roots are
 /// the pinned roots 17, 20 and 21 and then roots 1 to 16, 19 in that order, and the closing line counts them. The
-/// members of the case's row in the test inventory are the roots' lines, less the head and the tail of each: every
-/// word of a member follows from its root's picks save the two device units, which a run alone reads and the
-/// pinned-roots case and the long-run lane hold.
+/// case's row in the test inventory holds one member a root: the root's line between its `held-write: ` and the
+/// colon behind its picks. Every word of a member follows from its root's picks save two device units, which a run
+/// alone reads. The test holds neither: it takes the stage's first unit as the lowest checkpoint unit the members
+/// name, so a member's checkpoint unit must be the one its root's checkpoint write comes to, and it takes the fill's
+/// unit from the member itself. The pinned-roots case holds both units for its three roots, and the long-run lane
+/// for all nineteen.
 #[test]
 fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
     let roots = long_run_roots();
     let listed: Vec<u64> = [17, 20, 21].into_iter().chain(1..=16).collect();
     assert_eq!(roots, listed);
     assert_eq!(
-        closing_line(roots.len()),
+        closing_line(),
         "held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared"
     );
     let members = super::fleet::tests::inventory_members("long-run", "held-write-takeovers");
+    // The device unit `member` names behind `kind`, or 0 where it names none.
+    let unit = |member: &str, kind: &str| -> u32 {
+        let named = member.split_once(&format!("{kind} unit "));
+        let named = named.and_then(|(_, behind)| behind.split(' ').next()?.parse().ok());
+        named.unwrap_or_default()
+    };
+    let stage = members.iter().map(|member| unit(member, "checkpoint"));
+    let stage = stage.min().unwrap_or_default();
     let picked: Vec<String> = (roots.iter().enumerate())
         .map(|(at, root)| {
             let [journal, checkpoint, payload] = picks(*root);
             let blocks = journal.among(BLOCKS) + 1;
-            // The device unit the root's member names behind `kind`: the test takes it from the member and holds
-            // no unit.
-            let member = members.get(at).map_or("", String::as_str);
-            let unit = |kind: &str| {
-                let named = member.split_once(&format!("{kind} unit "));
-                named.and_then(|(_, unit)| unit.split(' ').next()).unwrap_or("")
-            };
+            let fill = members.get(at).map_or(0, |member| unit(member, "payload"));
             format!(
                 "root {root}: journal block {blocks} of {blocks} rounds {}, checkpoint unit {} rounds {}, payload \
-                 unit {} rounds {}",
+                 unit {fill} rounds {}",
                 journal.rounds,
-                unit("checkpoint"),
+                stage + checkpoint.among(UNITS) as u32,
                 checkpoint.rounds,
-                unit("payload"),
                 payload.rounds
             )
         })
