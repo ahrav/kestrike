@@ -21,6 +21,8 @@ use kestrike_tools::json::Value;
 use kestrike_tools::text::Text;
 
 use super::rule::{self, PROOF, Reading};
+use crate::paths::tests::Scratch;
+use crate::scratch_support::scratch_root;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -315,30 +317,32 @@ fn the_subject_list_keys_each_harness_file_and_names_only_tracked_files() {
     assert_eq!(read.faults(), Vec::<Text>::new());
 }
 
-/// `Scratch` creates a uniquely named mode-0700 directory under the cases' scratch root. `Drop`
-/// removes that directory and its contents.
-struct Scratch(PathBuf);
+/// `Tree` owns a directory under `scratch_root()`, which the checked helper makes and whose path
+/// it gives up. `Drop` removes the directory and its contents, the one removal.
+struct Tree(PathBuf);
 
 fn write_under(root: &Path, name: &[u8], bytes: &[u8]) {
     let path = root.join(OsStr::from_bytes(name));
     fs::write(&path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-impl Scratch {
+impl Tree {
     fn new() -> Self {
-        let root = crate::scratch_support::scratch_root();
-        let made = kestrike_tools::temp_dir::make_temp_dir("kani-subjects-", root);
-        Self(made.expect("the scratch directory is made"))
+        Self(Scratch::within(scratch_root(), "kani-subjects").released())
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
     }
 
     fn write(&self, name: &[u8], bytes: &[u8]) {
-        write_under(&self.0, name, bytes);
+        write_under(self.path(), name, bytes);
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the case's scratch directory is removed");
         }
@@ -364,7 +368,7 @@ fn fifo(path: &Path) {
 /// `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and `GIT_TEMPLATE_DIR` to the empty string, and
 /// [`Repository::run`] adds `commit.gpgsign=false` and `core.hooksPath=/dev/null`.
 struct Repository {
-    _scratch: Scratch,
+    _scratch: Tree,
     top: PathBuf,
     environment: Vec<(OsString, OsString)>,
 }
@@ -376,9 +380,9 @@ impl Repository {
 
     /// `with` takes `inherited` as the environment the fixture's Git would otherwise inherit.
     fn with(inherited: Vec<(OsString, OsString)>) -> Self {
-        let scratch = Scratch::new();
-        let top = scratch.0.join("repo");
-        let home = scratch.0.join("home");
+        let scratch = Tree::new();
+        let top = scratch.path().join("repo");
+        let home = scratch.path().join("home");
         for directory in [&top, &top.join("d"), &home] {
             fs::create_dir(directory).expect("the directory is made");
         }
@@ -622,9 +626,9 @@ fn the_listing_stands_apart_from_a_repository_the_environment_names() {
         held
     };
     let before = state();
-    let ignoring = Scratch::new();
+    let ignoring = Tree::new();
     for directory in ["git", ".config/git"] {
-        fs::create_dir_all(ignoring.0.join(directory)).expect("the directory is made");
+        fs::create_dir_all(ignoring.path().join(directory)).expect("the directory is made");
         ignoring.write(format!("{directory}/ignore").as_bytes(), b"*\nCargo.lock\n");
         ignoring.write(format!("{directory}/attributes").as_bytes(), b"* text\n");
     }
@@ -641,14 +645,17 @@ fn the_listing_stands_apart_from_a_repository_the_environment_names() {
             ("GIT_CONFIG_KEY_0", OsString::from("core.excludesFile")),
             (
                 "GIT_CONFIG_VALUE_0",
-                ignoring.0.join("git/ignore").into_os_string(),
+                ignoring.path().join("git/ignore").into_os_string(),
             ),
             (
                 "GIT_CONFIG_PARAMETERS",
                 OsString::from("'core.autocrlf=true'"),
             ),
-            ("XDG_CONFIG_HOME", ignoring.0.clone().into_os_string()),
-            ("HOME", ignoring.0.clone().into_os_string()),
+            (
+                "XDG_CONFIG_HOME",
+                ignoring.path().to_path_buf().into_os_string(),
+            ),
+            ("HOME", ignoring.path().to_path_buf().into_os_string()),
         ],
     );
     let tree = Repository::with(planted.clone());
@@ -735,23 +742,23 @@ fn nul_records(output: &[u8]) -> Vec<&[u8]> {
 /// planted `GIT_` name as well.
 #[test]
 fn the_listing_child_receives_the_handed_environment_less_its_git_names() {
-    let scratch = Scratch::new();
-    fs::create_dir(scratch.0.join("bin")).expect("the directory is made");
+    let scratch = Tree::new();
+    fs::create_dir(scratch.path().join("bin")).expect("the directory is made");
     crate::restart::executable(
-        &scratch.0.join("bin/git"),
+        &scratch.path().join("bin/git"),
         "#!/bin/sh\nexec /usr/bin/env -0\n",
     );
     let mut environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     set(
         &mut environment,
         [
-            ("PATH", scratch.0.join("bin").into_os_string()),
+            ("PATH", scratch.path().join("bin").into_os_string()),
             ("GIT_KANI_SUBJECTS_PLANTED", OsString::from("1")),
             ("KANI_SUBJECTS_SENTINEL", OsString::from("kept")),
         ],
     );
     let listed =
-        listing(&scratch.0, &environment, &[]).unwrap_or_else(|refusal| panic!("{refusal}"));
+        listing(scratch.path(), &environment, &[]).unwrap_or_else(|refusal| panic!("{refusal}"));
     let listed = nul_records(&listed);
     assert!(listed.contains(&&b"KANI_SUBJECTS_SENTINEL=kept"[..]));
     let leaked: Vec<String> = listed
@@ -766,7 +773,7 @@ fn the_listing_child_receives_the_handed_environment_less_its_git_names() {
         })
         .collect();
     assert_eq!(leaked, Vec::<String>::new());
-    let mut admitted = git_command(&scratch.0, &environment, every);
+    let mut admitted = git_command(scratch.path(), &environment, every);
     admitted.arg("ls-files");
     let admitted = crate::restart::bounded(admitted, LIMIT);
     assert!(nul_records(&admitted.stdout).contains(&&b"GIT_KANI_SUBJECTS_PLANTED=1"[..]));
@@ -799,10 +806,10 @@ fn the_listing_command_shows_only_the_values_it_changes() {
 
 #[test]
 fn a_failed_listing_is_refused_with_git_s_words() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     scratch.write(b".git", b"gitdir: /nonexistent/kani-subjects\n");
     let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    match listing(&scratch.0, &environment, &ISOLATED) {
+    match listing(scratch.path(), &environment, &ISOLATED) {
         Err(refusal @ Refusal::Listing(_)) => {
             let said = refusal.to_string();
             assert!(said.starts_with("git ls-files: exit status: "), "{said}");
@@ -835,7 +842,7 @@ fn census_refusal(top: &Path, name: &[u8], read: &mut Reader<'_>) -> Refusal {
 /// earlier read returned bytes.
 #[test]
 fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let texts: [(&[u8], &str); 9] = [
         (b"a.rs", "#[{P}]\n"),
         (b"b.rs", "#[cfg_attr(kani,{P})]\n"),
@@ -865,7 +872,7 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
         b"split.rs".to_vec(),
     ]);
     let found =
-        census(&scratch.0, &names, &mut plain).unwrap_or_else(|refusal| panic!("{refusal}"));
+        census(scratch.path(), &names, &mut plain).unwrap_or_else(|refusal| panic!("{refusal}"));
     let mut taken: BTreeSet<Text> = ["a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "lossy.rs"]
         .into_iter()
         .map(Text::from)
@@ -891,7 +898,7 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
         ("blanks.rs", "// kani\t{}\tproof\n".replacen("{}", "::", 1)),
     ] {
         scratch.write(name.as_bytes(), text.as_bytes());
-        let refusal = census_refusal(&scratch.0, name.as_bytes(), &mut plain);
+        let refusal = census_refusal(scratch.path(), name.as_bytes(), &mut plain);
         assert!(
             matches!(&refusal, Refusal::Unread(held) if held == name.as_bytes()),
             "{refusal}"
@@ -904,24 +911,25 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
     }
     let broken = format!("kani\n{}proof\n", "::");
     scratch.write(b"broken.rs", broken.as_bytes());
-    let found = census(&scratch.0, &[b"broken.rs".to_vec()], &mut plain);
+    let found = census(scratch.path(), &[b"broken.rs".to_vec()], &mut plain);
     assert_eq!(found.ok(), Some(BTreeSet::new()));
-    std::os::unix::fs::symlink("loop.rs", scratch.0.join("loop.rs")).expect("the link is made");
-    let refusal = census_refusal(&scratch.0, b"loop.rs", &mut plain);
+    std::os::unix::fs::symlink("loop.rs", scratch.path().join("loop.rs"))
+        .expect("the link is made");
+    let refusal = census_refusal(scratch.path(), b"loop.rs", &mut plain);
     assert!(
         matches!(&refusal, Refusal::NotOpened(_, error) if error.raw_os_error() == Some(libc::ELOOP)),
         "{refusal}"
     );
     let said = "the tracked name 'loop.rs' is not opened: ";
     assert!(refusal.to_string().starts_with(said), "{refusal}");
-    fs::create_dir(scratch.0.join("dir.rs")).expect("the directory is made");
-    let refusal = census_refusal(&scratch.0, b"dir.rs", &mut plain);
+    fs::create_dir(scratch.path().join("dir.rs")).expect("the directory is made");
+    let refusal = census_refusal(scratch.path(), b"dir.rs", &mut plain);
     assert_eq!(
         refusal.to_string(),
         "the tracked name 'dir.rs' is no regular file"
     );
-    fifo(&scratch.0.join("pipe.rs"));
-    let top = scratch.0.clone();
+    fifo(&scratch.path().join("pipe.rs"));
+    let top = scratch.path().to_path_buf();
     let refusal = crate::host_stop_support::bounded("the census of a FIFO", move || {
         census_refusal(&top, b"pipe.rs", &mut plain).to_string()
     });
@@ -933,7 +941,7 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
         let end = buffer.len().min(8);
         file.read(&mut buffer[..end])
     };
-    let found = census(&scratch.0, &[b"late.rs".to_vec()], &mut short);
+    let found = census(scratch.path(), &[b"late.rs".to_vec()], &mut short);
     assert_eq!(found.ok(), Some(BTreeSet::from([Text::from("late.rs")])));
     assert!(reads > 3, "{reads}");
     let mut interrupted = false;
@@ -944,7 +952,7 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
         }
         file.read(buffer)
     };
-    let found = census(&scratch.0, &[b"late.rs".to_vec()], &mut once);
+    let found = census(scratch.path(), &[b"late.rs".to_vec()], &mut once);
     assert_eq!(found.ok(), Some(BTreeSet::from([Text::from("late.rs")])));
     for (blocks_at, message) in [
         (1, "the first read would block"),
@@ -958,7 +966,7 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
             }
             file.read(buffer)
         };
-        let refusal = census_refusal(&scratch.0, b"a.rs", &mut blocking);
+        let refusal = census_refusal(scratch.path(), b"a.rs", &mut blocking);
         let said = format!("the tracked name 'a.rs' is not read whole: {message}");
         assert_eq!(refusal.to_string(), said);
         assert!(
@@ -981,8 +989,8 @@ fn unhex(name: &Text, text: &str) -> Vec<u8> {
 
 #[test]
 fn a_list_read_back_from_a_file_keeps_its_bytes_and_its_faults() {
-    let scratch = Scratch::new();
-    fs::create_dir_all(scratch.0.join("verification/kani")).expect("the directory is made");
+    let scratch = Tree::new();
+    fs::create_dir_all(scratch.path().join("verification/kani")).expect("the directory is made");
     let mut read = 0;
     for row in rule::rows()
         .iter()
@@ -997,14 +1005,14 @@ fn a_list_read_back_from_a_file_keeps_its_bytes_and_its_faults() {
             let words = format!("<root>/{SUBJECTS} is not UTF-8: ");
             let recorded = rule::utf8(rule::string(row, "refusal"));
             assert!(recorded.starts_with(&words), "{recorded}");
-            let said = list_text(&scratch.0).map_err(|refusal| refusal.to_string());
-            let words = format!("{}/{SUBJECTS} is not UTF-8: ", scratch.0.display());
+            let said = list_text(scratch.path()).map_err(|refusal| refusal.to_string());
+            let words = format!("{}/{SUBJECTS} is not UTF-8: ", scratch.path().display());
             assert!(
                 said.as_ref().is_err_and(|said| said.starts_with(&words)),
                 "{said:?}"
             );
         } else {
-            let text = list_text(&scratch.0).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let text = list_text(scratch.path()).unwrap_or_else(|refusal| panic!("{refusal}"));
             assert_eq!(text, rule::utf8(rule::string(row, "text")), "{name:?}");
             let harness: BTreeSet<Text> = rule::strings(row, "harness_files").into_iter().collect();
             let tracked: BTreeSet<Text> = rule::strings(row, "tracked").into_iter().collect();
@@ -1168,11 +1176,11 @@ fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
         Ok(None) => {}
         Err(refusal) => panic!("{refusal}"),
     }
-    let scratch = Scratch::new();
-    assert_eq!(held_script(&scratch.0), Ok(None));
-    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
-    fifo(&scratch.0.join("scripts/test-judge-kani.py"));
-    let fifo_top = scratch.0.clone();
+    let scratch = Tree::new();
+    assert_eq!(held_script(scratch.path()), Ok(None));
+    fs::create_dir(scratch.path().join("scripts")).expect("the directory is made");
+    fifo(&scratch.path().join("scripts/test-judge-kani.py"));
+    let fifo_top = scratch.path().to_path_buf();
     let read = crate::host_stop_support::bounded("the read of the script as a FIFO", move || {
         held_script(&fifo_top)
     });
