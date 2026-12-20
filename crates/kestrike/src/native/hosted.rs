@@ -1867,8 +1867,11 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment. Beside the line stands, for a reason the record
 /// or the host's count gives, that reason in words for the error stream:
-/// the two counts that differ, the release stage that held, or the first
-/// fact of the start's rule that fails with the stage the record names.
+/// the count or the record that could not be read, the two counts that
+/// differ, the release stage that held, or the first fact of the start's
+/// rule that fails with the stage the record names. A reason code the
+/// caller passed in has none: the step that refused the directory holds
+/// that refusal's words.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
