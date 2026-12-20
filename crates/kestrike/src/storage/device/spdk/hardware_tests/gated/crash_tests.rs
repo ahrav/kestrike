@@ -2608,6 +2608,109 @@ fn a_check_whose_last_start_s_record_is_another_launch_s_behind_the_standing_che
     );
 }
 
+/// `check_behind_a_later_start_and_a_written_start` runs `check` in the second tenure of `cycle`, whose standing
+/// check passes with no report under the name of start 2. Between the standing check and the judgment it
+/// writes, under the name of the record of start 2, what `record` makes of the record that stood there ahead of
+/// the command, and plants a start 3 whose open names another session than the open of start 2. It returns what
+/// `check` returned beside the entries under the report's names of start 2 and of start 3 behind the command,
+/// `None` for no entry, removes the records of start 3 and puts the first record back.
+fn check_behind_a_later_start_and_a_written_start(
+    cycle: &Cycle,
+    record: impl FnOnce(&Exercise, &str) -> String + Send,
+) -> ((i32, String), [Option<String>; 2]) {
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    behind_a_kill(cycle, || {
+        assert_eq!(
+            (standing_exit(exercise), standing_under(dir, 2)),
+            (0, None),
+            "premise: the standing check of start 2 passes, and no report stands under that start's name"
+        );
+        let session = second_session(dir);
+        let name = record_name("start", 2);
+        let sampled = state::read(dir, &name).unwrap();
+        let sampled = sampled.expect("the record of start 2");
+        let planted = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let written = record(exercise, &sampled);
+            state::publish(dir, &name, written.as_bytes()).unwrap();
+            *planted.borrow_mut() = Some(later(exercise, (3, session + 2), false));
+        });
+        let published = [2, 3].map(|ordinal| standing_under(dir, ordinal));
+        let planted = planted.into_inner();
+        for left in planted.expect("the standing check connected") {
+            std::fs::remove_file(dir.join(left)).unwrap();
+        }
+        state::publish(dir, &name, sampled.as_bytes()).unwrap();
+        (checked, published)
+    })
+}
+
+/// Behind a later start whose open names another session, the one open that names the session of the check's
+/// reply is the open of the start that was sampled ahead of the standing check. Another launch's record under
+/// that start's name behind the sample names another start than the one the standing check judged, as it does
+/// behind no later start: the judged start is unknown. The check exits 1 with no `RESULT` and publishes
+/// nothing, so no void of the judged start's report is installed under the start that took its ordinal.
+#[test]
+fn a_check_whose_sampled_start_s_record_is_another_launch_s_behind_the_standing_check_and_a_later_start_publishes_nothing_and_exits_1()
+ {
+    let cycle = Cycle::new();
+    // The same ordinal on the same boot, launched at another reading of the clock.
+    let relaunched = |exercise: &Exercise, sampled: &str| {
+        let other = start_record(&exercise.base, 2, FIRST_BOOT, (2_000_000, None, None), true);
+        assert_ne!(other, sampled, "premise: the record of another launch");
+        other
+    };
+    let ((exit, out), published) =
+        check_behind_a_later_start_and_a_written_start(&cycle, relaunched);
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "another launch's record stands under the sampled ordinal behind a later start: the judged start is \
+         unknown"
+    );
+    assert_eq!(
+        published,
+        [None, None],
+        "no report is published under the start that took the ordinal, and none under the later start"
+    );
+}
+
+/// The same history with the record of the sampled start written again with the bytes it was sampled with: the
+/// record has the sampled digest, so the check names the sampled start, and the comparison refuses no record
+/// that kept its bytes. The later start is another start than the one the standing check judged, so the check
+/// exits 1 with no `RESULT` and publishes the void of the judged start's report under that start's name, and
+/// nothing under the later start's.
+#[test]
+fn a_check_whose_sampled_start_s_record_keeps_its_bytes_behind_the_standing_check_and_a_later_start_voids_that_start_s_report_and_exits_1()
+ {
+    let cycle = Cycle::new();
+    let again = |_: &Exercise, sampled: &str| sampled.to_owned();
+    let ((exit, out), [second, third]) =
+        check_behind_a_later_start_and_a_written_start(&cycle, again);
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a later start is another start than the one the standing check judged"
+    );
+    let void = second.expect("the void under the name of start 2");
+    let void: Value = serde_json::from_str(void.trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(
+        (&void["ordinal"], result_of(&void)),
+        (&json!(2), &Value::Null),
+        "the record under the sampled start's name holds the sampled bytes, and the check names that start: \
+         {void}"
+    );
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the void names the later start as the reason: {why}"
+    );
+    assert_eq!(
+        third, None,
+        "the void writes no report under the later start"
+    );
+}
+
 #[test]
 fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_judgment_and_a_verdict_that_holds_is_no_result()
  {

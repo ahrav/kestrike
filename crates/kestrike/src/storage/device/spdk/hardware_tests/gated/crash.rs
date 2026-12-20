@@ -1576,8 +1576,10 @@ impl Handed {
 /// name still has that digest: a record that another launch wrote under the same ordinal names another start.
 /// Otherwise it returns the ordinal of the one open record, listed from `start` to the last start, that names
 /// `session`, the session of the check's first reply, where no check report stands in the state directory
-/// above that start's, up to the last start: such a report stands under a later start's name. In both cases
-/// `handed` is the returned start's report, as [`Handed::start`] reads it.
+/// above that start's, up to the last start: such a report stands under a later start's name. Where that
+/// ordinal is `start`, the record under its name is held to `launch` there as well; a start that began behind
+/// the sample has no sampled record, and none is compared for it. In both cases `handed` is the returned
+/// start's report, as [`Handed::start`] reads it.
 ///
 /// `adopted` states that the standing check connected behind a refused open, so that the owner it read is one
 /// it adopted. The session of an adopted owner's reply names the start that answered and not the start the
@@ -1586,11 +1588,12 @@ impl Handed {
 /// # Errors
 ///
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
-/// witnesses name. If `start` is still the last start, it returns an error if the digest of the record under
-/// that start's name differs from `launch`, also where the record reads on one side of the comparison alone:
-/// the start that the standing check judged is then unknown. Where no record read at the sample and none
-/// reads now, the two agree and nothing is compared. Behind a later start the record of the start that
-/// `read_start` names was not sampled, and none is compared. If a later start began, it returns an error if
+/// witnesses name. If `start` is still the last start, or a later start began and the one open that names
+/// `session` is the open of `start`, it returns an error if the digest of the record under the name of `start`
+/// differs from `launch`, also where the record reads on one side of the comparison alone: the start that the
+/// standing check judged is then unknown. Where no record read at the sample and none reads now, the two
+/// agree and nothing is compared. Where that open is the open of a start that began behind the sample, no
+/// record of that start was sampled and none is compared. If a later start began, it returns an error if
 /// the check read behind a refused open, if the check read no reply, if a listed open record in the interval
 /// cannot be read as an open record or left its name behind the listing (a start with no listed open record,
 /// and an open record that reads refused, name no session and are no error), if the count of opens that
@@ -1605,13 +1608,16 @@ pub(super) fn read_start(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     let own = handed.start();
+    // `sampled` holds the record under the name of `start` to the digest sampled ahead of the standing check.
+    let sampled = || match super::reading::launched(dir, start).as_deref() == launch {
+        true => Ok(()),
+        false => Err(format!(
+            "{} is another record than the one that named start {start} ahead of the standing check",
+            record_name("start", start)
+        )),
+    };
     if last == start {
-        if super::reading::launched(dir, start).as_deref() != launch {
-            return Err(format!(
-                "{} is another record than the one that named start {start} ahead of the standing check",
-                record_name("start", start)
-            ));
-        }
+        sampled()?;
         return match own == Some(start) {
             true => Ok(start),
             false => Err(format!(
@@ -1669,6 +1675,11 @@ pub(super) fn read_start(
     // then not the newest of the interval, and the witnesses name no start.
     if let Some(above) = listed("check")?.pop().filter(|highest| *highest > judged) {
         return Err(unnamed(&record_name("check", above)));
+    }
+    // The one open that names the session is the sampled start's: its record is held to the sample, as behind
+    // no later start. A start that began behind the sample has no sampled record.
+    if judged == start {
+        sampled()?;
     }
     match own == Some(judged) {
         true => Ok(judged),
