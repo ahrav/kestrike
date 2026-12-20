@@ -430,11 +430,6 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
             .map_err(|refusal| named(path, refusal.to_string()))?,
         None => verdict,
     };
-    if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run, &taken, plan.as_deref());
-        let write = |file: &mut File| file.write_all(text.as_bytes());
-        created(path, write, File::sync_all)?;
-    }
     let prefixed = |lines: &[String], what: &str| -> Vec<String> {
         let lines = lines.iter();
         lines.map(|line| format!("{NAME}: {what}{line}")).collect()
@@ -444,7 +439,15 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         out: membered(&verdict.text(), &run.members),
         err: prefixed(verdict.notes(), ""),
     };
-    Ok((ended, prefixed(&arrivals::observed(&run), "observed: ")))
+    let observed = prefixed(&arrivals::observed(&run), "observed: ");
+    // The record is published last: the ending and the observation stand computed ahead of
+    // it, so no computation of the run stands between a record that is linked and the return.
+    if let Some(path) = &asked.record {
+        let text = record::text(&workload, &run, &taken, plan.as_deref());
+        let write = |file: &mut File| file.write_all(text.as_bytes());
+        created(path, write, File::sync_all)?;
+    }
+    Ok((ended, observed))
 }
 
 /// Holds the plan file at `path` to the plan that the bytes of `workload` yield for `run`, the
