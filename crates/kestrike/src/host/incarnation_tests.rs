@@ -6054,3 +6054,182 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
     let periods = ran.events.iter().filter(|event| **event == "park").count();
     assert_eq!(periods, 1, "{:?}", ran.events);
 }
+
+/// A path of an incarnation that hands the caller's serving clock to no authority, ahead of a tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unclocked {
+    /// A retired role, whose end parks: `recover` holds the clock.
+    Retired,
+    /// An unnamed role, which waits: `recover` holds the clock.
+    Waits,
+    /// A restart role over a record of another reach, whose refusal parks: `begin` holds the clock.
+    Reach,
+    /// Serving periods that pass the window of the inputs' bounds: the driver holds the clock.
+    Periods,
+    /// A role read that fails: `begin` holds the clock.
+    RoleRead,
+    /// Records the caller's vetting step refuses: `begin` holds the clock.
+    Vetted,
+    /// A restart role whose lookup of a peer's instance unwinds: `begin` holds the clock.
+    Lookup,
+    /// The reading of the turn clock that dates the start unwinds: `begin` holds the clock.
+    Start,
+    /// A reading of the wait for the agent's take unwinds: `begin` holds the clock.
+    Take,
+    /// The caller's vetting step unwinds: `begin` holds the clock.
+    Unvetted,
+}
+
+impl Unclocked {
+    const ALL: [Self; 10] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Reach,
+        Self::Periods,
+        Self::RoleRead,
+        Self::Vetted,
+        Self::Lookup,
+        Self::Start,
+        Self::Take,
+        Self::Unvetted,
+    ];
+}
+
+/// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
+/// its registry took.
+fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
+    use crate::failover::single_reach::tests::single;
+    let world = match path {
+        Unclocked::Retired => World::retired(),
+        _ => World::warm(false),
+    };
+    match path {
+        Unclocked::Waits => rewrite(&world.store, |record| ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..record
+        }),
+        Unclocked::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Unclocked::RoleRead => world.store.schedule(Arm::Unavailable),
+        Unclocked::Lookup => another_host_attaches(&world),
+        _ => {}
+    }
+    let (sum, periods) = periods_past_their_sum();
+    let clock: Box<dyn ServingClock> = match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    };
+    let drive = Drive {
+        clock,
+        ..Drive::plain()
+    };
+    let drive = match path {
+        Unclocked::Periods => Drive {
+            window: Some(sum),
+            serving: Serving {
+                periods,
+                ..linked()
+            },
+            ..drive
+        },
+        Unclocked::Vetted => Drive {
+            vet: Box::new(|_, _, _, _| Err("the records read otherwise".to_owned())),
+            ..drive
+        },
+        Unclocked::Lookup => Drive {
+            lookup_unwinds: true,
+            ..drive
+        },
+        Unclocked::Start | Unclocked::Take => {
+            let unwinds = 1 + u32::from(path == Unclocked::Take);
+            Drive {
+                taken_us: u64::from(unwinds - 1) * STATUS_US,
+                reading: Box::new(move |reading, _, _| {
+                    if reading == unwinds {
+                        std::panic::resume_unwind(Box::new("the turn clock unwound"));
+                    }
+                }),
+                ..drive
+            }
+        }
+        Unclocked::Unvetted => Drive {
+            vet: Box::new(|_, _, _, _| {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"))
+            }),
+            ..drive
+        },
+        _ => drive,
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let commands = commands(&world.registry).len();
+    (ran, commands)
+}
+
+/// An end of an incarnation that handed the caller's serving clock to no authority drops that clock inside an
+/// unwind boundary, in the phase that holds it: `recover` for a retired role and a role that waits, `begin` for
+/// a refused reach, a failed role read, records its vetting step refuses, a lookup that unwinds, a reading of
+/// the turn clock that unwinds at the start or in the wait for the take and a vetting step that unwinds, and
+/// the driver for serving periods refused ahead of `begin`. Where the clock's drop unwinds, no unwind leaves through
+/// `incarnate` and the incarnation ends `Rerun(Unwound)` as a refused open that keeps the cause the same path
+/// ends with under a clock that drops in quiet, and reads the exit for the role that waits; the exit does not
+/// park and no path took a custody, so no stop and no park run, the transport and the store client return, and
+/// no device command was issued.
+#[test]
+fn a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    for path in Unclocked::ALL {
+        let (quiet, _) = unclocked(path, false);
+        let quiet = quiet.ending.map(|ending| ending.open);
+        let run = std::panic::AssertUnwindSafe(|| unclocked(path, true));
+        let Ok((ran, commands)) = std::panic::catch_unwind(run) else {
+            left.push(path);
+            continue;
+        };
+        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?}");
+        let cause = quiet.unwrap_or(Opening::Refused(Cause::Exit(unwound.clone())));
+        assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert!(ending.unpublished.is_none(), "{path:?}");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// A role that waits holds nothing, and `recover` drops the serving clock it never used inside an unwind
+/// boundary. Under a clock that drops in quiet an unnamed role returns that it waits, with no open told. Under a
+/// clock whose drop unwinds the same drive ends `Rerun(Unwound)` as a refused open whose cause is that exit, told
+/// once, with the transport and the client returned and no stop.
+#[test]
+fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_as_a_refused_open_and_waits_under_a_quiet_clock()
+ {
+    let (quiet, _) = unclocked(Unclocked::Waits, false);
+    assert!(quiet.ending.is_none() && quiet.opened.is_none());
+    assert_eq!(quiet.waits, Some(Role::Unnamed));
+    assert!(quiet.events.is_empty(), "{:?}", quiet.events);
+
+    let run = std::panic::AssertUnwindSafe(|| unclocked(Unclocked::Waits, true));
+    let (sour, commands) =
+        std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let ending = sour.ending.expect("the role's end");
+    assert_eq!(sour.waits, None);
+    assert_eq!(ending.open, Opening::Refused(Cause::Exit(unwound.clone())));
+    assert_eq!((ending.exit, ending.left), (unwound, None));
+    assert_eq!(sour.opened, Some(ending.open));
+    assert_eq!(sour.events, ["told"]);
+    assert_eq!((ending.stopped, sour.custody), (Stopped::Nothing(()), None));
+    assert!(ending.client.is_some() && commands == 0);
+}

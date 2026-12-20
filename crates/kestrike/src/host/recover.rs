@@ -412,9 +412,10 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
-/// success. Every [`Recovery::Ended`] drops it inside an unwind boundary behind that end's record: a drop that
+/// success. Every end with no tenure drops it inside an unwind boundary behind that end's record: a drop that
 /// unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its device
-/// ([`Ended::cause`]).
+/// ([`Ended::cause`]), and a waiting role whose unused clock unwinds as it drops ends [`Rerun::Unwound`] with
+/// [`Release::Unconnected`] and no cause in the place of [`Recovery::Waits`].
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
 /// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
@@ -546,8 +547,19 @@ where
         (Role::Standby { .. } | Role::Unnamed, _) => {
             return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
-                    let _ = fencer.release();
-                    Recovery::Waits
+                    let device = fencer.release();
+                    // A waiting role ends through no exit. Where the clock it never used unwinds as it drops,
+                    // that unwind is the role's end, with nothing connected.
+                    match contain(move || drop(clock)) {
+                        Ok(()) => Recovery::Waits,
+                        Err(_) => Recovery::Ended(Box::new(Ended {
+                            exit: Exit::Rerun(Rerun::Unwound),
+                            device,
+                            refusal: None,
+                            cause: None,
+                            bumped: false,
+                        })),
+                    }
                 }
                 Err(ended) => Recovery::Ended(discarded(clock, ended)),
             };
@@ -655,8 +667,9 @@ where
 /// boundary with the device its fencer released, so that device reaches the caller's stop whatever the drop
 /// does (an incarnation ends through one exit). A drop that unwinds changes the end's exit to
 /// [`Rerun::Unwound`] and nothing else of it: the cause it carried stays, and an end that carried none keeps
-/// the exit it had as its cause, so the refused open reads as it does behind a drop that returns.
-fn discarded<'a, D: Disk, U>(unused: U, ended: Box<Ended<'a, D>>) -> Box<Ended<'a, D>> {
+/// the exit it had as its cause, so the refused open reads as it does behind a drop that returns. The
+/// incarnation's phases pass the ends they build ahead of a sequence through it as well, with nothing connected.
+pub(super) fn discarded<'a, D: Disk, U>(unused: U, ended: Box<Ended<'a, D>>) -> Box<Ended<'a, D>> {
     if contain(move || drop(unused)).is_ok() {
         return ended;
     }

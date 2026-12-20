@@ -2521,3 +2521,45 @@ fn a_sequence_that_unwinds_leaves_the_clock_whose_drop_always_unwinds_for_the_gu
         "an unwound sequence leaves its attempt running"
     );
 }
+
+/// The roles that run no sequence leave the serving clock unused, and `recover` drops it inside an unwind
+/// boundary. Where its drop unwinds, a retired role ends `Rerun(Unwound)` with the retired exit as its cause, and a
+/// waiting role ends `Rerun(Unwound)` with no cause in the place of `Waits`: each with nothing connected, no store
+/// request and no unwind out of `recover`. Under a clock that drops in quiet the same roles end `Retired` and wait.
+#[test]
+fn a_role_without_a_sequence_ends_unwound_with_nothing_connected_where_its_unused_clock_s_drop_unwinds()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let unused = || -> Connected<Reserving> { panic!("a role without a sequence connected") };
+    let standby = Role::Standby {
+        target: Target::of(&fresh_tests::shard_record(1)),
+    };
+    for role in [Role::Unnamed, standby, Role::Retired] {
+        let retired = (role == Role::Retired).then_some(Exit::Retired);
+        let [quiet, sour] = [false, true].map(|sours| {
+            let fencer = Fencer::new(&HostGate::qualified(), unused, limits(), &arena, &clock);
+            let run = AssertUnwindSafe(|| {
+                let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+                traced_recovery_on(role, &store, fencer, sources, serving_clock(sours))
+            });
+            let (recovery, calls) = catch_unwind(run).expect("no unwind leaves recover");
+            assert!(calls.is_empty(), "{role:?}: no store request");
+            match recovery {
+                Recovery::Waits => None,
+                Recovery::Ended(ended) => {
+                    assert!(matches!(ended.device, Release::Unconnected), "{role:?}");
+                    assert_eq!(ended.refusal, None, "{role:?}: no sequence refused");
+                    Some((ended.exit, ended.cause))
+                }
+                Recovery::Tenure(_) => panic!("{role:?} built a tenure"),
+            }
+        });
+        assert_eq!(quiet, retired.clone().map(|exit| (exit, None)), "{role:?}");
+        let cause = retired.map(super::cause::Cause::Exit);
+        assert_eq!(sour, Some((Exit::Rerun(Rerun::Unwound), cause)), "{role:?}");
+    }
+}
