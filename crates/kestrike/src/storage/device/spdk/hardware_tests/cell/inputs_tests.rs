@@ -16,7 +16,7 @@ use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
 use super::sim::Sim;
 use super::tape::Tape;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();

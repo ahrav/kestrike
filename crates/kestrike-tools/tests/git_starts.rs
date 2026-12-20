@@ -45,6 +45,8 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
     ("src/plants_due.rs", "named"),
+    // `probe` starts the command of `lane-probe` with the tool's environment, unchanged.
+    ("src/tools/lane_probe/command.rs", "probe"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
     ("src/tools/suite_with_selection/mod.rs", "judged"),
     ("src/verify_receipts/command.rs", "git_revision"),
@@ -103,6 +105,7 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    ("src/restart/mod.rs", "quiet"),
     (
         "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",

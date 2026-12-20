@@ -1,11 +1,14 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
-//! comparison does not read, and the refusal of a checkout that holds, among a package's
-//! sources, an entry Git does not track or an entry of a kind that Git lists in no form.
+//! comparison does not read, the refusal of a checkout that holds, among a package's
+//! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
+//! arms' list and the files each arm declares.
 
 use std::fs;
 
-use super::{commit, reported, unnamed};
+use super::super::checker::{Checker, QUINT};
+use super::super::pointer::WORKSPACE;
+use super::{ARMS, commit, reported, unnamed};
 use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
 
@@ -104,6 +107,45 @@ fn an_unknown_or_ambiguous_target_is_refused() {
             "{reason}"
         );
     }
+}
+
+/// Each lane whose records a row links through the pointer rule has one arm, so a row of the
+/// lane is judged by that lane's own judge and by no other. A job of another lane has none,
+/// and the command refuses it with no fallback judge.
+#[test]
+fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
+    for (job, arms) in [(WORKSPACE, 1), (QUINT, 1), ("loom", 0), ("", 0)] {
+        let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
+        assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
+    }
+}
+
+/// Beside the command's six declared inputs, the manifest at the commit's top and the census's
+/// declaration, an arm names the files of the judged commit that
+/// its lane's judge reads by their paths in the checkout, and the command holds each to that
+/// commit as it holds those. The Quint arm names its lane's declaration of pins and blocked
+/// cases, under the path by which the lane's checker reads it, so no other file stands for
+/// the one the judge reads. The workspace arm names none: a row of the workspace lane is held
+/// to the six, the manifest and the census's declaration alone, at a commit that holds no file
+/// of the Quint lane as at any other.
+#[test]
+fn the_quint_arm_declares_its_lane_s_pins_and_the_workspace_arm_no_file() {
+    let declared = |job: &str| {
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        arm.expect("the job has an arm").declared()
+    };
+    assert_eq!(declared(QUINT), ["verification/quint/expected.json"]);
+    let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
+    assert_eq!(
+        declared(QUINT),
+        [checker.declaration()],
+        "the path under which the lane's checker reads its declaration"
+    );
+    assert!(
+        declared(WORKSPACE).is_empty(),
+        "the workspace arm declares {:?}",
+        declared(WORKSPACE)
+    );
 }
 
 /// A commit that lists a submodule's entry is one the command compares nothing of at that
