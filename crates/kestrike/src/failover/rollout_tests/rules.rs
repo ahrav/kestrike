@@ -504,6 +504,17 @@ fn a_reported_exit_the_gate_never_admitted_charges_the_handoff_cap_and_busies_it
     let command = handoff(&world, 5, 7);
     let busy = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    let received = Exit {
+        operation: operation(9),
+        status: ExitStatus::Received,
+    };
+    let reported = Detail::Exit {
+        host: host(1),
+        shard: shard(1),
+        exit: received,
+        fresh: true,
+    };
+    assert_eq!(busy.details, [Some(reported)]);
 }
 
 #[test]
@@ -517,6 +528,11 @@ fn a_host_with_an_unverified_action_takes_no_second_shard() {
     let busy = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(busy.admitted, []);
+    let restart = Detail::Unreleased {
+        host: host(1),
+        id: first.admitted[0].id,
+    };
+    assert_eq!(busy.details, [Some(restart)]);
 }
 
 #[test]
@@ -1552,17 +1568,25 @@ fn an_owner_that_withholds_or_refuses_reads_is_not_serving_for_admission() {
 
 #[test]
 fn two_transfers_onto_one_standby_host_are_not_unreleased_together() {
+    let first = |host: Host| {
+        Some(Detail::Unreleased {
+            host,
+            id: operation(7),
+        })
+    };
     let mut world = World::new();
     let mut gate = gate_with(2, 2);
     let commands = vec![handoff(&world, 1, 7), handoff(&world, 5, 8)];
     let outcome = tick(&mut gate, &mut world, commands);
     assert_eq!(outcome.admitted.len(), 1);
     assert_eq!(outcome.decisions[1], Decision::Refused(Reason::Busy));
+    assert_eq!(outcome.details, [None, first(host(1))]);
     let mut world = World::new();
     let mut gate = gate_with(2, 2);
     let commands = vec![handoff(&world, 3, 7), handoff(&world, 1, 8)];
     let outcome = tick(&mut gate, &mut world, commands);
     assert_eq!(outcome.decisions[1], Decision::Refused(Reason::Busy));
+    assert_eq!(outcome.details, [None, first(host(1))]);
     let mut world = World::new();
     let mut gate = gate_with(2, 2);
     let standbys = [2, 5].map(|at| world.records[&shard(at)].standby);
@@ -1571,6 +1595,7 @@ fn two_transfers_onto_one_standby_host_are_not_unreleased_together() {
     let outcome = tick(&mut gate, &mut world, commands);
     assert_eq!(admitted_pairs(&outcome), [(2, 2)]);
     assert_eq!(outcome.decisions[1], Decision::Refused(Reason::Busy));
+    assert_eq!(outcome.details, [None, first(host(4))]);
 }
 
 #[test]
@@ -1589,6 +1614,11 @@ fn the_target_of_an_unverified_transfer_takes_no_action_of_its_own() {
     let busy = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(gate.unreleased().count(), 1);
+    let transfer = Detail::Unreleased {
+        host: host(3),
+        id: operation(7),
+    };
+    assert_eq!(busy.details, [Some(transfer)]);
     world.later(5);
     let command = handoff(&world, 6, 8);
     let verified = tick(&mut gate, &mut world, vec![command]);

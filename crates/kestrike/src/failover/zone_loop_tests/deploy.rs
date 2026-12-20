@@ -51,7 +51,7 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
+use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -5620,6 +5620,11 @@ fn a_host_that_moves_to_another_report_schema_holds_an_accepted_rollback_stale_a
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let handoff = zone.tick_with(&[]);
     assert_eq!(handoff.outcome.decisions, [Decision::Refused(Reason::Busy)]);
+    let restart = Detail::Unreleased {
+        host: host(OWNER),
+        id: ticks[0].outcome.admitted[0].id,
+    };
+    assert_eq!(handoff.outcome.details, [Some(restart)]);
 
     let (_, failures, gates) = stale_host_failures(BYSTANDER);
     assert_eq!(gates, [(State::Held, Some(Reason::Stale)); 10]);
