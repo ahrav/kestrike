@@ -69,6 +69,8 @@ struct Gate {
     silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
     sources: AtomicUsize,
+    /// The PUT DATA frames the link took from the driver's sends.
+    put_data: AtomicU64,
     /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
     asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
@@ -139,8 +141,22 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.end.send(batch)
+        let taken = self.end.send(batch)?;
+        // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
+        let data = batch[..taken].iter().filter(|sent| carries_put_data(sent));
+        (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
+        Ok(taken)
     }
+}
+
+/// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it.
+fn carries_put_data(datagram: &Outgoing<'_, '_>) -> bool {
+    let mut bytes = datagram.header.to_vec();
+    for piece in &datagram.payload {
+        bytes.extend_from_slice(piece.bytes());
+    }
+    let header = Message::decode(0, 1, 0, &bytes).header;
+    header.is_some_and(|header| header.kind == Kind::PutData)
 }
 
 impl Gate {
@@ -1606,8 +1622,8 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
-/// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once source slots hold fragments of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the source slots that held a fragment at the last finished turn.
-fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
+/// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once the link took a PUT DATA frame of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the PUT DATA frames the link took from the driver. The link carried no other put, so each such frame is this put's.
+fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
@@ -1621,13 +1637,10 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
     let deadline_us = handle.now_us() + FAR_US;
     let submitted = lent.put(KEY, 1, 0, object.len() as u32, 60_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
-    // Each step is one poll of the driver and, unless the owner is silent, one turn of the owner behind it. Behind a grant the steps end with the first turn that leaves a source slot holding a fragment.
+    let carried = || gate.put_data.load(Ordering::SeqCst);
+    // Each step is one poll of the driver and, unless the owner is silent, one turn of the owner behind it. Behind a grant the steps end with the first turn whose send the link took a PUT DATA frame of.
     let mut steps = 0;
-    while if granted {
-        handle.sources_held() == 0
-    } else {
-        steps < 8
-    } {
+    while if granted { carried() == 0 } else { steps < 8 } {
         assert!(steps < 64, "the owner's grant brings the put's fragments");
         gate.step();
         steps += 1;
@@ -1645,27 +1658,26 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
     gate.open();
     let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
-    let held = handle.sources_held();
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
-    (completion.outcome(), admitted, held)
+    (completion.outcome(), admitted, carried())
 }
 
-/// A stopped put that names its admission does not witness that a byte of its payload left. Two puts of one object are each admitted by the engine and ended by the stop, and each reads `Stopped` with its admission. The first stands ahead of its BEGIN's answer, the owner silent throughout, and no source slot held a fragment of it at the last finished turn. The second stands behind the owner's grant, and source slots held its fragments at that turn. So the positive count of source slots is the witness of a payload send, and the admission alone is none.
+/// A stopped put that names its admission does not witness that a byte of its payload left. Two puts of one object are each admitted by the engine and ended by the stop, and each reads `Stopped` with its admission. The first stands ahead of its BEGIN's answer, the owner silent throughout, and the link took no PUT DATA frame of it. The second stands behind the owner's grant, and the link took PUT DATA frames of it. So a PUT DATA frame the link took is the witness of a payload send, and the admission alone is none. A driver that copies a put's fragments into its source slots and sends none of them fails the second put's premise.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
-    let (outcome, admitted, held) = stopped_upload(false);
+    let (outcome, admitted, carried) = stopped_upload(false);
     assert_eq!((outcome, admitted), (Outcome::Stopped, true));
-    assert_eq!(held, 0, "no fragment was supplied ahead of a grant");
-    let (outcome, admitted, held) = stopped_upload(true);
+    assert_eq!(carried, 0, "no fragment left ahead of a grant");
+    let (outcome, admitted, carried) = stopped_upload(true);
     assert_eq!((outcome, admitted), (Outcome::Stopped, true));
     assert!(
-        held > 0,
-        "the premise: source slots hold the put's fragments at the last finished turn"
+        carried > 0,
+        "the premise: the link took a PUT DATA frame of the put"
     );
 }
 
