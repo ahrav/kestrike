@@ -534,16 +534,43 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
             panic!("the metadata provider unwinds at {path}")
         }
     }
-    let rig = rig("0000:b7:1f.0");
+    handed_back_behind_an_unwind("0000:b7:1f.0", &Unwinding);
+}
+
+/// A metadata provider that unwinds with a payload whose own drop unwinds: the install contains the disposal of
+/// the payload it caught as it contains the admission, and ends as behind any unwind of the provider. A payload
+/// dropped outside the containment would unwind out of the install's frame, which holds the only driver.
+#[test]
+fn a_fresh_install_contains_the_drop_of_an_unwinding_payload_and_hands_the_driver_back() {
+    struct Payload;
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            panic!("the payload unwinds at its drop");
+        }
+    }
+    struct Unwinding;
+    impl crate::bind::Metadata for Unwinding {
+        fn get(&self, _: &str) -> std::io::Result<String> {
+            std::panic::panic_any(Payload)
+        }
+    }
+    handed_back_behind_an_unwind("0000:b8:16.0", &Unwinding);
+}
+
+/// The fresh install at `bdf` over `unwinding`, a provider that unwinds inside the admission: refused with
+/// `Authority(AdmissionError::Instance)`, no identifier sent, and the pairless driver handed back and released
+/// through its proven stop, its registration's undo and its detach.
+fn handed_back_behind_an_unwind(bdf: &str, unwinding: &dyn crate::bind::Metadata) {
+    let rig = rig(bdf);
     let own = rig.local().pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
     assert_eq!(registration.devices(), 1, "premise: one controller lease");
     let refused = pending
-        .install_fresh(&Unwinding, &registration)
+        .install_fresh(unwinding, &registration)
         .expect_err("the provider unwound");
     assert!(!calls().contains(&Call::SetFeature));
-    assert!(attached().contains("0000:b7:1f.0"), "the driver is held");
+    assert!(attached().contains(bdf), "the driver is held");
     let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
     assert_eq!(
         error,
@@ -551,7 +578,7 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
         "the refusal of a metadata service that does not answer"
     );
     assert!(
-        !attached().contains("0000:b7:1f.0"),
+        !attached().contains(bdf),
         "the proven stop detached the controller"
     );
     let Rig { arena, .. } = rig;

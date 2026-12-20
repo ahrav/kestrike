@@ -221,9 +221,10 @@ impl<'l, N: Native> Pending<'l, N> {
     /// The one install: forms the authority through `admitted`, the standing admission of the caller's path, and
     /// gives it to the driver's install. A refused admission hands the driver back as every refusal does.
     ///
-    /// The admission runs the caller's code. An unwind out of it is contained here and ends the install as the
-    /// admission's refusal `Authority(AdmissionError::Instance)`: the driver is this call's alone by then, so an
-    /// unwind that passed through would drop it with its controller attached, its device lock held and its lease
+    /// The admission runs the caller's code. An unwind out of it is contained here, the drop of its payload
+    /// included, and ends the install as the admission's refusal `Authority(AdmissionError::Instance)`: the
+    /// driver is this call's alone by then, so an unwind that passed through, out of the admission or out of its
+    /// payload's drop, would drop the driver with its controller attached, its device lock held and its lease
     /// counted, and no stop could take its proof.
     fn install(
         self,
@@ -237,12 +238,10 @@ impl<'l, N: Native> Pending<'l, N> {
             entry,
             config,
         } = self;
-        let unwound = |_| {
-            let unanswered = crate::failover::admission::AdmissionError::Instance;
-            Err(SpdkAttachError::Authority(unanswered))
-        };
-        let admitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(admitted));
-        let authority = match admitted.unwrap_or_else(unwound) {
+        let unanswered = crate::failover::admission::AdmissionError::Instance;
+        let admitted = crate::storage::contain(admitted)
+            .unwrap_or(Err(SpdkAttachError::Authority(unanswered)));
+        let authority = match admitted {
             Ok(authority) => authority,
             Err(refused) => {
                 let unready = Unready::Install(refused);
