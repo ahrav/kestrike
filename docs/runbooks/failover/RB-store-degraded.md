@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -14,7 +14,7 @@
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2) and for a restore (steps R2 and R3). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2) and for a restore (steps R2 and R3); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -63,6 +63,13 @@
   write that was not sent shares the counter with a condition that did not hold, a rejected request and a
   denied principal. Check the table's health with the provider:
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  That check runs from the operator's own host and shows nothing of the path from `{reconciler_host}`. Where
+  the reconciler's `complete.store` reads false or its unit ends at exit 1, also read the name service and the
+  path on `{reconciler_host}`, a few times each:
+  `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
+  [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). The service resolves the
+  name for every request inside the read's one second, and it accepts a certificate of a public authority
+  alone.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
@@ -93,7 +100,19 @@
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; go on to step
       2, and read `status.json` once a run publishes again. Where the provider's check of this step passes and
-      the runs still end so, the store is not the cause: take the last branch.
+      the runs still end so, the store is not the cause: read the line's `kind` and this step's two reads on
+      `{reconciler_host}` by [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path).
+      A lookup of a second or more or with no address, a `kind` of `Uncategorized`, or an issuer that is no
+      public authority beside a `kind` of `InvalidData` names the host's name service or its network path.
+      Escalate to `{escalation_network}` with the line and the two readings, tell `{escalation_owner}`, and send
+      `{escalation_store}` the provider's check alone: the store holds no act for it. Change no resolver file
+      and no trust store under this runbook. Where both readings are clean, take the last branch.
+    - The unit runs, `client` reads `Admitted`, `complete.store` reads false tick after tick and the
+      provider's check of this step passes: make this step's two reads on `{reconciler_host}`. A lookup of a
+      second or more, or one slow answer among many, names the host's name service: under a run a failed read
+      prints no line, and a tick that waited for lookups prints `tick N took ... us, longer than tick_us`.
+      Escalate to `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and
+      go on to step 2 for the hosts. Where the readings are clean, the outage is the store's: go on to step 2.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. Escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
@@ -105,7 +124,7 @@
       go on to step 2 for the outage with the hosts' entries.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries.
+- **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.
 
 ### Step 2: Wait and observe
 

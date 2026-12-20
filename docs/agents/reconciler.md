@@ -490,3 +490,79 @@ ungated write steps.
 Three checks back this: that call path, the service test's check that its
 fake table receives no `PutItem`, and the role's limits, which refuse every
 other action at the deployment.
+
+## Name service and network path
+
+The run reaches three places and no other: the store at
+`dynamodb.<region>.amazonaws.com` and EC2 at
+`ec2.<region>.amazonaws.com`, each on port 443 for the configured
+`region`, and the instance metadata service at its link-local address.
+It connects to each directly and reads no proxy variable of its
+environment, so its host needs a direct route to each.
+
+The run resolves its endpoint's name for every request, a request that
+goes over a connection it kept included, through the host's C library:
+the resolver file and the name service switch. Each lookup sends two
+queries, for the IPv4 and the IPv6 addresses, and returns when both are
+answered. A tick of 3 shards sends 13 requests and 26 queries, one of 100
+shards 304 and 608, and one of 1,000 shards about 3,000 and 6,000. The
+requests run in series, so the time of a lookup is added to the tick once
+for each of them.
+
+The lookup runs inside the call's own deadline, one second for a store
+read and ten for a listing ([Tick timing](#tick-timing)), and a read
+whose lookup has no answer by then fails with no request sent. The C
+library asks a silent name server again after `timeout` seconds, 5 by
+default and 1 at the least the resolver file can set. So each of these
+fails store reads while the host's own tools still resolve the name:
+
+- a first name server that stopped answering, ahead of a live one: every
+  store read fails, under any `timeout`;
+- a name service that answers later than one second;
+- a name service that drops the IPv6 query and answers the IPv4 one;
+- a name service that loses a query now and then: the read that sent it
+  fails, and at 100 shards one lost query in 1,000 leaves `store` out of
+  `complete` on most ticks.
+
+A lookup that is slow and answers inside the deadline fails nothing and
+makes the tick longer by its time for each request.
+
+The connection is TLS, and the run accepts a certificate only where a
+public authority among the trust anchors its build carries signs it.
+It does not read the host's trust store. Where the network path answers
+for the endpoint with a certificate of a private authority, as a proxy
+that inspects TLS does, every call ends at its connect, also on a host
+whose trust store holds that authority and whose other tools connect.
+
+What a failure of the name service or of the path reads as:
+
+- At a start the run exits 1 with
+  `store table ...: DescribeTable call failed: Fault { ..., stage: Connect, kind: <kind>, ... }`.
+  `Uncategorized`: the name did not resolve, by a missing resolver file,
+  an unreachable name server or a negative answer. `TimedOut`: the
+  lookup, the TCP connect or the TLS handshake outlasted the call's
+  second; the line does not say which. `InvalidData`: the peer answered
+  with something other than TLS, or presented a certificate the build's
+  anchors do not sign. `ConnectionRefused`, `NetworkUnreachable` and
+  `UnexpectedEof` name the connect's own end.
+- Under a run nothing is printed for a failed read. The status line
+  leaves the source out of `complete=`, the shards whose reads failed
+  read `Unobserved` with the blocker `StoreUnavailable`, and a tick that
+  waited for lookups prints `tick N took ... us, longer than tick_us`.
+
+Two reads on the reconciler's host tell these apart from a store that
+fails. Make each a few times, since one answer in many can be the slow
+one:
+
+```sh
+time getent ahosts dynamodb.<region>.amazonaws.com
+openssl s_client -connect dynamodb.<region>.amazonaws.com:443 \
+  -servername dynamodb.<region>.amazonaws.com </dev/null 2>/dev/null |
+  openssl x509 -noout -issuer -subject
+```
+
+The first is the lookup the run makes: a time of a second or more, or no
+address, is the name service's fault. `getent ahostsv4` asks for IPv4
+alone and can answer at once where the run's lookup waits. The second
+prints who signed what the endpoint presents: an issuer that is no
+public authority is a path that re-signs TLS.
