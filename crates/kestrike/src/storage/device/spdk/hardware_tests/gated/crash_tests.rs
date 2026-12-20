@@ -28,9 +28,9 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Lacking, MARKED, NO_IDENTITY, Noted, Reused, Signals, Stream, TAKING, Timing,
-    UNPROVEN_STOP, Unreplied, checking, cut, filled, filling, filling_with, kill_run, kill_words,
-    misses, owing, reusing, ruled, settled, streamed, unreached,
+    Cut, Interrupted, Lacking, MARKED, NO_IDENTITY, Noted, Reused, Signals, Stream, TAKING, Taking,
+    Timing, UNPROVEN_STOP, Unreplied, checking, cut, filled, filling, filling_with, kill_run,
+    kill_words, misses, owing, reusing, ruled, settled, streamed, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -237,8 +237,8 @@ impl Drop for AtEnd {
 thread_local! {
     /// The flags that the thread raises at its end. A thread's local values are dropped behind the return of
     /// the thread's closure. A flag that the fill's watcher lodges here from a call of the fill's output is
-    /// therefore raised behind every store that the watcher's thread makes: of the relayed flag behind its two
-    /// lines, and of the lost flag behind its error.
+    /// therefore raised behind everything the watcher's thread does: its take of the relay's word and its two
+    /// lines, and the store of the lost flag behind its error.
     static AT_END: RefCell<Vec<AtEnd>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -254,7 +254,7 @@ fn at_end(flag: &Arc<AtomicBool>) {
 
 /// `Relayed::flush` lodges `seen` with [`at_end`] when `text` starts with `\nHELD ` and ends with `last`: the
 /// flag signals the fill's driver at the end of the flushing thread, the fill's watcher, which is behind that
-/// watcher's store of the relayed flag. A case can block in `ahead` to hold `Relayed::flush` before it lodges
+/// watcher's return. A case can block in `ahead` to hold `Relayed::flush` before it lodges
 /// `seen`.
 struct Relayed<'s> {
     text: Vec<u8>,
@@ -8198,9 +8198,13 @@ enum Order {
     Behind,
 }
 
+/// The hook that a case hands the watcher of its next fill: a [`TAKING`] hook that crosses to the watcher's
+/// thread.
+type Handed = Box<dyn FnMut(&AtomicBool) + Send>;
+
 thread_local! {
     /// The hook that the next fill started on this thread hands its watcher's thread for [`TAKING`].
-    static WATCHER_HOOK: RefCell<Option<Box<dyn FnMut() + Send>>> = const { RefCell::new(None) };
+    static WATCHER_HOOK: RefCell<Option<Handed>> = const { RefCell::new(None) };
 }
 
 /// `hooked` starts a fill's watcher as the system's spawner does, with the calling thread's `WATCHER_HOOK`
@@ -8212,7 +8216,7 @@ fn hooked<'s>(
     let hook = WATCHER_HOOK.with(|hook| hook.borrow_mut().take());
     std::thread::Builder::new().spawn_scoped(scope, move || {
         if let Some(hook) = hook {
-            TAKING.with(|taking| *taking.borrow_mut() = Some(hook as Box<dyn FnMut()>));
+            TAKING.with(|taking| *taking.borrow_mut() = Some(hook as Taking));
         }
         watcher()
     })
@@ -8262,7 +8266,7 @@ fn a_fill_at_a_held_instant_exits_1_with_no_line_where_its_act_in_flight_ends_wi
                     Arc::new(AtomicBool::new(false)),
                 );
                 let (at_take, freeing) = (Arc::clone(&reached), Arc::clone(&released));
-                let taking = move || {
+                let taking = move |_: &AtomicBool| {
                     at_take.store(true, Ordering::Release);
                     let begun = Reading::now();
                     while !freeing.load(Ordering::Acquire) && begun.elapsed() < SPAN {
@@ -8464,10 +8468,7 @@ struct Erring<'e, C> {
 
 impl<C: Call> Call for Erring<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        if self.ended.load(Ordering::Acquire) {
-            return Err(self.error.to_owned());
-        }
-        self.call.call(request)
+        self.call_noting(request, &mut || ())
     }
 
     /// An ended connection returns its error ahead of any write, so the hook of the call seam does not run;
@@ -8548,13 +8549,21 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
 
 /// A streaming fill whose refill ends with no request written, in each order against the fill's relay. The
 /// connection ends the stream's fourth refill ahead of its write, so the call seam's hook does not run for it.
-/// Ahead of the watcher's take of the relay's word the call closes the word: the fill exits 1 and prints no line
-/// of the relay. Behind the take, inside the flush of the `INSTANT` line and behind the watcher's end alike,
-/// it is the cut: the fill exits 0 behind both lines and states on its error stream that no reply was lost.
+/// Ahead of the watcher's take of the relay's word the call closes the word, whatever its error reads: the fill
+/// exits 1 and prints no line of the relay. Behind the take, inside the flush of the `INSTANT` line and behind
+/// the watcher's end alike, a call with no reply is the cut: the fill exits 0 behind both lines and states on
+/// its error stream that no reply was lost.
 #[test]
 fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watcher_s_take_and_0_with_both_lines_behind_it()
  {
-    for order in [Order::AheadOfTake, Order::InFlush, Order::Behind] {
+    let unreplied = "the channel ended";
+    let rows = [
+        (Order::AheadOfTake, unreplied),
+        (Order::AheadOfTake, "the reply is of session 9"),
+        (Order::InFlush, unreplied),
+        (Order::Behind, unreplied),
+    ];
+    for (order, error) in rows {
         let given = Given {
             instant: Some(Instant::Streaming),
             rounds: 2,
@@ -8607,7 +8616,7 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
                     Ok(Erring {
                         call,
                         ended: &ended,
-                        error: "the channel ended",
+                        error,
                     })
                 };
                 let mut out = Relayed {
@@ -8615,7 +8624,8 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
                     ..Relayed::of(Instant::Streaming, &seen)
                 };
                 if order == Order::AheadOfTake {
-                    WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(held)));
+                    let taking = Box::new(move |_: &AtomicBool| held());
+                    WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(taking));
                 }
                 let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
                 let own = own_euid();
@@ -8631,7 +8641,7 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
                 acked.load(Ordering::Acquire)
             ),
             (sent + 3, sent + 3),
-            "{order:?}: the call that ends with no request written is the stream's fourth refill"
+            "{order:?}, {error}: the call that ends with no request written is the stream's fourth refill"
         );
         match order {
             Order::AheadOfTake => {
@@ -8643,8 +8653,8 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
                 assert_eq!(
                     (exit, relayed, printed.as_str()),
                     (1, false, ""),
-                    "an unsent refill ahead of the watcher's take closes the relay: exit 1 and no line, \
-                     though the owner's answer to the fill's ask stands"
+                    "{error}: an unsent refill ahead of the watcher's take closes the relay: exit 1 and no \
+                     line, though the owner's answer to the fill's ask stands"
                 );
             }
             Order::InFlush => {
@@ -8669,20 +8679,34 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
     }
 }
 
-/// The time a case holds a call or a watcher back so that the fill's other thread passes it: ten periods of
-/// the watcher's reads.
-const HELD_BACK: Duration = Duration::from_millis(100);
+/// The longest a case's stopped clock holds one read back, so that a watcher that could read would relay ahead
+/// of the read's return: fifty periods of the watcher's reads.
+const HELD_BACK: Duration = Duration::from_millis(500);
+
+/// What a case notes of the first call of its fill's connection.
+#[derive(Default)]
+struct Noticed {
+    /// Whether the call began.
+    began: Cell<bool>,
+    /// Whether both lines of the fill's relay stood when the call's hook ended.
+    relayed: Cell<bool>,
+    /// How often the connection read its clock behind the hook's end and ahead of the call's return; none
+    /// where the hook did not run.
+    awaited: Cell<Option<u64>>,
+    /// The call's error, where it ended in one.
+    error: RefCell<Option<String>>,
+}
 
 /// The cell's connection under a case's hand on its first call. It hands each call on through the call seam of
-/// the connection it holds. Where `hold` is set, its first call runs the fill's hook behind that connection's
-/// write of the request and holds the call there, its reply pending, until `seen` is raised or `SPAN` has
-/// passed, and notes in `relayed` whether it was raised.
+/// the connection it holds and notes its first call in `noticed`; `readings` counts the reads of the
+/// connection's clock. Where `hold` is set, the first call's hook holds the call behind that connection's
+/// write of the request, its reply not yet awaited, until `seen` is raised or `SPAN` has passed.
 struct First<'f, C> {
     call: C,
     hold: bool,
-    begun: bool,
     seen: &'f AtomicBool,
-    relayed: &'f AtomicBool,
+    readings: &'f Cell<u64>,
+    noticed: &'f Noticed,
 }
 
 impl<C: Call> Call for First<'_, C> {
@@ -8691,29 +8715,36 @@ impl<C: Call> Call for First<'_, C> {
     }
 
     fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
-        if std::mem::replace(&mut self.begun, true) || !self.hold {
+        let (hold, seen, readings, noticed) = (self.hold, self.seen, self.readings, self.noticed);
+        if noticed.began.replace(true) {
             return self.call.call_noting(request, sent);
         }
-        let (seen, relayed) = (self.seen, self.relayed);
-        self.call.call_noting(request, &mut || {
+        let mut at_hook = None;
+        let reply = self.call.call_noting(request, &mut || {
             sent();
             let begun = Reading::now();
-            while !seen.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            while hold && !seen.load(Ordering::Acquire) && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            relayed.store(seen.load(Ordering::Acquire), Ordering::Release);
-        })
+            noticed.relayed.set(seen.load(Ordering::Acquire));
+            at_hook = Some(readings.get());
+        });
+        (noticed.awaited).set(at_hook.map(|at| readings.get() - at));
+        *noticed.error.borrow_mut() = reply.as_ref().err().cloned();
+        reply
     }
 }
 
 /// The flag `sent` is raised at the call seam: behind the first whole write of a request and ahead of the wait
 /// for its reply. Both rows run on the cell's connection, and the owner's record of the fill's start, word and
 /// session stands ahead of the fill in both. In the first row the connection's clock stops reading once the
-/// connection is made: the first request ends in the connection's send, ahead of its write, behind a wait of
-/// [`HELD_BACK`] in which a watcher that the flag let read would relay the record. The send ran no hook, so
-/// the watcher reads no record and the fill prints neither line, though its connection was made: the gate
-/// stands at the first request and not at the connection. In the second row the first request is written and
-/// its reply is pending: the flag is raised, and both lines stand while the call still waits for its reply.
+/// connection is made: the first request ends in the connection's send with the clock's error, ahead of its
+/// write, behind a wait of up to [`HELD_BACK`] in which a watcher that the flag let read would relay the
+/// record. The send ran no hook, so the watcher reads no record and the fill prints neither line, though its
+/// connection was made and its first call began: the gate stands at the first request and not at the
+/// connection. In the second row the first request is written and the hook holds the call until both lines
+/// stand: the flag was raised ahead of the reply's wait, which the connection begins behind the hook, as its
+/// reads of its clock for that wait show.
 #[test]
 fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays_it_while_the_first_reply_is_pending()
  {
@@ -8731,7 +8762,7 @@ fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (exit, made, pending, out), parks) =
+        let (first, (exit, made, noticed, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 assert_eq!(super::commands::armed(exercise, &held), 0);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
@@ -8739,46 +8770,56 @@ fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays
                 let name = record_name("instant", 1);
                 state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                 let seen = Arc::new(AtomicBool::new(false));
-                let (made, relayed) = (Cell::new(false), AtomicBool::new(false));
-                let stopped = Cell::new(false);
+                let (made, noticed) = (Cell::new(false), Noticed::default());
+                let (stopped, readings) = (Cell::new(false), Cell::new(0));
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                    made.set(true);
                     let base = &exercise.base;
                     let largest = (acts.classes().iter())
                         .map(|class| class.metadata.saturating_add(class.body))
                         .max()
                         .unwrap_or(0);
                     let session = opening.session.ok_or("the open record names no session")?;
-                    // The connection's clock reads until `stopped` is set; from then on a read takes
-                    // `HELD_BACK` and returns none, which ends a send ahead of its write.
-                    let reads = || match stopped.get() {
-                        false => clock_us(),
-                        true => {
-                            std::thread::sleep(HELD_BACK);
-                            None
+                    // The connection's clock reads until `stopped` is set. From then on a read returns none,
+                    // which ends a send ahead of its write, once the relay's lines stand or `HELD_BACK` has
+                    // passed.
+                    let reads = || {
+                        readings.set(readings.get() + 1);
+                        if !stopped.get() {
+                            return clock_us();
                         }
+                        let begun = Reading::now();
+                        while !seen.load(Ordering::Acquire) && begun.elapsed() < HELD_BACK {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        None
                     };
                     let clock = (reads, Duration::from_secs(base.limit_s));
                     let under = (base.run.as_str(), base.cycle, session);
                     let call = Remote::connect(&base.state, under, largest, clock)?;
+                    made.set(true);
                     stopped.set(unwritten);
                     Ok(First {
                         call,
                         hold: !unwritten,
-                        begun: false,
                         seen: &seen,
-                        relayed: &relayed,
+                        readings: &readings,
+                        noticed: &noticed,
                     })
                 };
                 let mut out = Relayed::of(instant, &seen);
                 let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
                 let exit = filling(exercise, own_euid(), &held, connect, timing, &mut out);
                 kill.store(true, Ordering::Release);
-                let pending = relayed.load(Ordering::Acquire);
+                let noticed = (
+                    noticed.began.get(),
+                    noticed.relayed.get(),
+                    noticed.awaited.get(),
+                    noticed.error.take(),
+                );
                 (
                     exit,
                     made.get(),
-                    pending,
+                    noticed,
                     String::from_utf8(out.text).unwrap(),
                 )
             });
@@ -8786,21 +8827,35 @@ fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays
         let record = cycle
             .record(1)
             .expect("the record that stood ahead of the fill");
+        let (began, relayed, awaited, error) = noticed;
+        assert!(
+            made && began,
+            "the fill made its connection and began its first call"
+        );
         if unwritten {
             assert_eq!(
-                (exit, made, out.as_str()),
-                (1, true, ""),
-                "a fill whose first request ends in the connection's send, ahead of its write, made its \
-                 connection, exits 1 and prints no HELD and no INSTANT line for the record of its own start, \
-                 word and session"
+                (error.as_deref(), awaited),
+                (Some("the clock is unreadable"), None),
+                "the first request ended in the connection's send, ahead of its write, and ran no hook"
+            );
+            assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "a fill whose first request is not written exits 1 and prints no HELD and no INSTANT line \
+                 for the record of its own start, word and session"
             );
             continue;
         }
         let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(
-            (exit, made, pending),
-            (0, true, true),
-            "both lines stood while the first call waited for its reply: {out}"
+            (exit, relayed, error),
+            (0, true, None),
+            "both lines stood when the first call's hook ended: {out}"
+        );
+        assert!(
+            awaited.is_some_and(|reads| reads > 0),
+            "the connection read its clock for the reply's wait behind the hook, so the hook ran ahead of \
+             that wait: {awaited:?}"
         );
         assert_eq!(
             lines,
@@ -8812,10 +8867,40 @@ fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays
     }
 }
 
+/// The seam's provided body runs its hook and then the call, also behind `&mut dyn Call`: a connection that
+/// holds `call` alone raises the fill's flag ahead of its call, as the fill's relay did before the seam.
+#[test]
+fn the_call_seam_s_provided_body_runs_its_hook_ahead_of_the_call_behind_a_dyn_call() {
+    let cycle = Cycle::new();
+    let key = cycle
+        .acts
+        .steps()
+        .next()
+        .expect("the pattern's first act")
+        .key;
+    let request = Request {
+        op: Op::Fill,
+        key,
+        version: 1,
+        class: cycle.acts.class(key),
+    };
+    let calls = Cell::new(0);
+    let mut counting = Counting(&calls, SESSION);
+    let call: &mut dyn Call = &mut counting;
+    let mut at_hook = None;
+    let reply = call.call_noting(request, &mut || at_hook = Some(calls.get()));
+    assert_eq!(
+        (at_hook, calls.get(), reply.map(|reply| reply.session)),
+        (Some(0), 1, Ok(SESSION)),
+        "the hook ran once, ahead of the one call"
+    );
+}
+
 /// The watcher's last read is bound by the limit of the fill's wait for the relay. The fill sends every act
 /// and waits for the relay; the owner's record first stands at the clock's reading that passes the limit, and
-/// the watcher, which reads it then, is held a moment ahead of its take. The fill has closed the relay at its
-/// limit, so the record is not relayed: exit 1 and no line.
+/// the watcher, which reads it then, is held ahead of its take until the fill has raised the flag that ends
+/// the watcher, behind its wait. The fill has closed the relay behind that wait, so the record is not relayed:
+/// exit 1 and no line.
 #[test]
 fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_is_not_relayed() {
     let instant = Instant::PayloadWrite;
@@ -8831,7 +8916,7 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let (first, (exit, out), parks) =
+    let (first, (exit, ended, out), parks) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
             assert_eq!(super::commands::armed(exercise, &held), 0);
             let mut record = held_record(instant.word(), (1, 0), &[]);
@@ -8847,17 +8932,31 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                 state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                 Some(u64::MAX)
             };
-            let holding = || std::thread::sleep(HELD_BACK);
+            // The watcher waits ahead of its take until the fill's wait has ended, and tells whether it had.
+            let ended = Arc::new(AtomicBool::new(false));
+            let waited = Arc::clone(&ended);
+            let holding = move |done: &AtomicBool| {
+                let begun = Reading::now();
+                while !done.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                waited.store(done.load(Ordering::Acquire), Ordering::Release);
+            };
             WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(holding)));
             let mut out = Vec::new();
             let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
             let (own, connect) = (own_euid(), commands::remote);
             let exit = filling_with(exercise, own, &held, connect, timing, &mut out, hooked);
             kill.store(true, Ordering::Release);
-            (exit, String::from_utf8(out).unwrap())
+            let ended = ended.load(Ordering::Acquire);
+            (exit, ended, String::from_utf8(out).unwrap())
         });
     assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
     let stands = cycle.record(1).map(|record| record.instant);
+    assert!(
+        ended,
+        "the watcher read the record and stood ahead of its take while the fill's wait ended at its limit"
+    );
     assert_eq!(
         (exit, out.as_str(), stands.as_deref()),
         (1, "", Some(instant.word())),
@@ -8898,12 +8997,13 @@ impl Call for Ending<'_> {
     }
 }
 
-/// The fill's relay notes its first failed call with what the call seam's hook told, and a call is the cut
-/// only behind the watcher's take. A refill that ends ahead of its write is noted as one that wrote no
-/// request, and one that ends behind its write as one that wrote it. With no watcher the word is open, so each
-/// closes it and is no cut. Behind a take, a call with no reply is the cut, and the fill states the cut on
-/// its error stream where the call wrote no request: that line is the one `cut` returns, since a case reads
-/// no error stream of a fill.
+/// The fill's relay raises its flag and notes its first failed call by what the call seam's hook told, and a
+/// call is the cut only behind the watcher's take. A refill that ends ahead of its write is noted as one that
+/// wrote no request and, where it is the stream's first call, leaves the flag `sent` unset; one that ends
+/// behind its write is noted as written and has raised the flag. No watcher runs here, so each failed call
+/// finds the word open, closes it and is no cut. Behind a take, a call with no reply is the cut, and one that
+/// wrote no request is the cut that the fill states on its error stream. A case reads no error stream of a
+/// fill, so it holds what `cut` returns.
 #[test]
 fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_only_behind_the_watcher_s_take()
  {
@@ -8912,7 +9012,7 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
         rounds: 2,
         pace_ms: 0,
     };
-    for written in [false, true] {
+    for (at, written) in [(1, false), (1, true), (2, false), (2, true)] {
         let cycle = Cycle::new();
         let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
         let mut book = Book::create(dir, &exercise.header()).unwrap();
@@ -8924,7 +9024,7 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
         let call = Ending {
             sent: &sent,
             session: SESSION,
-            at: 2,
+            at,
             written,
         };
         let noted = Noted::connected(call, acts.clone(), SESSION);
@@ -8934,54 +9034,65 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
         let closing = Unreplied {
             why: "the channel ended".to_owned(),
             written,
-            closed: true,
+            taken: false,
         };
+        let raised = noted.sent.load(Ordering::Acquire);
         assert_eq!(
-            (unreplied.as_ref(), sent.get()),
-            (Some(&closing), 1 + u64::from(written)),
-            "written {written}: the stream's second refill ended with no reply, and the relay notes whether \
-             its request was written; no watcher took the word, so the call closed it"
+            (unreplied.as_ref(), sent.get(), raised),
+            (
+                Some(&closing),
+                at - 1 + u64::from(written),
+                at > 1 || written
+            ),
+            "refill {at}, written {written}: the refill ended with no reply; the relay notes whether its \
+             request was written and raised its flag behind a written request alone; no watcher took the \
+             word, so the call found it open"
         );
         assert_eq!(
             cut(unreplied.as_ref()),
             None,
-            "written {written}: a call that closed the relay's word is no cut"
+            "refill {at}, written {written}: a call that closed the relay's word is no cut"
         );
     }
-    let call = |why: &str, written: bool, closed: bool| Unreplied {
+    let call = |why: &str, written: bool, taken: bool| Unreplied {
         why: why.to_owned(),
         written,
-        closed,
+        taken,
     };
     let (ended, late) = (
         "the channel ended",
         "the owner did not answer inside the limit",
     );
-    let unsent = cut(Some(&call(ended, false, false))).flatten();
-    assert!(
-        unsent.is_some_and(|stated| stated.contains("no request written")),
-        "a call with no reply behind the take that wrote no request is the stated cut: {unsent:?}"
-    );
     let rows = [
         (
-            call(ended, true, false),
-            Some(None),
+            call(ended, false, true),
+            Some(Cut::Unsent),
+            "a call with no reply behind the take that wrote no request",
+        ),
+        (
+            call(ended, true, true),
+            Some(Cut::LostReply),
             "a written call with no reply behind the take",
         ),
         (
-            call(late, true, false),
-            Some(None),
+            call(late, true, true),
+            Some(Cut::LostReply),
             "a written call that ended at its limit behind the take",
         ),
         (
-            call("the reply is of session 9", true, false),
+            call("the reply is of session 9", true, true),
             None,
             "another error of a call behind the take",
         ),
         (
-            call(ended, false, true),
+            call(ended, false, false),
             None,
             "an unsent call that closed the word",
+        ),
+        (
+            call(ended, true, false),
+            None,
+            "a written call that closed the word",
         ),
     ];
     for (failed, expected, row) in rows {

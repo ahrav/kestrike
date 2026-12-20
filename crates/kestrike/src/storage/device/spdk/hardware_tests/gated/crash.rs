@@ -213,42 +213,63 @@ fn answer(
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
 /// the flag `sent`; the word that orders the relay against the channel; and the first failed call, as
 /// [`Unreplied`] holds it. [`Relay`] raises `sent` at the call seam, behind the first whole write of a request
-/// and ahead of the wait for its reply. The word is [`OPEN`] until the fill's watcher takes it ahead of its
-/// first write of a line ([`TAKEN`]), or until a call that fails or the limit of the fill's wait for the relay
-/// closes it ([`CLOSED`]); it leaves neither of those two states. The fill raises `lost` on the watcher's
-/// thread where the watcher ended with an error, behind which no relay can follow.
+/// and ahead of the wait for its reply. The fill raises `lost` on the watcher's thread where the watcher ended
+/// with an error, behind which no relay can follow.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
-    sent: AtomicBool,
-    word: AtomicU8,
+    pub(super) sent: AtomicBool,
+    word: Word,
     pub(super) lost: AtomicBool,
     pub(super) failed: RefCell<Option<Unreplied>>,
 }
 
-/// The word of a fill's relay while no line of it is written and nothing has ended it.
+/// The word that orders a fill's relay against its channel. It is open until the fill's watcher takes it ahead
+/// of its first write of a line, or until a call that fails or the end of the fill's wait for the relay closes
+/// it; taken or closed, it stays so.
+struct Word(AtomicU8);
+
+/// The word while no line of the relay is written and nothing has ended it.
 const OPEN: u8 = 0;
 /// The word once the fill's watcher took it: the watcher writes both lines of the relay, and a call that ends
 /// with no reply from here on is the cut.
 const TAKEN: u8 = 1;
-/// The word once a failed call, or the limit of the fill's wait for the relay, closed it ahead of the watcher's
+/// The word once a failed call, or the end of the fill's wait for the relay, closed it ahead of the watcher's
 /// take: no line of the relay follows.
 const CLOSED: u8 = 2;
 
+impl Word {
+    /// `take` takes an open word for the watcher and returns whether it did: a closed word stays closed.
+    fn take(&self) -> bool {
+        let taken = (self.0).compare_exchange(OPEN, TAKEN, Ordering::AcqRel, Ordering::Acquire);
+        taken.is_ok()
+    }
+
+    /// `close` closes an open word and returns whether it found the word taken.
+    fn close(&self) -> bool {
+        let closed = (self.0).compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire);
+        closed == Err(TAKEN)
+    }
+}
+
 /// The first failed call of a fill: its error, whether its request was written whole, as the call seam's hook
-/// tells, and whether the call closed the relay's word, which it does where the word was still [`OPEN`].
+/// tells, and whether the call found the relay's word taken. A call that found it open closed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Unreplied {
     pub(super) why: String,
     pub(super) written: bool,
-    pub(super) closed: bool,
+    pub(super) taken: bool,
 }
+
+/// A case's hook of a fill's watcher, which takes the flag that the fill raises behind its work and its wait
+/// for the relay.
+pub(super) type Taking = Box<dyn FnMut(&AtomicBool)>;
 
 thread_local! {
     /// `TAKING` runs in a fill's watcher between its read of a record that fits and its take of the relay's
     /// word. It holds nothing unless a case installed a hook on the watcher's thread.
-    pub(super) static TAKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(super) static TAKING: RefCell<Option<Taking>> = const { RefCell::new(None) };
 }
 
 impl<C> Noted<C> {
@@ -259,7 +280,7 @@ impl<C> Noted<C> {
             under: RefCell::new(Some((pattern, Some(session)))),
             acked: Cell::new(0),
             sent: AtomicBool::new(false),
-            word: AtomicU8::new(OPEN),
+            word: Word(AtomicU8::new(OPEN)),
             lost: AtomicBool::new(false),
             failed: RefCell::new(None),
         }
@@ -284,8 +305,9 @@ impl<C> Noted<C> {
 /// and ahead of the wait for its reply, so the flag is set while the first call awaits its reply, and a call
 /// that ends ahead of its write raises none. A connection that does not override the seam runs the hook ahead
 /// of its call, as the seam's provided body does. `Relay` records the first failed call with what its hook
-/// told: a call whose hook did not run wrote no request. A failed call closes the relay's word where the word
-/// is still open, so no line of the relay follows a failed call that came ahead of the watcher's take.
+/// told: a call whose hook did not run wrote no request. A failed call closes the relay's word, at once behind
+/// its return, where the word is still open, so no line of the relay follows a failed call that came ahead of
+/// the watcher's take.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -301,6 +323,7 @@ impl<C: Call> Call for Relay<'_, C> {
             written = true;
             noted.sent.store(true, Ordering::Release);
         });
+        let taken = reply.is_err() && noted.word.close();
         let connected = noted.session().ok();
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked && connected == Some(reply.session) => {
@@ -316,14 +339,11 @@ impl<C: Call> Call for Relay<'_, C> {
             }
             Ok(_) => {}
             Err(why) => {
-                let closed = (noted.word)
-                    .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok();
                 let mut failed = noted.failed.borrow_mut();
                 failed.get_or_insert_with(|| Unreplied {
                     why: why.clone(),
                     written,
-                    closed,
+                    taken,
                 });
             }
         }
@@ -331,17 +351,30 @@ impl<C: Call> Call for Relay<'_, C> {
     }
 }
 
-/// `cut` reads the first failed call of a fill at an instant as the cut of the kill it was sent to take, where
-/// it is one: the call ended with no reply or at its limit, as [`unanswered`] reads its error, and found the
-/// relay's word taken, so the watcher's lines stand ahead of it or are being written. It returns the line that
-/// states the cut on the error stream where the call's request was not written, and no line where it was.
-/// A call that closed the word is no cut: its error came ahead of the watcher's take, and no line of the relay
-/// follows it.
-pub(super) fn cut(failed: Option<&Unreplied>) -> Option<Option<&'static str>> {
-    let call = failed.filter(|call| !call.closed && unanswered(&call.why))?;
-    let unsent = "the fill's call ended behind the relayed instant with no request written: it lost no reply \
-                  of the owner's";
-    Some((!call.written).then_some(unsent))
+/// How the first failed call of a fill at an instant is the cut of the kill the fill was sent to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// The call's request was written whole, and its reply did not come.
+    LostReply,
+    /// The call wrote no request, so it lost no reply of the owner's: the fill states [`UNSENT`].
+    Unsent,
+}
+
+/// The line of the error stream that states a cut whose call wrote no request.
+const UNSENT: &str = "the fill's call ended behind the relayed instant with no request written: it lost no \
+                      reply of the owner's";
+
+/// `cut` reads the first failed call of a fill at an instant as the cut, where it is one: the call ended with
+/// no reply or at its limit, as [`unanswered`] reads its error, and found the relay's word taken, so the
+/// watcher's lines stand ahead of it or are being written. A call that found the word open closed it and is no
+/// cut: its error came ahead of the watcher's take, and no line of the relay follows it.
+pub(super) fn cut(failed: Option<&Unreplied>) -> Option<Cut> {
+    let call = failed.filter(|call| call.taken && unanswered(&call.why))?;
+    Some(if call.written {
+        Cut::LostReply
+    } else {
+        Cut::Unsent
+    })
 }
 
 /// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
@@ -370,11 +403,11 @@ impl Drop for Ended<'_> {
 /// the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
 /// `watched` relays a matching record only when `session` is `Some(record.session)`.
 ///
-/// `watched` takes the relay's `word` ahead of its first write of a line and writes no line where the take
-/// fails: a call that failed, or the limit of the fill's wait for the relay, closed the word first, and
+/// `watched` takes the relay's word ahead of its first write of a line and writes no line where the take
+/// fails: a call that failed, or the end of the fill's wait for the relay, closed the word first, and
 /// `watched` then returns `Ok(false)`. Between its read of a record that fits and that take it runs the
-/// thread's [`TAKING`] hook, which holds nothing unless a case installed one. It requires `sent` before reading
-/// a record or writing either line.
+/// thread's [`TAKING`] hook with `done`; the hook holds nothing unless a case installed one. It requires `sent`
+/// before reading a record or writing either line.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill was
 /// refused ahead of its first request, or its first request was not written whole, whatever record stands for
 /// its start.
@@ -386,7 +419,7 @@ fn watched(
     (dir, base, ordinal): At<'_>,
     (instant, session): (Instant, Option<u64>),
     (asked, sent): (&AtomicU64, &AtomicBool),
-    (done, word): (&AtomicBool, &AtomicU8),
+    (done, relay): (&AtomicBool, &Word),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
@@ -406,11 +439,10 @@ fn watched(
         if let Some(record) = read {
             TAKING.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().as_mut() {
-                    hook();
+                    hook(done);
                 }
             });
-            let taken = word.compare_exchange(OPEN, TAKEN, Ordering::AcqRel, Ordering::Acquire);
-            if taken.is_err() {
+            if !relay.take() {
                 return Ok(false);
             }
             let written = tagged(out, "HELD", instants::line(&record).trim_end())
@@ -594,12 +626,12 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// kill that answers the line, from its write on, ends the fill 0: never 1 for the cut it was sent to take.
 /// A call that ends with no reply behind the take wrote its request or not, as the call seam's hook tells; where
 /// it wrote none, it lost no reply of the owner's, and the fill states that cut in one line of the error stream
-/// beside its exit 0. The fill's wait for the relay closes the word where it ends at the limit, so a record
-/// that the watcher first takes behind the limit is not relayed and the fill exits 1 with no line.
+/// beside its exit 0. The fill closes the word behind its wait for the relay, so a record that the watcher
+/// first takes behind the limit is not relayed and the fill exits 1 with no line.
 /// An exit of 0 of `fill` is no witness of a kill: a fill that sent every act behind a relayed instant exits 0
 /// with no kill, and the cut is read from the channel's end and not from the owner's. The process cannot order
-/// the channel's end against its own read of it: an error that the channel holds ahead of the watcher's take
-/// and that [`Relay`] reads behind it counts as the cut.
+/// the channel's end against its own read of it: a call whose error [`Relay`] notes behind the watcher's take
+/// counts as the cut, also where the channel held that error ahead of the take.
 /// A fill that is refused ahead of its first request, and one whose first request is not written whole, prints
 /// neither line.
 /// With none it exits as the standing fill, and 1 at once where the clock cannot be read, where an ask cannot be
@@ -686,7 +718,7 @@ pub(super) fn filling_with<C: Call>(
         under: RefCell::new(None),
         acked: Cell::new(0),
         sent: AtomicBool::new(false),
-        word: AtomicU8::new(OPEN),
+        word: Word(AtomicU8::new(OPEN)),
         lost: AtomicBool::new(false),
         failed: RefCell::new(None),
     };
@@ -774,11 +806,9 @@ pub(super) fn filling_with<C: Call>(
             while !watcher.is_finished() && inside(clock(), limit_us) {
                 std::thread::sleep(WATCH);
             }
-            // The wait ended at its limit: the word is closed, so the watcher's last read relays no record that
-            // it first takes behind the limit.
-            if !watcher.is_finished() {
-                let _ = word.compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire);
-            }
+            // The wait is over. Where the word is still open the wait ended at its limit, and the close keeps
+            // the watcher's last read from relaying a record that it first takes behind the limit.
+            word.close();
         }
         drop(ended);
         let relayed = watcher.map_or(Ok(false), |watcher| {
@@ -802,15 +832,15 @@ pub(super) fn filling_with<C: Call>(
             if let Err(why) = behind {
                 told(format_args!("{why}"));
             }
-            if let Some(Some(unsent)) = ending {
-                told(format_args!("{unsent}"));
+            if ending == Some(Cut::Unsent) {
+                told(format_args!("{UNSENT}"));
             }
             0
         }
         (Some(_), 0, Err(why)) => failed(&why),
-        (Some(_), 0, Ok(())) => {
-            failed("the fill sent every act and the owner stated no record of the instant")
-        }
+        (Some(_), 0, Ok(())) => failed(
+            "the fill sent every act and the owner stated no record of the instant inside the limit",
+        ),
         (Some(_), exit, _) => exit,
     }
 }
