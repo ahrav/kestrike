@@ -345,14 +345,6 @@ pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
 pub const FENCE: [&str; 2] = ["fenceEnd", "fenceMark"];
 
-pub fn fenced_start(h: &str) -> Vec<String> {
-    vec![
-        FENCE[0].into(),
-        FENCE[1].into(),
-        format!("takeoverStart(\"{h}\")"),
-    ]
-}
-
 /// `step` names the action a case steps under; `settings` assigns its constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Schedule {
@@ -368,6 +360,10 @@ pub const TAKEOVER_STEP: Schedule = Schedule {
     step: "takeoverStep",
     settings: &[("BOUND", "14")],
 };
+/// The tuple names the witness and sets its post-prefix turn limit.
+///
+/// The case for `FENCED_REACH.0` uses `prefixed` to run `takeoverStep` after the prefix, at a bound of the prefix's
+/// length plus the limit.
 pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
