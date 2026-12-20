@@ -2669,22 +2669,26 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     };
     let fails = |rule: &str| -> Result<(Value, Value), String> { Ok((json!(false), json!(rule))) };
     let kept = counted_late(1, 1, false);
-    let whole = || Some(asked_record(Some(2), 1, Some(kept)));
+    // A record that names no command outstanding, which a settle of either form takes, and one that names a
+    // payload write outstanding, which only the form `killed` states its form over.
+    let whole = || Some(asked_record(Some(2), 0, Some(kept)));
+    let busy = || Some(asked_record(Some(2), 1, Some(kept)));
     let (settled, killed) = (Some((Form::Settled, 2)), Some((Form::Killed, 2)));
     let refilled = reuse_record(3, &[]);
     let changed = ended_at(reuse_record(2, &[4, 5]), 9);
 
     // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
-    // record with no counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
+    // record that names a command outstanding under a settle record of the form `settled`, a record with no
+    // counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
     // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict
     // names, and a standing failure of rule 2, which stand first behind every instant.
-    let uncounted = Some(asked_record(Some(2), 1, None));
+    let uncounted = Some(asked_record(Some(2), 0, None));
     // The two records that are at odds with the open record or with themselves also count no late terminal, so
     // each of their rows carries an unmet event beside the owed fill that missed, and the record's rule cuts
     // ahead of both.
-    let mut foreign = asked_record(Some(2), 1, Some(counted_late(0, 0, false)));
+    let mut foreign = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     foreign.session += 1;
-    let mut overdrawn = asked_record(Some(2), 1, Some(counted_late(0, 0, false)));
+    let mut overdrawn = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     overdrawn.owed = overdrawn.acked + 1;
     let unrecorded = [
         (interrupted(None, settled), 0, "left no record"),
@@ -2697,6 +2701,11 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
             interrupted(whole(), Some((Form::Settled, 3))),
             0,
             "answers ask Some(2)",
+        ),
+        (
+            interrupted(busy(), settled),
+            0,
+            "states the form settled over a record that names 2 commands outstanding",
         ),
         (interrupted(uncounted, settled), 0, "kept no counts"),
         (
@@ -2739,9 +2748,9 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // The rules of the event: the precondition of each form, no reuse behind the last start, a reuse behind a
     // start that was not armed with late, and a last reuse with no refill acknowledged. Each names the cycle
     // no result where nothing fails, and yields to each failing judgment behind a record that stands.
-    let idle = Some(asked_record(Some(2), 1, Some(counted_late(0, 0, false))));
+    let idle = Some(asked_record(Some(2), 0, Some(counted_late(0, 0, false))));
     let unheld = Some(asked_record(Some(2), 0, Some(kept)));
-    let closed = Some(asked_record(Some(2), 1, Some(counted_late(2, 3, true))));
+    let closed = Some(asked_record(Some(2), 0, Some(counted_late(2, 3, true))));
     let mut unarmed = reuse_record(3, &[]);
     unarmed.acked = None;
     let unacked = reuse_record(3, &[4, 5, 6]);
@@ -2768,7 +2777,7 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
             "not armed with late",
         ),
         (
-            interrupted(whole(), killed),
+            interrupted(busy(), killed),
             Some(&unacked),
             "no refill acknowledged",
         ),
@@ -2809,6 +2818,16 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
         ),
         Ok((json!(true), json!("opened warm"))),
         "a cycle that no rule names passes as the standing verdict reads"
+    );
+    assert_eq!(
+        judged(
+            &interrupted(busy(), killed),
+            Some(&refilled),
+            Read::Clean,
+            0
+        ),
+        Ok((json!(true), json!("opened warm"))),
+        "the record that names a payload write outstanding passes under a settle record of the form killed"
     );
 
     // The order is the late completion's, and its first point is every instant's: behind a held instant a hit
@@ -2881,6 +2900,53 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
 }
 
 #[test]
+fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outstanding_is_no_result()
+{
+    let ledger = owed_rows(0);
+    let refilled = reuse_record(3, &[]);
+    let judged = |record: &Record, form: Form| {
+        let cycle = interrupted(Some(record.clone()), Some((form, 2)));
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let missed = std::collections::BTreeSet::new();
+        let (_, verdict) =
+            ruled_behind(&cycle, Some(&refilled), &ledger, &missed, (result, report));
+        verdict.map(|result| result["ok"].clone())
+    };
+    let refused = |verdict: &Result<Value, String>, commands: u64| {
+        let why = format!(
+            "states the form settled over a record that names {commands} commands outstanding, which no \
+             settle writes"
+        );
+        verdict.as_ref().is_err_and(|cut| cut.contains(&why))
+    };
+    let kept = counted_late(1, 1, false);
+    // One pair of a killed cycle that passes: the owner's record at the settle's ask names a payload write
+    // outstanding, which the command table counts as well, and the settle record states the form `killed`.
+    let busy = asked_record(Some(2), 1, Some(kept));
+    assert_eq!(judged(&busy, Form::Killed), Ok(json!(true)));
+    // The same pair with the settle record's form changed alone, the ask and the digest as they stood: a
+    // settle of the form `settled` waits for a record that names no command outstanding and takes no other.
+    let relabelled = judged(&busy, Form::Settled);
+    assert!(refused(&relabelled, 2), "{relabelled:?}");
+    // Each of the record's three counts alone.
+    for alone in 0..3 {
+        let mut record = asked_record(Some(2), 0, Some(kept));
+        let held = &mut record.outstanding;
+        match alone {
+            0 => held.payload_writes = 1,
+            1 => held.metadata_commands = 1,
+            _ => held.table_commands = 1,
+        }
+        let one = judged(&record, Form::Settled);
+        assert!(refused(&one, 1), "count {alone} alone: {one:?}");
+    }
+    // A record that names none is the one a settle of the form `settled` takes.
+    let idle = asked_record(Some(2), 0, Some(kept));
+    assert_eq!(judged(&idle, Form::Settled), Ok(json!(true)));
+}
+
+#[test]
 fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_are_no_result_behind_streaming()
  {
     // One ledger, one reuse record and one count of missed fills: four fills that the owner's record counts
@@ -2907,7 +2973,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         );
         verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
     };
-    let idle = asked_record(Some(2), 1, Some(counted_late(0, 0, false)));
+    let idle = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     let late = interrupted(Some(idle), Some((Form::Settled, 2)));
     let event = unreached(&late, Some(&refilled), sent, &ledger);
     assert!(
@@ -2939,7 +3005,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
 fn a_late_reuse_record_counts_its_unanswered_reads_among_the_keys_read_and_no_other_record_names_one()
  {
     let cycle = interrupted(
-        Some(asked_record(Some(2), 1, Some(counted_late(1, 1, false)))),
+        Some(asked_record(Some(2), 0, Some(counted_late(1, 1, false)))),
         Some((Form::Settled, 2)),
     );
     // Six keys read: three exact hits and three reads that the owner answered with an error. Two of the three

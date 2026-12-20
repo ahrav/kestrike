@@ -8,7 +8,8 @@
 //!
 //! - FORM-STATED: a judgment of a cycle behind `late` reads the owner's record only where a `settle` stated the
 //!   cycle's form and that record is the one that `settle` took: it answers the ask and has the digest that the
-//!   settle record states. A hit with other bytes needs no record and fails the cycle without one.
+//!   settle record states, and it names no command outstanding where that record states the form `settled`. A
+//!   hit with other bytes needs no record and fails the cycle without one.
 //! - REACHED: a cycle of the form `settled` passes only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
 //!   write or a metadata command outstanding. A cycle that fails prints its `RESULT` also where its form's
@@ -58,6 +59,17 @@ impl Form {
             .find(|form| form.word() == word)
             .ok_or_else(|| Reader::name(SETTLE))
     }
+
+    /// Whether a `settle` of this form states its form over `record`: in `Settled` only over a record that
+    /// names no command outstanding, the one its wait ends at, and in `Killed` over the record of its one ask,
+    /// whatever it names outstanding. `settle` holds the record it takes to it and [`unstated`] the record it
+    /// reads, so a record that the writer leaves is one the reader refuses.
+    pub(crate) fn takes(self, record: &Record) -> bool {
+        match self {
+            Self::Settled => record.outstanding.total() == 0,
+            Self::Killed => true,
+        }
+    }
 }
 
 /// The record `cell-settle.<ordinal>` of a `settle` behind start `ordinal`: the cycle's form, the number of
@@ -95,7 +107,9 @@ pub(crate) fn digest(record: &Record) -> String {
 
 /// `unstated` names why the owner's record of start `start`, which was armed with `late`, carries no judgment
 /// of the cycle, where it carries none: no `settle` stated the cycle's form, `record` is another than the one
-/// that `settle` took, by its ask or by its digest, or the owner kept no counts.
+/// that `settle` took, by its ask or by its digest, the settle record states a form that no `settle` states
+/// over `record` ([`Form::takes`]: the form `settled` over a record that names a command outstanding), or the
+/// owner kept no counts.
 pub(crate) fn unstated(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
     let Some(settled) = settled else {
         return Some(format!(
@@ -112,6 +126,14 @@ pub(crate) fn unstated(start: u64, record: &Record, settled: Option<&Settled>) -
         return Some(format!(
             "the record of start {start} answers ask {} and is another than the one its settle took",
             settled.ask
+        ));
+    }
+    if !settled.settle.takes(record) {
+        return Some(format!(
+            "the settle record of start {start} states the form {} over a record that names {} commands \
+             outstanding, which no settle writes",
+            settled.settle.word(),
+            record.outstanding.total()
         ));
     }
     (record.late.is_none()).then(|| format!("the owner of start {start} kept no counts"))

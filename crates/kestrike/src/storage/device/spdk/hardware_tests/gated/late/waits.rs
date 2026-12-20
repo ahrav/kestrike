@@ -215,7 +215,7 @@ pub(crate) fn settling(
                 &mut *waiting.pause,
             )?;
             let left = record.outstanding.total();
-            if left == 0 {
+            if form.takes(&record) {
                 return Ok(record);
             }
             if !inside((waiting.clock)(), limit_us) {
