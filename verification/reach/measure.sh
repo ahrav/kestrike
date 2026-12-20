@@ -33,8 +33,9 @@ TMOUT=
 # The status reads and the stop traps compare `status` and `line` as strings:
 # empty for a missing answer, `0` for success. A startup file's integer
 # attribute turns an empty value into `0`.
-if [[ -R status || -R line ]] || ! builtin unset -v status line; then
-  echo "measure.sh: \`status\` or \`line\` is a name reference or a read-only variable" >&2
+if [[ -R status || -R line || -R stop || -R report || -R answer ]] ||
+  ! builtin unset -v status line stop report answer; then
+  echo "measure.sh: \`status\`, \`line\`, \`stop\`, \`report\` or \`answer\` is a name reference or a read-only variable" >&2
   exit 2
 fi
 

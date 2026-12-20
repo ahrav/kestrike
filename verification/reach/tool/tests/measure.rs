@@ -3563,6 +3563,88 @@ fn a_startup_file_s_attributes_on_status_and_line_leave_the_script_s_answers() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Under `declare -i`, an empty `report` or `stop` names descriptor 0 and an empty `answer`
+/// names the path `0`.
+#[test]
+fn a_startup_file_s_attributes_on_stop_report_and_answer_leave_the_script_s_traps() {
+    let mut wrong = Vec::new();
+    let spawned = |host: &mut Host, command: &mut Command, input: Stdio| {
+        let file = |name: &str| {
+            std::fs::File::create_new(host.root.join(name)).expect("a new output file")
+        };
+        command
+            .stdin(input)
+            .stdout(file("stdout"))
+            .stderr(file("stderr"));
+        host.script = Some(command.spawn().expect("the script starts"));
+    };
+
+    let mut host = Host::new("integer-report");
+    let mut command = host.measure_behind(&format!("declare -i report\n{AHEAD}"));
+    command.env("REACH_START", "1").env("REACH_SIGNAL", "TERM");
+    spawned(&mut host, &mut command, Stdio::piped());
+    let code = ended(&mut host, 30);
+    if code != Some(143) {
+        wrong.push(format!(
+            "report, with an open pipe as standard input: exit {code:?}, not 143"
+        ));
+    }
+
+    let mut host = Host::new("integer-stop");
+    let input = host.root.join("input");
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&input)
+        .expect("a new input file");
+    let mut command = host.measure_behind(&format!("declare -i stop\n{AHEAD}"));
+    command.env("REACH_START", "1").env("REACH_SIGNAL", "TERM");
+    spawned(&mut host, &mut command, opened.into());
+    let code = ended(&mut host, 30);
+    let written = std::fs::read(&input).expect("the input file");
+    if code != Some(143) || !written.is_empty() {
+        wrong.push(format!(
+            "stop: exit {code:?}, and standard input holds {written:?}"
+        ));
+    }
+
+    let mut host = Host::new("integer-answer");
+    let kept = host.root.join("repo/0");
+    std::fs::write(&kept, "kept\n").expect("a file named 0");
+    host.git(&["add", "0"]);
+    host.git(&["commit", "--quiet", "--message", "a file named 0"]);
+    let mut command = host.measure_behind("declare -i answer");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let left = host.temporary();
+    if code != Some(0)
+        || !stdout.contains("upload: 50 of 50 roots pass")
+        || !kept.exists()
+        || !left.is_empty()
+    {
+        wrong.push(format!(
+            "answer: exit {code:?}, the file `0` stands {}, the script's files {left:?}: {stderr}",
+            kept.exists()
+        ));
+    }
+
+    for name in ["stop", "report", "answer"] {
+        for lines in [
+            format!("declare -n {name}=reach_other"),
+            format!("readonly {name}"),
+        ] {
+            let mut host = Host::new("refused-name");
+            let mut command = host.measure_behind(&lines);
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let said = stderr.contains("is a name reference or a read-only variable");
+            if code != Some(2) || !said || host.root.join("state").exists() {
+                wrong.push(format!("{lines}: exit {code:?}: {stderr}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {

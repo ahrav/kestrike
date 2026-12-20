@@ -3044,10 +3044,12 @@ script keeps no record of a signal. Outside POSIX mode Bash runs a trap inside
 `read`, so the script turns POSIX mode off at its entry
 (`set +o posix`) and ends with 2 where it stays on. The
 script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
-descriptor is the builtin's. At its entry the script also unsets `status` and `line`, the names its
-status reads and its stop traps hold as plain strings, empty for a missing answer and `0` for
-success: under an integer attribute from a startup file Bash stores an empty value as 0. The
-script ends with 2 where either name is a name reference or a read-only variable. Behind an answer other than 0, and behind a status pipe that ended
+descriptor is the builtin's. At its entry the script also unsets five names: `status` and `line`,
+which its status reads and its stop traps hold as plain strings, empty for a missing answer and `0`
+for success, and `stop`, `report` and `answer`, whose empty value the traps read as an absent
+descriptor or directory. Under an integer attribute from a startup file Bash stores an empty value
+as 0, so a trap would act on descriptor 0 or on the path `0`. The script ends with 2 where one of
+the five names is a name reference or a read-only variable. Behind an answer other than 0, and behind a status pipe that ended
 with no answer, the script sets the three signals to ignored ahead of its close of the stop end and
 the status end, and exits with the answer as the tool wrote it, or with 125 for no answer. A
 signal that reaches the script behind that close runs none of the three stop traps, so the script
