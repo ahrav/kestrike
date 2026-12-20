@@ -858,7 +858,11 @@ struct Late<'l, C> {
 
 impl<C: Call> Call for Late<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let reply = self.call.call(request)?;
+        self.call_noting(request, &mut || ())
+    }
+
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        let reply = self.call.call_noting(request, sent)?;
         self.at = self.at.wrapping_sub(1);
         if self.at != 0 {
             return Ok(reply);
@@ -3222,9 +3226,13 @@ struct Halting<C>(C);
 
 impl<C: Call> Call for Halting<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.call_noting(request, &mut || ())
+    }
+
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
         match request.op {
             Op::Invalidate => Err("the channel ended".to_owned()),
-            _ => self.0.call(request),
+            _ => self.0.call_noting(request, sent),
         }
     }
 }
@@ -8387,6 +8395,17 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
             });
         assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
         if refused {
+            let read = Record::read(dir, cycle.base(), 1);
+            match unreadable {
+                true => assert!(
+                    read.is_err(),
+                    "the record that stands for the start is one that its reader refuses: {read:?}"
+                ),
+                false => assert!(
+                    matches!(read, Ok(Some(_))),
+                    "the record that stood ahead of the fill reads: {read:?}"
+                ),
+            }
             assert_eq!(
                 cycle.ledger().lines.len(),
                 1,
@@ -8665,8 +8684,12 @@ struct Losing<'l, C> {
 
 impl<C: Call> Call for Losing<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.call_noting(request, &mut || ())
+    }
+
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
         self.sent.set(self.sent.get() + 1);
-        let reply = self.call.call(request)?;
+        let reply = self.call.call_noting(request, sent)?;
         match self.lost && self.sent.get() == 1 && reply.replied == Replied::Acked {
             true => Err("the channel ended".to_owned()),
             false => Ok(reply),
@@ -9621,10 +9644,11 @@ enum Stands {
 /// The relay is bound by the limit of the fill's wait for it. The fill sends every act and waits for the
 /// relay, and the owner's record first stands inside the second reading of the fill's clock, the wait's first.
 /// Where that reading passes the limit the record is not relayed, exit 1 and no line: with the watcher held
-/// until the wait is over, since the fill has closed the word, and with the fill's thread held across the
-/// limit while the watcher stands at its take, since the watcher asks in the wait and the fill grants only an
-/// ask that stood ahead of a reading inside the limit. Where the reading stands inside the limit, the fill
-/// grants the ask at a later reading and both lines stand, exit 0.
+/// until the wait is over, where the ask that the fill never granted and the fill's close of the word each
+/// keep the record off the output, so that row holds neither rule alone; and with the fill's thread held
+/// across the limit while the watcher stands at its take, since the watcher asks in the wait and the fill
+/// grants only an ask that it found standing ahead of a reading inside the limit. Where the reading stands
+/// inside the limit, the fill grants the ask at a later reading and both lines stand, exit 0.
 #[test]
 fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_is_not_relayed_and_one_inside_it_is()
  {
@@ -9914,7 +9938,11 @@ struct Strayed<'s, C> {
 
 impl<C: Call> Call for Strayed<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let mut reply = self.call.call(request)?;
+        self.call_noting(request, &mut || ())
+    }
+
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        let mut reply = self.call.call_noting(request, sent)?;
         if reply.replied == Replied::Acked {
             self.acked.set(self.acked.get() + 1);
             if Some(self.acked.get()) == self.at {
@@ -10087,8 +10115,12 @@ struct Asking<'a, C> {
 
 impl<C: Call> Call for Asking<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.call_noting(request, &mut || ())
+    }
+
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
         self.stood.borrow_mut().push(self.ask.exists());
-        self.call.call(request)
+        self.call.call_noting(request, sent)
     }
 }
 
