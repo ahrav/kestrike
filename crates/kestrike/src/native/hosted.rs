@@ -189,7 +189,13 @@
 //!   stream, which waits on its reader without bound while the start
 //!   holds its arena and its locks. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. These bounds
+//!   a contained start writes none of that log. A served start whose stop
+//!   returns with its release held and the stop's outcome absent, the
+//!   port's stop unproven, publishes its end record, with the stage that
+//!   held, and then parks its starter for good in place of ending: the
+//!   device may still reach the memory that release kept. It writes none
+//!   of the lines behind the record either, and keeps its memory and its
+//!   locks, so a `check` beside it reads `check:running`. These bounds
 //!   cover the lines this module writes for a start under its guard, and
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
@@ -213,7 +219,9 @@
 //! is the polling thread's of a service that links the library's start;
 //! the parked program owes its port no serving loop. Asked to contain,
 //! the start's supervisor parks the asking thread, the polling thread,
-//! with the process's memory held, and the starter waits on it for good.
+//! with the process's memory held, and the starter waits on it for good;
+//! a served start whose release held with its stop's outcome absent parks
+//! its starter the same way, behind its end record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, and a scripted count reader.
 
@@ -1412,6 +1420,13 @@ fn failed_at(refused: &StartError) -> String {
 /// unreported ready among it, is kept and returned behind the end
 /// record's publication, so a reader that takes no more of that stream
 /// delays no release and no record.
+///
+/// A stop whose release held with the stop's outcome absent does not
+/// return: the port's stop is unproven there, so the device may still
+/// reach the memory the release kept. The end record is published, with
+/// the stage that held, and the calling thread then parks for good, as
+/// the supervisor parks a thread asked to contain, so the process keeps
+/// that memory and its locks.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
@@ -1454,6 +1469,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         })
     };
     let mut unready = None;
+    // Whether the stop's release held with the stop's outcome absent.
+    let mut unproven = false;
     let (ready, refused, release, times) = match runtime::start_over(words.hosted(), reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
@@ -1476,7 +1493,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 ready.is_ok()
             };
             // The stop returns behind the release, which its polling thread runs.
-            (ready, None, runtime.stop().release, times)
+            let stopped = runtime.stop();
+            unproven = stopped.outcome.is_none() && stopped.release.is_err();
+            (ready, None, stopped.release, times)
         }
         Err(refused) => {
             let (release, times) = match &refused {
@@ -1508,6 +1527,10 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
+    // RECORDS: the end record stands first, so the exercise reads which stage held. The process then stays alive behind it, as under containment: the device may still reach the memory an unproven stop left, and an exit would hand that memory back.
+    if unproven {
+        hold("the release of the client's dataplane held with its port's stop unproven");
+    }
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());
     match &refused {

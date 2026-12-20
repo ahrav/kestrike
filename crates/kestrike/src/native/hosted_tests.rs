@@ -741,10 +741,36 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
     assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
+/// A `serve` over `state` whose release `plant` holds with the stop's
+/// outcome absent, on a thread of its own, reading `counts`. Such a start
+/// publishes its end record and then parks for good, so this returns once
+/// the thread has parked, with whether the end record stood at that
+/// moment, and fails where the thread ends in place of parking. The
+/// thread stays parked to the end of the test process, as the program's
+/// process stays alive; its handle is never dropped, so nothing detaches
+/// it.
+fn parked_behind_its_end_record(state: &Path, plant: Plant, counts: &[Option<Free>]) -> bool {
+    let (told, park) = mpsc::channel();
+    let (served, counts) = (state.to_owned(), counts.to_vec());
+    let start = std::thread::spawn(move || {
+        let end = served.join("end");
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |_: &str| {
+            let _ = told.send(end.exists());
+        })));
+        run_start("serve", &served, ROUTED, (None, Some(plant)), &counts, true);
+    });
+    let stood = park.recv_timeout(DEADLINE);
+    assert!(!start.is_finished(), "the start ended in place of parking");
+    std::mem::forget(start);
+    stood.expect("the start parks")
+}
+
 /// A `serve` ends otherwise than at 0 where a count did not return, rose
 /// or was unread, where the second count is no lower on every page size or
 /// names other sizes, where ready went unreported and where the release
-/// held; the end record says which.
+/// held; the end record says which. Where the release held with the
+/// stop's outcome absent, as at a pool, the start publishes that end
+/// record first and then parks in place of ending.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -785,8 +811,13 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
     ];
     for (counts, plant, ready, holds) in rows {
         let state = scratch("serve-refused");
-        let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
-        assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
+        if let Some(plant) = plant {
+            let stood = parked_behind_its_end_record(&state, plant, &counts);
+            assert!(stood, "the end record stands where the start parks");
+        } else {
+            let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
+            assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
+        }
         let end = record(&state, "end");
         let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, [&ready.to_string(), holds, "false"], "{counts:?}");
@@ -1562,8 +1593,10 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let _ = std::fs::remove_dir_all(&shared);
     }
 
-    let refused = Some(Plant::Refuse(ReleaseStage::Undo));
-    let held = start("check-held", "serve", ROUTED, refused, &three, true);
+    // A release held at the undo leaves the stop's outcome absent: the start publishes its end record and parks behind it.
+    let held = scratch("check-held");
+    let refused = Plant::Refuse(ReleaseStage::Undo);
+    assert!(parked_behind_its_end_record(&held, refused, &three));
     assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
     let unequal = line(&held, free(9));
     assert_eq!(

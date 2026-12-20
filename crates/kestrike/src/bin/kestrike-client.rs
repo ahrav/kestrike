@@ -223,7 +223,7 @@
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
-//! error stream; for a start that ran, the `END` line and the `end` record
+//! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
@@ -279,6 +279,17 @@
 //! reaches no journal. Under the unit that park ends at the
 //! service manager's stop timeout; a `start-fail`, which runs under no
 //! unit, parks until it is killed.
+//!
+//! A `serve` whose stop returns with its release held and the port's stop
+//! unproven, which is every hold at or ahead of the registration's undo,
+//! publishes its `end` record first, with `held` naming the stage, and
+//! then parks the same way in place of exiting at 1: the device may still
+//! reach the memory that release kept. It prints no `END` line and none of
+//! the lines behind the record. The parked process keeps its locks, so a
+//! `check` beside it answers `check:running`; `check:release` is the
+//! answer once that process has ended. A release held behind the proven
+//! stop, at the port's close or a later stage, ends the start at 1 as
+//! before.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
