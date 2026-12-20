@@ -9899,7 +9899,8 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
 /// delta region, a header that is the first payload write below the one before it, and a suffix block
 /// over a unit that a write ahead of the fill settled. A record of a hold that states no regions does
 /// not replay, and neither does one whose line of them stands behind another line, names another
-/// instant than its header or states an edge that is no unit's first byte.
+/// instant than its header, states an edge that is no unit's first byte or states the payload's edge
+/// below the delta region's.
 #[test]
 fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s_regions() {
     use crate::failover::records::ACTIVATION_UNIT;
@@ -10118,6 +10119,12 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
     assert!(
         off.contains("line 2") && off.contains("is no line of the record"),
         "{off}"
+    );
+    // Two edges of units' first bytes, the payload's below the delta region's: regions of no layout.
+    let inverted = why(record_under((regions.1, regions.0), &lines));
+    assert!(
+        inverted.contains("line 2") && inverted.contains("is no line of the record"),
+        "{inverted}"
     );
 }
 

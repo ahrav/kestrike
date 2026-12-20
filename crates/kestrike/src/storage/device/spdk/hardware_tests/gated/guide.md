@@ -284,7 +284,8 @@ A reader takes the record by these rules.
   first behind the header: the first byte of the delta region and the first byte of the payload, under
   the header's instant. The record states them itself, bound to its tenure by its header, and no reader
   sizes them again from a later start's words. An `armed` line at another place, one that names another
-  instant than the header, and one whose `delta` or `payload` is no first byte of a unit refuse the
+  instant than the header, one whose `delta` or `payload` is no first byte of a unit and one whose
+  `payload` lies below its `delta` refuse the
   record. A record whose last line is a `held` line and that states no `armed` line does not replay.
 - A hold's write is the first its state names, and a record whose lines state otherwise does not replay:
   the held write lies elsewhere than its state names its write under the regions of the `armed` line,

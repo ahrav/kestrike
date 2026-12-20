@@ -531,7 +531,8 @@ impl Parked {
 /// armed, and the regions the hold was armed by, the first byte of the delta region and the first byte
 /// of the payload ([`super::hold::Writes::regioned`]). `None` for a line of another form, an instant of
 /// no name, and an edge that is no byte a layout's regions begin at: each is a whole number of units,
-/// and the delta region begins at or past the first checkpoint slot's unit.
+/// the delta region begins at or past the first checkpoint slot's unit, and the payload begins at or
+/// past the delta region's first byte.
 fn armed_by(line: &Value) -> Option<(Instant, (u64, u64))> {
     let armed = line.get("armed")?.as_object()?;
     let instant = Instant::parse(armed.get("instant")?.as_str()?)?;
@@ -542,7 +543,7 @@ fn armed_by(line: &Value) -> Option<(Instant, (u64, u64))> {
             .filter(|edge| edge % PIECE as u64 == 0)
     };
     let (delta, payload) = (edge("delta")?, edge("payload")?);
-    let placed = delta >= FIRST_SLOT_UNIT * PIECE as u64;
+    let placed = delta >= FIRST_SLOT_UNIT * PIECE as u64 && payload >= delta;
     (armed.len() == 3 && placed).then_some((instant, (delta, payload)))
 }
 
