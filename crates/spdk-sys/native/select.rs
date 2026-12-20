@@ -5,6 +5,7 @@
 //! [`install_patches`] reads the build record that the controlled build left
 //! in the install itself, which is no install record of the checkout.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -226,15 +227,17 @@ pub fn install_patches(directory: &str) -> Option<Recorded> {
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of
-/// `SPDK_SYS_ARCHIVES`, by which the lane that starts the build states the
-/// SHA-256 of the `Archive: ` lines it measured of the install's library
-/// directory, and `archives` the SHA-256 of the record's own
-/// [`Recorded::archives`], `None` for a record that holds no such line. The
-/// two are held to one digest wherever the variable is set. With the
-/// variable unset nothing states the linked archives, and the record is
-/// bound to them by its place under the install's prefix alone.
-pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&str>) -> Option<String> {
-    match measured {
+/// `SPDK_SYS_ARCHIVES` as the environment holds it, by which the lane that
+/// starts the build states the SHA-256 of the `Archive: ` lines it measured
+/// of the install's library directory, and `archives` the SHA-256 of the
+/// record's own [`Recorded::archives`], `None` for a record that holds no
+/// such line. The two are held to one digest wherever the variable is set.
+/// With the variable unset nothing states the linked archives, and the
+/// record is bound to them by its place under the install's prefix alone.
+/// The variable is read as Cargo keys a rerun on it, as text: a value that
+/// is no UTF-8 reads as unset, so one key of Cargo's gives one result.
+pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&OsStr>) -> Option<String> {
+    match measured.and_then(OsStr::to_str) {
         Some(measured) => (archives == Some(measured)).then_some(patches),
         None => Some(patches),
     }

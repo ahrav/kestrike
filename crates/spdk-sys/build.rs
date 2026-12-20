@@ -34,7 +34,8 @@
 //! digest on only where the record describes the linked archives: where the
 //! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
 //! SHA-256 of the record's `Archive: ` lines is that value, and with the
-//! variable unset the record is bound to the archives by its place under the
+//! variable unset, or set to a value that is no UTF-8, which Cargo keys as
+//! unset, the record is bound to the archives by its place under the
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
 //! prefix and each linked archive to a file under it. The second,
@@ -247,9 +248,9 @@ fn main() {
             && plan.system.iter().filter(searched).all(inside)
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
-    // own `Archive: ` lines.
-    let measured =
-        env::var_os("SPDK_SYS_ARCHIVES").map(|value| value.to_string_lossy().into_owned());
+    // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
+    // keys the rerun on it.
+    let measured = env::var_os("SPDK_SYS_ARCHIVES");
     let installed = recorded.filter(|_| own).and_then(|recorded| {
         let archives = recorded.archives.as_bytes();
         let archives = (!archives.is_empty()).then(|| sha256::hex(archives));

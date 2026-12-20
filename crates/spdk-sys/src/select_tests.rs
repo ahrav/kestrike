@@ -656,6 +656,7 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
 /// SHA-256 of those lines and where the lane states no measure, and is withheld for another
 /// measure, for a measure of no bytes and for a record with no such line under any measure.
+/// A measure that is no UTF-8 gives what no measure gives, as Cargo keys the variable.
 /// The opener reads the type again of the file it opened: it hands on no opened FIFO, which it
 /// does not wait on, and no opened directory, and it hands on an opened record.
 #[test]
@@ -709,8 +710,18 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         assert_eq!(lines, Some(archives), "{text:?}");
     }
     // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
-    // record's `Archive: ` lines, and with no measure stated.
-    let handed = |archives, measured| agreed(APPLIED.to_string(), archives, measured);
+    // record's `Archive: ` lines, and with no measure stated. A value that is no UTF-8 is read as
+    // Cargo keys it, as no value.
+    let handed =
+        |archives, measured: Option<&OsStr>| agreed(APPLIED.to_string(), archives, measured);
+    let unread = std::os::unix::ffi::OsStrExt::from_bytes(&[0x66, 0xff][..]);
+    for archives in [Some(INPUTS), None] {
+        assert_eq!(
+            handed(archives, Some(unread)),
+            handed(archives, None),
+            "{archives:?} under a value that is no UTF-8"
+        );
+    }
     for (archives, measured, agrees) in [
         (Some(INPUTS), Some(INPUTS), true),
         (Some(INPUTS), None, true),
@@ -722,7 +733,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     ] {
         let row = std::format!("{archives:?} under {measured:?}");
         assert_eq!(
-            handed(archives, measured),
+            handed(archives, measured.map(OsStr::new)),
             agrees.then(|| APPLIED.to_string()),
             "{row}"
         );
