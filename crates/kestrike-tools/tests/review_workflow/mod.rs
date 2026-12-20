@@ -620,7 +620,7 @@ fn commands(step: &str) -> String {
 
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
-const FORMAT_BODY: &str = "d82bed77820a258904fc1b13dc69f877e4578b8e59c2ede781f942bec0d35607";
+const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "1a0d7abacacaad36234a06863d0b0e193997d857a5b3c80d37bdcf280c9a80c8";
+const PROMPT: &str = "6e9146e71209e4bda6ad174d0423777c5c50dc263a0a44703faaac74f3f01517";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -1664,13 +1664,19 @@ fn rustfmt_alone(workflow: &Workflow) {
         body.contains(r#"rustfmt --check --edition 2024 -- > "$RUNNER_TEMP/review/rustfmt.txt""#),
         "the body ends rustfmt's own arguments with `--`: {body}"
     );
-    // A gitlink is no Rust file whatever its name ends in, and git takes its handling of one in a diff
-    // from the checked-out `.gitmodules`, which is the head's, unless the command line names it.
-    // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
-    let listed = r#"git diff -z --ignore-submodules=all --name-only --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' > "$RUNNER_TEMP/review/changed-rust-files""#;
+    // rustfmt follows a symbolic link and answers a directory with an error, so the list holds the
+    // regular files among the changed paths, by each entry's mode at the head: a symbolic link, a
+    // gitlink and a path that the head turns from a file into a gitlink stay out. git takes its
+    // handling of a gitlink in a diff from the checked-out `.gitmodules`, which is the head's,
+    // unless the command line names it. `-z` with `xargs -0` passes a name as it is, and a count of
+    // the diffs reads the body whole, since a line that starts with `#` can stand inside a quoted
+    // text that the shell expands.
+    let listed = r#"git diff -z --raw --no-renames --ignore-submodules=all --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' | sed -z -n -E '/^:[0-7]+ 100(644|755) /{n;p;d};n' > "$RUNNER_TEMP/review/changed-rust-files""#;
+    let raw = after_run(&step);
     assert!(
-        body.contains(listed) && body.matches("git diff ").count() == 1,
-        "the body lists the changed Rust files with one diff, which takes `--ignore-submodules=all`: {body}"
+        body.contains(listed) && raw.matches("git diff ").count() == 1,
+        "the body lists the regular Rust files that the head changes, from one diff, which takes \
+         `--ignore-submodules=all`: {raw}"
     );
     assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
@@ -1742,10 +1748,12 @@ fn anchored(workflow: &Workflow) {
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
     // It can refuse a line at the head for the same cause, and a file can have no line at the head,
     // no other changed line or no line on either side of the diff. A finding's first anchor has one
-    // fallback, which is another line than the refused one, and the summary takes a finding whose
-    // fallback has no target or is refused as well, so no finding waits on a line that takes an
-    // anchor. A finding on a file with no line at all goes into the summary with no inline call,
-    // and the summary gives each finding it takes the fields of an inline comment.
+    // fallback, which is another line than the refused one. The summary takes a finding whose
+    // left-side anchor is refused in a file with no line at the head, one whose head-side fallback
+    // has no target, and one whose fallback anchor is refused as well, so no finding waits on a
+    // line that takes an anchor and no refusal has two places. A finding on an empty file that the
+    // diff adds or deletes goes into the summary with no inline call, and the summary gives each
+    // finding it takes the fields of an inline comment.
     let refused = [
         "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
          that exists at the head commit and names the deleted line.",
@@ -1753,10 +1761,11 @@ fn anchored(workflow: &Workflow) {
          refused, the finding anchors to the nearest other changed line of the same file at that \
          commit and names its own line.",
         "Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted \
-         file has none, the finding goes into the summary of step 5, and so does a finding whose \
-         fallback finds no other changed line or whose fallback anchor is refused too.",
-        "A finding on a file with no line on either side of the diff, as an empty file that is \
-         added or deleted has none, goes into that summary with no inline call.",
+         file has none, the finding goes into the summary of step 5.",
+        "So does a finding whose refused first anchor is on a line at the head commit where the \
+         file has no other changed line, and a finding whose fallback anchor is refused too.",
+        "A finding on an empty file that the diff adds or deletes, which has no line on either \
+         side of the diff, goes into that summary with no inline call.",
         "The summary gives each finding it takes this way its file, its own line where it has \
          one, named as a deleted line where it is one, and the severity, evidence, consequence \
          and smallest fix that an inline comment carries.",
@@ -1788,11 +1797,17 @@ fn restored_paths(workflow: &Workflow) {
         "the prompt names the eight restored paths: {}",
         workflow.prompt
     );
-    // The list is a copy of the action's own at one commit, so the case holds that commit beside it.
-    let pin =
-        "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b\n";
-    assert!(
-        workflow.text.contains(pin),
+    // The list is a copy of the action's own at one commit, so the case holds the commit that the
+    // action's step uses beside it: the line that starts that step, which no comment line can be.
+    let uses: Vec<&str> = workflow
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with(&format!("      - uses: {ACTION}")))
+        .collect();
+    assert_eq!(
+        uses,
+        ["      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"],
         "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
          at the new commit, and bring the prompt's list and this case to it"
     );

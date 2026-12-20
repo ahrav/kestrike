@@ -875,19 +875,27 @@ fn a_format_check_without_the_terminator_ahead_of_its_file_names_is_refused() {
 }
 
 /// git takes its handling of a gitlink in a diff from the checked-out `.gitmodules`, which is the
-/// head's, unless the command line names it, and a gitlink whose name ends in `.rs` is no Rust file:
-/// the list of the changed Rust files takes `--ignore-submodules=all`.
+/// head's, unless the command line names it, and rustfmt follows a symbolic link and answers a
+/// directory with an error: the list of the changed Rust files comes from one diff that takes
+/// `--ignore-submodules=all` and holds the entries whose mode at the head is a regular file's. A
+/// body whose diff lacks the option, one whose filter keeps every mode, and one with a second diff
+/// on a line that starts with `#` inside a quoted text are each refused.
 #[test]
-fn a_list_of_changed_rust_files_that_follows_the_heads_submodule_settings_is_refused() {
+fn a_list_of_changed_rust_files_that_follows_the_heads_settings_or_keeps_every_mode_is_refused() {
+    let listed = "the body lists the regular Rust files that the head changes, from one diff, which \
+                  takes `--ignore-submodules=all`";
+    let read = "          merge_base=$(cat \"$RUNNER_TEMP/review/merge-base\")\n";
+    let second = format!("{read}          note=\"\n          # $(git diff --stat)\"\n");
     refuses(
         rustfmt_alone,
-        &[(
-            &[(
-                "git diff -z --ignore-submodules=all --name-only",
-                "git diff -z --name-only",
-            )],
-            "the body lists the changed Rust files with one diff, which takes `--ignore-submodules=all`",
-        )],
+        &[
+            (
+                &[("--no-renames --ignore-submodules=all", "--no-renames")],
+                listed,
+            ),
+            (&[("100(644|755)", "[0-7]+")], listed),
+            (&[(read, &second)], listed),
+        ],
     );
 }
 

@@ -127,21 +127,26 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted" > "$RUNNER_TEMP/review/review-comments.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted" > "$RUNNER_TEMP/review/issue-comments.json"
 
-      # rustfmt alone reads only the sources and rustfmt.toml. cargo-fmt would
+      # rustfmt alone runs no program of the pull request: it reads the listed
+      # sources, the module files they declare, which a `#[path]` attribute can
+      # name outside the checkout, and rustfmt.toml. cargo-fmt would
       # run `cargo metadata`, which executes the rustc a PR-supplied
       # .cargo/config.toml names, and this step runs before the action with no
       # secret in its environment. The explicit toolchain ignores a PR-supplied
       # rust-toolchain file. `--` ends rustfmt's own arguments, so a changed file
       # whose name opens with a hyphen is read as a file. The list of the changed
-      # Rust files takes `--ignore-submodules=all`: a gitlink is no Rust file
-      # whatever its name ends in, and without the option the head's
-      # `.gitmodules` decides whether a moved or an added gitlink is listed. A
-      # path that the head turns from a file into a gitlink is still listed.
+      # Rust files holds regular files alone, by each entry's mode at the head:
+      # rustfmt follows a symbolic link and answers a directory with an error, so
+      # a link, a gitlink and a path that the head turns from a file into a
+      # gitlink stay out. The list's diff takes `--ignore-submodules=all`, since
+      # git would otherwise take its handling of a gitlink from the head's
+      # `.gitmodules`, and `--no-renames`, so that each entry is one record of
+      # its modes and one of its path.
       - name: Rust format check
         run: |
           set -euo pipefail
           merge_base=$(cat "$RUNNER_TEMP/review/merge-base")
-          git diff -z --ignore-submodules=all --name-only --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' > "$RUNNER_TEMP/review/changed-rust-files"
+          git diff -z --raw --no-renames --ignore-submodules=all --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' | sed -z -n -E '/^:[0-7]+ 100(644|755) /{n;p;d};n' > "$RUNNER_TEMP/review/changed-rust-files"
           if [ -s "$RUNNER_TEMP/review/changed-rust-files" ]; then
             status=0
             xargs -0 -a "$RUNNER_TEMP/review/changed-rust-files" \
@@ -169,7 +174,7 @@ jobs:
             1. Read REVIEW.md and AGENTS.md at the repository root. REVIEW.md is the review policy, except that this run posts its findings: steps 4 and 5 replace "Stay read-only." and "Return review findings without posting comments or mutating issues."
             2. Read this run's diff from `${{ runner.temp }}/review/pr.diff`; the workflow generated it from the merge base and the head commit. `${{ runner.temp }}/review/pr.files` lists every path the diff touches, one on each line and none shortened: a renamed file stands under both of its names, and a name with a byte outside ASCII, a control character, a double quote or a backslash stands in git's quoted form, as in the diff's headers. `${{ runner.temp }}/review/pr.diffstat` holds the diff's stat, which shortens a long path. Read surrounding code, callers, and tests in the checkout as REVIEW.md asks. When the diff changes Rust, `${{ runner.temp }}/review/rustfmt.txt` holds the workflow's rustfmt check of the changed files with the pinned toolchain, ending in its exit status; report that result as the formatting check. Build, clippy, and test verification were not run; say so.
             3. Findings already posted on this PR are in `${{ runner.temp }}/review/review-comments.json` (inline) and `${{ runner.temp }}/review/issue-comments.json` (top-level). The workflow keeps the comments of the repository's owner, members, collaborators and installed apps. Read both files before posting anything. Do not repeat a finding that is already posted and still applies. A finding the latest commits fixed needs no new comment.
-            4. Post each new finding as an inline comment with mcp__github_inline_comment__create_inline_comment, with severity, evidence, consequence, and smallest fix. Pass commit_id ${{ github.event.pull_request.head.sha }} on every call. For a line that exists at that commit, use its line number there. For a deleted line, pass side LEFT with the line number from the old file. Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file that exists at the head commit and names the deleted line. Where a finding's first anchor is on a line that exists at the head commit and is refused, the finding anchors to the nearest other changed line of the same file at that commit and names its own line. Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted file has none, the finding goes into the summary of step 5, and so does a finding whose fallback finds no other changed line or whose fallback anchor is refused too. A finding on a file with no line on either side of the diff, as an empty file that is added or deleted has none, goes into that summary with no inline call. The summary gives each finding it takes this way its file, its own line where it has one, named as a deleted line where it is one, and the severity, evidence, consequence and smallest fix that an inline comment carries. A finding in unchanged code, such as an unfixed sibling, anchors to the changed line that reaches or fixes it and names its own location.
+            4. Post each new finding as an inline comment with mcp__github_inline_comment__create_inline_comment, with severity, evidence, consequence, and smallest fix. Pass commit_id ${{ github.event.pull_request.head.sha }} on every call. For a line that exists at that commit, use its line number there. For a deleted line, pass side LEFT with the line number from the old file. Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file that exists at the head commit and names the deleted line. Where a finding's first anchor is on a line that exists at the head commit and is refused, the finding anchors to the nearest other changed line of the same file at that commit and names its own line. Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted file has none, the finding goes into the summary of step 5. So does a finding whose refused first anchor is on a line at the head commit where the file has no other changed line, and a finding whose fallback anchor is refused too. A finding on an empty file that the diff adds or deletes, which has no line on either side of the diff, goes into that summary with no inline call. The summary gives each finding it takes this way its file, its own line where it has one, named as a deleted line where it is one, and the severity, evidence, consequence and smallest fix that an inline comment carries. A finding in unchanged code, such as an unfixed sibling, anchors to the changed line that reaches or fixes it and names its own location.
             5. Finish by returning the summary in the structured output's `summary` field; the workflow posts it as a comment. Head it "Code review for <first 7 chars of the head commit>". Give counts of new findings by severity, and say "No new issues found" when there are none.
 
             Posting inline comments is the only write this run allows. Do not commit, push, edit files, or change issues or tracker state.
