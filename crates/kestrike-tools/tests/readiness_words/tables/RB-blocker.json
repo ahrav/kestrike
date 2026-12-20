@@ -969,7 +969,7 @@
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"row": "Revision"}],
-   "equals": "4"},
+   "equals": "5"},
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"cells": "shard-silent", "cell": 3}],
@@ -1146,5 +1146,9 @@
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [],
    "count": {".filter(|entry| !entry.held_unrefused_load())": 2},
-   "in": ["let reports_omitted = |report: &HostReport| {\n            (report.entries.iter())\n                .filter(|entry| !entry.held_unrefused_load())"]}
+   "in": ["let reports_omitted = |report: &HostReport| {\n            (report.entries.iter())\n                .filter(|entry| !entry.held_unrefused_load())"]},
+  {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [{"step": "D1", "field": "Action"}],
+   "in": ["A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable`, `collided`, `metadata-failed` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3."]}
 ]}

@@ -1285,7 +1285,7 @@
   {"case": "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"section": "## An owner entry that reads `entries.metadata` `other-device` or `blank-device`"}],
-   "in": ["No row reads either label.", "A bring-up that holds at its root gate hands over no final status: the bring-up hands one over for a warm load that ended refused, and the serving loop builds its entries over a volume that opened. So no host report of this build carries an owner entry with either label, and `shard-blocked` counts no shard for it.", "Where a report carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open RB-blocker at step 1 for the shard", "[its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)", "Neither label alone shows which device stands behind the name: retain both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the record."]},
+   "in": ["No row reads either label.", "A bring-up that holds at its root gate hands over no final status: the bring-up hands one over for a warm load that ended refused, `collided` or `metadata-failed`, and the serving loop builds its entries over a volume that opened. So no host report of this build carries an owner entry with either label, and `shard-blocked` counts no shard for it.", "Where a report carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open RB-blocker at step 1 for the shard", "[its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)", "Neither label alone shows which device stands behind the name: retain both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the record."]},
   {"case": "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A volume whose stored format this build refuses"}],
@@ -3025,5 +3025,9 @@
    "document": "docs/runbooks/failover/index.json",
    "region": [{"member": ["entries", {"id": "RB-hold-device"}, "actions", "*", "symbol"]}],
    "in": ["pub fn device_acceptance",
-          "pub(crate) fn hold"]}
+          "pub(crate) fn hold"]},
+  {"case": "the_committed_telemetry_guide_reads_the_health_bit_past_the_final_status_of_a_hold_on_a_collided_or_metadata_failed_load",
+   "document": "docs/runbooks/failover/RB-route-telemetry.md",
+   "region": [{"cells": "producer-missing", "cell": 4}],
+   "in": ["The final status of a bring-up held on a `collided` or `metadata-failed` load, whose entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt (`Agent::receive`), so the bit and the grace read by the statuses the agent kept ahead of it."]}
 ]}

@@ -236,7 +236,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
+  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable`, `collided`, `metadata-failed` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
   An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair its record's
   label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
   open no provider case by step D2 for it.

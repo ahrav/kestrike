@@ -151,7 +151,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "39"},
+   "equals": "40"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Global abort"}],
@@ -1113,5 +1113,9 @@
   {"case": "a_committed_activation_states_the_open_gate_end_of_a_failed_per_release_entry",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "11", "field": "Deviation"}],
-   "in": ["apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed"]}
+   "in": ["apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed"]},
+  {"case": "a_committed_activation_counts_the_grace_past_the_final_status_of_a_hold_on_a_collided_or_metadata_failed_load",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": ["The final status of a bring-up held on a `collided` or `metadata-failed` load, whose entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt, so the bit and the grace read by the statuses the agent kept ahead of it."]}
 ]}

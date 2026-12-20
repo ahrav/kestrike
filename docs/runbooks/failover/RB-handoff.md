@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -174,7 +174,10 @@
   empty list shows no end of a move and counts as unread.
   `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
-  included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
+  included, other than in an entry that reads `entries.metadata` `collided` or `metadata-failed` with no
+  `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1 (`Gate::check`), so the gate cannot read that shard's pair; or the
+  report the loop holds of any zone
   host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this
   gate, which keeps the name, and the zone's volume listing shows the owner host's instance or the
   target's attached to that volume, or cannot show that volume's attachments; or the gate holds an unreleased
@@ -320,7 +323,10 @@
   retry scan ends at the first retry it admits. A
   late check that reaches the inventory tests refuses the retry `inventory` while a fresh report of the owner
   host or of the target lists a volume of a shard the directory omits whose `entries.volume_state` reads neither
-  `retired` nor `deleted` (`Gate::check_in_place`), and under each other cause of step 2's `inventory`: for either
+  `retired` nor `deleted`, other than in an entry that reads `entries.metadata` `collided` or `metadata-failed`
+  with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1 (`Gate::check_in_place`), and under each other cause of step 2's
+  `inventory`: for either
   the owner host or the target, the volume listing shows its instance attached to a volume named under such a
   shard, or cannot show that volume's attachments, unless that host's fresh report lists the volume solely as
   `retired` or `deleted`; the gate holds an unreleased action on such a shard with that action's volume unnamed,
@@ -540,7 +546,10 @@
   or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, halts
   `load-damage`. So a target that reads `serving` with a served count and one of these is not released, and neither
   is a target whose warm load ended refused, which holds and serves nothing: read those six fields with condition
-  4, and follow [RB-wave](RB-wave.md) step 5 for the halt.
+  4, and follow [RB-wave](RB-wave.md) step 5 for the halt. An entry that reads `entries.metadata` `collided` or
+  `metadata-failed` with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof
+  of [RB-hold-device](RB-hold-device.md) step D1 ends the grade inconclusive ahead of the four readings, so
+  none of them halts the gate on it (`graded` in `failover/rollout/grade.rs`).
 
   A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
