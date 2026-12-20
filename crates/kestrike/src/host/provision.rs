@@ -46,10 +46,11 @@
 //!   the key file's staging name beside the key file
 //!   ([`removed_entry`]), so neither command removes an entry its own paths run through.
 //! - REMOVES-RECORDS-ALONE: ahead of its first write [`Provision::written`] looks at the staging name of
-//!   each file it is about to write, which the record write removes first, with no link followed, and ends
-//!   short where an entry that is no regular file stands there: a link or a directory under a staging name
-//!   is no staging file of the writer's, and it stands as it was. A reset holds the local records it
-//!   removes to the same rule ahead of its first removal.
+//!   each file it writes. It treats a regular staging file with one link owned by the caller's effective
+//!   user as residue from an interrupted write: under the owner lock, the provision unlinks the file through
+//!   the held directory and syncs that directory before the write. Any other entry ends the provision with
+//!   `Staged` and remains unchanged. A failed user read, unlink or sync ends it with `Unremoved`. A reset
+//!   requires every targeted local record to be a regular file before its first removal.
 //! - ONLY-WHEN-ABSENT: [`Provision::written`] writes a file only where its name links nothing, the two files of
 //!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. The
 //!   publication holds the rule itself: each file is published by the record writer's create-only form, a
@@ -121,6 +122,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
+use crate::bind::record_step::{RecordStep, step};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME,
     Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
@@ -502,6 +504,9 @@ enum Unprovisioned {
     /// REMOVES-RECORDS-ALONE: the staging name of this file, which its write removes first, links an entry
     /// that is no regular file.
     Staged(File),
+    /// Provisioning failed to remove the stale staging file for `File`. The `String` contains the error
+    /// message.
+    Unremoved(File, String),
     /// An assignment stands and no host key does: a new key would leave the assignment unverifiable.
     Orphaned,
     /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
@@ -552,7 +557,11 @@ impl fmt::Display for Unprovisioned {
             Self::Look(file) => write!(f, "the name of {file} cannot be read"),
             Self::Staged(file) => write!(
                 f,
-                "the staging name of {file} links an entry that is no regular file, which a record write would remove; it stands as it was and nothing is written"
+                "the staging name of {file} links an entry that is no regular file, a regular file with more than one link or another user's regular file; it stands as it was and nothing is written"
+            ),
+            Self::Unremoved(file, why) => write!(
+                f,
+                "the staging name of {file} links a staging file of this user's, and its removal ahead of the write failed: {why}; nothing is written"
             ),
             Self::Orphaned => f.write_str(
                 "an assignment stands with no host key, and a new key would not verify it",
@@ -966,23 +975,46 @@ impl Provision {
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
-        // A record write removes the entry under its file's staging name first. The look is the write's own,
-        // by a held directory and the name: the key file's through a descriptor of its directory, as the
-        // write creates the staging file, and the two files of the state directory through the lock's.
         let staged = |file: File, name: &OsStr| -> Result<(), Unprovisioned> {
             let mut staging = name.to_owned();
             staging.push(STAGING_SUFFIX);
-            let looked = match file {
-                File::Keys => HeldDirectory::containing(&self.keys)
-                    .and_then(|(above, _)| above.link_metadata(&staging)),
-                File::HostKey | File::Assignment => directory.link_metadata(&staging),
+            let containing;
+            let above = match file {
+                File::Keys => {
+                    let held = HeldDirectory::containing(&self.keys);
+                    containing = held.map_err(|_| Unprovisioned::Look(file))?.0;
+                    &containing
+                }
+                File::HostKey | File::Assignment => directory,
             };
-            match looked {
-                Ok(entry) if entry.file_type().is_file() => Ok(()),
-                Ok(_) => Err(Unprovisioned::Staged(file)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err(Unprovisioned::Look(file)),
+            let entry = match above.link_metadata(&staging) {
+                Ok(entry) => entry,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(Unprovisioned::Look(file)),
+            };
+            if !entry.file_type().is_file() || entry.nlink() != 1 {
+                return Err(Unprovisioned::Staged(file));
             }
+            let unremoved = |why: String| Unprovisioned::Unremoved(file, why);
+            let user = user().map_err(|_| {
+                let why = "the calling thread's effective user cannot be read, and the file stands as it was";
+                unremoved(why.into())
+            })?;
+            if entry.uid() != user {
+                return Err(Unprovisioned::Staged(file));
+            }
+            match step(RecordStep::Unlink, || above.unlink(&staging)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    let why = format!("the unlink failed, and the file stands as it was: {error}");
+                    return Err(unremoved(why));
+                }
+                _ => {}
+            }
+            Mappings::sync_in(above).map_err(|error| {
+                unremoved(format!(
+                    "the file is unlinked, and the sync of its directory behind the unlink failed: {error}"
+                ))
+            })
         };
         let writes = [
             (keys_absent, File::Keys, self.keys.file_name()),
