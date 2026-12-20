@@ -308,7 +308,7 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
         module: once("--module")?,
         selection,
     };
-    if let Some(unfit) = asked.unfit() {
+    if let Some(unfit) = asked.unfit("the command's words name") {
         return Err(refusal(format!("row takes --module by the job: {unfit}")));
     }
     if !asked.whole() {
@@ -704,11 +704,11 @@ pub(super) fn verdict(
 }
 
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
-/// receipt the lane's receipt step saved in the run's evidence and with the judge's module,
-/// so that `credit` holds the run's receipt to the module the row names: the stored run whose evidence
+/// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
 /// own recipe in a clean scratch copy of the judged
-/// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
+/// commit, which is removed behind the judgment. It hands `credit` the judge's module, so
+/// that `credit` holds the run's receipt to the module the row names. A recipe that a signal interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
 fn live(

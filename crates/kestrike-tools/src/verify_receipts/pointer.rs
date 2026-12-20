@@ -200,19 +200,21 @@ fn library_gap(inventory: &Value, package: &str) -> Option<String> {
 /// record and for exact tests alike; or, for a record of a keyed job, `record`, the module is
 /// another than the record's own `module`, or the record states none. A module whose run
 /// would credit the record under `credit`'s rule, as a `scheduled` profile's covers a `pr`
-/// record, is refused as another: a row names the module of its record.
+/// record, is refused as another: a row names the module of its record. The record's module
+/// is any text of the catalog, so the refusal shows it quoted and cut, by [`shown`].
 fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
-    if let Some(unfit) = named.unfit() {
+    if let Some(unfit) = named.unfit("its judge names") {
         return Some(unfit);
     }
     let (module, linked) = (named.module?, named.record()?);
     match record.and_then(|record| text(record, "module")) {
         Some(own) if own == module => None,
         Some(own) => Some(format!(
-            "its judge names the module {module}, and its record {linked} states the module {own}"
+            "its judge names the module {module:?}, and its record {linked} states the module {}",
+            shown(own)
         )),
         None => Some(format!(
-            "its judge names the module {module}, and its record {linked} states no module"
+            "its judge names the module {module:?}, and its record {linked} states no module"
         )),
     }
 }

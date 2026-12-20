@@ -1,5 +1,5 @@
 //! The second judgment starts a judge after every catalog record passes the shape rule, and
-//! `receipt`, `credit` and `admit` take the last of two modules.
+//! `receipt` and `credit` take the last of two modules.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -162,11 +162,10 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
     assert_eq!(reason, cut(line.chars().count() - 256));
 }
 
-/// `receipt`, `credit` and `admit` take the last of two modules: the reader keeps each
-/// occurrence of the option, which `row` reads to refuse a second, and the three read the
-/// last.
+/// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
+/// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
 #[test]
-fn receipt_credit_and_admit_take_the_last_of_two_modules() {
+fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
     let read = |words: &[&str]| {
         let words: Vec<OsString> = words.iter().map(OsString::from).collect();
         match parse(&words) {
@@ -174,22 +173,12 @@ fn receipt_credit_and_admit_take_the_last_of_two_modules() {
             other => panic!("the reader refuses {words:?}: {other:?}"),
         }
     };
-    let twice = [
-        "--module",
-        "a_model",
-        "--evidence",
-        "e",
-        "--module",
-        "b_model",
-    ];
+    let twice = ["--module", "a_model", "--module", "b_model"];
     for command in ["receipt", "credit"] {
-        let values = read(&[&[command, "--job", "loom"], &twice[..]].concat());
+        let lane = [command, "--job", "loom", "--evidence", "e"];
+        let values = read(&[&lane[..], &twice].concat());
         let (_, _, module, ..) = request(&values).expect("the words are a lane's request");
         assert_eq!(module, Some(Text::from("b_model")), "{command}");
     }
-    let values = read(&[
-        "admit", "--job", "loom", twice[0], twice[1], twice[4], twice[5],
-    ]);
-    let last = values.get("--module").and_then(|module| module.to_str());
-    assert_eq!(last, Some("b_model"));
+    read(&[&["admit", "--job", "loom"], &twice[..]].concat());
 }

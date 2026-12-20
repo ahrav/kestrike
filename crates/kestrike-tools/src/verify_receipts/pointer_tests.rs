@@ -46,7 +46,8 @@ fn object(text: &str) -> Object {
 /// no module keys and, with the module's word, for each keyed job it names, which are the jobs
 /// of the options' check. A judge names a module in one place, behind its job, and gives it
 /// back there in its words: a module ahead of the job or behind the selection, a second
-/// module and a module with no value name nothing. The reader takes a module behind any job,
+/// module, a module with no value and one that the command's reader takes as an option name
+/// nothing. The reader takes a module behind any job,
 /// and the rule beside it says which fits. The literal words of three standing judges, a
 /// record's and exact tests' of the `workspace` lane and a record's of the `quint` lane, are
 /// the words the reader gives back, which a receipt holds as its `command`. Each value is a
@@ -131,15 +132,22 @@ fn a_judge_is_read_in_its_forms_alone() {
             stated,
             "a keyed judge's round trip"
         );
-        assert_eq!(named.unfit(), None, "{job}");
+        assert_eq!(named.unfit("its judge names"), None, "{job}");
         let bare = filled(format!("{opening} {record}"), job);
         let bare = judge_of(&bare).expect("a judge with no module reads");
-        assert!(bare.unfit().is_some(), "{job} with no module");
+        assert!(
+            bare.unfit("its judge names").is_some(),
+            "{job} with no module"
+        );
     }
     let spare = filled(format!("{opening} {module} {record}"), "quint");
     let spare = judge_of(&spare).expect("a judge with a module reads behind any job");
-    assert!(spare.unfit().is_some(), "quint with a module");
-    assert_eq!(judge_of(form).and_then(|named| named.unfit()), None);
+    assert!(
+        spare.unfit("its judge names").is_some(),
+        "quint with a module"
+    );
+    let fits = judge_of(form).and_then(|named| named.unfit("its judge names"));
+    assert_eq!(fits, None);
     let exact = "scripts/tool.sh verify-receipts row --ledger a/l.json --project a/p.yaml --row r --job kani --module pr --package p --target lib --test a::b";
     let named = judge_of(exact).expect("a keyed judge of exact tests reads");
     assert_eq!(named.words().join(" "), exact);
@@ -178,6 +186,7 @@ fn a_judge_is_read_in_its_forms_alone() {
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module a_model --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module b_model --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --mutant --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module  --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a;id --record m",
@@ -642,9 +651,7 @@ fn a_refusal_shows_a_long_path_cut() {
 /// `--lanes` before; every longer abbreviation reads as it did, and `--le` reads the new option,
 /// which keeps each of its values in order and belongs to `admit` and `row` alone. The options
 /// of `row` change two more abbreviations on every command: `--rec`, which named `--receipt`,
-/// and `--m`, which named `--module`, each name two options and are refused, on `row` as on
-/// each other command, though `row` takes the module: `--mo` names it there, and the reader
-/// keeps each of its values in order. An option of
+/// and `--m`, which named `--module`, each name two options and are refused. An option of
 /// `row` alone is refused on each other command, and `row` refuses an option of another.
 #[test]
 fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
@@ -668,11 +675,6 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
     assert_eq!(values.get("--lanes"), Some(OsStr::new("x")));
     assert_eq!(values.get("--base"), Some(OsStr::new("main")));
     assert_eq!(values.all("--ledger"), ["a", "b"]);
-    let line = ["row", "--ledger", "a", "--mo", "x", "--module=y"];
-    let Parsed::Run(values) = parsed(&line) else {
-        panic!("the line parses");
-    };
-    assert_eq!(values.all("--module"), ["x", "y"]);
     for (line, part) in [
         (
             &["admit", "--l", "x"][..],
@@ -692,10 +694,6 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
         ),
         (
             &["gate", "--m", "x"],
-            "ambiguous option: --m could match --module, --mutant",
-        ),
-        (
-            &["row", "--ledger", "a", "--m", "x"],
             "ambiguous option: --m could match --module, --mutant",
         ),
         (&["admit", "--row", "x"], "--row is an option of row alone"),
@@ -1864,7 +1862,8 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// and another job's judge with one, for a record and for exact tests, and then a keyed
 /// job's judge whose module is another than its record's own or whose record states none: a
 /// `scheduled` profile over a `pr` record is another module, though a run of it would credit
-/// the record. Each is a link that does not resolve and names the module. A row of a keyed
+/// the record. Each is a link that does not resolve and names the module, a record's own
+/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of a keyed
 /// job whose module is its record's own meets the standing refusal of a link the rule does
 /// not read, as its selection of exact tests meets the standing one of the lane they are
 /// read for: the rule admits no row of a keyed job. Ahead of them all stands the refusal of
@@ -1875,15 +1874,16 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
     const CATALOG: &str = r#"{"records": [
         {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []},
         {"id": "bare", "job": "loom", "tests": [], "controls": []},
+        {"id": "torn", "job": "loom", "module": "credit\nmodel", "tests": [], "controls": []},
         {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
         {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
     const EXACT: &str = "--package p --target lib --test a";
     let lacked = |job: &str| {
         format!(
-            "the job {job} takes --module with a value, the module that keys its records, and the judge names none"
+            "the job {job} takes --module with a value, the module that keys its records, and its judge names none"
         )
     };
-    let spare = "the job workspace takes no --module, which keys the records of another job, and the judge names the module \"credit_model\"";
+    let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
     let unread = "the rule reads no link of a row to a record of the job loom";
     let tests = |job: &str| format!("--job {job} {EXACT}");
     let linked = |id: &'static str, words: &str, reason: &str| {
@@ -1895,17 +1895,22 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         linked(
             "another",
             "--job loom --module grace_model --record model",
-            "its judge names the module grace_model, and its record model states the module credit_model",
+            "its judge names the module \"grace_model\", and its record model states the module \"credit_model\"",
         ),
         linked(
             "covering",
             "--job kani --module scheduled --record proof",
-            "its judge names the module scheduled, and its record proof states the module pr",
+            "its judge names the module \"scheduled\", and its record proof states the module \"pr\"",
+        ),
+        linked(
+            "torn",
+            "--job loom --module credit_model --record torn",
+            "its judge names the module \"credit_model\", and its record torn states the module \"credit\\nmodel\"",
         ),
         linked(
             "stateless",
             "--job loom --module credit_model --record bare",
-            "its judge names the module credit_model, and its record bare states no module",
+            "its judge names the module \"credit_model\", and its record bare states no module",
         ),
         linked(
             "spare",

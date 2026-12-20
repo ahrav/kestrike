@@ -890,7 +890,7 @@ const CASES: &[Case] = &[
     Case { name: "a row of the workspace lane selects exact tests with a module",
         falsifier: "PT1: a row passes with a module that misfits its job: a module keys no record of the workspace lane, and the command row refuses the judge's words",
         head: &[&[Set(E, JUDGE, J_TESTS_MODULE)]],
-        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job workspace takes no --module, which keys the records of another job, and the judge names the module \"credit_model\"$")], ..ON_E },
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"$")], ..ON_E },
     Case { name: "a row names another job than its record's, with a module that misfits that job",
         falsifier: "PT1: the module's refusal stands ahead of the refusal of a record that is not of the judge's job",
         head: &[&[Set(E, JUDGE, J_JOB_MODULE)]],

@@ -157,19 +157,21 @@ impl<'a> Judge<'a> {
     }
 
     /// `unfit` says how the judge's module misfits its job, and `None` where it fits: the
-    /// judge of a job of [`KEYED`] names one module, and the judge of any other job none. An
-    /// empty module, which the command `row` can be given and no judge that [`judge_of`]
-    /// reads holds, names none. The rule stands beside the reader, which takes a module
-    /// behind any job, so that the command and the pointer rule each refuse a misfit by the
-    /// module and the job.
-    pub(super) fn unfit(&self) -> Option<String> {
+    /// judge of a job of [`KEYED`] names one module, and the judge of any other job none. For
+    /// a keyed job an empty module, which the command `row` can be given and no judge that
+    /// [`judge_of`] reads holds, names none; for any other job it is a module. `names` words
+    /// the judge as the caller's reader knows it: `its judge names` for a row's, `the
+    /// command's words name` for the command's. The rule stands beside the reader, which
+    /// takes a module behind any job, so that the command and the pointer rule each refuse a
+    /// misfit by the module and the job.
+    pub(super) fn unfit(&self, names: &str) -> Option<String> {
         let job = self.job;
         match (KEYED.contains(&job), self.module) {
             (true, None | Some("")) => Some(format!(
-                "the job {job} takes --module with a value, the module that keys its records, and the judge names none"
+                "the job {job} takes --module with a value, the module that keys its records, and {names} none"
             )),
             (false, Some(module)) => Some(format!(
-                "the job {job} takes no --module, which keys the records of another job, and the judge names the module {module:?}"
+                "the job {job} takes no --module, which keys the records of another job, and {names} the module {module:?}"
             )),
             _ => None,
         }
