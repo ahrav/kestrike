@@ -2404,7 +2404,9 @@ impl<N: Native> SpdkDisk<'_, N> {
         (cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0).then_some(csts)
     }
 
-    pub(super) fn reach_ready(&self) -> bool {
+    /// The sample of the controller ahead of its first reservation command: enabled and ready, with CSTS.CFS and
+    /// the library's failure flag clear.
+    pub(crate) fn reach_ready(&self) -> bool {
         let Some(csts) = self.ready_status() else {
             return false;
         };

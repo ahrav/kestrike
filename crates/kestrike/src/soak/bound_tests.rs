@@ -24,7 +24,7 @@ use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
 use crate::storage::device::{
     ReservationLimits, SpdkAttachError, cell_cpus_of, scripted_attached, scripted_device_commanded,
-    scripted_silent, scripted_silent_over,
+    scripted_registers, scripted_silent, scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -92,9 +92,9 @@ fn a_sigterm_ends_the_run_interrupted_when_standard_error_refuses_the_notice() {
 
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
-/// Drives a 50 ms run under `config` whose device never answers the gate
-/// and returns its outcome, having checked the controller stopped and
-/// detached and the storage drained.
+/// Drives a 50 ms run under `config` whose controller samples enabled and
+/// ready and whose device never answers the gate, and returns its outcome,
+/// having checked the controller stopped and detached and the storage drained.
 fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String> {
     const ADDRESS: &str = GATE_ADDRESS;
     let env = Environment::detached();
@@ -104,6 +104,7 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     let mut disk = granting(ADDRESS, &mut registration);
     disk.set_authority(crate::bind::authority_tests::prepared());
     serve(&mut disk);
+    scripted_registers(false);
     let bound = BoundConfig {
         run: Duration::from_millis(50),
         ..SMOKE_BOUND
@@ -126,6 +127,56 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
     outcome
+}
+
+/// A controller that reads enabled and ready with a fatal status is refused at the run's sample, ahead of the
+/// map, the verify and the reservation enable. The run ends with the controller's error and no reservation
+/// command reached the device: a run that took the unsampled controller on would attach its volume, whose gate
+/// sends a Register. The teardown still proves the stop, detaches the controller and drains the storage. The
+/// run reads the process-wide close request and parks its thread when a stop stays unproven, so the case runs
+/// in a child process of its own.
+#[test]
+fn a_controller_that_reports_a_fatal_status_ends_the_run_ahead_of_its_first_reservation_command() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_controller_that_reports_a_fatal_status_ends_the_run_ahead_of_its_first_reservation_command",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-fatal-status";
+            let (env, arena) = (Environment::detached(), serving_arena());
+            let mut storage = smoke_storage();
+            let mut registration = registration_tests::registered(&env, &arena);
+            let mut disk = granting(ADDRESS, &mut registration);
+            disk.set_authority(crate::bind::authority_tests::prepared());
+            serve(&mut disk);
+            scripted_registers(true);
+            let bound = BoundConfig {
+                run: Duration::from_millis(50),
+                ..SMOKE_BOUND
+            };
+            let (outcome, _watchdog) = drive(
+                &mut storage,
+                &arena,
+                registration,
+                disk,
+                PATIENT,
+                (serving(), crate::storage::next_session()),
+                &bound,
+                Vec::new(),
+            )
+            .expect("the controller stopped, so the run hands its outcome and watchdog back");
+            let error = outcome.expect_err("the sample refused the controller");
+            assert!(error.starts_with("controller: "), "{error}");
+            assert!(
+                !scripted_device_commanded(),
+                "no reservation command reached the device"
+            );
+            assert!(
+                !scripted_attached(ADDRESS),
+                "the proven teardown detached the controller"
+            );
+            assert_eq!(storage.phase(), Phase::Drained);
+        },
+    );
 }
 
 /// A patience no stop can meet: the first quiesce only starts the disable,
@@ -1172,15 +1223,17 @@ fn watch<N: Native>(disk: &mut SpdkDisk<'_, N>, address: &'static str, log: &Log
     seen
 }
 
-/// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], and
-/// returns the run's outcome, concluded with the drain's result, when the
-/// stop succeeded, the stop's error otherwise.
+/// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], with
+/// the scripted controller's registers reading enabled and ready at the
+/// run's sample, and returns the run's outcome, concluded with the drain's
+/// result, when the stop succeeded, the stop's error otherwise.
 fn driven<N: Native>(
     storage: &mut Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
     registration: ArenaRegistration<'_>,
     disk: SpdkDisk<'_, N>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
+    scripted_registers(false);
     drive(
         storage,
         arena,

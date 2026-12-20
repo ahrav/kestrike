@@ -860,8 +860,8 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
     )
 }
 
-/// Every failure after the controller attached, a mapping, verification or
-/// reservation-enable failure included, ends the run only after [`stop`] proved the
+/// Every failure after the controller attached, a refused sample of the controller and a
+/// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
 /// controller disabled, because a read the volume issued and timed out may still write
 /// its buffer. The storage then drains to [`Finalization::Drained`], so an
 /// obligation the soak left behind fails the run. The run's outcome comes
@@ -915,10 +915,17 @@ pub(super) fn conclude(outcome: Outcome, drained: Result<(), String>) -> Outcome
     }
 }
 
+/// Samples the controller, then maps and verifies `registration` and enables `disk`'s reservation commands. The
+/// sample stands ahead of every step that leads to the run's first reservation command: a controller that does
+/// not read enabled and ready, or that reports a fatal status or the library's failure flag, is refused here,
+/// and the caller's stop then runs over a driver that issued no reservation command.
 fn ready<N: Native>(
     registration: &mut ArenaRegistration<'_>,
     disk: &mut SpdkDisk<'_, N>,
 ) -> Result<(), String> {
+    if !disk.reach_ready() {
+        return Err("controller: not ready, or it reports a fatal status".to_owned());
+    }
     connect::ready(registration, disk).map_err(|unready| match unready {
         Unready::Map(error) => format!("map: {error:?}"),
         Unready::Verify(error) => format!("verify: {error:?}"),
