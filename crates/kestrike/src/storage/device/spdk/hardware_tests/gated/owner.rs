@@ -1444,6 +1444,10 @@ where
             status_us: None,
         },
         stop: &halt,
+        // No standby waits here: the boot clock a witness is read against, no detector window, no enrollment.
+        witness_us: &mut || boot_ticks().map_or(0, |ticks| ticks / 1_000),
+        window_us: 0,
+        persist: &mut |_| Err(AdmissionError::AttemptConsumed),
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,
