@@ -40,7 +40,26 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  code point above U+007E as an escape, and one final line feed. It holds
+  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  change to the catalog, or a merge that touched it, run `check` on the
+  changed file first. `check` holds the order and the layout byte for byte:
+  it names the first record out of order or the first line that differs, and
+  its refusal prints one line of `jq`,
+  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+  Run that line only where the refusal of that same file prints it: write its
+  output into a separate new file that takes the catalog's place once `jq` has
+  exited 0, never onto its own input and with no option that sorts keys, and
+  run `check` again behind the replacement. Where `check` refuses a value
+  with no line (a member that a record holds twice, a number, or a lone
+  surrogate), repair it by hand in the changed text and run no `jq` on it:
+  `jq` keeps the last of two members of one name and exits 0. Beyond such a
+  repair, lay no part of the file out by hand.
+  Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
@@ -395,6 +414,17 @@ block device.
   and `field_span`. No hook row starts either command, and the cases are
   compiled on Linux alone: on another host the commands select no case, so
   run them on a Linux host before the push.
+- Before pushing a change to `docs/durability-guarantees.md` or
+  `docs/storage-assumptions.md`, run
+  `bash scripts/tool.sh record-places pinned`, which must exit 0, and
+  `bash scripts/tool.sh record-places moved`.
+  [The tool record-places](docs/agents/tools.md#the-tool-record-places)
+  states what each reading holds and how a record is brought to a changed
+  line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
+  the test target `tools` runs `pinned` on the checkout and is compiled on
+  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
+  is the check. The `workspace` job's suite holds the case once that job's
+  workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

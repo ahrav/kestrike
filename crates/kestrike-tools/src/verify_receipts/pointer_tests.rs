@@ -999,7 +999,10 @@ fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
 /// at the line's end, and so is such a character in a comment's line or in a line that reads
 /// blank. An item that is a dash alone is a list inside the list to a YAML reader and the
 /// path `-` to the chaos contract's. Each is refused by the sentence that names the line or
-/// the item. Spaces at a line's end, a blank line of spaces and a path that opens with a dash
+/// the item. A line outside the list that is white space throughout and holds such a
+/// character is a text to a YAML reader, which then finds no mapping with the list's key,
+/// and blank to the chaos contract's: it is refused as a line that opens with white space
+/// other than a space. Spaces at a line's end, a blank line of spaces and a path that opens with a dash
 /// stay, and the two project files of the tree read as the lists the chaos contract's reader
 /// gives.
 #[test]
@@ -1030,6 +1033,20 @@ fn a_frozen_list_s_line_with_white_space_other_than_a_space_and_a_dash_alone_are
         let stated = "its list holds an item that is a dash alone, which one of the list's two readers reads as a list inside the list";
         assert_eq!(frozen_paths(text), Err(stated.to_owned()), "{text:?}");
     }
+    for (text, line) in [
+        ("\u{a0}\nfrozen_paths:\n  - a\n", "\u{a0}"),
+        ("\u{1f}\nfrozen_paths:\n  - a\n", "\u{1f}"),
+        ("frozen_paths:\n  - a\nb: c\n\u{2003}\n", "\u{2003}"),
+        ("a: b\n  \u{a0} \nfrozen_paths:\n  - a\n", "  \u{a0} "),
+        ("\t\nfrozen_paths:\n  - a\n", "\t"),
+    ] {
+        let stated = format!(
+            "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let spaces = "  \na: b\n \nfrozen_paths:\n  - a\nb: c\n   \n";
+    assert_eq!(frozen_paths(spaces), Ok(vec!["a".to_owned()]));
     let kept = "frozen_paths:\n  - a  \n    \n  # c\n  - -b\n  - c/\ntools:\n  - t\u{a0}\n";
     let kept = frozen_paths(kept).expect("spaces alone stand in the list's lines");
     assert_eq!(kept, ["a", "-b", "c/"]);

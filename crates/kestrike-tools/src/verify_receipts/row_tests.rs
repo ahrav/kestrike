@@ -1,11 +1,14 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
-//! comparison does not read, and the refusal of a checkout that holds an entry Git does not
-//! track among a package's sources.
+//! comparison does not read, the refusal of a checkout that holds, among a package's
+//! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
+//! arms' list and the files each arm declares.
 
 use std::fs;
 
-use super::{commit, reported, unnamed};
+use super::super::checker::{Checker, QUINT};
+use super::super::pointer::WORKSPACE;
+use super::{ARMS, commit, reported, unnamed};
 use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
 
@@ -104,6 +107,45 @@ fn an_unknown_or_ambiguous_target_is_refused() {
             "{reason}"
         );
     }
+}
+
+/// Each lane whose records a row links through the pointer rule has one arm, so a row of the
+/// lane is judged by that lane's own judge and by no other. A job of another lane has none,
+/// and the command refuses it with no fallback judge.
+#[test]
+fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
+    for (job, arms) in [(WORKSPACE, 1), (QUINT, 1), ("loom", 0), ("", 0)] {
+        let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
+        assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
+    }
+}
+
+/// Beside the command's six declared inputs, the manifest at the commit's top and the census's
+/// declaration, an arm names the files of the judged commit that
+/// its lane's judge reads by their paths in the checkout, and the command holds each to that
+/// commit as it holds those. The Quint arm names its lane's declaration of pins and blocked
+/// cases, under the path by which the lane's checker reads it, so no other file stands for
+/// the one the judge reads. The workspace arm names none: a row of the workspace lane is held
+/// to the six, the manifest and the census's declaration alone, at a commit that holds no file
+/// of the Quint lane as at any other.
+#[test]
+fn the_quint_arm_declares_its_lane_s_pins_and_the_workspace_arm_no_file() {
+    let declared = |job: &str| {
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        arm.expect("the job has an arm").declared()
+    };
+    assert_eq!(declared(QUINT), ["verification/quint/expected.json"]);
+    let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
+    assert_eq!(
+        declared(QUINT),
+        [checker.declaration()],
+        "the path under which the lane's checker reads its declaration"
+    );
+    assert!(
+        declared(WORKSPACE).is_empty(),
+        "the workspace arm declares {:?}",
+        declared(WORKSPACE)
+    );
 }
 
 /// A commit that lists a submodule's entry is one the command compares nothing of at that
@@ -271,4 +313,42 @@ fn a_listing_that_warns_of_a_directory_it_could_not_open_is_refused() {
     let said = held().expect_err("the directory's file, once Git can list it");
     let opening = "the checkout holds crates/a/src/closed/later.rs, which Git does not track";
     assert!(said.starts_with(opening), "{said}");
+}
+
+/// An entry that is neither a regular file, a directory nor a link stands in no listing of
+/// Git, tracked or not, and a reader that is given its name opens it all the same. A FIFO
+/// among a package's sources is refused by its kind, which the walk reads from the directory
+/// that holds it. The FIFO has no mode bit and no writer, so an open of it would fail or
+/// wait: the refusal names the entry, and the call returns. A FIFO beside a package's `src`
+/// refuses nothing.
+#[test]
+fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let scratch = repository(
+        "row-unnamed-kind",
+        &[("crates/a/src/deep/lib.rs", b"pub fn a() {}\n")],
+    );
+    let (top, environ) = (scratch.0.as_path(), environ());
+    tracked_tree::commit(top, "a package");
+    let held = || unnamed(top, &environ).map_err(|refused| refused.reason().to_string());
+    let fifo = |path: &str| {
+        let path = top.join(path);
+        let named = CString::new(path.clone().into_os_string().into_vec());
+        let named = named.expect("a path without NUL");
+        // SAFETY: `named` is a NUL-terminated path that outlives the call, and the call reads
+        // nothing else.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o000) }, 0);
+        path
+    };
+    let beside = fifo("crates/a/later.rs");
+    assert_eq!(held(), Ok(()), "a FIFO beside the package's sources");
+    fs::remove_file(beside).expect("the FIFO is taken away");
+    let among = fifo("crates/a/src/deep/later.rs");
+    let said = held().expect_err("a FIFO among the package's sources");
+    let opening = "the checkout holds crates/a/src/deep/later.rs, which is neither a regular file, a directory nor a link";
+    assert!(said.starts_with(opening), "{said}");
+    fs::remove_file(among).expect("the FIFO is taken away");
+    assert_eq!(held(), Ok(()));
 }

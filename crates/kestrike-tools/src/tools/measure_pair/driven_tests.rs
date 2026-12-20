@@ -59,6 +59,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         kind: "io2".to_owned(),
         seed: 1,
         workload_sha256: "ab".repeat(32),
+        name: "fixture".to_owned(),
         members: Vec::new(),
         zero_unix_us: 0,
         spans: vec![
@@ -203,6 +204,11 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         (
             "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
             "[100,100,160,\"get\",0,8192,\"acked\",null,100,0]",
+            format!("line 6: {steady}"),
+        ),
+        (
+            "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
+            "[100,100,160,\"get\",0,8192,\"mismatched\",null,100,0]",
             format!("line 6: {steady}"),
         ),
         (

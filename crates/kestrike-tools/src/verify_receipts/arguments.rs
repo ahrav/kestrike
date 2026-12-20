@@ -92,7 +92,23 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     process. Every run stages files of its own under TMPDIR,\n\
     or /tmp where it names none: a TMPDIR inside the tree, its Git directories or the evidence, or\n\
     one at or under a directory that a user other than the caller and root owns, or that its group\n\
-    or others can write with no sticky bit, is exit 2.\n";
+    or others can write with no sticky bit, is exit 2.\n\
+    For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
+    exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
+    its runner wrote, and a join of shards as the run its shards name: the caller's\n\
+    environment holds GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or QUINT_HOST_RUN with neither of\n\
+    them, as the lane's join held them, and with another run or none it is exit 2. row takes\n\
+    no run from the saved receipt: with another run or none, a live and a mutant judgment\n\
+    alike write no receipt and credit nothing. To judge a stored join away from the run that\n\
+    made it, set those variables to the producing run's values, which the saved receipt\n\
+    states in its ci, or in its host for a host run, and unset the others. A stored run with\n\
+    no results.json, or with a shard that holds none, states no revision and is exit 2, and\n\
+    one whose results state another revision than HEAD is exit 2 whatever the run's exit.\n\
+    There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
+    declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
+    path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
+    outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
+    another expected text it is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

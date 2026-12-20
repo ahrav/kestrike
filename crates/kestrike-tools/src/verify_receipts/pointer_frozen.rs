@@ -76,7 +76,8 @@ fn plain_key(line: &str) -> bool {
 /// # Errors
 ///
 /// `frozen_paths` says why the list is none both readers give alike: a line opens with white
-/// space other than a space, a top-level line holds a double-quoted key with a backslash, a
+/// space other than a space, a line that is white space throughout among them, where it holds
+/// such a character, a top-level line holds a double-quoted key with a backslash, a
 /// top-level line that does not name the key is no [`plain_key`], no
 /// top-level line or several name the key, that line is not the
 /// key alone with nothing but spaces behind it, the list holds a line that is no item, a line of the list, a blank line and a
@@ -94,13 +95,16 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     let lines = source.splitlines();
     let lines = lines.iter().filter_map(Text::to_str);
     let opener = format!("{KEY}:");
+    let opens = |line: &str| {
+        format!(
+            "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
+        )
+    };
     let mut openers = Vec::new();
     for line in lines.clone() {
         let first = line.chars().next();
         if first.is_some_and(|c| spaced(c) && c != ' ') && !line.chars().all(spaced) {
-            return Err(format!(
-                "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
-            ));
+            return Err(opens(line));
         }
         let key = line.split(':').next().unwrap_or(line).trim_matches(spaced);
         let named = [KEY, "\"frozen_paths\"", "'frozen_paths'"].contains(&key);
@@ -150,7 +154,7 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     // Behind the check above, each line of the list that is neither blank nor a comment is an
     // item. The list ends where the chaos contract's reader ends it: ahead of the first line
     // behind the key's that is not blank and opens with neither a space nor `#`.
-    let listed = lines.skip_while(|line| *line != first).skip(1);
+    let listed = lines.clone().skip_while(|line| *line != first).skip(1);
     let listed = listed.take_while(|line| line.chars().all(spaced) || line.starts_with([' ', '#']));
     // A YAML reader takes a space alone as indentation and as the blank behind a dash, and
     // reads a no-break space as the first character of a text; the chaos contract's reader
@@ -160,6 +164,16 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
         return Err(format!(
             "its list's line {line:?} holds white space other than a space, which the list's two readers read differently"
         ));
+    }
+    // A line that is white space throughout reads blank to the chaos contract's reader. A
+    // YAML reader takes one that holds a character other than a space or a tab as a text, and
+    // then finds no mapping with the list's key where the line stands at the top level or
+    // ahead of the first key; a tab is refused with such a character, as in a line of the
+    // list. The lines of the list are held above, so a line found here stands outside it,
+    // and all of it is the white space it opens with.
+    let blank = |line: &&str| line.chars().all(spaced) && line.chars().any(|c| c != ' ');
+    if let Some(line) = lines.clone().find(blank) {
+        return Err(opens(line));
     }
     let mut leads = listed.filter_map(|line| {
         let item = line.trim_start_matches(spaced);

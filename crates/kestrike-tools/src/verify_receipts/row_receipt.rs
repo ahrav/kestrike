@@ -358,7 +358,8 @@ pub(super) struct Receipt<'a> {
 /// be written or moved, where the refusal names `--receipt` and the step that failed; or the
 /// held directory no longer stands where the placement checked it, or the supplied path no
 /// longer leads there, where the refusal names the place as
-/// moved during the run. Each leaves no receipt in the held directory, and none of them
+/// moved during the run; or a closed directory, resolved again by [`Place::enclosed`], has
+/// come to hold the place, where the refusal names that directory. Each leaves no receipt in the held directory, and none of them
 /// writes where the supplied path leads by then.
 pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault> {
     let digest = judges::digest("verify_receipts").expect("the build hashes the verifier");

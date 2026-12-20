@@ -487,17 +487,19 @@ impl<'a> Attempt<'a> {
 /// was listed, beside the selected one and that no line names, whose lines the search for
 /// the row's text does not tell from the selected test's. The output is within the arm's bound
 /// of lines by that parser's line breaks, which [`stream`] holds it to.
+/// The guard accepts more passed or ignored names than the summary counts, because a test
+/// can print an outcome line; [`beside`] reports the name on that line as another test. The
+/// guard compares totals, so a printed line can offset a counted test that has no outcome
+/// line.
 ///
 /// # Errors
 ///
 /// An output that the parser refuses; and an
 /// output that reports another test as failed, or `test` as failed not once, as passed or as
-/// ignored, or
-/// that holds another count of summary lines than one or another failed count than one, or
-/// whose count of passed or of ignored tests is another than the count of the tests it names
-/// as such. The
-/// refusal names the selected test and what the output reports, and the run leaves no
-/// receipt.
+/// ignored. Exactly one summary line must report exactly one failed test. The run rejects
+/// output when the reported passed or ignored count exceeds the number of named tests with
+/// the matching status. The refusal names the selected test and what the output reports,
+/// and the run ends without a receipt.
 fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
     let output = Text::from(attempt.output.as_str());
     let unparsed = |error: selector::Error| {
@@ -521,9 +523,10 @@ fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
         let counts = parsed.iter().map(|(_, counts)| of(counts).to_string());
         counts.filter(|count| count != "0").collect::<Vec<_>>()
     };
-    let agrees = |stated: &[String], named: usize| match named {
-        0 => stated.is_empty(),
-        named => stated == [named.to_string()],
+    // Test output can contain outcome lines that [`beside`] counts as additional test names.
+    let covered = |stated: &[String], named: usize| {
+        let within = |count: &String| count.parse::<usize>().is_ok_and(|count| count <= named);
+        stated.iter().all(within)
     };
     if alone && lines == 1 && counted == ["1"] {
         // A test that the summary counts as passed or ignored and no line names ran, or was
@@ -531,7 +534,7 @@ fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
         // test's: the search for the row's text would read them as the one test's own.
         let (passed, ignored) = (stated(Summary::passed), stated(Summary::ignored));
         let skipped = named(Summary::ignored_names).len();
-        if agrees(&passed, passes.len()) && agrees(&ignored, skipped) {
+        if covered(&passed, passes.len()) && covered(&ignored, skipped) {
             return Ok(());
         }
         let shown = |stated: &[String]| match stated {
@@ -684,20 +687,20 @@ fn stored(
 ) -> Result<Option<String>, Fault> {
     let longest = LINE_BOUNDS.1;
     let found = |output: &str, name: &str| {
-        // The parser of test outcomes reads a line less the white space at its ends, and the
-        // reader of the lines around a failure knows an outcome line at a line's first byte
-        // alone. On the standard output, where the harness writes its outcomes, a line that
-        // the parser takes as the selected test's outcome behind such white space is the
+        // The parser of test outcomes reads a line less the white space at its ends and takes
+        // an outcome with a note of the test's kind or with a text behind its verdict, and
+        // the reader of the lines around a failure knows an outcome line at a line's first
+        // byte alone, in fewer forms. On the standard output, where the harness writes its
+        // outcomes, each line that the parser takes as the selected test's outcome is the
         // harness's own, by which the attempt's failure was judged, and is emptied ahead of
         // the search; another test's outcome line is left to [`own`] and to the refusal of a
         // text outside the block.
-        let spaced = |line: &&str| {
-            let stripped = strip_str(line);
-            let own = |read: Line<'_>| matches!(read, Line::Outcome(named, _) if named == test);
-            stripped.len() != line.len() && own(Line::read(stripped, false))
+        let judged = |line: &&str| {
+            let read = Line::read(strip_str(line), false);
+            matches!(read, Line::Outcome(named, _) if named == test)
         };
         let lines = output.split('\n');
-        let lines = lines.map(|line| match name == STREAMS[0] && spaced(&line) {
+        let lines = lines.map(|line| match name == STREAMS[0] && judged(&line) {
             true => "",
             false => line,
         });
@@ -768,8 +771,8 @@ fn stored(
 /// function takes those variables out and reads no Cargo configuration file: a profile that
 /// such a file states, the compiler's flags and a compiler wrapper are no variables of that
 /// family and stay as the caller's host has them. The lane's
-/// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
-/// that names a lock file; the command's own two children hold both names again,
+/// steps run under what it returns, behind [`unlocked`], which refuses a configuration in
+/// effect at the worktree's top that names a lock file; the command's own two children hold both names again,
 /// set to their copy's places by [`children`]. A home of
 /// [`HOMES`] that the caller names by a relative path is joined behind the directory this
 /// process runs in, the caller's: a child starts in its copy's worktree, where the path as
@@ -1465,7 +1468,7 @@ impl Arm for Workspace {
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
     /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
-    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration file that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
+    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration in effect at the worktree's top that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged

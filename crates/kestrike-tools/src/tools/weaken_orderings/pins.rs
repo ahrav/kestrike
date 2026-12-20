@@ -44,13 +44,17 @@ static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// names. The name stands as a key: at a line's start or behind a character that is no part of
 /// a name and no `$`, bare with its colon and a blank or the line's end behind it, or with a
 /// closing quote and its colon behind it, whatever follows the colon: behind a quoted key a
-/// flow mapping takes a value with no blank between, as `{"STABLE":"1.80.0"}`.
+/// flow mapping takes a value with no blank between, as `{"STABLE":"1.80.0"}`. The name is a
+/// key as well behind a `?` that is its line's first mark, bare or in quotes, with nothing
+/// behind it but blanks or a comment behind a blank: YAML's explicit key, whose value stands
+/// behind a `:` on the next line. The first group holds the name of a key with its colon and
+/// the second the name of an explicit key.
 static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| {
     let names = PINS.iter().chain(&NATIVE).copied();
     let names: Vec<&str> = names.chain([TOOLCHAIN]).collect();
+    let names = names.join("|");
     compiled(&format!(
-        r#"(?:^|[^A-Za-z0-9_$])({})(?:["'][ \t]*:|[ \t]*:(?:[ \t]|$))"#,
-        names.join("|")
+        r#"(?:^|[^A-Za-z0-9_$])({names})(?:["'][ \t]*:|[ \t]*:(?:[ \t]|$))|^[ \t]*\?[ \t]+["']?({names})["']?(?:[ \t]+#.*|[ \t]*)$"#
     ))
 });
 /// The pins of the native install, which the command `verify-receipts row` reads beside
@@ -60,6 +64,13 @@ const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_
 /// one entry of it that hands a job the workflow's own `STABLE`.
 const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 const TOOLCHAIN_OWN: &str = "RUSTUP_TOOLCHAIN: ${{ env.STABLE }}";
+
+/// `heads_jobs` holds for a line that opens with the key `jobs` and its colon, with blanks
+/// between the two or with none: YAML takes a key's colon behind blanks as behind none.
+fn heads_jobs(line: &str) -> bool {
+    let behind = line.strip_prefix("jobs");
+    behind.is_some_and(|behind| behind.trim_start_matches([' ', '\t']).starts_with(':'))
+}
 
 /// A bare value that YAML's core schema reads as no text: a null, a boolean, an integer or a
 /// floating-point number, each in the forms that schema gives it.
@@ -76,7 +87,7 @@ static TYPED: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) type Pins = Vec<(String, String)>;
 
 /// `scalars` reads the scalars of the top-level `env` mapping of the workflow `text`, ahead of its first
-/// `\njobs:`: each name with its value, bare or in matched quotes, a later line of a name taking its
+/// line feed behind which a line opens with the key `jobs` and its colon ([`heads_jobs`]): each name with its value, bare or in matched quotes, a later line of a name taking its
 /// value, in the order of the names' first lines. The mapping is the lines behind the first line that
 /// holds the key `env:` at column 0 with nothing behind it but blanks and a comment, up to the next line
 /// that holds anything but a comment at column 0; a line ends at a line feed or a carriage return. A
@@ -115,7 +126,7 @@ pub(crate) type Pins = Vec<(String, String)>;
 /// anchor or a tag. A value in quotes is a text to both readers, and so is a bare value of any other
 /// form.
 ///
-/// A line behind the first line that opens with `jobs:` names a key of [`OVERRIDE`]: a job or a step
+/// A line behind the first line that opens with the key `jobs` and its colon, by [`heads_jobs`], names a key of [`OVERRIDE`]: a job or a step
 /// that sets the name runs under that value and not under the mapping's. One line passes, by its exact
 /// text behind blanks: [`TOOLCHAIN_OWN`], which restates the top-level `STABLE` and overrides nothing;
 /// every other value of that name is refused, the same one in quotes or with a comment among them. The
@@ -123,7 +134,11 @@ pub(crate) type Pins = Vec<(String, String)>;
 /// name as a key in a script's text and behind a value on its line as well. The
 /// error opens with `is overridden` and shows the line and the name.
 pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
-    let block = text.split_once("\njobs:").map_or(text, |(block, _)| block);
+    let header = text.match_indices("\njobs");
+    let header = header
+        .map(|(at, _)| at)
+        .find(|at| heads_jobs(&text[at + 1..]));
+    let block = header.map_or(text, |at| &text[..at]);
     let opens = |line: &&str| {
         line.strip_prefix("env:").is_some_and(|rest| {
             let said = rest.trim_start_matches([' ', '\t']);
@@ -178,14 +193,13 @@ pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
         }
     }
     let jobs = text.split(['\n', '\r']);
-    let jobs = jobs
-        .skip_while(|line| !line.starts_with("jobs:"))
-        .filter(entry);
+    let jobs = jobs.skip_while(|line| !heads_jobs(line)).filter(entry);
     for line in jobs.filter(|line| line.trim_matches([' ', '\t']) != TOOLCHAIN_OWN) {
         if let Some(found) = OVERRIDE.captures(line) {
+            let name = found.get(1).or_else(|| found.get(2));
+            let name = name.map_or("", |name| name.as_str());
             return Err(format!(
-                "is overridden behind jobs: by the line {line:?}, which names {}: a job or a step that sets it runs under that value and not under the mapping's",
-                &found[1]
+                "is overridden behind jobs: by the line {line:?}, which names {name}: a job or a step that sets it runs under that value and not under the mapping's"
             ));
         }
     }
