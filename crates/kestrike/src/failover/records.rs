@@ -32,6 +32,10 @@
 //! shard refuses with [`CodecError::Field`]. A rule below that reads whether format 2 expresses a record, or whether a
 //! record needs format 3, reads the record's events alone.
 //!
+//! ROLLBACK-MARK: a TAKEOVER-FENCE mark is a detach event with no instance that immediately follows its host's ended
+//! or gone entry, in the same formats. A reader of a host's raw latest event (`VolumeRecord::latest`) reads the mark
+//! as that host's detach.
+//!
 //! Invariants owned here:
 //!
 //! - SUCCESSOR-RULES: a shard record keeps its shard, page count `B`, page cap `C_page` and store namespace from

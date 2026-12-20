@@ -516,7 +516,7 @@ impl World {
             let (Some(named), Some(record)) = (named, &record) else {
                 return false;
             };
-            let latest = record.latest(named.owner);
+            let latest = record.latest_entry(named.owner);
             let ended = latest.is_some_and(|(seq, entry)| {
                 entry.kind == EventKind::Ended
                     && entry.instance == Some(instance)

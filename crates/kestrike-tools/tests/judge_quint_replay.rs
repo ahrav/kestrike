@@ -1150,7 +1150,6 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
             .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
             .texts;
         let directory = path.join(&case.name);
-        make(&directory);
         let mut texts: Vec<(&str, &str)> = listed
             .iter()
             .map(|(file, text)| (file.as_str(), text.as_str()))
@@ -1166,6 +1165,21 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
         let links = pairs(own("links", &case.name));
         let without = own("without", &case.name)
             .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
+        let leaf = |name: &str| file_name(name) && !name.contains('\0');
+        assert!(leaf(&case.name), "invalid case name");
+        assert!(
+            texts.iter().all(|(name, _)| leaf(name)),
+            "invalid case input name"
+        );
+        assert!(
+            links.iter().all(|(name, _)| leaf(name)),
+            "invalid case link name"
+        );
+        assert!(
+            without.iter().all(|name| leaf(name)),
+            "invalid omitted input name"
+        );
+        make(&directory);
         for (file, text) in texts {
             if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
                 symlink(target, directory.join(file)).expect("the link is made");
@@ -3289,6 +3303,31 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
         &format!("the checkout's runner lists no case {unlisted}")
     );
     assert!(!path.join(unlisted).exists());
+}
+
+#[test]
+fn a_case_input_name_that_is_no_file_name_makes_no_directory_and_no_file() {
+    let document = recorded();
+    let case = &document.fixture.cases[0];
+    let made = Scratch::within(scratch_root(), "judge-quint-cases");
+    let path = made.0.join("cases");
+    let mut texts = Object::new();
+    texts.insert("../escaped", Value::String("text".into()));
+    let mut own = Object::new();
+    own.insert(case.name.as_str(), Value::Object(texts));
+    let mut entry = Object::new();
+    let shard = u64::try_from(case.shard).expect("a shard is a small count");
+    entry.insert("select", Value::Integer(shard.into()));
+    entry.insert("texts", Value::Object(own));
+    let fixture = &document.fixture;
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cases(&path, &entry, fixture);
+    }));
+    let panicked = ended.expect_err("a name that is no file name fails");
+    let said = panicked.downcast_ref::<&str>().copied();
+    assert_eq!(said, Some("invalid case input name"));
+    assert!(!path.join(&case.name).exists());
+    assert!(!path.join("escaped").exists());
 }
 
 #[test]

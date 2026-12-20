@@ -668,9 +668,19 @@ impl Deposition {
         self.entries.last()
     }
 
-    /// `Some` when the owner's latest event is an `Ended` entry that binds an instance and holds its pair.
+    /// `ended` returns `Some` when an `Ended` entry binds an instance and holds its pair. That entry must be the
+    /// owner's final entry or immediately precede a final `Detach` with `instance == None`.
     pub fn ended(&self) -> Option<DeposedInstance<'_>> {
-        let entry = self.latest()?;
+        let mut own = self.entries.iter().rev();
+        let latest = own.next()?;
+        let behind = own.next().filter(|entry| {
+            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
+            closed && entry.instance.is_some()
+        });
+        let entry = match behind {
+            Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
+            _ => latest,
+        };
         let held = entry.kind == EventKind::Ended && entry.pair.is_some();
         held.then_some(DeposedInstance {
             witness: self,
@@ -1887,11 +1897,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = record.active;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
-        let enrolled = held.live(standby).and_then(|seq| held.pinned(standby, seq));
+        let enrolled = held.enrolled(standby);
         if enrolled.is_none() || held.state >= VolumeState::Retired {
             return Err(ReconcileError::Conflict);
         }
         let owner = target.owner;
+        if owner_shares_instance(held, owner) {
+            return Err(ReconcileError::Conflict);
+        }
         let entry = |event: &AttachmentEvent| DeposedEntry {
             seq: event.seq,
             kind: event.kind,
@@ -3898,10 +3911,8 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
-/// END-BINDS: `held` with the entry [`end_unbound`] admits for `host` ended and bound to `lookup`, `None` where
-/// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
-/// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
-/// reads its refusal as its own ([`binding_refusal`]).
+/// The fenced End ([`Reconciler::end_deposed`]) ends the owner's entry even when [`foreign_key`] identifies its key
+/// as foreign.
 fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Option<VolumeRecord> {
     let mut next = moved(held, seq, EventKind::Ended)?;
     let entry = next.events.iter_mut().find(|entry| entry.seq == seq)?;
@@ -4007,6 +4018,10 @@ fn ended_live(held: &VolumeRecord) -> VolumeRecord {
     next
 }
 
+/// END-BINDS: `held` with the entry [`end_unbound`] admits for `host` ended and bound to `lookup`, `None` where
+/// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
+/// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
+/// reads its refusal as its own ([`binding_refusal`]).
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
     let seq = end_unbound(held, host)?;
     let mut next = held.clone();
@@ -4022,13 +4037,25 @@ fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<Vo
 fn detach_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    let shared = held.events.iter().any(|other| {
+    let shared = shares_instance(held, seq, instance);
+    (event.kind == EventKind::Ended && held.pinned(host, seq).is_none() && !shared)
+        .then_some((seq, instance))
+}
+
+/// A detach of `instance` would also remove an attachment another entry of `held` holds.
+fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool {
+    held.events.iter().any(|other| {
         other.seq != seq
             && other.instance == Some(instance)
             && (other.kind == EventKind::Attach || held.pinned(other.host, other.seq).is_some())
-    });
-    (event.kind == EventKind::Ended && held.pinned(host, seq).is_none() && !shared)
-        .then_some((seq, instance))
+    })
+}
+
+pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host) -> bool {
+    let latest = held.latest_entry(owner);
+    latest.is_some_and(|(seq, entry)| {
+        (entry.instance).is_some_and(|instance| shares_instance(held, seq, instance))
+    })
 }
 
 /// The latest entry of `host` in `held` with its instance when that entry is gone and binds an instance no attach or
