@@ -39,10 +39,11 @@
 //!   a start below the judged one was armed with `loss` and its owner left no loss record (the judged start, the
 //!   restart, owes none); where a loss record stands beside no armed record of `loss`, beside a clean end record
 //!   of its start or under another session than its start's open; where the judged start was given `loss` and
-//!   the interrupted start it stands behind was not armed with it; where neither the loss record of a start that
-//!   was armed with `loss` nor an answer of its owner that counts every act the loss record acknowledges as owed
-//!   states a count of owed acts; where the rows of such a start's session number more than its loss record's
-//!   acknowledged acts or fewer than its owed acts, since a loss costs the ledger no row; where
+//!   the interrupted start it stands behind was not armed with it; where the interrupted start was armed with
+//!   `loss` and neither its loss record nor an answer of its owner that counts every act the loss record
+//!   acknowledges as owed states a count of owed acts; where the rows of a session that was armed with `loss`
+//!   number more than its loss record's acknowledged acts or fewer than its owed acts, since a loss costs the
+//!   ledger no row; where
 //!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
@@ -1588,9 +1589,9 @@ pub(super) enum Lacking {
 /// session has rows, with an `owed` above those rows. The kill, or a call that ended with no reply, cost the
 /// ledger that one row: the owner acknowledged the act, and its journal record lies inside the persisted prefix.
 /// Every other record, and an absent one, names no such act. The two counts are [`Interrupted::acked`] and
-/// [`Interrupted::owed`]: for a start that was armed with `loss` they are its loss record's, so the owner's
-/// answer of such a start, which is of a turn ahead of the loss, names no act beside a loss record that counts
-/// otherwise.
+/// [`Interrupted::owed`]: for a start that was armed with `loss` and left its loss record they are the counts
+/// of the turn of the loss, so the owner's answer of such a start, which is of a turn ahead of the loss, names
+/// no act beside a loss record that counts otherwise.
 pub(super) fn owing(
     pattern: &Pattern,
     ledger: &Ledger,
@@ -2882,8 +2883,9 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// start was not armed with `loss`, where that start's armed record is refused and where its start record is
 /// refused as the standing stop reads it (`started` of the cell). It exits 1 with no line where no loss record
 /// stands inside the limit, where the record is refused, and where the last start holds no accepted open of
-/// the record's session, as [`accepted_opens`] lists the cycle's opens, so that `loss` relays no record that
-/// `check` refuses for its open. It exits 0 where its three lines are printed, the wait succeeded, the stop
+/// the record's session, as [`accepted_opens`] lists the cycle's opens, or that listing is refused, so that
+/// `loss` relays no record that `check` refuses for its open; and where the metadata of the directory it holds
+/// cannot be read. It exits 0 where its three lines are printed, the wait succeeded, the stop
 /// reached its release, and the start whose record is printed is still the cycle's last under the stop's lock,
 /// read ahead of the wait. It exits 1 otherwise, with each reason told: a later start, which gets no wait, no
 /// `MARK` and no release; a wait that failed, also on a start history that the standing stop refuses in its
