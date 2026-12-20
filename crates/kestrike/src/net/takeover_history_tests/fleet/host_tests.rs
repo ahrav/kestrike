@@ -1038,8 +1038,8 @@ fn outage_with_a_wider_gap() -> (Report, Report, u64) {
 /// recoveries of H3's takeovers of s0 and s1 ended in one round: the loop swept s0's from that round and s1's from
 /// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
 /// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
-/// its end. `early` starts s0's row one round before its recovery ended, which is after the takeover before the
-/// gap, so the witness reads the row. Each moved row starts after its takeover and within two rounds of the
+/// its end.
+/// Each moved row starts after its takeover and within two rounds of the
 /// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
 /// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
 /// every rule of the outcome and stops at the witness.
@@ -1059,7 +1059,6 @@ fn a_sweep_row_fills_the_gap_only_from_its_recoverys_end_or_the_end_the_row_befo
     let mut relocated = widened;
     relocated.hosts.sweeps[1] = (2, then + 2, to + 2);
 
-    // The witness reads a row that starts after the takeover before the gap, so `early` starts after it.
     let taken = hosts::TAKEN as u32 + 1;
     let incarnations = report.degraded.restarts.incarnations.iter();
     let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
@@ -7971,15 +7970,12 @@ fn h3_takeovers(report: &Report) -> [Recovered; 2] {
     })
 }
 
-/// `Shape::share_bytes` sets each host's share per interval: 32 KiB with `Config::limited`. H3 splits its 32 KiB
-/// share among three roles, giving each owner a budget of 10,922 bytes per share interval. Under that budget each
+/// Under `Config::limited` each
 /// of H3's takeovers of s0 and s1 reports a share window in which its limiter refused a charge, so the limiter check
 /// passes for both. Both takeovers serve their full sweeps. Roots 1 and 2 give the same result. H3's two loads
 /// overlap: the second bring-up starts while the first is in progress (`overlapped`), and the round loop steps both
 /// in the same rounds. Each owner's limiter drains its own part of the host's share, so each load meets its own
-/// refused charges. H3 loads s0, s1 and s3 once each and its sum of largest loads is 65,536 bytes, twice its share,
-/// and no host's sum is larger. The boot loads of s4 on H2 and s5 on H4, each its host's one owner with the whole
-/// 32 KiB as its part, report a refused window too.
+/// refused charges.
 #[test]
 fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm()
  {
@@ -8731,11 +8727,6 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
     assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
 }
 
-/// Under `Config::host_loss`'s 4 MiB share the limiter admits every charge of the same two takeovers, so each
-/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. A list
-/// that holds one of them beside a refused load of the limited shape fails by the same rule with the unrefused load
-/// first and with it last, and the failure names that load's 4 MiB share, not the refused load's 32 KiB. The check
-/// is unrun over no load.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
