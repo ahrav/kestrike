@@ -4,11 +4,19 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> <size words>
+//!     --peer <owner IPv4>:<port> <identity words> <size words>
+//! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
+//! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
+//! kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> \
+//!     --gets <n> --limit-ms <n>
+//! kestrike-client status --state <dir>
+//! kestrike-client check requests --state <dir> --seed <n> --cycle <n> \
+//!     --threads <n> --gets <n>
+//! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <IPv4 with no recorded next hop>:<port> <size words>
+//!     --peer <IPv4 with no recorded next hop>:<port> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! ```
 //!
@@ -20,7 +28,8 @@
 //! and every step refuses it, a start and a stop with exit 1 and a
 //! `check` with `check:state`. A start removes and
 //! replaces the entries `ready` and `end` there and their staging names
-//! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
+//! `ready.tmp` and `end.tmp`, removes the socket `requests` and binds it
+//! anew once it serves, and keeps the lock file `bind.lock`; keep no
 //! other file under those names. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
@@ -55,13 +64,39 @@
 //! is another directory than `<dir>` is not waited for: no `check` and no
 //! `stop` takes it, and a start that finds it held is refused at once.
 //!
+//! The identity words, each required, say whom the client speaks as and to:
+//!
+//! ```text
+//! --principal <n>                 the principal the client authenticates as
+//! --endpoint <n>                  the owner endpoint's identifier
+//! --key-file <file>               an absolute path to a file of mode 0600, in a
+//!                                 directory only root and this user can write,
+//!                                 that holds the one line
+//!                                 <principal>=<64 hexadecimal digits>
+//! --slots <n>                     the client's request-slot cap, at or under the
+//!                                 owner's share for one peer
+//! --idle-sleep-us <n>             the polling thread's idle sleep, in
+//!                                 microseconds; zero is the product's value
+//! ```
+//!
+//! The key file is read by the owner's own loader of principal keys, with
+//! the principal as its one peer: a file that holds a second line, another
+//! principal's line or a malformed key, and one its group or others can
+//! read, is refused ahead of both locks, with exit 1, a reason that names a
+//! principal or a line and never a digit of a key, and no record changed.
+//! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
+//!
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what the start charges. A start is a
 //! hosted client's start, so its words meet the hosted configuration's
 //! checks, ahead of every stage: one `--peer`, and a `read-response` pool
 //! of at least one buffer of 8,192 bytes or more beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
-//! record whose `failed` reads `unstarted`.
+//! record whose `failed` reads `unstarted`. The start's table holds eight
+//! requests of 48 bytes of metadata and 262,144 of body each, which its
+//! budget is charged first; its client's batch is `--batch`, held under
+//! `--reserve` and under 64; and its fetch boxes are four for each slot,
+//! which the receive pool's buffers beyond the reserve must hold.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -89,12 +124,13 @@
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
-//! `serve` proves a client host's lifecycle: the bring-up, the `ready`
-//! record, the park, the stop and the return of the host's pages. It is a
-//! start of the hosted client the library's `start` gives a service, with
-//! the program's own client in the place of a service's: it opens no
-//! session on an owner, sends no datagram to its peer and serves no
-//! request, and its parked process runs no serving loop over its port.
+//! `serve` is a client host's lifecycle and its service: the bring-up, the
+//! `ready` record, the requests, the stop and the return of the host's
+//! pages. It is a start of the hosted client the library's `start` gives a
+//! service, with the words' client in the place of a service's: its driver
+//! is lent the port's transport, it opens a session on the owner its
+//! `--peer` names, and behind its `READY` line it answers the request
+//! words below, one at a time, until its stop.
 //!
 //! `serve` takes the locks, removes the state directory's `end` and `ready`
 //! records, reads
@@ -102,8 +138,8 @@
 //! polling thread of its client's runtime, reads
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
-//! service manager's socket, sends `READY=1` there. It then waits for
-//! SIGTERM, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
+//! service manager's socket, sends `READY=1` there. It then answers its
+//! request words until SIGTERM or the word `loaded-stop`, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, the release ran to its end, the
 //! count behind the arena's stage is the first count less the arena's
@@ -169,6 +205,7 @@
 //! start that met its rule then exits 1.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
+//! It takes the words of a `serve`, reads the same key file and builds the same client, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's
 //! share comes back when the process exits, which a `check` behind that
@@ -209,6 +246,73 @@
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
 //! descriptor open for reading alone does.
+//!
+//! A request word is a short process: it sends one line, its step and its
+//! own words, over the Unix stream socket `requests` of the state
+//! directory, which a served start binds ahead of its `READY` line at mode
+//! 0600, prints the one line that comes back and exits by it: 0 for a reply
+//! that reads `ok`, 1 for one that reads `failed`, whose first pair is
+//! `code=check:<fact>`, and 1, with the reason on the error stream, where
+//! no service listens or no whole reply came within the step's limit and
+//! one minute. The service runs each step through its runtime's public
+//! handle, one request word at a time, and decides nothing of a request:
+//! it submits again only a request the table refused for want of a free
+//! entry or one that ended with nothing sent, until the step's limit.
+//! `--seed` gives every key and every byte, through the content generator
+//! of `kestrike::soak`: object `n` of the fill set is the generator's
+//! number `n`, from 1, at the seed's generation; the object of a `put` is
+//! number 100 plus `--place` at the seed plus `--cycle`; and the key no
+//! step puts is number 255. The first 32 bytes are the key and the bytes
+//! behind them the object, 48 of metadata and then the body. `--limit-ms`
+//! is the deadline of each request of the step, from the step's start.
+//!
+//! - `fill` puts the fill set, bodies of 8,192, 15,743, 200,000 and 241,011
+//!   bytes, and passes where each put ended `Published`.
+//! - `put` publishes one further object, of 30,000 bytes of body, and
+//!   passes where it ended `Published`.
+//! - `get` reads the fill set and each object a `put` of this start
+//!   published, writes nothing, and passes where each get ended `Complete`
+//!   with the object's exact bytes.
+//! - `miss` reads the key no step puts and passes only where its get ended
+//!   `Missing`, which the owner decided: an expiry, a refusal and a failure
+//!   are no miss.
+//! - `concurrent-gets` makes `--gets` gets of the fill set from `--threads`
+//!   threads, each with a clone of the handle, and passes where every get
+//!   returned its object's exact bytes. A get the owner refused under
+//!   pressure fails the step and stands in its reply; the step submits it
+//!   no second time.
+//! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
+//!   `miss` and `concurrent`, each as its last step left it, a start's puts
+//!   in one fact.
+//! - `loaded-stop` stops the start with requests in flight. It publishes
+//!   the fill set's third object and waits for it, submits a put of the
+//!   fourth and then `--gets` gets of the third, keeps their tickets, and,
+//!   once the engine counted each get's first send, has the start stop its
+//!   runtime by the one stop a SIGTERM takes. Its reply goes out behind the
+//!   release and the `end` record: `prepared`, how the first put ended;
+//!   `put` and `gets`, each outcome with `admitted` or `unadmitted`; and
+//!   `first`, `second` and `third`, the start's three counts. It reads `ok`
+//!   only where the first put was published, the load's put ended `Stopped`
+//!   and not `NotStarted` or `Published`, each get ended `Stopped` with its
+//!   admission published, the second count is lower than the first, the
+//!   third equals the first with no allowance for the environment's share,
+//!   and the `end` record stands; the code names the first that fails,
+//!   `prepared`, `put`, `get`, `held`, `freed` or `end`. Where the port's
+//!   stop stays unproven the start parks, no reply is sent, and the word
+//!   ends at 1 once its wait has passed. The start's own status and its
+//!   `end` record keep the rule of a `serve`.
+//!
+//! `check requests` is a process apart that holds no lock: it asks the
+//! service for its status, derives each object from its own `--seed` and
+//! `--cycle`, and prints the same one line as `check`, `RESULT` with `ok`,
+//! `open` null and `reason_code`. `ok` is true only where the fill set's
+//! four puts read `Published`, one put or more of that cycle reads
+//! `Published`, the gets of all of them read `Complete` with the digest of
+//! the bytes the seed gives, the miss reads `Missing`, and `--gets` gets
+//! from `--threads` threads read `Complete` with their objects' digests.
+//! `reason_code` names the first fact that was not read or does not hold:
+//! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
+//! `check:concurrent`. It exits 0 once the line went out, as `check` does.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run

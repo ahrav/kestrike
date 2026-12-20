@@ -27,7 +27,8 @@ use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, h
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Counts, Credential, Free, Given, Kind, Locked, PrincipalKey, START_WORDS, Start, Step, Stream,
-    Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Streams, check, credential as credential_of, free_hugepages, native, native_stages, notified,
+    parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -151,7 +152,7 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
         "--node",
         "0",
         "--reserve",
-        "4",
+        "2",
         "--descriptors",
         "6",
         "--batch",
@@ -1155,8 +1156,20 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     let head = ["serve", "--state", "/var/lib/kestrike/client/state"];
     let mappings = ["--mappings", "/var/lib/kestrike/client/mappings"];
     let peer = ["--peer", "10.0.2.7:7000"];
+    let identity = [
+        "--principal",
+        "3089",
+        "--endpoint",
+        "14745601",
+        "--key-file",
+        "/var/lib/kestrike/client/principal.key",
+        "--slots",
+        "2",
+        "--idle-sleep-us",
+        "0",
+    ];
     let pools = UNIT_POOLS.iter().flat_map(|pool| ["--pool", *pool]);
-    let words = head.into_iter().chain(mappings).chain(peer);
+    let words = head.into_iter().chain(mappings).chain(peer).chain(identity);
     let words = words.chain(pools).chain(sizes).map(OsString::from);
     let Ok(Step::Start(_, start)) = parse(words) else {
         panic!("the unit's words name a start");
@@ -1928,7 +1941,11 @@ impl Client {
             private.create(directory).unwrap();
         }
         let mappings = bound.join("mappings");
-        let changed = [("--mappings", mappings.to_str().unwrap())];
+        let key_file = key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
+        let changed = [
+            ("--mappings", mappings.to_str().unwrap()),
+            ("--key-file", key_file.to_str().unwrap()),
+        ];
         let (kind, start) = start_with(step, &state, ROUTED, &changed);
         let client = Self {
             root,
@@ -1988,6 +2005,64 @@ impl Drop for Client {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// A key file of `text` in `directory`, at mode 0600 whatever the umask: `principal.key`.
+fn key_file(directory: &Path, text: &str) -> PathBuf {
+    let path = directory.join("principal.key");
+    let _ = std::fs::remove_file(&path);
+    let mut options = std::fs::OpenOptions::new();
+    let created = options.write(true).create_new(true).mode(0o600).open(&path);
+    created.unwrap().write_all(text.as_bytes()).unwrap();
+    path
+}
+
+/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules.
+#[test]
+fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is_refused() {
+    let client = Client::new("serve", true);
+    let digits = |byte: &str| byte.repeat(32);
+    let loaded = credential_of(&client.start).expect("the one line loads");
+    assert_eq!((loaded.key.bytes(), loaded.epoch), (&[0x6B; 32], 1));
+    let two = format!("3089={}\n3090={}\n", digits("6b"), digits("6c"));
+    let other = format!("3090={}\n", digits("6c"));
+    for text in [two, other] {
+        key_file(&client.root, &text);
+        let refused = credential_of(&client.start).map(drop).unwrap_err();
+        let named = refused.contains("Unknown { principal: 3090 }");
+        assert!(refused.starts_with("--key-file: ") && named, "{refused}");
+        let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
+        assert!(!shown, "{refused}");
+    }
+    let open = key_file(&client.root, &format!("3089={}\n", digits("6b")));
+    std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
+    let refused = credential_of(&client.start).map(drop).unwrap_err();
+    assert!(refused.contains("Mode"), "{refused}");
+    let relative = Start {
+        key_file: PathBuf::from("principal.key"),
+        ..client.start.clone()
+    };
+    assert!(credential_of(&relative).is_err());
+}
+
+/// A start whose key file holds another principal's line is refused ahead of its locks: it ends at 1 with the loader's refusal as its one line, reads no count, and leaves the records of an earlier start as they stood.
+#[test]
+fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_its_first_count() {
+    let client = Client::new("serve", true);
+    key_file(&client.root, &format!("3090={}\n", "6c".repeat(32)));
+    let (status, heard, out) = client.admit(Duration::ZERO);
+    assert_eq!(status, 1, "{heard:?}");
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].starts_with("--key-file: Ring(Unknown"),
+        "{heard:?}"
+    );
+    assert!(out.is_empty());
+    assert_eq!(
+        names(&client.state),
+        ["end", "ready"],
+        "no record was removed"
+    );
 }
 
 /// The four starts the lock's cases run: each step, with a mappings'

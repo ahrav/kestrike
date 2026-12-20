@@ -1,5 +1,6 @@
 //! The steps of the program `kestrike-client`: one start of a hosted
-//! client's dataplane, held until the service manager's stop, and the
+//! client's dataplane, held until the service manager's stop, the request
+//! words it serves while it is up, and the
 //! records a host exercise reads to show that a stop and a failed start
 //! leave every hugepage free.
 //!
@@ -22,7 +23,14 @@
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
-//!   records through that descriptor.
+//!   records through that descriptor. The key file's path is a word of the
+//!   same kind: absolute, in a directory held to the directories' rule,
+//!   and read by the owner's loader of principal keys under that loader's
+//!   own file rules, ahead of both locks, so a start whose key file is
+//!   refused, as one that holds another principal's line or a second line,
+//!   ends at 1 with no lock taken, no record removed and no count read.
+//!   The refusal names a principal or a line and holds no key text, and no
+//!   line, record or reply of the program holds any.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -85,7 +93,8 @@
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
-//!   records, in that order and durably, ahead of its first count, so a
+//!   records, in that order and durably, and behind them the socket
+//!   `requests` an earlier start listened at, ahead of its first count, so a
 //!   record a later step reads is that start's and a removal cut short
 //!   leaves no end record alone; a start refused by a lock another holder
 //!   has, or that it cannot take, leaves the records as they are. A start
@@ -189,18 +198,25 @@
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
 //! served start ends in [`Runtime::stop`], and the program has no other
-//! way to start. The program proves a client host's lifecycle, the
-//! bring-up, the ready record, the park, the stop and the return of its
-//! pages: it opens no session on an owner and serves no request. So its
-//! client is its own, `Start::hosted`, with the program's values for
-//! what the words do not give, and its rig lends that client's driver a
-//! transport that sends and receives nothing. The service of an idle port
-//! is the polling thread's of a service that links the library's start;
-//! the parked program owes its port no serving loop. Asked to contain,
+//! way to start. The start's client is the words' own, `Start::hosted`:
+//! the principal and the owner endpoint's identifier are words, the key
+//! comes from the words' key file through the owner's loader of principal
+//! keys, with the principal as that loader's one peer, and the key's epoch
+//! is the loader's; the program holds no key, no principal and no epoch of
+//! its own. Its rig over the process's native stages lends the client's
+//! driver the port's transport, so a served start opens a session on its
+//! owner and serves the request words of the `words` module, on its
+//! starter's thread, from behind its ready line until the service
+//! manager's stop or the word `loaded-stop`: each is a line over a socket
+//! of the state directory and a call of the runtime's public handle. A
+//! `start-fail` takes the same words, reads the same key file and builds
+//! the same client, and fails at its stations ahead of any session, so it
+//! sends nothing and listens on no socket. Asked to contain,
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good.
 //! The cases run the same steps over scripted stages, built on the polling
-//! thread, and a scripted count reader.
+//! thread, whose rig lends a transport no datagram crosses, and a scripted
+//! count reader.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -488,8 +504,10 @@ impl Start {
     /// that client, and the program's own values for what the words do not
     /// give. Those are a window of [`WINDOW`] fragments with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
-    /// ladder, the program's retry times, a batch of the dataplane's up to
-    /// the request driver's bound, a table of [`words::ENTRIES`] entries
+    /// ladder, the program's retry times, a batch of the dataplane's, held
+    /// under the words' reserve, above which the engine's client refuses a
+    /// batch whatever the device's ring, and under the request driver's
+    /// bound, a table of [`words::ENTRIES`] entries
     /// whose caps hold the largest object of the request words' fill set,
     /// and the program's own session policy. The words' budget is the limit
     /// of the start's one budget.
@@ -514,7 +532,7 @@ impl Start {
             },
             bootstrap_retry_us: BOOTSTRAP_RETRY_US,
             bootstrap_attempts: BOOTSTRAP_ATTEMPTS,
-            batch: batch.min(INVALIDATED_INBOX),
+            batch: batch.min(self.reserve).min(INVALIDATED_INBOX),
         };
         Config {
             dataplane: Dataplane {
@@ -2254,7 +2272,9 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// directory no other user can change.
 fn admitted_state(state: &Path) -> Result<(), String> {
     let admitted = trust().and_then(|trusted| private(&Host::system(), state, trusted));
-    admitted.map(drop).map_err(|refused| format!("--state: {refused}"))
+    admitted
+        .map(drop)
+        .map_err(|refused| format!("--state: {refused}"))
 }
 
 /// Writes `line`, which ends with its line feed, on standard output and

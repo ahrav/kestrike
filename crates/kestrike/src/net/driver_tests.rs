@@ -469,11 +469,12 @@ pub(crate) fn heap_arena(
     .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
 }
 
-/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage. The owner's store holds bodies up to the scenes' cap, or up to `store_body` where that is more.
 pub(crate) fn linked(
     seed: u64,
     pools: &[crate::storage::PoolSpec],
     (reserve, batch): (u32, u32),
+    store_body: u32,
     body: impl FnOnce(Linked<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
@@ -481,7 +482,8 @@ pub(crate) fn linked(
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    let store_body = LIMITS.body_cap.max(store_body);
+    let mut storage = sequence_storage_with_body(store_body as usize, shape);
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
         seed,
         seed.rotate_left(32),

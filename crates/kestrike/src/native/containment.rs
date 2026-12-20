@@ -34,10 +34,7 @@ const ACKNOWLEDGEMENT: &str = "contained ";
 /// sides of the client program's request channel call it.
 pub(crate) fn read_frame(from: &mut impl BufRead, frame: &mut Vec<u8>) -> bool {
     frame.clear();
-    let read = from
-        .by_ref()
-        .take(FRAME as u64)
-        .read_until(b'\n', frame);
+    let read = from.by_ref().take(FRAME as u64).read_until(b'\n', frame);
     matches!(read, Ok(count) if count > 0) && frame.last() == Some(&b'\n')
 }
 
