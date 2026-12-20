@@ -16,7 +16,7 @@
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
 | Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
-| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
+| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`; a journal line on a refused `{config}` in a form this tree's loader does not print, which a build older than the loader's rule printed and which can quote the file, and a refused `{config}` as found stay out of it: step 3's branch for exit 2 records a fixed label and the disposition for each and sends the whole to `{escalation_security}` alone by a protected channel, or withholds it. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
 
@@ -102,7 +102,8 @@
   with the journal.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit status and journal; for the directory branch, the reply of `systemctl show` at each
+- **Evidence:** the unit status and journal, less each journal line that the header's Evidence row keeps out
+  of `{evidence_store}`; for the directory branch, the reply of `systemctl show` at each
   boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`) and the closing reading where one was
   taken, each as read, and the document the branch was taken on, or that no document counted.
 
@@ -462,8 +463,21 @@
       and every other one stays with the forms it does not print. A line on
       `{config}` in any other form is not this loader's and can quote the file: a build older than this rule
       printed the parser's text whole, the file's `format` number (`format N, expected 1`) and a zone
-      refusal's numbers between braces. For a line in this loader's forms:
-      keep a copy of the file as found, change only the field, owner or mode the error names, and
+      refusal's numbers between braces. Such a line, in the journal of this start or of an earlier one, and
+      the refused file itself are handled as step 2 handles a stream under its rule ahead of every run. Copy
+      no part of such a line beyond its opening phrase, and no part of a refused `{config}` as found, into
+      the ticket, a message, a stored journal excerpt or `{evidence_store}`; record the exit status, the
+      opening phrase as the line's fixed label, or "diagnostic withheld", and where each went; and send the
+      journal's excerpt that holds the line, and the file as found where a party asks for it, whole and unread
+      beyond this classification and the repair's own check, to `{escalation_security}` alone by a protected
+      channel, or withhold them where none is at hand. A journal excerpt that is stored or sent is read through
+      `journalctl -u kestrike-reconciler --since '{since}' | grep -v -E 'kestrike-reconciler: {config}: (configuration file: |configuration field |zone configuration refused: )'`,
+      which prints the journal less every line under the three labels; the lines of them that stand in this
+      loader's forms come from the test above. A line in such a form has no repair in this step: keep
+      the unit stopped and escalate to `{escalation_owner}` with the exit status and the label. For a line in
+      this loader's forms:
+      keep a copy of the file as found beside `{config}`, under its owner and mode, change only the field,
+      owner or mode the error names, and
       start; the copy put back undoes the repair, and the service reads the file only at a start. A
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
@@ -683,7 +697,11 @@
   back. A removed name of the watermark file is taken again as a copy
   (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
 - **Evidence:** the start time and the first status line; for a repair, both persons and the error. For
-  `{config}`, both files. For the directory file, the change with every key left out, and for each key that
+  `{config}`, the repaired file, which the service loaded, and of the file as found what the repair changed,
+  by the name the error gives, its owner, group, mode and size, and where its copy is kept. The copy itself,
+  and every journal line on `{config}` in a form this tree's loader does not print, stay out of
+  `{evidence_store}`, with the label and the disposition of each recorded, as the Action has it. For the
+  directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own
   protected directory and never reach `{evidence_store}`. For the status key file, the error, the reading
