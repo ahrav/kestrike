@@ -185,6 +185,12 @@ const LOSS_CHECK: (&str, &str) = (
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
+const STANDBYS_WRITER: (&str, &str, &str) = (
+    "quint/standbys_fixtures.py",
+    "crates/kestrike-tools/tests/standbys_fixtures_program_recorded.json",
+    include_str!("standbys_fixtures_program_recorded.json"),
+);
+const STANDBYS_ADDED: (&str, usize) = ("crates/kestrike/src/failover/standbys_replay_fixtures", 16);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -551,6 +557,9 @@ fn invocation(
     let (model, model_blob) = LOSS_MODEL;
     let (check, check_blob) = LOSS_CHECK;
     let (traces, count) = LOSS_TRACES;
+    let (writer, writer_document, lines) = STANDBYS_WRITER;
+    let writer_blob = program_blob(writer, lines).expect("the standbys writer's document reads");
+    let (written, added) = STANDBYS_ADDED;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -563,17 +572,24 @@ fn invocation(
          family's files, which the head's note states: {model} and \
          each of the {count} traces of {traces} written as the commit that holds these rows holds \
          them, and at {check} the base's text with the declarations of \
-         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the registry of \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the standbys \
+         writer's {added} write-back traces of {written}, each written as the commit that holds \
+         these rows holds it and taken by `git add --intent-to-add`, and at {writer} the text of \
+         the lines of {writer_document}, each with a line feed behind it: the base's text with \
+         the write-back recipes of crates/kestrike-tools/src/quint_check/standbys/fixtures.rs \
+         entered by hand. Then the registry of \
          SHA-256 {sha256} written at {registry}: the registry of the commit that holds these rows \
          without the name and the entry of capture-replay. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
          {registry}, for each path of over.paths, for each path of each entry's paths outside \
-         its added, for {model}, for {check} and for each of the {count} traces of {traces}, \
-         the line ` A PATH` for each path of each entry's added, and no other line; `git \
+         its added, for {model}, for {check}, for {writer} and for each of the {count} traces \
+         of {traces}, the line ` A PATH` for each path of each entry's added and for each of the \
+         {added} write-back traces of {written}, and no other line; `git \
          hash-object PATH` gives the blob over.blobs names for each path: {pinned}, \
          {again_pinned}, and for the loss family's two: {model} \
-         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
+         {model_blob}, {check} {check_blob}, and for the standbys writer: {writer} {writer_blob}; \
+         `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
