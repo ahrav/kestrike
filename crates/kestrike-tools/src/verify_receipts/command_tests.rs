@@ -1,10 +1,14 @@
-//! The second judgment starts a judge after every catalog record passes the shape rule.
+//! The second judgment starts a judge after every catalog record passes the shape rule, and
+//! `receipt`, `credit` and `admit` take the last of two modules.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Checkout, Rejudges};
+use super::{Checkout, Rejudges, request};
+use crate::args::Parsed;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::arguments::parse;
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
@@ -156,4 +160,36 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
     let (record, reason, _) = judged(&list);
     assert_eq!(record, text(line.chars().take(256).collect()));
     assert_eq!(reason, cut(line.chars().count() - 256));
+}
+
+/// `receipt`, `credit` and `admit` take the last of two modules: the reader keeps each
+/// occurrence of the option, which `row` reads to refuse a second, and the three read the
+/// last.
+#[test]
+fn receipt_credit_and_admit_take_the_last_of_two_modules() {
+    let read = |words: &[&str]| {
+        let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+        match parse(&words) {
+            Parsed::Run(values) => values,
+            other => panic!("the reader refuses {words:?}: {other:?}"),
+        }
+    };
+    let twice = [
+        "--module",
+        "a_model",
+        "--evidence",
+        "e",
+        "--module",
+        "b_model",
+    ];
+    for command in ["receipt", "credit"] {
+        let values = read(&[&[command, "--job", "loom"], &twice[..]].concat());
+        let (_, _, module, ..) = request(&values).expect("the words are a lane's request");
+        assert_eq!(module, Some(Text::from("b_model")), "{command}");
+    }
+    let values = read(&[
+        "admit", "--job", "loom", twice[0], twice[1], twice[4], twice[5],
+    ]);
+    let last = values.get("--module").and_then(|module| module.to_str());
+    assert_eq!(last, Some("b_model"));
 }

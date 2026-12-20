@@ -149,6 +149,7 @@ fn judge(selection: Selection<'static>) -> Judge<'static> {
         project: None,
         row: "e-m-keeps",
         job: "quint",
+        module: None,
         selection,
     }
 }

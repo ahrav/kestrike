@@ -2,15 +2,30 @@
 //! reports the target a judge names, the refusal of a commit that lists an entry the
 //! comparison does not read, the refusal of a checkout that holds, among a package's
 //! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
-//! arms' list and the files each arm declares.
+//! arms' list and the files each arm declares, the module that the command's words name for a
+//! keyed job and for no other, and the hand-over of the judge's module to the read-only path
+//! of `credit`.
 
+use std::ffi::OsString;
 use std::fs;
+use std::path::Path;
 
+use super::super::admit::Checkout;
+use super::super::arguments::{KEYED, parse};
 use super::super::checker::{Checker, QUINT};
+use super::super::command::judged;
+use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
-use super::{ARMS, commit, reported, unnamed};
-use crate::json::{self, Value};
+use super::super::pointer_links::{Judge, Selection, text, texts};
+use super::super::pointer_sides::Tree;
+use super::super::row_workspace::Workspace;
+use super::super::values::said;
+use super::{ARMS, Mutant, Run, asked, commit, live, reported, stated, unnamed};
+use crate::args::{Parsed, Values};
+use crate::environ::Environ;
+use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
+use crate::paths::tests::Scratch;
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
 /// whose name holds a `-`, and one that lists an integration test of the first one's name.
@@ -351,4 +366,237 @@ fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
     assert!(said.starts_with(opening), "{said}");
     fs::remove_file(among).expect("the FIFO is taken away");
     assert_eq!(held(), Ok(()));
+}
+
+/// `values` is the command line `words` as the tool's reader takes it.
+fn values(words: &[&str]) -> Values {
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    match parse(&words) {
+        Parsed::Run(values) => values,
+        other => panic!("the reader refuses {words:?}: {other:?}"),
+    }
+}
+
+/// The command takes one module for a keyed job and none for another, ahead of any read: for
+/// each keyed job, words with no module, with an empty one and with two are refused, each by
+/// a line that names `--module`, the first two with the job; the words with one module are
+/// the judge, the module behind the job in the judge's one order, for a record and for exact
+/// tests; a module that is an absolute path is refused as each word of the judge that is
+/// one; and a row whose judge names another module is refused by the standing line on a
+/// judge that differs from the command's words, where the row's own module passes that
+/// comparison. For a job that no module keys, a record's judge and one of exact tests, a
+/// module is refused by a line that names `--module` and the job, an empty one among them.
+#[test]
+fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
+    const OPENING: [&str; 5] = ["row", "--ledger", "l.json", "--row", "r"];
+    const EXACT: [&str; 6] = ["--package", "p", "--target", "lib", "--test", "a"];
+    let read = |words: &[&[&str]]| {
+        let values = values(&[&OPENING[..], &words.concat()].concat());
+        let judge = asked(&values).map(|judge| judge.words()[3..].join(" "));
+        judge.map_err(|refused| refused.reason().to_string())
+    };
+    let record = ["--record", "m"];
+    for job in KEYED {
+        let lacked = format!(
+            "row takes --module by the job: the job {job} takes --module with a value, the module that keys its records, and the judge names none"
+        );
+        let named = ["--job", job];
+        assert_eq!(read(&[&named, &record]), Err(lacked.clone()), "{job}");
+        let empty = ["--module", ""];
+        assert_eq!(read(&[&named, &empty, &record]), Err(lacked), "{job}");
+        let (one, other) = (["--module", "a_model"], ["--module", "b_model"]);
+        let twice = Err("row takes --module once".to_owned());
+        assert_eq!(read(&[&named, &one, &other, &record]), twice, "{job}");
+        let own = format!("--ledger l.json --row r --job {job} --module a_model");
+        // The command line names the module ahead of the job: the judge holds its one order.
+        let judge = read(&[&one, &named, &record]);
+        assert_eq!(judge, Ok(format!("{own} --record m")), "{job}");
+        let exact = read(&[&named, &one, &EXACT]);
+        let tests = format!("{own} --package p --target lib --test a");
+        assert_eq!(exact, Ok(tests), "{job}");
+        let rooted = read(&[&named, &["--module", "/a_model"], &record]);
+        let path =
+            "the command's words hold an absolute path, /a_model, which no receipt's key holds";
+        assert_eq!(rooted, Err(path.to_owned()), "{job}");
+        let ledger = format!(
+            r#"{{"rows": [{{"id": "r", "judge": "scripts/tool.sh verify-receipts row {own} --record m"}}]}}"#
+        );
+        let ledger = json::parse(&ledger).expect("the ledger is JSON");
+        let held = |module: [&str; 2]| {
+            let values = values(&[&OPENING[..], &named, &module, &record].concat());
+            let asked = asked(&values).expect("the words are a judge");
+            let stated = stated(&ledger, &asked).map(|_| ());
+            stated.map_err(|refused| refused.reason().to_string())
+        };
+        let differs = format!(
+            "the judge of the row r is `scripts/tool.sh verify-receipts row {own} --record m`, not the command's words"
+        );
+        assert_eq!(held(other), Err(differs), "{job}");
+        let passed = "the row r holds no statement path below the top with a mutant of such a path, an old, a new and an expected text";
+        assert_eq!(held(one), Err(passed.to_owned()), "{job}");
+    }
+    for (job, selection) in [
+        (WORKSPACE, &record[..]),
+        (WORKSPACE, &EXACT[..]),
+        (QUINT, &record[..]),
+    ] {
+        let named = ["--job", job];
+        for module in ["a_model", ""] {
+            let spare = format!(
+                "row takes --module by the job: the job {job} takes no --module, which keys the records of another job, and the judge names the module {module:?}"
+            );
+            let refused = read(&[&named, &["--module", module], selection]);
+            assert_eq!(refused, Err(spare), "{job} {selection:?}");
+        }
+        assert!(read(&[&named, selection]).is_ok(), "{job} {selection:?}");
+    }
+}
+
+/// The module of the Loom lane whose stored run the hand-over's case judges, and the commit
+/// that the run's receipt names.
+const MODEL: &str = "credit_model";
+const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// `stored_run` writes into the directory `evidence` a run of the Loom lane's module
+/// [`MODEL`] at [`JUDGED`] as the lane stores one, from the tests that the inventory of
+/// `checkout` declares for the module: the listing of the module's tests, the listing of its
+/// ignored ones, the run in which each other test passed, and the exit. It writes no report
+/// of the selection's judgment. The lane's receipt step, `receipt` under the module, then
+/// saves the run's receipt there.
+fn stored_run(checkout: &Checkout<'_>, evidence: &Path) {
+    const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+    let declared = |member: &str| {
+        let held = ["loom", MODEL, member]
+            .iter()
+            .try_fold(&checkout.inventory, |held, name| match held {
+                Value::Object(held) => held.get(name),
+                _ => None,
+            });
+        texts(held).expect("the inventory declares the module's tests")
+    };
+    let (tests, ignored) = (declared("tests"), declared("ignored"));
+    let listing = |names: &[&str]| {
+        let lines: String = names.iter().map(|name| format!("{name}: test\n")).collect();
+        let plural = if names.len() == 1 { "" } else { "s" };
+        format!(
+            "{HEADER}\n{lines}\n{} test{plural}, 0 benchmarks\n",
+            names.len()
+        )
+    };
+    let ran: Vec<&&str> = tests
+        .iter()
+        .filter(|name| !ignored.contains(name))
+        .collect();
+    assert!(!ran.is_empty(), "the module declares a test that runs");
+    let mut run = format!("{HEADER}\n\nrunning {} tests\n", tests.len());
+    run.extend(ran.iter().map(|name| format!("test {name} ... ok\n")));
+    run.extend(
+        ignored
+            .iter()
+            .map(|name| format!("test {name} ... ignored\n")),
+    );
+    run += &format!(
+        "\ntest result: ok. {} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.79s\n",
+        ran.len(),
+        ignored.len()
+    );
+    for (name, text) in [
+        ("run.txt", run.as_str()),
+        ("list.txt", &listing(&tests)),
+        ("ignored.txt", &listing(&ignored)),
+        ("exit.txt", "0\n"),
+    ] {
+        fs::write(evidence.join(name), text).expect("the run's file is written");
+    }
+    let (job, module, revision) = (Text::from("loom"), Text::from(MODEL), Text::from(JUDGED));
+    let step = ("receipt", &job, Some(&module), evidence, None, false);
+    let saved = judged(checkout, step, Vec::new(), &revision, &Environ::new());
+    saved.expect("the lane's receipt step saves the run's receipt");
+}
+
+/// The judge's module reaches the read-only path of `credit`. Over a stored run of a Loom
+/// module with its saved receipt and no report, the judgment of a row whose judge names that
+/// module ends at the run's own refusal: a run with no report was not judged. The same
+/// judgment handed no module reads `unbound-input`: the receipt derived from the evidence
+/// for no module differs from the saved one. So the first verdict fails where the command
+/// hands the module on to no one. A
+/// judge of another module reads `unbound-input` as well, so a row is judged on a run of its
+/// own module alone. Whether the job and the module cover the record stays `credit`'s rule,
+/// which its own cases hold.
+#[test]
+fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let scratch = Scratch::new("row-module-hand-over");
+    let evidence = scratch.0.as_path();
+    stored_run(&checkout, evidence);
+    let records = match &checkout.catalog {
+        Value::Object(catalog) => catalog.get("records"),
+        _ => None,
+    };
+    let Some(Value::Array(records)) = records else {
+        panic!("the catalog holds records");
+    };
+    let own = records.iter().find_map(|record| match record {
+        Value::Object(record)
+            if text(record, "job") == Some("loom") && text(record, "module") == Some(MODEL) =>
+        {
+            text(record, "id")
+        }
+        _ => None,
+    });
+    let record = own.expect("the catalog holds a record of the module");
+    let environ = Environ::new();
+    let judge = |module| Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: "loom",
+        module: Some(module),
+        selection: Selection::Record(record),
+    };
+    let verdict = |judge: &Judge<'_>| {
+        let run = Run {
+            top: &top,
+            environ: &environ,
+            checkout: &checkout,
+            commit: JUDGED,
+            side: Tree::new(&top, &environ).at(JUDGED),
+            judge,
+            mutant: Mutant {
+                path: "",
+                old: "",
+                new: "",
+                expect: "",
+            },
+            reported: None,
+        };
+        let verdict = live(&run, &Workspace, Some(evidence), &[], false);
+        let verdict = verdict.expect("the run is judged");
+        format!("{}: {}", verdict.detail, verdict.said)
+    };
+    assert_eq!(
+        verdict(&judge(MODEL)),
+        format!("{record}: loom tool-failure: the run was not judged")
+    );
+    let differs = "the imported receipt differs from the receipt derived from the evidence";
+    assert_eq!(
+        verdict(&judge("another_model")),
+        format!("{record}: loom unbound-input: {differs}")
+    );
+    let (job, revision) = (Text::from("loom"), Text::from(JUDGED));
+    let saved = named(evidence, "receipt.json");
+    let unhanded = (
+        "credit",
+        &job,
+        None,
+        evidence,
+        Some(saved.as_os_str()),
+        true,
+    );
+    let lane = judged(&checkout, unhanded, Vec::new(), &revision, &environ);
+    let lane = lane.expect("the run is judged");
+    let first = lane.refusals.first();
+    let first = first.map(|refused| (refused.code, said(&refused.reason).to_string()));
+    assert_eq!(first, Some(("unbound-input", differs.to_owned())));
 }

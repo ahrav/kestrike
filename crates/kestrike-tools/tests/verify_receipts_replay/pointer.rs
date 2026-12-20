@@ -751,6 +751,11 @@ const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verificat
 const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
 const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
 const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+/// The judge of the same row over exact tests with a module, which no judge of the `workspace`
+/// lane names; and its judge over the record of another job with a module that misfits the
+/// job it names, which meets the refusal of its record and not the module's.
+const J_TESTS_MODULE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --module credit_model --package replay --target lib --test unit::one""#;
+const J_JOB_MODULE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --module credit_model --record unit-one""#;
 /// The judge of the same row over exact tests of the library of a package that the inventory
 /// does not list, and over one test of the library of the package it lists.
 const J_TESTS_GHOST: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package ghost --target lib --test unit::one""#;
@@ -882,6 +887,14 @@ const CASES: &[Case] = &[
         falsifier: "PT1: a judge outside the forms passes",
         head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],
         refused: &[("ledger-no-link", ROW, "its judge is not")], ..ON_E },
+    Case { name: "a row of the workspace lane selects exact tests with a module",
+        falsifier: "PT1: a row passes with a module that misfits its job: a module keys no record of the workspace lane, and the command row refuses the judge's words",
+        head: &[&[Set(E, JUDGE, J_TESTS_MODULE)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job workspace takes no --module, which keys the records of another job, and the judge names the module \"credit_model\"$")], ..ON_E },
+    Case { name: "a row names another job than its record's, with a module that misfits that job",
+        falsifier: "PT1: the module's refusal stands ahead of the refusal of a record that is not of the judge's job",
+        head: &[&[Set(E, JUDGE, J_JOB_MODULE)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: verification/obligations.json holds no record unit-one of the job quint, which its judge names$")], ..ON_E },
     Case { name: "an open row's mutant expects a text that ends in a space",
         falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: the command takes no rejection by an expected text with white space at an end, and the admission holds the text to the command's own reading of its form",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2 "}"#)]],
