@@ -36,7 +36,18 @@ use super::fetch::FetchReport;
 mod config;
 mod operation;
 mod policy;
-pub mod table;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table's polling side has no caller in this crate but its cases until the runtime's polling thread calls it"
+    )
+)]
+pub(crate) mod table;
+#[cfg(kani)]
+mod table_kani;
+#[cfg(test)]
+mod table_sequences_tests;
 #[cfg(test)]
 mod table_tests;
 
@@ -60,8 +71,8 @@ const SLOTS: u32 = 1;
 /// The index of the one endpoint, as a terminal names it.
 const ENDPOINT: u32 = 0;
 
-/// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this.
-const INVALIDATED_INBOX: u32 = 64;
+/// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this. The hosted start reads the same constant, so it refuses a client's batch above it ahead of any native step and this build's refusal stays the driver's own.
+pub(crate) const INVALIDATED_INBOX: u32 = 64;
 
 /// One owned snapshot of the driver's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -905,6 +905,10 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+/// The directory of the tool `baseline-executor`. Each file of it may name the measure tick's variable,
+/// and its `environment.rs`, which sets the variable on the one build of a baseline's executor, must:
+/// a setter that no longer names it would build that executor at the test build's tick.
+const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
@@ -1074,17 +1078,19 @@ fn measure_problems(
         } else if path != WARM
             && path != "scripts/test-registry.json"
             && !path.starts_with(CELL_DIRECTORY)
+            && !path.starts_with(BASELINE_TOOL)
             && !MEASURE_CLEARING_TEXTS.contains(&path.as_str())
         {
             problems.push(text!(
                 path.as_str(),
-                " names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+                " names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
             ));
         }
     }
     for holder in [
         WARM.to_owned(),
         format!("{CELL_DIRECTORY}start-commit-recipe.md"),
+        format!("{BASELINE_TOOL}environment.rs"),
     ] {
         if !found.contains(&holder) {
             problems.push(text!(

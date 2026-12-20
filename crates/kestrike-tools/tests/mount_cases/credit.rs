@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::{Scratch, declaration, lane_script, listed};
+use super::{Scratch, declaration, lane_script, listed, made};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 const RECORDED: &str = include_str!("../verify_receipts_replay/credit_replay_recorded.json");
@@ -111,7 +111,7 @@ impl Report {
 impl Bench {
     fn new() -> Self {
         Self {
-            scratch: Scratch::new(),
+            scratch: made(),
             recorded: json::parse(RECORDED).expect("the recorded rows are JSON"),
             made: 0,
         }

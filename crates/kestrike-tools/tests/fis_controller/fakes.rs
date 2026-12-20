@@ -100,7 +100,7 @@ fn a_signal_in_a_wait_ends_it_while_armed() {
 /// start fails.
 #[test]
 fn a_start_hands_out_the_cases_held_in_order() {
-    let scratch = crate::fis_support::Scratch::new("fakes-starts");
+    let scratch = crate::fis_support::Folder::new("fakes-starts");
     let clock = Clock::at(100.0);
     let mut plane = Plane::new(clock.clone(), Vec::new());
     let (first, one) = Case::new(clock.clone());
@@ -841,7 +841,7 @@ fn a_nul_byte_in_an_environment_value_starts_nothing() {
 #[test]
 fn the_clock_makes_its_posts_in_the_order_of_their_times() {
     use crate::fis_support::clock::Post;
-    let scratch = crate::fis_support::Scratch::new("clock-posts");
+    let scratch = crate::fis_support::Folder::new("clock-posts");
     let file = scratch.path().join("file");
     let clock = Clock::at(100.0);
     clock.post_at(102.0, file.clone(), Post::Replace(b"later".to_vec()));
@@ -867,7 +867,7 @@ fn the_clock_makes_its_posts_in_the_order_of_their_times() {
 #[test]
 fn an_interrupted_pass_makes_the_posts_due_by_the_signal_s_time() {
     use crate::fis_support::clock::Post;
-    let scratch = crate::fis_support::Scratch::new("clock-interrupt");
+    let scratch = crate::fis_support::Folder::new("clock-interrupt");
     let (before, after) = (scratch.path().join("before"), scratch.path().join("after"));
     let clock = Clock::at(100.0);
     let delivered = crate::fis_support::delivered();
@@ -1181,7 +1181,7 @@ fn a_fake_case_s_loss_holds_against_a_later_end_and_an_earlier_end_holds_against
     let mut record = Record::new(&delivered);
     let clock = Clock::at(100.0);
     let (mut case, handle) = Case::new(clock.clone());
-    let scratch = crate::fis_support::Scratch::new("fakes-lost-write");
+    let scratch = crate::fis_support::Folder::new("fakes-lost-write");
     let log = scratch.path().join("log");
     case.attach(File::create(&log).expect("the log opens"));
     handle.end_at(103.0, 4);
@@ -1334,7 +1334,7 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
         &[],
     ));
     for (exit, lost) in [(103.0, true), (100.5, false)] {
-        let scratch = crate::fis_support::Scratch::new("fakes-lost");
+        let scratch = crate::fis_support::Folder::new("fakes-lost");
         let clock = Clock::at(100.0);
         let (mut case, handle) = Case::new(clock.clone());
         case.attach(File::create(scratch.path().join("log")).expect("the log opens"));
