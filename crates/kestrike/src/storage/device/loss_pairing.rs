@@ -188,6 +188,7 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/reach_tests.rs", "Recording<'_>"),
     row!(Wrapper, "device/table_tests.rs", "Recording"),
     row!(Wrapper, "device/table_tests.rs", "Silent"),
+    row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/fencing.rs", "Preparing<'_>"),
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
     row!(NoLatch, "device/spdk/hardware_tests/raw_volume_tests.rs", "Factless"),

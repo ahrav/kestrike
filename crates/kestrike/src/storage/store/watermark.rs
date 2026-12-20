@@ -929,7 +929,7 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
     let bytes = mark.encoded(slots);
     let file = match read {
         Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
-        None => crate::bind::Mappings::write_kept(path, &bytes)?,
+        None => crate::bind::Mappings::write_private(path, &bytes)?,
     };
     let indices = mark
         .marks

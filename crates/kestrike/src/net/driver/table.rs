@@ -30,6 +30,7 @@ pub struct Ticket {
 }
 
 /// One entry's buffer, lent for writing ahead of a put, with the time of the call that lent it. It holds its entry until [`Table::put`] or [`Table::unlend`] of the table that lent it takes it; a dropped one keeps the entry for the table's life. Its `Debug` prints the buffer's length and no byte of it.
+#[cfg_attr(test, derive(Clone))]
 #[must_use = "a lent buffer holds its entry until a put or an unlend takes it"]
 pub struct Lent {
     entry: u32,
@@ -61,6 +62,7 @@ impl Lent {
 
 /// A request's terminal as a take removed it from the table, with the clock read behind the deciding turn. It holds its entry until [`Table::release`] of the table it was taken from takes it; a dropped one keeps the entry for the table's life.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 #[must_use = "a taken terminal holds its entry until a release takes it"]
 pub struct Done {
     entry: u32,
@@ -147,6 +149,7 @@ enum Owed {
 }
 
 /// One entry. Its fields are plain values beside the buffer and the terminal, so a call writes the fields it changes and moves no request as a whole.
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     generation: u64,
     /// Whether a ticket was issued at this generation; the entry's next request then takes the next one.
@@ -242,6 +245,7 @@ impl List {
 }
 
 /// The completion table: see the module's invariants.
+#[cfg_attr(test, derive(Clone))]
 pub struct Table {
     limits: Limits,
     entries: Box<[Entry]>,
@@ -255,6 +259,9 @@ pub struct Table {
     in_use: u32,
     busy: u64,
     late_results: u64,
+    /// A negative control's planted defect: a ticket reaches its entry's request whatever generation it names.
+    #[cfg(any(test, kani))]
+    forgetful: bool,
 }
 
 impl Entry {
@@ -289,6 +296,9 @@ impl Entry {
     }
 }
 
+/// The bytes the allocator is asked for one entry's record, the entry's fixed fields beside its buffer: the size this build gives the record. A caller that charges the table's memory counts it once for each entry, beside each entry's buffer of both caps.
+pub(crate) const RECORD_BYTES: usize = size_of::<Entry>();
+
 impl Table {
     /// A table of `entries` free entries at generation 1, each with a buffer of both caps of `limits`; with that first generation no ticket of the table is all zero. The buffers are `entries` allocations of both caps each: the table forms no product of them and charges no budget, so its caller bounds the total.
     pub fn new(entries: u32, limits: Limits) -> Self {
@@ -310,6 +320,8 @@ impl Table {
             in_use: 0,
             busy: 0,
             late_results: 0,
+            #[cfg(any(test, kani))]
+            forgetful: false,
         };
         for at in 0..entries {
             table.free.push(&mut table.entries, at);
@@ -721,9 +733,20 @@ impl Table {
 
     /// The entry `ticket` names, while it holds that ticket's request with its terminal unread.
     fn named(&mut self, ticket: Ticket) -> Option<&mut Entry> {
+        #[cfg(any(test, kani))]
+        let forgetful = self.forgetful;
         let entry = self.entries.get_mut(ticket.entry as usize)?;
         let own = entry.generation == ticket.generation;
+        #[cfg(any(test, kani))]
+        let own = own || forgetful;
         (own && entry.phase != Phase::Idle).then_some(entry)
+    }
+
+    /// This table with the planted defect of a negative control: its takes and cancels ignore the generation a ticket names.
+    #[cfg(any(test, kani))]
+    pub(super) fn forgetting_generations(mut self) -> Self {
+        self.forgetful = true;
+        self
     }
 
     /// Writes `outcome` at `now_us` as the terminal of the request entry `at` holds queued or driven, with no result. A queued request leaves the inbox with its buffer where it stands, in the entry; a driven one's buffer stays with the polling side, which still owes its answer.
@@ -761,6 +784,19 @@ impl Table {
             entry.generation = next;
         }
         self.free.push(&mut self.entries, at);
+    }
+}
+
+#[cfg(kani)]
+impl Table {
+    /// The generation entry `at` holds: its request's while it holds one, and its next ticket's while it is free. `None` for an index past the table.
+    pub(super) fn generation(&self, at: u32) -> Option<u64> {
+        self.entries.get(at as usize).map(|entry| entry.generation)
+    }
+
+    /// The entry the next lend takes; `None` for a table with no free entry.
+    pub(super) fn next_free(&self) -> Option<u32> {
+        (self.free.head != NONE).then_some(self.free.head)
     }
 }
 

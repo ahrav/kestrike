@@ -180,7 +180,8 @@ fn directory() -> PathBuf {
 
 /// `Scratch::new` creates a directory of its own under the temporary directory, with mode `0o700`, and records it
 /// as the calling thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory,
-/// including during panic unwinding, and ignores removal errors.
+/// including during panic unwinding, and ignores removal errors. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {

@@ -400,7 +400,12 @@ fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
     })
 }
 
-fn one_form(listed: &[ListedVolume]) -> bool {
+/// Whether `listed` names each volume in one form: every row of a volume holds the condition, the attachment
+/// entries in any order, the capacity and the stated layout of the volume's first row. A listing that names a
+/// volume in two forms counts as no listing: [`ZoneLoop::observe`] reads it as `Unlisted` and feeds its volume
+/// memory that. A caller that judges one listing outside the loop applies the same test ahead of
+/// `VolumeMemory::observe`, so that its read is complete where the loop's [`Completeness::volumes`] is.
+pub fn one_form(listed: &[ListedVolume]) -> bool {
     let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
         let mut attachments: Vec<&str> = row.attachments.iter().map(String::as_str).collect();
@@ -458,6 +463,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         self.survey.admit(&directory);
+        let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
+        // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
+        // listings that ends a fence or releases an ended entry starts behind the shard's return.
+        self.fences.retain(|shard, _| named.contains(shard));
+        self.clean.retain(|_, kept| named.contains(&kept.shard));
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
@@ -475,8 +485,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
-        let volumes = (sources.volumes(zone))
-            .and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));
+        let volumes = sources.volumes(zone);
+        match &volumes {
+            Ok(listed) => self.forget_sighted(listed),
+            Err(Unlisted) => {
+                let sighted = sources.sighted();
+                let seen = sighted.iter().map(|(volume, ids)| (*volume, &ids[..]));
+                self.forget_seen(seen);
+            }
+        }
+        let volumes =
+            volumes.and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));
         let conditions: Result<Vec<(_, VolumeCondition)>, Unlisted> = (volumes.as_ref())
             .map(|listed| listed.iter().map(|v| (v.volume, v.condition)).collect())
             .map_err(|&unlisted| unlisted);

@@ -183,7 +183,6 @@ impl std::error::Error for Unconfirmed {}
 pub(crate) struct Unsynced(io::Error);
 
 impl Unsynced {
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
@@ -565,10 +564,16 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, None)
+        Self::kept(path, bytes, false, None)
     }
 
-    /// Replaces the file at `path` with `bytes` as [`write_kept`](Self::write_kept) does, for a caller that
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and sets the staging file's mode to 0600
+    /// before the rename.
+    pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, true, None)
+    }
+
+    /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
     /// replaces the file it read at `path`: the write makes its rename only where the record's name, in the
     /// directory the write holds, links `read`. A caller whose bytes are a conversion of what it read takes this
     /// write, so a file that another writer put at `path` behind the read is left in place.
@@ -582,16 +587,17 @@ impl Mappings {
     /// [`Unconfirmed::Displaced`] where, behind the staging file's sync, the record's name links another file
     /// than `read` or links none. The write then makes no rename and unlinks its staging file.
     pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
-        Self::kept(path, bytes, Some(read))
+        Self::kept(path, bytes, true, Some(read))
     }
 
-    /// The write of [`write_kept`](Self::write_kept), and with `read` that of
+    /// The write of [`write_kept`](Self::write_kept); with `private` that of
+    /// [`write_private`](Self::write_private), and with `read` as well that of
     /// [`write_kept_over`](Self::write_kept_over).
-    fn kept(path: &Path, bytes: &[u8], read: Option<&File>) -> io::Result<File> {
+    fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, read)?;
+        let file = Self::installed_in(&directory, name, bytes, private, read)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -608,7 +614,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes, None)?;
+        let file = Self::installed_in(directory, name, bytes, false, None)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -617,8 +623,8 @@ impl Mappings {
     /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
     /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
     ///
-    /// The staging file's mode is set on its descriptor ahead of the write, so the installed record reads mode
-    /// `0o600` whatever the process's umask took from the mode its create asked for.
+    /// With `private`, the staging file's mode is set on its descriptor ahead of the write, so the installed
+    /// record reads mode `0o600` whatever the process's umask took from the mode its create asked for.
     ///
     /// With `read`, the file the caller read at `name`, the rename runs only where `name` links that file behind
     /// the staging file's sync. That look and the rename are two calls as well.
@@ -632,6 +638,7 @@ impl Mappings {
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
+        private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
@@ -644,8 +651,12 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        let renamed = file
-            .set_permissions(fs::Permissions::from_mode(0o600))
+        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask.
+        let moded = match private {
+            true => file.set_permissions(fs::Permissions::from_mode(0o600)),
+            false => Ok(()),
+        };
+        let renamed = moded
             .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {
@@ -674,11 +685,14 @@ impl Mappings {
     /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
     /// read as the link itself, and `synced` the directory sync that followed it. A record's name that links
     /// another file than the one written refuses ahead of the sync's own result.
+    /// When `installed` fails, `confirmed` returns the `synced` error if both failed, or the `installed` error if
+    /// `synced` succeeded.
     fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
-        if !installed? {
-            return Err(Unconfirmed::Installed.error());
+        match installed {
+            Ok(true) => synced,
+            Ok(false) => Err(Unconfirmed::Installed.error()),
+            Err(looked) => synced.and(Err(looked)),
         }
-        synced
     }
 
     /// Removes the file at `path` durably.
