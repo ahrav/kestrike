@@ -24,6 +24,7 @@ use super::super::prepare::PreparedLookup;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, ValidRecordConfig,
 };
+use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
@@ -95,6 +96,8 @@ struct Plan {
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
     cells: usize,
+    /// Units one checkpoint-unit write carries at most.
+    checkpoint_run: u32,
     read_share: ReadShare,
 }
 
@@ -262,6 +265,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
+    /// `checkpoint_run` caps each checkpoint-unit write at 1 unit when `write_join` is 0; otherwise the cap is
+    /// `max(1, min(write_join, maintenance buffer length, recovery I/O share's bulk room) / UNIT_LEN)` units.
+    pub(super) checkpoint_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -355,7 +361,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
+    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
     #[expect(
         clippy::too_many_arguments,
         reason = "attach takes explicit clock and authority inputs with its device and budgets"
@@ -394,6 +400,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm,
             io,
             cells,
+            checkpoint_run,
             read_share,
         } = match checked() {
             Ok(plan) => plan,
@@ -470,6 +477,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             tick,
             read_windows,
             write_max,
+            checkpoint_run,
             max_chunks,
             max_units,
             header_max,
@@ -658,6 +666,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // validated largest transfer are positive unit multiples.
         let write_max = buffer_len.min(geometry.max_transfer());
         debug_assert!(header_max <= u64::from(write_max));
+        let write_join = storage.write_join;
+        if !write_join.is_multiple_of(UNIT as u32) || write_join > write_max {
+            return Err(AttachError::WriteJoin {
+                write_join,
+                write_max,
+            });
+        }
         // A retired buffer never returns to the free stack, so no fill takes it.
         let (buffers, needed) = (
             pools.pool(PoolKind::ReceiveWrite).count - arena.report(PoolKind::ReceiveWrite).retired,
@@ -696,7 +711,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
             cells.saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
-            super::super::recovery::checkpoint::UNIT_LEN,
+            UNIT_LEN,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
             storage
@@ -736,7 +751,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
-        // The largest bulk charge is a warm read window or a checkpoint-unit command, which spans at most one metadata block.
+        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
+        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -745,6 +761,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit: bulk_max as u32,
             },
         )?;
+        // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
+        let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
+        let bytes = u64::from(write_join.min(maintenance));
+        let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
             read_windows,
             write_max,
@@ -757,6 +777,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm,
             io,
             cells,
+            checkpoint_run,
             read_share: facts.read_share,
         })
     }

@@ -62,6 +62,8 @@ pub(crate) use bootstrap_deadline_tests::{
 #[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
+#[cfg(test)]
+mod checkpoint_run_tests;
 mod clock;
 #[cfg(test)]
 mod clock_tests;

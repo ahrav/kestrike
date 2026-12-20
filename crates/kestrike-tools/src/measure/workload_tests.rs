@@ -441,3 +441,26 @@ fn a_shape_record_of_another_form_is_refused_by_its_member() {
     let repeated = shape_with("1}", "1, \"read_ops\": 8}");
     assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
 }
+
+#[test]
+fn a_shape_record_s_optional_write_join_reads_its_value_and_an_absent_one_reads_zero() {
+    let plain = Shape::read(SHAPE.as_bytes()).expect("the six members read");
+    assert_eq!(plain.write_join(), 0);
+    let joined = shape_with("1}", "1, \"write_join\": 16384}");
+    let joined = Shape::read(joined.as_bytes()).expect("the seventh member reads");
+    assert_eq!(joined.write_join(), 16384);
+    assert_eq!(joined.metadata_commands(), plain.metadata_commands());
+    let above = shape_with("1}", "1, \"write_join\": 4294967296}");
+    let range = Problem::Range {
+        low: 0,
+        high: u32::MAX.into(),
+    };
+    assert_eq!(shape_refused(&above), ("write_join".to_owned(), range));
+    let unknown = shape_with("1}", "1, \"write_joins\": 0}");
+    assert_eq!(
+        shape_refused(&unknown),
+        ("write_joins".to_owned(), Problem::Unknown)
+    );
+    let repeated = shape_with("1}", "1, \"write_join\": 0, \"write_join\": 0}");
+    assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
+}
