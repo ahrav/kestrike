@@ -3872,8 +3872,13 @@ static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// a letter, a digit or one of `_:-.=/+,@`. The other is an entry of the lane's list of such
 /// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
 /// closing quote behind it. Both places err toward reading the path: a line that is refused
-/// wrongly is seen by its author, and one that passes wrongly by nobody.
+/// wrongly is seen by its author, and one that passes wrongly by nobody. Neither place holds on a
+/// line whose code holds the text `--lib`, since a command that names the library's target runs
+/// no documentation case alone, whatever stands between the word and the path.
 fn documented(code: &str, path: &regex::Match<'_>) -> bool {
+    if code.contains("--lib") {
+        return false;
+    }
     let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
     let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
     let filter = DOC_WORD.find(ahead).is_some_and(|word| {

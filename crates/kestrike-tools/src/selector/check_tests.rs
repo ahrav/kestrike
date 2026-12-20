@@ -6845,6 +6845,33 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (format!("{step} --lib -- {entry} {HOSTED}:1\n"), true),
+        (
+            format!("step --doc cargo test -p kestrike --lib -- {HOSTED}\n"),
+            true,
+        ),
+        (
+            format!("LABEL=tag\\ --doc cargo test -p kestrike --lib -- {HOSTED}\n"),
+            true,
+        ),
+        (
+            format!("cargo test -p kestrike --lib $'--' $'--' --doc {HOSTED}\n"),
+            true,
+        ),
+        (
+            format!("cargo test -p kestrike --lib $(printf '%.0s%s' --doc {HOSTED})\n"),
+            true,
+        ),
+        (
+            format!(
+                "s='a b.rs - {HOSTED}:1'; s=${{s%:*}}; cargo test -p kestrike --lib -- \"${{s##* }}\"\n"
+            ),
+            true,
+        ),
+        (
+            format!("cargo test -p kestrike --lib << --doc -- {HOSTED}\n"),
+            true,
+        ),
+        (format!("EXTRA_CASES=(\"{entry} {HOSTED}:1')\n"), true),
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
