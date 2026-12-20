@@ -4370,31 +4370,30 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     let state = state("staged-more");
     let lock = lock(&state);
     drop(store_dir(&lock).unwrap());
-    let first = Item {
-        version: Version::FIRST,
-        value: b"the record".to_vec(),
-    };
-    let later = Item {
-        version: Version::FIRST.next().unwrap(),
-        value: b"the record".to_vec(),
-    };
-    let trailing = [slot(0, &first), b"trailing".to_vec()].concat();
-    let mut both = slot(0, &first);
+    let census = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(1));
+    let receipt = crate::failover::loss::tests::receipt();
+    let shard = crate::failover::standbys::tests::shard_record(1, 11, None).encode();
+    let at = |version, value: Vec<u8>| Item { version, value };
+    let later = Version::FIRST.next().unwrap();
+    let whole = slot(0, &at(Version::FIRST, census.encode()));
+    let trailing = [whole.clone(), b"trailing".to_vec()].concat();
+    let mut both = slot(0, &at(Version::FIRST, shard.clone()));
     both.resize(usize::try_from(SECOND).unwrap(), 0);
-    both.extend(slot(SECOND, &later));
+    both.extend(slot(SECOND, &at(later, shard)));
+    let replacement = format!("replacement-{}.tmp", receipt.request.shard.get());
     let rows: [(&str, Vec<u8>, String); 3] = [
         (
-            "shard-1.tmp",
+            "standbys-1.tmp",
             trailing,
             "bytes its record's proof refuses".to_owned(),
         ),
         (
-            "replacement-1.tmp",
-            slot(0, &later),
+            &replacement,
+            slot(0, &at(later, receipt.encode())),
             "bytes its record's proof refuses".to_owned(),
         ),
         (
-            "standbys-1.tmp",
+            "shard-1.tmp",
             both.clone(),
             format!("{} bytes, past its record's bound", both.len()),
         ),
@@ -4402,6 +4401,18 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     for (name, bytes, _) in &rows {
         staged(&state.join("soak-store").join(name), bytes);
     }
+    let control = state.join("soak-store/standbys-2.tmp");
+    let other = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(2));
+    staged(&control, &slot(0, &at(Version::FIRST, other.encode())));
+    let first_replacement = slot(0, &at(Version::FIRST, receipt.encode()));
+    let named = format!("replacement-{}", receipt.request.shard.get());
+    assert!(
+        STORE_RECORDS[0].bound >= whole.len() as u64
+            && names_key(&key_of(b"standbys-1").unwrap(), &census.encode())
+            && names_key(&key_of(named.as_bytes()).unwrap(), &receipt.encode())
+            && first_replacement.len() as u64 <= STORE_RECORDS[0].bound,
+        "premise: each refused row's value is one its key's proof accepts at the first version and its own length"
+    );
     let (dir, owner) = store_dir(&lock).unwrap();
     let kept = LocalStore::over(dir, owner).unwrap().swept();
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
@@ -4410,6 +4421,7 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
         .iter()
         .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).unwrap())
         .collect();
+    let control_stands = control.exists();
     drop(lock);
     remove(&state);
     let mut expected: Vec<String> = rows
@@ -4420,6 +4432,10 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     assert_eq!(kept, expected);
     let planted: Vec<Vec<u8>> = rows.into_iter().map(|(_, bytes, _)| bytes).collect();
     assert_eq!(left, planted, "the staged bytes");
+    assert!(
+        !control_stands,
+        "control: the whole first-version census is removed"
+    );
 }
 
 /// Even with a valid first-version slot checksum, removing a staged create requires the record to match the key in
@@ -4439,10 +4455,37 @@ fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
         )
     };
     let shard = |number| crate::failover::standbys::tests::shard_record(number, 11, None).encode();
+    let volume = crate::failover::restart::tests::volume_record();
+    let page = crate::failover::records::CoveragePage::default().encode();
+    let census = |zone| {
+        crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(zone)).encode()
+    };
+    let receipt = crate::failover::loss::tests::receipt();
+    let replaced = receipt.request.shard.get();
     let rows = [
-        ("shard-1.tmp", first(shard(2)), true),
-        ("volume-vol-0a.tmp", first(shard(1)), true),
-        ("shard-3.tmp", first(shard(3)), false),
+        ("shard-1.tmp".to_owned(), first(shard(2)), true),
+        ("shard-3.tmp".to_owned(), first(shard(3)), false),
+        ("volume-vol-0a.tmp".to_owned(), first(shard(1)), true),
+        ("volume-vol-0b.tmp".to_owned(), first(volume.encode()), true),
+        (
+            format!("volume-{}.tmp", volume.volume.as_str()),
+            first(volume.encode()),
+            false,
+        ),
+        ("page-1-0.tmp".to_owned(), first(shard(1)), true),
+        ("page-1-1.tmp".to_owned(), first(page), false),
+        ("standbys-2.tmp".to_owned(), first(census(1)), true),
+        ("standbys-1.tmp".to_owned(), first(census(1)), false),
+        (
+            format!("replacement-{}.tmp", replaced + 1),
+            first(receipt.encode()),
+            true,
+        ),
+        (
+            format!("replacement-{replaced}.tmp"),
+            first(receipt.encode()),
+            false,
+        ),
     ];
     for (name, bytes, _) in &rows {
         staged(&state.join("soak-store").join(name), bytes);
