@@ -355,13 +355,15 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
     };
     let mut expected = vec![
         "GIT_ATTR_NOSYSTEM=1".to_owned(),
-        "GIT_CONFIG_COUNT=2".to_owned(),
+        "GIT_CONFIG_COUNT=3".to_owned(),
         "GIT_CONFIG_GLOBAL=/dev/null".to_owned(),
         "GIT_CONFIG_KEY_0=core.attributesFile".to_owned(),
         "GIT_CONFIG_KEY_1=core.hooksPath".to_owned(),
+        "GIT_CONFIG_KEY_2=core.excludesFile".to_owned(),
         "GIT_CONFIG_NOSYSTEM=1".to_owned(),
         "GIT_CONFIG_VALUE_0=/dev/null".to_owned(),
         "GIT_CONFIG_VALUE_1=/dev/null".to_owned(),
+        "GIT_CONFIG_VALUE_2=/dev/null".to_owned(),
         "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
         "GIT_OPTIONAL_LOCKS=0".to_owned(),
         kept("HOME"),
@@ -393,11 +395,13 @@ fn a_caller_with_no_scratch_directory_gives_its_children_the_shared_one() {
             "GIT_CONFIG_NOSYSTEM=1",
             "GIT_CONFIG_GLOBAL=/dev/null",
             "GIT_ATTR_NOSYSTEM=1",
-            "GIT_CONFIG_COUNT=2",
+            "GIT_CONFIG_COUNT=3",
             "GIT_CONFIG_KEY_0=core.attributesFile",
             "GIT_CONFIG_VALUE_0=/dev/null",
             "GIT_CONFIG_KEY_1=core.hooksPath",
             "GIT_CONFIG_VALUE_1=/dev/null",
+            "GIT_CONFIG_KEY_2=core.excludesFile",
+            "GIT_CONFIG_VALUE_2=/dev/null",
         ]
     };
     assert_eq!(named(&children(&caller)), with("TMPDIR=/tmp"));
@@ -1240,8 +1244,9 @@ fn no_hook_of_the_checkout_runs_at_a_read_of_the_tool_that_finds_a_stale_index_e
 /// `converting` runs Git in the fixture's checkout as a caller's shell would: with the caller's
 /// `PATH` and `HOME`, and with none of the variables that keep the tool's Git apart from the files
 /// under that home. It reads no configuration and no attributes file of the host's system, so what
-/// it converts and which hook it runs rest on the fixture's own files alone.
-fn converting(fixture: &Fixture, args: &[&str]) {
+/// it converts, which hook it runs and which file it ignores rest on the fixture's own files
+/// alone. It returns what that Git printed.
+fn converting(fixture: &Fixture, args: &[&str]) -> String {
     let kept =
         |name: &str| crate::environ::get(&fixture.caller, name).expect("the caller holds it");
     let ran = Command::new(host_git())
@@ -1257,6 +1262,7 @@ fn converting(fixture: &Fixture, args: &[&str]) {
         .expect("git starts");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "git {args:?}: {said}");
+    String::from_utf8(ran.stdout).expect("git prints text")
 }
 
 /// `unconverted` plants `text` at `at` under the caller's home of a fixture and holds two things. A
@@ -1308,6 +1314,79 @@ fn a_configuration_under_the_caller_s_home_converts_no_tracked_file_of_the_start
     for at in [".gitconfig", ".config/git/config"] {
         unconverted(at, "[core]\n\tautocrlf = true\n");
     }
+}
+
+/// A Git child of the tool reads no excludes file under the caller's home. Git reads the file at
+/// `.config/git/ignore` there by default, with no configuration that names it, and the one planted
+/// here covers one file of the overlay. A status read in a caller's environment, over a worktree
+/// added by hand that holds the file, lists the file as ignored: a Git that reads the planted file
+/// would give the overlay's status check an ignored entry where the check holds an untracked one,
+/// and the check would refuse the tree the tool laid. A Git in the environment of the tool's
+/// children lists the same file as untracked, and the tool's run passes.
+#[test]
+fn an_excludes_file_under_the_caller_s_home_hides_no_file_of_the_overlay_from_the_status_check() {
+    let fixture = Fixture::new();
+    let planted = fixture.root.join("home/.config/git/ignore");
+    fs::create_dir_all(planted.parent().expect("a file has a directory")).unwrap();
+    fs::write(&planted, "measure.rs\n").unwrap();
+    let by_hand = fixture.root.join("by-hand");
+    let added = by_hand.to_str().expect("the path is UTF-8");
+    converting(
+        &fixture,
+        &["worktree", "add", "--detach", added, &fixture.start],
+    );
+    fs::create_dir_all(by_hand.join("src/kind")).unwrap();
+    fs::write(by_hand.join("src/kind/measure.rs"), "the measure case\n").unwrap();
+    let read = [
+        "-C",
+        added,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored",
+    ];
+    assert_eq!(
+        converting(&fixture, &read),
+        "!! src/kind/measure.rs\n",
+        "the premise: a Git that reads the file lists the overlay's file as ignored"
+    );
+    assert_eq!(
+        fixture.git(&read),
+        "?? src/kind/measure.rs\n",
+        "a Git of the tool's children lists it as untracked"
+    );
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// The clean check reads the checkout's status by the checkout's own exclude rules alone. An
+/// untracked file that only the excludes file under the caller's home covers is in no line of a
+/// status read in a caller's environment, and the tool refuses the checkout as not clean, ahead
+/// of any write. The same pattern in the checkout's `.git/info/exclude` is a rule of the checkout,
+/// which the tool's Git reads: the run then passes.
+#[test]
+fn an_untracked_file_that_only_the_caller_s_home_excludes_refuses_the_checkout_as_not_clean() {
+    let fixture = Fixture::new();
+    let planted = fixture.root.join("home/.config/git/ignore");
+    fs::create_dir_all(planted.parent().expect("a file has a directory")).unwrap();
+    fs::write(&planted, "*.orig\n").unwrap();
+    fixture.write(
+        "src/left.orig",
+        "a file the caller's status does not list\n",
+    );
+    let read = ["status", "--porcelain", "--untracked-files=all"];
+    assert_eq!(
+        converting(&fixture, &read),
+        "",
+        "the premise: a status read in a caller's environment does not list the file"
+    );
+    fixture.unwritten(&format!("the checkout of {} is not clean", fixture.head));
+
+    let info = fixture.top.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("exclude"), "*.orig\n").unwrap();
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "a rule of the checkout: {result:?}");
 }
 
 /// The compiler line of the library's test target in the forms the reader meets: `settings` stands

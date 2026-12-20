@@ -3164,12 +3164,15 @@ prints the usage line on standard error and exits 2, and a standard stream that 
 
 Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `TMPDIR` as the caller
 holds it or `/tmp`, `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0`, so a status
-read writes no index, and eight variables that keep a Git child from the system's configuration, the
-configuration under the caller's home, the system's attributes file and the attributes file under the
+read writes no index, and ten variables that keep a Git child from the system's configuration, the
+configuration under the caller's home, the system's attributes file, the attributes file and the
+excludes file under the
 caller's home, and from the hooks of a hooks' directory
-(`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`, and two configuration
-values, `core.attributesFile=/dev/null` and `core.hooksPath=/dev/null`, as `GIT_CONFIG_COUNT=2` with
-`GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1` and `GIT_CONFIG_VALUE_1`),
+(`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`, and three configuration
+values, `core.attributesFile=/dev/null`, `core.hooksPath=/dev/null` and `core.excludesFile=/dev/null`,
+as `GIT_CONFIG_COUNT=3` with
+`GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1`, `GIT_CONFIG_VALUE_1`, `GIT_CONFIG_KEY_2`
+and `GIT_CONFIG_VALUE_2`),
 and the build's Cargo with the tick's variable beside them (`children`, `UNLOCKED`, `GIT_APART` and
 `TICK` of `environment.rs`); no other variable of the caller's reaches a child. Git reads the newest of
 those settings from its release 2.32 on and ignores one it does not know with no word, so behind its

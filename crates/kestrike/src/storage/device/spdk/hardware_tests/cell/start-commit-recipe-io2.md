@@ -141,9 +141,10 @@ in this file or beside it.
   start tree alike, and it names the directory of each read to Git by `-C`. Ahead of its first read of the
   repository the tool refuses each variable that `git rev-parse --local-env-vars` lists and the caller's
   environment holds. Every Git of the tool also starts with `GIT_CONFIG_NOSYSTEM=1`,
-  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1` and two configuration values of the environment,
-  `core.attributesFile=/dev/null` and `core.hooksPath=/dev/null`, as `GIT_CONFIG_COUNT=2` with
-  `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1` and `GIT_CONFIG_VALUE_1`, and with
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1` and three configuration values of the environment,
+  `core.attributesFile=/dev/null`, `core.hooksPath=/dev/null` and `core.excludesFile=/dev/null`, as
+  `GIT_CONFIG_COUNT=3` with `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1`,
+  `GIT_CONFIG_VALUE_1`, `GIT_CONFIG_KEY_2` and `GIT_CONFIG_VALUE_2`, and with
   `GIT_OPTIONAL_LOCKS=0`. So
   it reads no configuration and no attributes file of the system's or under the caller's home: an
   attributes file under the
@@ -169,15 +170,15 @@ in this file or beside it.
   directory and is the operator's. The tool reads the start tree's status with
   its ignored entries, so a file that an exclude rule covers refuses the tree as an untracked file does.
   The checkout's own configuration, attributes and exclude rules are read as they stand, a file that its
-  configuration includes among them, but for the two keys the environment sets, `core.attributesFile`
-  and `core.hooksPath`, whose values stand above the checkout's own. Two things
+  configuration includes among them, but for the three keys the environment sets, `core.attributesFile`,
+  `core.hooksPath` and `core.excludesFile`, whose values stand above the checkout's own. Two things
   there are the operator's: a checkout filter that they name converts tracked files of the start tree,
   which the checks read through the same filter, and an exclude rule that covers a file of the overlay
   makes the status check refuse.
 - Each child of the tool, Git, Cargo with the compiler it starts, `cp`, `rustc --version` and the staged
   executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them, `TMPDIR`
   as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8`,
-  `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0` and the eight variables of the bullet above that
+  `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0` and the ten variables of the bullet above that
   keep a Git from the files outside the checkout and from the hooks of a hooks' directory. The build's
   Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
   So no variable of the caller's environment reaches a build but those three, and the command line needs

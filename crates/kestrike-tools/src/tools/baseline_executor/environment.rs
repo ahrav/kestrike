@@ -7,7 +7,8 @@
 //! those three, whatever [`refused`] names. The tool refuses a Git older than 2.32 ([`supported`]),
 //! the first release that reads each of those settings, ahead of its first read of the repository,
 //! so every Git child it starts behind that check reads them: it reads no configuration and no
-//! attributes file of the system's or under the caller's home, it runs no hook of a hooks'
+//! attributes file of the system's or under the caller's home and no excludes file under that
+//! home, it runs no hook of a hooks'
 //! directory, and a `status` read takes no optional lock and so writes no index. Two probes run
 //! ahead of that check, in the same environment with the caller's home: the listing of Git's local
 //! variables ([`refused`]) and `git version`. Under a Git older than 2.32 those two read the
@@ -33,8 +34,8 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 /// its release 2.32 on and the three variables of a configuration value from 2.31 on, and the tool
 /// refuses an older Git ([`supported`]). The
 /// checkout's own configuration, attributes and exclude rules are read as they stand, a file that
-/// its configuration includes among them, but for the two keys the environment sets, whose values
-/// stand above the checkout's own.
+/// its configuration includes among them, but for the three keys the environment sets, whose
+/// values stand above the checkout's own.
 ///
 /// A second configuration value of the environment sets the hooks' path of every Git child
 /// to `/dev/null`, over a path the checkout's configuration names: a read of
@@ -43,15 +44,25 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 /// `post-index-change` hook in the tree it reads, behind the entries it has collected. It turns off
 /// the hooks of a hooks' directory alone: a command that the checkout's configuration names under
 /// another key, a checkout filter among them, is the operator's.
-pub(super) const GIT_APART: [(&str, &str); 8] = [
+///
+/// A third configuration value names `/dev/null` as the excludes file, in the place of the one
+/// under the caller's home, which Git reads by default at `.config/git/ignore` there with no
+/// configuration that names it, and of one that the checkout's configuration names by
+/// `core.excludesFile`. A `status` read of the tool then ignores a path by the checkout's
+/// `.gitignore` files and its `.git/info/exclude` alone: a pattern of such a file that covers a
+/// file of the overlay refuses no start tree at its status check, and an untracked file of the
+/// checkout that only such a pattern covers refuses the checkout at the clean check.
+pub(super) const GIT_APART: [(&str, &str); 10] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_ATTR_NOSYSTEM", "1"),
-    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_COUNT", "3"),
     ("GIT_CONFIG_KEY_0", "core.attributesFile"),
     ("GIT_CONFIG_VALUE_0", "/dev/null"),
     ("GIT_CONFIG_KEY_1", "core.hooksPath"),
     ("GIT_CONFIG_VALUE_1", "/dev/null"),
+    ("GIT_CONFIG_KEY_2", "core.excludesFile"),
+    ("GIT_CONFIG_VALUE_2", "/dev/null"),
 ];
 
 /// The variable and the value that keep a Git child from an optional lock: a `status` read then
