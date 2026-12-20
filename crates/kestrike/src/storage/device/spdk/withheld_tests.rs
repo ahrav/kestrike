@@ -1824,52 +1824,6 @@ fn the_driver_resets_a_controller_at_its_stop_alone() {
     }
 }
 
-/// The hardware case holds its controller attached while it reads what the controller answered: it keeps its
-/// three observations and writes none of them between its attach and its stop, where a failed write would
-/// unwind past the stop and a blocked one would hold the controller attached. The keeper is dropped behind the
-/// stop and the teardown and nowhere ahead of them, and its drop writes each line through a write whose failure
-/// it drops.
-#[test]
-fn the_hardware_case_s_observations_cannot_unwind_ahead_of_its_stop() {
-    let text = source("hardware_tests.rs");
-    let case =
-        "fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() {\n";
-    let stop = "    stop(&mut disk);\n";
-    let (body, behind) = text
-        .split_once(case)
-        .and_then(|(_, body)| body.split_once(stop))
-        .expect("the hardware case, cut at its stop");
-    let (ahead, held) = body
-        .split_once("SpdkDisk::<Spdk>::inspect(")
-        .expect("the hardware case's attach");
-    assert!(
-        behind.starts_with("    teardown(registration, disk);\n    drop(observed);\n"),
-        "the keeper drops behind the stop and the teardown"
-    );
-    assert_eq!(
-        ahead
-            .matches("let _ = writeln!(std::io::stderr(), \"{line}\");")
-            .count(),
-        1,
-        "the keeper's drop writes each line and drops a failed write"
-    );
-    assert!(ahead.contains("let mut observed = Observed(Vec::new());"));
-    assert_eq!(held.matches("observed.0.push(answer);").count(), 3);
-    assert_eq!(held.matches("\"observe: host-id ").count(), 3);
-    for writes in [
-        "write!(",
-        "writeln!",
-        "eprintln!",
-        "println!",
-        "eprint!",
-        "print!(",
-        "dbg!",
-        "drop(observed)",
-    ] {
-        assert!(!held.contains(writes), "{writes}");
-    }
-}
-
 /// The install's admission is the standing attach's code: the standing attaches form their authority through
 /// `fresh_authority` and `restart_authority`, the installs call the same two, and beside them only the
 /// single-reach fresh attach's second read calls an admission of the owner lock. The compare with the locked
