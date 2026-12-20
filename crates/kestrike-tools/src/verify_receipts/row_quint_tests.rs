@@ -759,7 +759,9 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     fs::write(stopped.join("quint.exit"), "124\n").expect("the exit is written");
     let refused = bound(&stopped).expect_err("no results");
     assert!(
-        refused.starts_with("the stored lane run states no revision: it holds no results.json"),
+        refused.starts_with(
+            "the stored lane run states no revision: it holds no regular file results.json there"
+        ),
         "{refused}"
     );
     assert!(!refused.contains("row-quint-bound"), "{refused}");
@@ -819,4 +821,49 @@ fn a_stored_run_that_states_no_revision_is_refused() {
             assert!(!refused.contains("row-quint-bound"), "{refused}");
         }
     }
+}
+
+/// The arm tests each entry of a join's `shards` as the directory lists it, by the entry's own
+/// kind. A regular file among the shards is no shard's directory: a join whose shards each
+/// hold their results is taken beside one, where an arm that asks every entry for results
+/// refuses the join by the file's name as a shard that was stopped, and a `shards` of such
+/// files alone lists no shard. Of two shards with no results the refusal names the least,
+/// `a` ahead of `b`, whatever order a file system lists them in, and a directory of the
+/// results' name is no results: the refusal says that no regular file stands there.
+#[test]
+fn a_join_s_entries_are_tested_by_their_kind_and_the_least_shard_with_no_results_is_named() {
+    let scratch = Scratch::new("row-quint-entries");
+    let made = |path: &str| {
+        let directory = scratch.0.join(path);
+        fs::create_dir_all(&directory).expect("a directory is made");
+        directory
+    };
+    let results = |directory: &Path| {
+        fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
+    };
+    let bound = |evidence: &Path| {
+        let bound = Quint.bound(evidence);
+        bound.map_err(|refused| refused.reason().to_string())
+    };
+    let join = made("join");
+    results(&made("join/shards/first"));
+    results(&made("join/shards/second"));
+    fs::write(join.join("shards/notes.txt"), "no shard").expect("a file among the shards");
+    assert_eq!(bound(&join), Ok(()), "a regular file among the shards");
+    let filed = made("filed");
+    made("filed/shards");
+    fs::write(filed.join("shards/notes.txt"), "no shard").expect("a file among the shards");
+    let refused = bound(&filed).expect_err("a join of no shard's directory");
+    let none = "the stored lane run states no revision: its shards lists no directory of a shard, ";
+    assert!(refused.starts_with(none), "{refused}");
+    let pair = made("pair");
+    for shard in ["pair/shards/b", "pair/shards/a", "pair/shards/c"] {
+        made(shard);
+    }
+    results(&scratch.0.join("pair/shards/c"));
+    fs::create_dir(scratch.0.join("pair/shards/b/results.json")).expect("a directory");
+    let refused = bound(&pair).expect_err("two shards with no results");
+    let least = "the stored lane run states no revision in its shard a: it holds no regular file results.json there";
+    assert!(refused.starts_with(least), "{refused}");
+    assert!(!refused.contains("row-quint-entries"), "{refused}");
 }

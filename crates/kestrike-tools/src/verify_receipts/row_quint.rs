@@ -83,7 +83,7 @@
 //! outcome the row expects of its mutant, and the expected text chooses among no controls.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::{Checker, QUINT};
@@ -240,42 +240,63 @@ impl Arm for Quint {
 
     /// A stored run of the lane states its revision in the `results.json` of its evidence, one
     /// for a run of one job and one in each shard's directory of a join. The arm reads none of
-    /// it: the lane's judge compares it with the judged commit wherever it stands.
+    /// it: the lane's judge compares it with the judged commit wherever it stands. Evidence
+    /// whose `shards` is no directory is a run of one job, as the lane's judge reads it. Of a
+    /// join, each entry of `shards` is tested as the directory lists it and the listing is
+    /// not kept: an entry that is a regular file is no shard's directory and is left to the
+    /// lane's judge, which takes no join whose entries are not its two shards, and of the
+    /// entries with no results the least name alone is kept, so the refusal names the same
+    /// shard in whatever order a file system lists them. The command holds the evidence to
+    /// its structural check ahead of this reading, so no entry is a link and the listing is
+    /// within that check's count.
     ///
     /// # Errors
     ///
-    /// The evidence, or a shard's directory below its `shards`, holds no regular file
-    /// `results.json`: the run was stopped ahead of its results and states no revision. A
-    /// `shards` that lists no entry is a join with no shard's results, which states none
+    /// The evidence, or an entry of its `shards` other than a regular file, holds no regular
+    /// file `results.json`: the run states no revision there, as a run that was stopped ahead
+    /// of its results does. A
+    /// `shards` that lists no such entry is a join with no shard's results, which states none
     /// either, and a `shards` that cannot be listed is refused as well.
     fn bound(&self, evidence: &Path) -> Result<(), Fault> {
-        let shards = evidence.join(SHARDS);
-        let runs: Vec<(String, PathBuf)> = match shards.is_dir() {
-            false => vec![(String::new(), evidence.to_owned())],
-            true => {
-                let unlisted = |error| {
-                    refusal(format!(
-                        "the shards of the stored lane run cannot be listed: {error}"
-                    ))
-                };
-                let mut runs = Vec::new();
-                for entry in fs::read_dir(&shards).map_err(unlisted)? {
-                    let entry = entry.map_err(unlisted)?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    runs.push((format!(" in its shard {name}"), entry.path()));
-                }
-                runs
-            }
+        let unstated = |place: &str| {
+            refusal(format!(
+                "the stored lane run states no revision{place}: it holds no regular file {RESULTS} there, in which the lane's runner states its revision at its end, so no receipt names a commit for it; a run that was stopped ahead of its results leaves none"
+            ))
         };
-        if runs.is_empty() {
-            return Err(refusal(format!(
-                "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
-            )));
+        let shards = evidence.join(SHARDS);
+        if !shards.is_dir() {
+            return match evidence.join(RESULTS).is_file() {
+                true => Ok(()),
+                false => Err(unstated("")),
+            };
         }
-        match runs.iter().find(|(_, run)| !run.join(RESULTS).is_file()) {
-            None => Ok(()),
-            Some((place, _)) => Err(refusal(format!(
-                "the stored lane run states no revision{place}: it holds no {RESULTS} there, which the lane's runner writes at its end, so the run was stopped ahead of it and no receipt names a commit for it"
+        let unlisted = |error| {
+            refusal(format!(
+                "the shards of the stored lane run cannot be listed: {error}"
+            ))
+        };
+        let (mut listed, mut least) = (false, None);
+        for entry in fs::read_dir(&shards).map_err(unlisted)? {
+            let entry = entry.map_err(unlisted)?;
+            if entry.file_type().map_err(unlisted)?.is_file() {
+                continue;
+            }
+            listed = true;
+            let name = entry.file_name();
+            if !entry.path().join(RESULTS).is_file()
+                && least.as_ref().is_none_or(|least| name < *least)
+            {
+                least = Some(name);
+            }
+        }
+        match (listed, least) {
+            (false, _) => Err(refusal(format!(
+                "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
+            ))),
+            (true, None) => Ok(()),
+            (true, Some(name)) => Err(unstated(&format!(
+                " in its shard {}",
+                name.to_string_lossy()
             ))),
         }
     }
