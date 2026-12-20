@@ -7980,7 +7980,7 @@
     {
       "id": "failed-write-extent-held-for-the-tenure",
       "property": "failed-write-extent-held-for-the-tenure",
-      "transition": "a fill's write command ends in a Failed terminal whose failure is Failure::Device or Failure::Short: Volume::apply hands apply_write, or apply_run for a joined command, the terminal's Ending, end_member sets WRITE_FAILED on the slot word of each member whose token or generation and incarnation match, ahead of release_right, the owner aborts the fill, and service returns the slot and passes each of its extents to ExtentAllocator::hold while the hold set holds fewer than 16 entries and the extent keeps the held units at or below one sixteenth of the payload units, and at least one unit; on storages over the simulated device: one fill for each terminal kind, device, short, deposed, written, quiesced and unwound, seventeen failed one-unit fills on 512 and on 64 payload units, a sequence fill whose hold set holds one entry below the entry cap, a hold under a per-hold view followed by a warm restore and a cold init, and holds up to each cap",
+      "transition": "a fill's write command ends in a Failed terminal whose failure is Failure::Device or Failure::Short: Volume::apply hands apply_write, or apply_run for a joined command, the terminal's Ending, end_member sets WRITE_FAILED on the slot word of each member whose token or generation and incarnation match, ahead of release_right, the owner aborts the fill, and service returns the slot and passes each of its extents to ExtentAllocator::hold while the hold set holds fewer than 16 entries and the extent keeps the held units at or below one sixteenth of the payload units, and at least one unit; on storages over the simulated device: one fill for each terminal kind, device, short, deposed, written, quiesced and unwound, seventeen failed one-unit fills on 512 and on 64 payload units, a sequence fill whose hold set holds one entry below the entry cap, a hold under a per-hold view followed by a warm restore and a cold init, holds up to each cap, and a failed fill on a hold set planted full",
       "invariant": "class: simulation result over the simulated device. A fill whose write command the device failed with a Device or Short failure leaves its extents out of the free pool for the rest of the tenure while the caps admit them: a Device or Short terminal holds the fill's extent and lowers the free units by its units, and a deposed, written, quiesced or unwound end holds nothing and leaves the free units as they were; on 512 payload units the first 16 of 17 failed one-unit fills hold their extents and on 64 the first 4, the free units falling by that count alone; a sequence fill at one entry below the entry cap holds its last extent in the last entry and returns its other extents as one free run; a hold frees no unit and moves the extent's payload from its phase to waste with the free term unchanged, the per-hold view keeps its entry, and a warm restore_runs and a cold init start with no entry and the extent free; a hold past either cap refuses with every table unchanged and the extent returns as an unmarked fill's does; the conservation judge passes behind each of these returns with each held unit in one slot or one hold entry; a failed-write mark reads well formed on a Filling or Retired word alone; LIMITS: the terminal table runs one fill for each terminal kind and runs no Abandoned slot, no failed run of a close and no stale token or member; the hold set lives in the tables' anonymous memory, which no saved record's writer reads, so a restart or a takeover opens with no hold, and no case runs a held extent across one",
       "job": "workspace",
       "tests": [
@@ -7994,6 +7994,10 @@
       ],
       "controls": [
         {
+          "test": "storage::write_hold_tests::negative_control_a_full_hold_set_gives_the_failed_fill_s_extent_to_the_next_fill",
+          "violation": "the next fill of the failed fill's size takes the failed fill's extent"
+        },
+        {
           "test": "storage::word::tests::the_failed_write_mark_is_well_formed_on_a_filling_or_retired_word_alone",
           "violation": "!well_formed(word) && held(word)"
         },
@@ -8002,7 +8006,7 @@
           "violation": "Fault::FreeRuns"
         }
       ],
-      "reference": "the storage cases' readings of the hold set's entries and held units under one pool-gate hold, the pool report's raw free term, the slot's state behind service, the conservation judge's verdict, and the allocator's free set, ledger and work count around each hold; the controls plant a failed-write mark on a Free, Resident or Quarantined word, which reads malformed and fails closed, and leak a unit that no slot and no hold entry holds, which fails the conservation judge's free runs"
+      "reference": "the storage cases' readings of the hold set's entries and held units under one pool-gate hold, the pool report's raw free term, the slot's state behind service, the conservation judge's verdict, and the allocator's free set, ledger and work count around each hold; the first control plants the hold set's count at its cap ahead of a failed fill, so service returns the fill's extent and the next reservation of its size takes that extent, which the same case shows taking another extent with no plant; the other controls plant a failed-write mark on a Free, Resident or Quarantined word, which reads malformed and fails closed, and leak a unit that no slot and no hold entry holds, which fails the conservation judge's free runs"
     },
     {
       "id": "fair-final-liveness-under-named-assumptions",

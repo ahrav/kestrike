@@ -1,8 +1,9 @@
 use super::budget::WorkBudget;
 use super::device::sim::{Fault, QuiesceMode, Unwind};
 use super::device::{DeviceStatus, IO_UNIT};
+use super::extent::HOLD_LIMIT;
 use super::owner::Storage;
-use super::owner_fixture::{held_units, write_holds, write_tokens};
+use super::owner_fixture::{fill_holds, held_units, write_holds, write_tokens};
 use super::publish_tests::key;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
@@ -147,5 +148,27 @@ fn seventeen_failed_fills_hold_to_the_cap_and_return_the_rest() {
         let mut holdings = super::conservation::Holdings::default();
         storage.holdings_into(&mut holdings);
         assert_eq!(holdings.judge(&[]), Ok(()), "{units}");
+    }
+}
+
+#[test]
+fn negative_control_a_full_hold_set_gives_the_failed_fill_s_extent_to_the_next_fill() {
+    let body = 2 * super::volume_fixture::BUFFER as usize + 1000;
+    for planted in [false, true] {
+        let storage = wide_over(2, 8, 256);
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::new(&storage, &buffers);
+        if planted {
+            fill_holds(&storage, HOLD_LIMIT);
+        }
+        let failed = ended_fill(&storage, &mut dev, 1, body, End::Fault(Fault::Status(EIO)));
+        let next = reserve(&storage, &key(2), 0, body).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, next.id());
+        let taken = (start, u64::from(len)) == failed;
+        assert_eq!(
+            taken, planted,
+            "planted {planted}: the next fill of the failed fill's size takes the failed fill's extent"
+        );
+        next.abort();
     }
 }
