@@ -6,9 +6,9 @@
 //! A program is a binary root of a crate under `crates/`: `src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or
 //! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the texts
 //! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
-//! pattern that opens a line with `Some(` and runs to its `=>`, of one text or of several joined by `|`. A
-//! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
-//! the root lists it; the refusal names the root it read.
+//! pattern that opens a line with `Some(` and whose parenthesis closes just ahead of its `=>`, with one text
+//! or with several joined by `|` inside it. A program that takes its words elsewhere lists none, so a runbook
+//! that names one of them is refused until the root lists it; the refusal names the root it read.
 //!
 //! [`read`] returns the commands of one runbook and one line for each whose word its program does not
 //! list, named by the runbook, its step and its line. One case applies it to the checkout's runbooks, and
@@ -76,19 +76,35 @@ struct Program {
     words: BTreeSet<String>,
 }
 
-/// The command words `source` lists: each text that is a command word in a pattern that opens a line with
-/// `Some(` and runs to its `=>` with no `;` and no brace between, so a `Some` inside an expression lists none.
+/// Whether `pattern`, the text between a `Some(` and the next `=>`, is that `Some`'s whole pattern: outside
+/// its texts it holds no `;` and no brace, and the parenthesis the `Some(` opened closes at its last character
+/// that is no white space and not ahead of it.
+fn whole(pattern: &str) -> bool {
+    let outside: String = pattern.split('"').step_by(2).collect();
+    let mut depth = 1_usize;
+    for c in outside.trim_end().chars() {
+        match c {
+            _ if depth == 0 => return false,
+            ';' | '{' | '}' => return false,
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The command words `source` lists: each text that is a command word in a `Some(` that opens a line and is
+/// [`whole`] up to the next `=>`. A `Some` behind other text on its line lists none, and neither does one that
+/// opens a line of an expression, whose parenthesis closes ahead of the text that follows it.
 fn listed(source: &str) -> BTreeSet<String> {
     let mut words = BTreeSet::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("Some(") {
-        let line = rest[..at].rfind('\n').map_or(0, |end| end + 1);
-        let opens = rest[line..at].trim().is_empty();
-        rest = &rest[at + "Some(".len()..];
-        let Some((pattern, _)) = rest.split_once("=>") else {
+    for (at, some) in source.match_indices("Some(") {
+        let line = source[..at].rfind('\n').map_or(0, |end| end + 1);
+        let Some((pattern, _)) = source[at + some.len()..].split_once("=>") else {
             break;
         };
-        if opens && !pattern.contains([';', '{', '}']) {
+        if source[line..at].trim().is_empty() && whole(pattern) {
             let texts = pattern.split('"').skip(1).step_by(2);
             words.extend(texts.filter(|text| is_word(text)).map(str::to_owned));
         }
@@ -271,15 +287,24 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
 }
 
 /// A source lists a word by an arm on `Some(..)` alone, of one text or of several joined by `|` over more
-/// than one line: a `Some` of a text elsewhere on a line, a `Some` that opens a line of an expression, an arm
-/// of another form and an arm whose text is no command word list none. A crate's `src/main.rs` is built under
-/// each `[[bin]]` name that gives no other path, or under the package's name.
+/// than one line: a `Some` of a text elsewhere on a line, one `Some` inside another behind an arm's `=>`, a
+/// `Some` that opens an argument's line of an arm's expression, an arm of another form and an arm whose text
+/// is no command word list none. A crate's `src/main.rs` is built under each `[[bin]]` name that gives no
+/// other path, or under the package's name.
 #[test]
 fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
-    let source = "    match args.peek().and_then(|word| word.to_str()) {\n        Some(\"clock-probe\") => {\n        Some(\n            command @ (\"admit\" | \"show\"\n            | \"sweep-status\"),\n        ) => run(command),\n        Some(\"sim\") => Exit::Sim(sim(&args[1..])),\n        Some(\"Hardware\") => 1,\n        \"retire\" => 2,\n            options(Some(\"r\"), watchdog)\n        serial: Some(\"AWS1\"),\n        Some(\"kept\");\n        None => 3,\n";
-    let expected: BTreeSet<String> = ["admit", "clock-probe", "show", "sim", "sweep-status"]
-        .map(str::to_owned)
-        .into();
+    let source = "    match args.peek().and_then(|word| word.to_str()) {\n        Some(\"clock-probe\") => {\n        Some(\n            command @ (\"admit\" | \"show\"\n            | \"sweep-status\"),\n        ) => run(command),\n        Some(\"sim\") => Exit::Sim(sim(&args[1..])),\n        Some(\"Hardware\") => 1,\n        \"retire\" => wrap(Some(Some(\"nested\"))),\n        Some(\"status\") => show(\n            Some(\"volume\"),\n            &args,\n        ),\n        Some(\"stop\") => stop(),\n            options(Some(\"r\"), watchdog)\n        serial: Some(\"AWS1\"),\n        Some(\"kept\");\n        None => 3,\n";
+    let expected: BTreeSet<String> = [
+        "admit",
+        "clock-probe",
+        "show",
+        "sim",
+        "status",
+        "stop",
+        "sweep-status",
+    ]
+    .map(str::to_owned)
+    .into();
     assert_eq!(listed(source), expected);
     for (manifest, names) in [
         (

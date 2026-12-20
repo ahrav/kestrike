@@ -556,7 +556,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
   maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
   where the change named no bound, the probe is given `--wait-ms 0` and read 3 is recorded as blocked on a host
-  where the wait applies; a trusted
+  where the wait applies, an x86-64 host on which the probe's reader opened both inputs; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
   On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no

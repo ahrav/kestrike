@@ -642,15 +642,18 @@ mod clock_probe {
         }
     }
 
-    /// A report that cannot be written ends 2 and says so on standard error: the first line's write to a full
-    /// device fails ahead of any reading, so the run does not end 1 as an untrusted reading does.
+    /// A report that cannot be written ends 2 and says so on standard error, so the run does not end 1 as an
+    /// untrusted reading does. A diagnostic that cannot be written changes no exit status: a refused command
+    /// line ends 2 with standard error on a full device as well.
     #[test]
     fn a_report_that_cannot_be_written_ends_2() {
         let fixture = Fixture::new("full");
-        let full = fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
+        let full = || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap()
+        };
         let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
             .env_clear()
             .arg("clock-probe")
@@ -659,7 +662,7 @@ mod clock_probe {
             .arg("--marker")
             .arg(fixture.marker())
             .args(SETTINGS)
-            .stdout(full)
+            .stdout(full())
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -668,6 +671,14 @@ mod clock_probe {
             stderr.starts_with("kestrike-inspect: clock-probe: writing the report: "),
             "{stderr}"
         );
+        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .arg("clock-probe")
+            .stderr(full())
+            .output()
+            .unwrap();
+        assert_eq!(status(&refused), Some(2));
+        assert_eq!(refused.stdout, b"");
     }
 
     /// `clock-probe` is a command word as the first argument alone. Behind another argument it is the image

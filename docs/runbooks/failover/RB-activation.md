@@ -1067,7 +1067,8 @@ default build opens the gate, and step 13 decides it.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
   from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
-  applies, and the probe is then given `--wait-ms 0`, takes one reading and prints reads 1 and 2 as they stand; a
+  applies, an x86-64 host on which the probe's reader opened both inputs, and the probe is then given
+  `--wait-ms 0`, takes one reading and prints reads 1 and 2 as they stand; a
   trusted reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict
   fails the read. The owner reader's own observation stands outside this wait and is held to the same width. On
   an AArch64 host the probe takes one reading and waits for none, whatever bound it is given: at this

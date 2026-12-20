@@ -157,7 +157,7 @@ pub(super) struct Taken {
 }
 
 /// What decides how long a run takes readings.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wait {
     /// Whether the target is one on which the reader can trust a reading: x86-64 alone.
     pub(super) ordered: bool,
@@ -166,6 +166,17 @@ pub(super) struct Wait {
     pub(super) max_uncertainty_ns: u64,
     /// The time from the run's start at which the wait ends: no reading follows one taken at or behind it.
     pub(super) bound: Duration,
+}
+
+/// The wait of a run with `words` whose reader says whether both inputs `opened` at its construction: the
+/// width and the bound are the words', the bound in milliseconds.
+pub(super) fn wait(words: &Words, opened: bool) -> Wait {
+    Wait {
+        ordered: cfg!(target_arch = "x86_64"),
+        opened,
+        max_uncertainty_ns: words.max_uncertainty_ns,
+        bound: Duration::from_millis(words.wait_ms),
+    }
 }
 
 /// Takes readings until the wait's rule ends and returns the last.
@@ -297,12 +308,7 @@ fn reported(
         std::env::consts::ARCH,
     )?;
     out.flush()?;
-    let wait = Wait {
-        ordered: cfg!(target_arch = "x86_64"),
-        opened: reader.inputs().opened,
-        max_uncertainty_ns: words.max_uncertainty_ns,
-        bound: Duration::from_millis(words.wait_ms),
-    };
+    let wait = wait(words, reader.inputs().opened);
     let taken = take(&wait, || reader.read(), elapsed, pause);
     let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
     out.write_all(lines.as_bytes())?;

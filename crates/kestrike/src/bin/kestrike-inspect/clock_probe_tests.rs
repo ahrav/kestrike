@@ -11,7 +11,7 @@ use kestrike::storage::portable::{
 };
 use kestrike::storage::{ClockScale, Trust, Untrusted};
 
-use crate::clock_probe::{PAUSE, Taken, Wait, report, take, words};
+use crate::clock_probe::{PAUSE, Taken, Wait, report, take, wait, words};
 
 /// The width the cases give the word, in nanoseconds.
 const WIDTH: u64 = 1_000_000;
@@ -229,7 +229,8 @@ fn a_bound_of_zero_takes_one_reading() {
 }
 
 /// With no path the word takes the reader's two default paths, the paths the command for an owner host leaves
-/// out; a path it is given is taken as given; each scale's word names its scale; and each count is the word's own.
+/// out; a path it is given is taken as given; each scale's word names its scale; each count is the word's own;
+/// and the run's wait is built from those words.
 #[test]
 fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
     let parsed = |more: &[&str], scale: &str| {
@@ -265,4 +266,17 @@ fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
     assert_eq!(given.segment, Path::new("/a"));
     assert_eq!(given.marker, Path::new("/b"));
     assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
+    // The run's wait is the words' own: the bound in milliseconds, the width, what the reader says of its two
+    // inputs, and x86-64 as the one target on which a wait applies.
+    for opened in [true, false] {
+        assert_eq!(
+            wait(&defaults, opened),
+            Wait {
+                ordered: cfg!(target_arch = "x86_64"),
+                opened,
+                max_uncertainty_ns: 6,
+                bound: Duration::from_millis(7),
+            }
+        );
+    }
 }
