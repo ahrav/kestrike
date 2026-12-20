@@ -3228,6 +3228,7 @@ fn behind_a_halt<T: Send, U: Send>(
 ) -> (T, U) {
     let given = Given::default();
     let exercise = &cycle.exercise;
+    let (base, dir) = (cycle.base(), cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
@@ -3238,6 +3239,15 @@ fn behind_a_halt<T: Send, U: Send>(
         let mut out = Vec::new();
         let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
         let exit = filling(exercise, own_euid(), &given, halting, timing, &mut out);
+        // A fill that ends at its halt waits for no settlement. The owner is asked until its record counts
+        // each acknowledged fill as owed, so the kill lands behind the journal's write of each of them and
+        // costs the recovery no fill but the one a case takes away.
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (ledger, book) = held.expect("the ledger of the fill");
+        drop(book);
+        let counted = (ledger.lines.len() as u64, ledger.lines[0].session);
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        settled((dir, base, 1), counted, timing).expect("each acknowledged fill is owed");
         kill.store(true, Ordering::Release);
         exit
     });

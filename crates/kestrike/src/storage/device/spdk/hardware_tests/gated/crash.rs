@@ -45,7 +45,8 @@
 //!   missed fills read. With
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
-//!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
+//!   the judged start was given an instant and has no interrupted start, unless a carried miss that fails a
+//!   verdict that holds stands ahead of that refusal; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
 //!   the reuse record or an owner's record is refused or is not the judged cycle's own; where the hold's
