@@ -2449,3 +2449,75 @@ fn a_connected_fencer_s_table_comes_back_where_the_unused_clock_s_drop_unwinds()
         assert_eq!(sour, (unwound, kept, None), "{role:?}: the exit alone");
     }
 }
+
+/// A restart whose first Report never completes refuses with its class and its cause, and the serving clock it
+/// never took drops behind the record of that refusal, inside an unwind boundary. Where the clock's drop unwinds,
+/// the exit alone reads `Rerun(Unwound)`: the refusal's class and its cause stand as beside a quiet clock, the
+/// attempt reads refused on the volume's recovery status, and the table that still owns the Report comes back.
+#[test]
+fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unwinds() {
+    use crate::failover::restart::Failed;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let [quiet, sour] = [false, true].map(|sours| {
+        let records = store(shard_record(4), with_c());
+        let registry = own_holds();
+        registry.borrow_mut().budget = Some(0);
+        let (disk, control) = driver(&registry);
+        let (arena, ticking) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            let marks = (&mut status, STARTED_US);
+            let serving = serving_clock(sours);
+            recovered_on(Role::Restart, &records, disk, &arena, &ticking, serving, marks)
+        });
+        let recovery = catch_unwind(run).expect("no unwind leaves recover");
+        let ended = ended_with_its_table(recovery, &control);
+        (ended, status.recovery(STARTED_US + AGE_US))
+    });
+    let ((exit, cause, class), part) = quiet;
+    let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
+    assert!(class.is_some(), "the quiet refusal's class");
+    assert_ne!(exit, Exit::Rerun(Rerun::Unwound), "the quiet refusal's exit");
+    let outcome = crate::failover::report::RecoveryOutcome::Refused;
+    assert_eq!(part.outcome, Some(outcome), "the attempt ended refused");
+    let ((soured, kept_cause, kept_class), kept_part) = sour;
+    assert_eq!(soured, Exit::Rerun(Rerun::Unwound), "the exit alone");
+    assert_eq!(
+        (kept_cause, kept_class, kept_part),
+        (cause, class, part),
+        "the refusal's cause, its class and the status stand as beside a quiet clock"
+    );
+}
+
+/// A sequence that unwinds leaves the serving clock out of its unwinding frame: `recover` holds the clock until a
+/// success takes it, so a clock whose drop unwinds whether or not its thread is panicking drops behind the end,
+/// inside an unwind boundary. The restart that unwinds behind its first Report ends `Rerun(Unwound)` with the
+/// table that still owns the Report. Where the clock drops as the sequence's unwind passes it, its drop is a
+/// second panic and the process aborts.
+#[test]
+fn a_sequence_that_unwinds_leaves_the_clock_whose_drop_always_unwinds_for_the_guarded_drop() {
+    let records = store(shard_record(4), with_c());
+    let registry = own_holds();
+    registry.borrow_mut().budget = Some(0);
+    let unwinding = UnwindsAfterSubmit::over(&registry, None);
+    let (disk, control) = driver(&registry);
+    let arena = arena_with(16, 9);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let marks = (&mut status, STARTED_US);
+    let serving = Box::new(BitterClock);
+    let recovery = recovered_on(Role::Restart, &records, disk, &arena, &unwinding, serving, marks);
+    let (exit, cause, class) = ended_with_its_table(recovery, &control);
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    assert_eq!(exit, unwound);
+    let kept = Some(super::cause::Cause::Exit(unwound));
+    assert_eq!(
+        (cause, class),
+        (kept, None),
+        "an unwound sequence refused nothing, and the clock's drop keeps its exit as the cause"
+    );
+    assert!(
+        status.running(),
+        "an unwound sequence leaves its attempt running"
+    );
+}

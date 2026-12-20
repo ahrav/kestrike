@@ -350,8 +350,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
 /// [`Release::Unconnected`] as [`Fencer::release`] returned it. The exit is the one a refusal maps to,
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
-/// waiting role was given a fencer that had connected. Where what the end left unused, a standby's serving clock
-/// or the authority of a success whose fencer held a command, unwound as it dropped, the exit is
+/// waiting role was given a fencer that had connected. Where what the end left unused, the serving clock no
+/// authority took or the authority of a success whose fencer held a command, unwound as it dropped, the exit is
 /// [`Rerun::Unwound`] in the place of any of these. The caller ends a returned driver or table through the proven
 /// stop.
 pub struct Ended<'a, D: Disk> {
@@ -411,6 +411,10 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
+/// success. Every [`Recovery::Ended`] drops it inside an unwind boundary behind that end's record: a drop that
+/// unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its device
+/// ([`Ended::cause`]).
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
 /// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
@@ -461,12 +465,21 @@ where
         Role::Retired | Role::Standby { .. } | Role::Unnamed => {}
     }
     let mut bumped = false;
+    // The clock stays in this frame until a sequence's success takes it for its authority, inside the sequence's
+    // unwind boundary. A sequence that refuses or unwinds leaves it here, for the guarded drop behind the record
+    // of its end: its drop never runs ahead of the refusal's mapping, and no unwind of a sequence passes it.
+    let mut clock = Some(clock);
+    // One arm runs one sequence, whose success maps once: the clock stands for that take.
+    let mut serving_clock = || {
+        let clock = clock.take();
+        clock.expect("one sequence's success takes the serving clock once")
+    };
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
-                    let taken = serving(inputs, clock, acquired.0);
+                    let taken = serving(inputs, serving_clock(), acquired.0);
                     Taken {
                         authority: enrolled(taken.authority, read.read()),
                         enrolled: Some(Enrollment::of(read)),
@@ -480,7 +493,7 @@ where
                 .run(client, local, &mut fencer)
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
+                        ServingAuthority::activated(inputs.bounds(), serving_clock(), acquired.0);
                     Taken {
                         authority: enrolled(authority, read.read()),
                         fencing,
@@ -497,7 +510,7 @@ where
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, clock, restarted))
+                .map(|restarted| serving(inputs, serving_clock(), restarted))
                 .map_err(|refused| {
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Restart(refused.check.clone());
@@ -509,7 +522,7 @@ where
                 .run(client, plane, local, &mut fencer, refusals)
                 .map(|activated| {
                     let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), clock, activated);
+                        ServingAuthority::activated(inputs.bounds(), serving_clock(), activated);
                     Taken {
                         authority,
                         fencing,
@@ -544,7 +557,9 @@ where
     let acquired = sequence.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
     match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
-        Err(ended) => Recovery::Ended(Box::new(Ended { bumped, ..*ended })),
+        // No authority took the clock of an end with no tenure. It drops here, behind the record of the
+        // refusal and the fencer's release, inside an unwind boundary.
+        Err(ended) => Recovery::Ended(discarded(clock, Box::new(Ended { bumped, ..*ended }))),
     }
 }
 
