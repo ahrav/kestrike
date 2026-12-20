@@ -463,7 +463,8 @@ pub(crate) struct Writes {
     of: Option<(PathBuf, Header)>,
     /// The hold the record arms, until its arming ends or its hold stands.
     hold: Option<Box<Hold>>,
-    /// Whether a hold stands: the trip record was replaced. It is set ahead of the park's call.
+    /// Whether a hold stands: the trip record's publish returned and the mark of that publish came
+    /// away. It is set ahead of the park's call.
     parked: bool,
     /// The writes a driver of the tenure was handed whose end no wrapper has seen, by number, start and
     /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
@@ -566,7 +567,8 @@ impl Writes {
         self.hold.as_deref_mut()
     }
 
-    /// Whether a hold of the record stands: its trip record was replaced, which a park that returns shows.
+    /// Whether a hold of the record stands: its trip record's publish returned and the mark of that
+    /// publish came away, which a park that returns shows.
     pub(crate) fn parked(&self) -> bool {
         self.parked
     }
@@ -1510,7 +1512,9 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `forget` drops each write the wrapper passed on that `gone` names: a write that is no longer with
-    /// the driver, by its refusal, its handed completion, a proven stop or its token's reuse. Such a write
+    /// the driver, by its refusal, its handed completion or a proven stop, and a write whose token is
+    /// submitted again, which the driver may still hold: the record is latched there and passes no
+    /// later command on. Such a write
     /// leaves the tenure's list of the writes a driver may still hold.
     fn forget(&mut self, gone: impl Fn(&Passed) -> bool) {
         let mut writes = self.writes.borrow_mut();
@@ -2122,8 +2126,10 @@ impl<W> Recording<W> {
         }
     }
 
-    /// Whether the tenure's record latched with no hold standing: it then lacks a line of something the
-    /// tenure did. A record latched behind a hold's line whose trip record stands lacks none.
+    /// Whether the tenure's record latched with no hold standing. It then lacks a line of something the
+    /// tenure did, or its hold's trip record did not publish, or that record was withdrawn behind a
+    /// mark that did not come away, or a token was submitted again over a write whose submit unwound.
+    /// A record latched behind the line of a hold that stands lacks none.
     pub(crate) fn latched(&self) -> bool {
         let writes = self.writes.borrow();
         writes.latched() && !writes.parked()
