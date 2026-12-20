@@ -1,10 +1,12 @@
-//! "With two six-bit selectors over 64 bits, a chain of `n` distinct tags admits an absent tag with
-//! probability about `(1 - (1 - 2/64)^n)^2`, under 0.09 for a chain of eleven tags."
+//! "For a chain of `n` tags whose words are independent draws among the words of four bits, an absent tag's
+//! four bits are all present with probability `sum over j in 0..=4 of (-1)^j C(4, j) (C(64 - j, 4) / C(64, 4))^n`:
+//! 0.015 for a chain of seven tags, 0.062 for a chain of eleven and 0.120 for a chain of fourteen. A tag that
+//! shares its bits 3..16 with a tag of the chain is admitted with it, which adds about `7 n / 65536`."
 //!
 //! The first test draws chains of eleven distinct tags from a seeded generator, builds each chain's summary word
 //! as an insert does, the union of `summary_bits` over the chain's tags, and asks `excludes` about tags that
 //! are not among the eleven. The rate at which `excludes` fails to exclude such a tag is the probability the
-//! property bounds. Every absent tag counts, one whose two bits equal a member's included: a reader holding
+//! property states. Every absent tag counts, one whose four bits equal a member's included: a reader holding
 //! such a tag scans the chain like any other admitted one.
 //!
 //! The chains' distinctness and the probes' absence are premises, checked where the inputs are drawn. The
@@ -25,8 +27,9 @@ const CHAINS: usize = 50_000;
 const PROBES: usize = 64;
 /// The generator's seed: every run draws the same chains and probes.
 const SEED: u64 = 0x1307;
-/// The bound the property states for a chain of eleven tags.
-const BOUND: f64 = 0.09;
+/// The rate the test holds a chain of eleven tags under: the property's 0.062 and the share of tags that
+/// carry a member's bits, 0.001, with room for the patterns being 128 fixed words and not independent draws.
+const BOUND: f64 = 0.066;
 
 /// One chain of [`CHAIN`] distinct tags and the union of their summary bits.
 fn chain(rng: &mut SplitMix64) -> ([u16; CHAIN], u64) {
@@ -100,19 +103,34 @@ fn measure() -> &'static Measured {
     MEASURED.get_or_init(sample)
 }
 
-/// The summary of a chain of eleven distinct tags admits a tag that is not among them at a rate under 0.09,
-/// and within 0.005 of the value the property's formula gives for eleven tags. The sample's standard error
-/// is under 0.0003: the binomial part is at most `sqrt(0.09 * 0.91 / 3_200_000)`, about 0.00016, and the
-/// spread between chains, about 0.015 a chain, adds 0.00007 over 50,000 chains.
+/// `C(n, k)` as a float, for the property's formula.
+fn choose(n: u32, k: u32) -> f64 {
+    (0..k).fold(1.0, |product, i| {
+        product * f64::from(n - i) / f64::from(i + 1)
+    })
+}
+
+/// The summary of a chain of eleven distinct tags admits a tag that is not among them at a rate under 0.066,
+/// and within 0.003 of the value the property gives for eleven tags: its formula's 0.0624 and the share of
+/// tags that carry a member's bits. The sample's standard error is under 0.0003: the binomial part is at most
+/// `sqrt(0.066 * 0.934 / 3_200_000)`, about 0.00014, and the spread between chains, about 0.018 a chain, adds
+/// 0.00008 over 50,000 chains. A code of two bits a tag, at 0.087, fails both.
 #[test]
-fn an_absent_tag_is_admitted_by_a_chain_of_eleven_at_a_rate_under_0_09() {
+fn an_absent_tag_is_admitted_by_a_chain_of_eleven_at_a_rate_under_0_066() {
     let measured = measure();
     let rate = measured.rate();
-    let disclosed = (1.0 - (1.0 - 2.0 / f64::from(SUMMARY_BITS)).powi(CHAIN as i32)).powi(2);
+    let all_present: f64 = (0..=4u32)
+        .map(|j| {
+            let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
+            let avoiding = choose(SUMMARY_BITS - j, 4) / choose(SUMMARY_BITS, 4);
+            sign * choose(4, j) * avoiding.powi(CHAIN as i32)
+        })
+        .sum();
     assert!(
-        (0.0868..0.0870).contains(&disclosed),
-        "premise: the formula's value for eleven tags over 64 bits is 0.0869, computed {disclosed}"
+        (0.0624..0.0625).contains(&all_present),
+        "premise: the formula's value for eleven tags over 64 bits is 0.0624, computed {all_present}"
     );
+    let disclosed = all_present + 7.0 * CHAIN as f64 / 65536.0;
     assert!(
         rate < BOUND,
         "a chain of eleven tags admitted an absent tag at rate {rate} ({} of {}), not under {BOUND}",
@@ -120,7 +138,7 @@ fn an_absent_tag_is_admitted_by_a_chain_of_eleven_at_a_rate_under_0_09() {
         measured.probes
     );
     assert!(
-        (rate - disclosed).abs() < 0.005,
+        (rate - disclosed).abs() < 0.003,
         "the admission rate {rate} is not about the disclosed {disclosed}"
     );
 }
@@ -138,16 +156,17 @@ fn every_member_tag_is_admitted_by_its_own_chains_word() {
     );
 }
 
-/// The two selectors reach all 64 bits of the word: the union of the bits of every tag is the full word, and
-/// each tag sets one or two of them. A selector confined to part of the word would crowd eleven tags into
+/// The patterns' rotations reach all 64 bits of the word: the union of the bits of every tag is the full
+/// word, and each tag sets four of them. A code confined to part of the word would crowd eleven tags into
 /// fewer bits and raise the admission rate past the bound.
 #[test]
-fn the_selectors_reach_every_bit_of_the_word() {
+fn the_rotations_reach_every_bit_of_the_word() {
     let mut reached = 0u64;
     for tag in 0..=u16::MAX {
         let bits = summary_bits(tag);
-        assert!(
-            (1..=2).contains(&bits.count_ones()),
+        assert_eq!(
+            bits.count_ones(),
+            4,
             "tag {tag:#x} selects {} bits",
             bits.count_ones()
         );

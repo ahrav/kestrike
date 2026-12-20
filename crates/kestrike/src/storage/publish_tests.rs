@@ -347,13 +347,13 @@ fn the_chain_summary_is_exact_after_an_insert_and_a_superset_after_a_removal() {
         k
     };
     assert_eq!(summary(&storage), 0);
-    // Three tags whose summary bits are pairwise disjoint: bits 3..9 of the
-    // tag select the first bit, so tags 8, 16 and 24 select bits 1, 2 and 3
-    // beside the shared bit 0 from the empty bits 9..15.
+    // Three tags whose summary bits differ: bits 3..10 of the tag select
+    // its pattern, so tags 8, 16 and 24 select three patterns, and each
+    // has a bit outside the union of the other two's.
     let (first, second, third) = (tagged(8), tagged(16), tagged(24));
-    assert_eq!(summary_bits(8), 0b0011);
-    assert_eq!(summary_bits(16), 0b0101);
-    assert_eq!(summary_bits(24), 0b1001);
+    assert!(excludes(summary_bits(16) | summary_bits(24), 8));
+    assert!(excludes(summary_bits(8) | summary_bits(24), 16));
+    assert!(excludes(summary_bits(8) | summary_bits(16), 24));
     completed(&storage, first)
         .publish(TRIES, &mut budget())
         .unwrap();

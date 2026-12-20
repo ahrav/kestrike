@@ -4,8 +4,9 @@
 //!
 //! The test builds one shard of two base buckets and routes every key with a seam that takes the key's second
 //! byte as its tag. It publishes keys of tags 8, 16 and 24 into base bucket zero, removes the key of tag 8,
-//! publishes a key of tag 32 and replaces the key of tag 16. The four tags select four different summary bits
-//! beside the one they share. After each step it reads bucket zero's summary word and looks every key of the
+//! publishes a key of tag 32 and replaces the key of tag 16. Each of the four tags selects three summary bits
+//! beside bit 0, which they share, and each has a bit outside every other's. After each step it reads bucket
+//! zero's summary word and looks every key of the
 //! test up through a registration. Each step is observed into a value and the tests assert on the values after
 //! the storage is gone.
 //!
@@ -114,8 +115,8 @@ fn the_scenarios_tags_select_different_summary_bits() {
         let own = summary_bits(u16::from(*tag)) & !1;
         assert_eq!(
             own.count_ones(),
-            1,
-            "tag {tag} selects one bit beside bit 0"
+            3,
+            "tag {tag} selects three bits beside bit 0"
         );
         for other in &TAGS[..at] {
             assert!(
