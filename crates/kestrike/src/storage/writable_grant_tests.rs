@@ -63,6 +63,6 @@ fn a_full_extent_fill_over_a_131_072_grant_writes_131_072_and_126_976_bytes_the_
         [126_976, 131_072],
         "the record's 258,048 bytes go as the tail segment, then the header segment"
     );
-    assert_eq!((63 * IO_UNIT) as usize, 126_976 + 131_072);
+    assert_eq!(63 * IO_UNIT, 126_976 + 131_072);
     assert_eq!((read, bytes), (ReadStatus::Complete, true));
 }

@@ -3640,7 +3640,7 @@ fn value_findings(files: &Files) -> Vec<String> {
 
 /// A lab gate holds the value of `HostGate::serving` in a test build and the unit in a build without `test`,
 /// never the value of `HostGate::qualified`, the one value for which `HostGate::admit` returns ahead of
-/// `AttachShape::EBS`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
+/// `AttachShape::admit_granted`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
 /// [`HOST_LAB`], each standing once in the gate's file, and holds that file to two places that name the
 /// fixture's value: its one construction, in `HostGate::qualified`, which [`STANDING`] pins, and the comparison
 /// in `HostGate::admit`. The controls: the lab gate given the fixture's value, `HostGate::serving` given it, a

@@ -687,10 +687,6 @@ impl<'l> Attaching<'l, LinuxPlatform, crate::storage::device::Spdk> for Shipped<
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the run takes the operator's serving bounds with its device, storage and configurations"
-)]
 pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     env: &Environment,
     (mut storage, arena): (Storage<P>, BufferArena<P>),
@@ -1132,6 +1128,10 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
 ///
 /// If [`shape_admitted`] refuses, `run` returns `disk` so the caller can
 /// stop the controller.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run takes the operator's serving bounds with its device, storage and configurations"
+)]
 fn run<'l, N: Native, P: Platform, W: Write>(
     storage: &Storage<P>,
     arena: &BufferArena<P>,
