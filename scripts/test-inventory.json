@@ -5453,7 +5453,8 @@
             "config::tests",
             "file::tests",
             "state::tests",
-            "status::tests"
+            "status::tests",
+            "verdict::tests"
           ],
           "tests": [
             "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock"
@@ -5462,7 +5463,8 @@
         "service": {
           "modules": [
             "init",
-            "runs"
+            "runs",
+            "verdicts"
           ],
           "tests": [
             "runs::a_fixed_run_writes_nothing_and_exits_0_after_the_tick_a_stop_signal_interrupts",
