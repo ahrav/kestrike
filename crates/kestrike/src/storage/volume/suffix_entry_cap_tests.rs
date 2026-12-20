@@ -95,7 +95,7 @@
 //!   stands, the tenure refuses a fill that brings its members alone to the capacity, which is the cost of the
 //!   charge; a sibling with the unit check skipped shows that the next load holds that fill.
 //!   The history of the removal stands for an entry in a row of the checkpoint and for one in an insert of an
-//!   earlier suffix, and beside each a sibling with the bound's term dropped in the removing tenure shows the end
+//!   earlier suffix, and beside each a sibling with the unit check skipped in the removing tenure shows the end
 //!   the refusal keeps the record from: the fill is acknowledged clear of the entry, the next load counts 65 units
 //!   and refuses `Units` for a limit, and the fallback of a restarting host drops the checkpoint. Behind the
 //!   tenure's own Publish and one store step of its suffix the superseded units return to zero as the omitted units
@@ -4515,7 +4515,7 @@ fn a_successor_that_found_an_omitted_entry_superseded_refuses_a_fill_that_takes_
 /// fourth is handed the entry's one unit, removes key 50, runs its pool's service and refuses the wide fill
 /// `History`; the fifth, handed the keys without key 50, loads `Open`, omits the entry again and serves every
 /// judged key. The case of the row tells the history step by step. [`uncharged_removed_superseder`] runs the same
-/// steps with the bound's term dropped in the fourth tenure and shows what the refusal keeps from the next load.
+/// steps with the unit check skipped in the fourth tenure and shows what the refusal keeps from the next load.
 fn removed_superseder(hidden: Hidden) {
     let seen = superseded_history_of(hidden, 49, Warm::default());
     let covered = [hidden_key(hidden, 49)];
@@ -4616,7 +4616,7 @@ fn a_successor_that_found_an_omitted_suffix_entry_superseded_refuses_a_fill_that
     removed_superseder(Hidden::Insert);
 }
 
-/// What the refusal of [`removed_superseder`] keeps from the next load, shown with the bound's term dropped in the
+/// What the refusal of [`removed_superseder`] keeps from the next load, shown with the unit check skipped in the
 /// fourth tenure alone (`publication::UNCHARGED`): the same four tenures run the same steps, the fourth is handed
 /// the superseded entry's unit all the same, and it acknowledges the wide fill, in a slot and units that the
 /// omitted entry does not name. The landed blocks of its suffix hold those two changes and no other record, the
@@ -4707,7 +4707,7 @@ fn uncharged_removed_superseder(hidden: Hidden) {
     judge_dropped(&seen);
 }
 
-/// With the bound's term dropped, the fill behind the removal of the fill that superseded a row of the checkpoint
+/// With the unit check skipped, the fill behind the removal of the fill that superseded a row of the checkpoint
 /// is acknowledged, and the next load refuses the record for its units ([`uncharged_removed_superseder`]).
 #[test]
 fn a_fill_behind_the_removal_of_the_fill_that_superseded_a_checkpoint_entry_loses_the_record_to_the_next_load_where_the_bound_charges_nothing()
@@ -4715,7 +4715,7 @@ fn a_fill_behind_the_removal_of_the_fill_that_superseded_a_checkpoint_entry_lose
     uncharged_removed_superseder(Hidden::Row);
 }
 
-/// With the bound's term dropped, the fill behind the removal of the fill that superseded an insert of an earlier
+/// With the unit check skipped, the fill behind the removal of the fill that superseded an insert of an earlier
 /// suffix is acknowledged, and the next load refuses the record for its units
 /// ([`uncharged_removed_superseder`]): the replay's half of the charge keeps a tenure from this end.
 #[test]
