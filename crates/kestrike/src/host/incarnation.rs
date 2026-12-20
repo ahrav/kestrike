@@ -205,7 +205,8 @@ pub struct Waiting<'w, W, T, F> {
 pub enum Begun<'a, P: Platform, D: Disk> {
     /// The sequence of `role`, a restart or a fresh first acquisition, acquired its tenure, or the takeover of
     /// a standby role did. The role is the one [`begin`]'s role read named: a standby's target there is that
-    /// read's, and the takeover took the target of the nomination it accepted, which the tenure states.
+    /// read's. The takeover replaced the `(g, owner, E)` its nomination named, and the tenure states the
+    /// successor's, which the takeover's own write made.
     Tenure {
         tenure: Box<Tenure<'a, P, D>>,
         role: Role,
@@ -549,7 +550,8 @@ where
 /// `local` reads the record `waiting.persist` makes durable, as [`stand_by`] states. Each time the wait takes a
 /// nomination from the inbox it discards the other messages the inbox then holds, as
 /// [`Inbox::nomination`](super::link::Inbox::nomination) states. A message queued behind the wait's last such
-/// take stays in the inbox and reaches the serving duties of a tenure the takeover acquires.
+/// take stays in the inbox. The serving duties of a tenure the takeover acquires drain it where they hold the
+/// link ([`Serving::status_us`]); duties with no link never read the inbox, and the message stays there.
 ///
 /// The arm contains its takeover and its role reads. It calls the wait's other signals outside its unwind
 /// boundary, and only while its fencer holds no disk: an unwind of the view period, of the witness clock, of

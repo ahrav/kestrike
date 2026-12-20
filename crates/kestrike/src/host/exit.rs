@@ -96,9 +96,11 @@ pub enum Rerun {
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
     /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
     /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
-    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence;
-    /// an unwind of the caller's code or of an enrollment's store request inside a standby's wait ends no
-    /// incarnation and leaves through `begin`.
+    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence,
+    /// and a standby's takeover that unwinds inside its run, the caller's connect among it (`recover::stand_by`).
+    /// An unwind of what a standby's wait calls outside that run and its role reads ends no incarnation and
+    /// leaves through `begin`: the view period, the witness clock, the step that persists the local record, a
+    /// store request of the enrollment and the lookup of a peer's instance that a takeover asks ahead of its run.
     /// The incarnation's
     /// driver ends further unwinds this way, which its module lists (`incarnation`'s CAUSE-KEPT and
     /// STOP-BEFORE-WAIT).
