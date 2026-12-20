@@ -2226,7 +2226,10 @@
         "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
         "failover::report::alarm_tests::flat::a_boot_counter_s_run_holds_one_writer_boot",
         "failover::report::alarm_tests::emitters::an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows",
-        "host::recover_tests::a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows"
+        "host::recover_tests::a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows",
+        "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other",
+        "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis",
+        "host::duties::status_tests::a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values"
       ],
       "controls": [
         {

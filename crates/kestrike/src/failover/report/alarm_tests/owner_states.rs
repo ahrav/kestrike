@@ -5,25 +5,48 @@
 //! from the states the earlier rows read. An entry whose recovery store reads `unknown` is outside that: it pages
 //! `unknown-recovery-write` whatever else it reads, and the controls here hold no such store class. The clean twin
 //! of the parked fresh acquisition is the entry `retirement-requested` reads, and the clean twin of the fresh
-//! refusal is an entry no report row reads. Every history the cases judge is sealed by the fixture writer and
-//! accepted by the reader, an edited one included, so no case reads an entry the report contract refuses.
+//! refusal is an entry no report row reads. Every history those cases judge is sealed by the fixture writer and
+//! accepted by the reader, an edited one included, so none of them reads an entry the report contract refuses.
+//!
+//! Two tables written here hold what the rows ship with: each row's procedure, route class, window and basis
+//! ([`ROWS`]), and the labels and the filter values each row fires on ([`READS`]). Their cases read no expected
+//! value from the catalog, so a row whose signal, filter, missing policy, window, procedure or route changes fails
+//! here by the value that changed. The case of [`READS`] sets one field of each accepted view to every value the
+//! field can read, and judges the row's label and filter alone: not every such view is one a writer seals.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::controls::Step;
 use super::{
-    catalog, controls, fired, fired_on_entries, report_rows_fired, report_rows_firing, row,
+    Deltas, Kind, PINNED, accepted, catalog, controls, evaluate, fired, fired_on_entries,
+    report_rows_fired, report_rows_firing, row, with_value,
 };
 use crate::failover::report::{Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
 use crate::failover::serving::State;
 
-/// The five rows, in catalog order.
-const ROWS: [&str; 5] = [
-    "retirement-parked-fresh",
-    "fresh-refused",
-    "owner-stalled",
-    "owner-ended-fault",
-    "metadata-unsupported",
+/// The five rows, in catalog order, each with the procedure it opens, the route class its ticket takes, its window
+/// in reports and the basis of that number. The ownership route guide lists the first row among the rows that
+/// name their procedures directly, and the recovery route guide the other four. The windows of `fresh-refused`
+/// and of `owner-stalled` are working values, so they carry the basis `assumed`, under which the catalog caps a
+/// row at ticket severity; a window of one report follows from the row's form.
+const ROWS: [(&str, &str, &str, usize, &str); 5] = [
+    (
+        "retirement-parked-fresh",
+        "RB-retirement",
+        "ownership",
+        1,
+        "derived",
+    ),
+    ("fresh-refused", "RB-blocker", "recovery", 3, "assumed"),
+    ("owner-stalled", "RB-blocker", "recovery", 6, "assumed"),
+    ("owner-ended-fault", "RB-blocker", "recovery", 1, "derived"),
+    (
+        "metadata-unsupported",
+        "RB-blocker",
+        "recovery",
+        1,
+        "derived",
+    ),
 ];
 
 /// `steps` with `edit` applied to the one entry of each report.
@@ -44,24 +67,29 @@ fn control(catalog: &Value, id: &str) -> (Value, Vec<Step>) {
     (row, history)
 }
 
-/// Each of the five rows ships at ticket severity over the host report, and its control history fires that row
-/// once and no other report row. The state's entry held for one report more than the longest report window still
-/// fires that row once and no other, so no row of a longer window reads the state. The clean twin of
-/// `retirement-parked-fresh`, the parked entry of a tenure whose serving authority requested the flip, fires
-/// `retirement-requested` once and nothing else, and the clean twin of `fresh-refused`, a fresh refusal behind its
-/// acknowledged bump, fires no report row. Each of those two twins differs from its control in the fields the
-/// row's filter reads and in fields it does not. With the filtered fields set as the control's, and the recovery
-/// labels the writer admits beside them, the twin fires the row, so the other fields decide nothing: the parked
-/// twin keeps its tenure, its serving state and its withdrawal cause, and the refused twin its check and its
-/// store class.
+/// Each of the five rows ships at ticket severity over the host report, names the procedure and the route class
+/// [`ROWS`] gives it, and its control history fires that row once and no other report row. The state's entry held
+/// for one report more than the longest report window still fires that row once and no other, so no row of a
+/// longer window reads the state. The clean twin of `retirement-parked-fresh`, the parked entry of a tenure whose
+/// serving authority requested the flip, fires `retirement-requested` once and nothing else, and the clean twin
+/// of `fresh-refused`, a fresh refusal behind its acknowledged bump, fires no report row. Each of those two twins
+/// differs from its control in the fields the row's filter reads and in fields it does not. With the filtered
+/// fields set as the control's, and the recovery labels the writer admits beside them, the twin fires the row, so
+/// the other fields decide nothing: the parked twin keeps its tenure, its serving state and its withdrawal cause,
+/// and the refused twin its check and its store class.
 #[test]
 fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row() {
     let catalog = catalog();
-    for id in ROWS {
+    for (id, runbook, route, ..) in ROWS {
         let (row, history) = control(&catalog, id);
         assert_eq!(
             (row["source"].as_str(), row["severity"].as_str()),
             (Some("report"), Some("ticket")),
+            "{id}"
+        );
+        assert_eq!(
+            (row["runbook"].as_str(), row["route"].as_str()),
+            (Some(runbook), Some(route)),
             "{id}"
         );
         let once = [(id.to_owned(), 1)];
@@ -131,5 +159,114 @@ fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
             fires,
             "{phase:?}"
         );
+    }
+}
+
+/// A report field and the values a row names for it.
+type Named = (&'static str, &'static [&'static str]);
+
+/// What each row fires on: the labels of its signal, for the four rows that read a label, and for each field of
+/// its `where` filter the values the filter admits. `owner-stalled` reads a count and names no label.
+const READS: [(&str, &[&str], &[Named]); 5] = [
+    (
+        "retirement-parked-fresh",
+        &["retire"],
+        &[
+            ("entries.role", &["owner"]),
+            ("entries.recovery.kind", &["fresh"]),
+            ("entries.recovery.next", &["flip"]),
+            ("entries.flip", &["false"]),
+        ],
+    ),
+    (
+        "fresh-refused",
+        &["refused"],
+        &[
+            ("entries.recovery.kind", &["fresh"]),
+            ("entries.recovery.next", &["stop"]),
+        ],
+    ),
+    (
+        "owner-stalled",
+        &[],
+        &[
+            ("entries.role", &["owner"]),
+            ("entries.phase", &["serving"]),
+        ],
+    ),
+    (
+        "owner-ended-fault",
+        &["fault"],
+        &[("entries.role", &["owner"])],
+    ),
+    (
+        "metadata-unsupported",
+        &["unsupported"],
+        &[("entries.phase", &["recovering", "withdrawn"])],
+    ),
+];
+
+/// Every value the report field `field` can read: each label of its table, or the two values of a flag, and null.
+fn domain(field: &str) -> Vec<Value> {
+    let report = &PINNED["report"];
+    let mut values: Vec<Value> = match report.table(field) {
+        Some(labels) => labels.iter().map(|label| label.as_str().into()).collect(),
+        None => {
+            assert_eq!(report.kind(field), Some(Kind::Flag), "{field}");
+            vec![false.into(), true.into()]
+        }
+    };
+    values.push(Value::Null);
+    values
+}
+
+/// Each row fires on the values [`READS`] gives it and on no other. Over the row's control with one field set in
+/// every record, to each label of the field's table, each value of a flag, and null, the row fires once where the
+/// value is one its signal or its filter names, and never otherwise. A signal or a filter that takes one label
+/// more fires on that label, one that loses a label stays silent on it, a row that loses a filter fires on every
+/// value of its field, and a label row that reads a missing value as a breach fires on null: each of the four
+/// reads a null label as quiet.
+#[test]
+fn each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other() {
+    let catalog = catalog();
+    for (id, labels, admits) in READS {
+        let (row, history) = control(&catalog, id);
+        let inputs = accepted(id, &history);
+        let signal = row["signal"].as_str().unwrap();
+        let read = (!labels.is_empty()).then_some((signal, labels));
+        for (field, named) in read.into_iter().chain(admits.iter().copied()) {
+            for value in domain(field) {
+                let text = (value.as_str()).map_or_else(|| value.to_string(), str::to_owned);
+                let fires = usize::from(named.contains(&text.as_str()));
+                let set = with_value(&inputs, field, &value);
+                assert_eq!(
+                    evaluate(&row, &set, Deltas::ResetAware).len(),
+                    fires,
+                    "{id} with {field} = {value}"
+                );
+            }
+        }
+    }
+}
+
+/// Each row fires at the window [`ROWS`] gives it and not one report before, over the first reports of its
+/// control: as many as that window, and one more for `owner-stalled`, whose run opens on a baseline report that
+/// is none of its six. The control is built from the row's own window, so a row judged over its whole control
+/// fires once whatever its window reads; cut at the window written here, a row whose window is one report longer
+/// raises nothing, and one whose window is one report shorter fires a report early. Each row names the basis
+/// written here for its window.
+#[test]
+fn each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis() {
+    let catalog = catalog();
+    for (id, _, _, window, basis) in ROWS {
+        let (row, history) = control(&catalog, id);
+        let records = window + usize::from(row["condition"]["op"] == "flat");
+        let first = |count: usize| &history[..count.min(history.len())];
+        assert_eq!(fired(&row, first(records)).len(), 1, "{id}: at its window");
+        if records > 1 {
+            let before = fired(&row, first(records - 1));
+            assert_eq!(before, [], "{id}: one report before its window");
+        }
+        assert_eq!(row["basis"], json!({"window.reports": basis}), "{id}");
     }
 }

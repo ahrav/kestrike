@@ -205,7 +205,10 @@ fn a_rise_inside_the_window_ends_the_run() {
 /// count and the tenure, and no seal time. The tenure keeps its highest reading across its runs: behind a report
 /// with no count, which ends the run, the earlier boot's 5 is the next run's baseline and the return to 7 is no
 /// rise, so the sixth report at 7 fires. An arm that kept the highest for one run alone would take that return
-/// for a rise and fire one report later.
+/// for a rise and fire one report later. A report of another tenure ends the run and drops no tenure's highest:
+/// behind one, the earlier boot's 5 is the first tenure's baseline again and the return to 7 is no rise, so the
+/// sixth report at 7 fires, where an arm that dropped the highest with the run would take the return for a rise
+/// and stay silent on these reports.
 #[test]
 fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
     let row = stalled();
@@ -223,17 +226,30 @@ fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
     let (on, times) = firing_times(&row, &steps);
     assert_eq!(times.len(), WINDOW + 3);
     assert_eq!(on, [times[WINDOW + 2]], "the highest outlasts the run");
+    let mut steps = vec![boot(2), report(entry(Some(7), 2))];
+    steps.extend([report(entry(Some(7), 4)), boot(1)]);
+    steps.extend([report(entry(Some(5), 2)), boot(2)]);
+    steps.extend(reports(&[7; WINDOW]));
+    let (on, times) = firing_times(&row, &steps);
+    assert_eq!(times.len(), WINDOW + 3);
+    assert_eq!(
+        on,
+        [times[WINDOW + 2]],
+        "the highest outlasts another tenure's report"
+    );
 }
 
 /// A change of tenure starts a new series: the first report of the new tenure is its baseline, whatever its count
 /// reads beside the old tenure's, so five flat reports of one tenure and the first six of the next raise nothing,
 /// and the sixth report behind the new baseline fires. A tenure that differs in its generation alone is another
-/// tenure. The control is the reset-blind evaluator, which counts the new tenure's first reading against the old
-/// tenure's and fires on it. A run holds one tenure: behind one report of another tenure, a report of the earlier
-/// tenure is a baseline again, whatever that tenure read before. Under `breach` a report of another tenure ends
-/// the run though its count is unavailable: five flat reports and one such report raise nothing, the sixth
-/// unavailable report of the new tenure fires, and unavailable reports that alternate between two tenures fill no
-/// window.
+/// tenure. Each tenure keeps a highest reading of its own: a new tenure whose count rises on every report, below
+/// the old tenure's highest all the while, raises nothing, where an arm that kept one highest for the entry would
+/// read each of those reports as one with no rise and fire on the sixth behind the new tenure's first. The control
+/// is the reset-blind evaluator, which counts the new tenure's first reading against the old tenure's and fires on
+/// it. A run holds one tenure: behind one report of another tenure, a report of the earlier tenure is a baseline
+/// again, whatever that tenure read before. Under `breach` a report of another tenure ends the run though its
+/// count is unavailable: five flat reports and one such report raise nothing, the sixth unavailable report of the
+/// new tenure fires, and unavailable reports that alternate between two tenures fill no window.
 #[test]
 fn a_change_of_tenure_starts_a_new_series() {
     let row = stalled();
@@ -248,6 +264,14 @@ fn a_change_of_tenure_starts_a_new_series() {
     }
     let (on, times) = firing_times(&row, &across((2, 2), Some(7), WINDOW + 1));
     assert_eq!(on, [times[2 * WINDOW]], "a new generation at one epoch");
+    let mut rising = reports(&[7; WINDOW]);
+    rising.extend((0..=WINDOW as u64).map(|count| report(entry(Some(count), 4))));
+    let (on, _) = firing_times(&row, &rising);
+    assert_eq!(
+        on,
+        Vec::<u64>::new(),
+        "a new tenure that rises below the old tenure's highest"
+    );
     let mut back = across((1, 4), Some(7), 1);
     back.extend(reports(&[7; WINDOW + 1]));
     let (on, times) = firing_times(&row, &back);

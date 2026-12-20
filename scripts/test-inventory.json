@@ -830,6 +830,8 @@
             "failover::report::alarm_tests::interleaved_boots_and_tenures_keep_their_own_baselines",
             "failover::report::alarm_tests::no_row_with_an_assumed_number_is_evaluated_above_ticket",
             "failover::report::alarm_tests::owner_states::each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row",
+            "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis",
+            "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other",
             "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
             "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
