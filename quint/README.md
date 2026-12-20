@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,725 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,734 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -814,7 +814,7 @@ runs from an active attempt whose FB is recorded. The write history includes
 | `FreshIsEmpty` | Every fresh check that passes finds its volume unwritten by any foreign attachment, and every fresh FB has such a check. |
 | `NoPreemptOfForeignKey` | Every preempt the issuance rule admits names its issuer's key or the key of a host whose tenure a committed takeover by its current attach succeeded, each by a Preempt-and-Abort; from the record-named owner past its FB an ended key of another attach than its own that does not hold, by a Preempt with no abort (the ended form of the reclaim schedule, amendment A1); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the bumped form, amendment A1), by a Preempt-and-Abort, and every issued preempt carries admitted key evidence: a self preempt names its issuer's own key, an ended-key preempt, recorded at its decision (`endedPreempt`), names an ended key of another attach than the issuer's that does not hold from the record-named owner past its FB (`endedEvidence`, read from the attach entries), which `reclaim-ended-preempt-live-key`, `reclaim-ended-preempt-holder-key`, `reclaim-ended-preempt-before-fb` and `reclaim-ended-preempt-own-key` each break by dropping one condition of its issuance, a lineage preempt names the recorded pair of another host that the issuing restart's Report #1 showed holding, after that restart's own acknowledged bump and a reread that named the tenure the bump activated (`armKey`, which reads the `shown` ghost of that Report #1, and `rc.rereads`, fixed at that Report and at the reread, so a preempt that lands after the record moved or after the holder's pair was dropped keeps its evidence, as the reclaim run `armPreemptAfterHolderPairDropped` shows), and a takeover preempt names a host whose tenure the issuing attempt's own committed and acknowledged CAS succeeded, directly or through earlier committed takeover writes at any depth the model's bounds admit, and through the key link of each committed bump that changed the key of its owner's tenure, a restart under a newer attach of its host (`deposedBy`, which reads `lineage` and `rc.rekeys`, and `supersedes`). The first clause checks the rule's definition alone, since no action reads `preemptAdmitted`, and `cross-host-preempt`, `foreign-key-preempt` and `takeover-preempt-any-key` rewrite that definition. `takeoverReport1` reads only the record and the Report: a recorded holder other than the issuer while the record names the issuer's tenure. `takeover-preempts-unrecorded-holder` lets it admit a holder outside the recorded hosts, and the `pausedSuccessorRefusesLaterHolder-skips-tenure-check` run drops its tenure check so a paused successor captures the key of a later tenure; each names a key no takeover of the issuer succeeded and breaks the second clause. The lineage arm's `armRereadRefusesMovedRecord-skips-reread`, `armAdmitsUnrecordedHolder`, `armPreemptsUnshownKey`, whose Report #1 captures a recorded pair it did not show holding, and `armPreemptsBeforeBump`, whose Register and reread follow Report #1 with no bump, each break the second clause at the arm's preempt. `preempts` holds a takeover or lineage preempt once the device takes it, an ended-key preempt at its decision and a self preempt when issued, so two further clauses judge the lineage preempt and the takeover preempt in the state their action leaves, whether the device took the command or refused it for a lost registration: the key the command named carries the bumped form's evidence or the takeover's. `armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key`, whose refused lineage preempt names `h3`'s key, which Report #1 did not show, and `preemptAfterOwnKeyRemovedRefuses-names-later-key`, whose refused takeover preempt names `h3`'s key, the key of a later tenure that no takeover of its issuer succeeded, each break their clause. A further clause requires of the arm's failed lineage preempt, `restartDeviceFail` from `reread`, whose event is `restartLineagePreemptFailed`, the evidence of a taken one: a reread that named the attempt's tenure with its attach live and the key `armKey` admits. `armFailedPreemptNamesUnshownKey`, whose failed lineage preempt names `h3`'s key, `armRereadRefusesMovedRecord-skips-reread-preempt-fails`, whose failed preempt follows a reread that showed a takeover moved the record, and `reclaim-arm-failed-preempt-after-ended-attach`, whose failed preempt follows a reread that passed with the arm's own attach ended, each break it. A last clause judges the key of the arm's failed Report #2 after a reread that named its tenure, which names the key of the preempt before it. |
 | `NamedStandbyTakesOver` | Every committed takeover's and planned transfer's successor is the standby the record named when its write committed; `takeover-unnamed-standby` drops the standby from the start and the CAS condition and breaks it. The takeover schedules check it for the takeover; the handoff roots and the handoff runs check it for the planned transfer, within `safety`. |
-| `TakeoverBehindFence` | Every outstanding takeover CAS that the record still admits, one conditioned on the record's generation, owner and `E`, stands behind the takeover fence's mark on its predecessor's newest entry (`deposed`): that entry is ended, keeps its recorded pair, and its attach request reads `deposed`, the detach completed and the mark written behind it. The property states an order: `fenceEnd`, `fenceMark` and the `deposed` guard on `takeoverStart` order the takeover's write behind the mark, and the takeover's device steps and preempt follow its own acknowledged CAS. No Report, Register, preempt or tenure command of the model reads the mark, so the property closes no clause of I3 by itself. That no command of an instance reaches the volume once two settled listings omit it is the provider's premise, which the model does not assume; the loss fence's probe, whose legs record whether a detached instance's reads and writes complete, reads it on a device (`takeover-reservation-provider-premises`). The store refuses a CAS whose read the record has left, and such a CAS can stay outstanding after the successor's own reclaim drops the pair behind the mark: the reclaim runs `secondTakeoverRequestOutlivesMark`, whose second start of `h2` reads the record the first one commits over, and `timedOutTakeoverRequestOutlivesMark`, whose first start's reply times out ahead of the second start, reach that state at eleven and twelve turns from `reclaimInit`, where the form that reads every outstanding CAS fails. Checked within `safety` and in its own case under the takeover schedules (`tenure-takeover-TakeoverBehindFence`); `takeover-skips-fence`, whose start drops the guard, and `takeover-fence-on-end-alone`, whose guard reads the owner's newest entry ended with no mark, each break it. |
+| `TakeoverBehindFence` | Every outstanding takeover CAS conditioned on the record's current generation, owner and `E` stands behind the takeover fence's mark on its predecessor's newest entry (`deposed`): that entry is ended, keeps its recorded pair, and its attach request reads `deposed`, the detach completed and the mark written behind it. The set it reads also holds a CAS the store refuses on its other conditions, as `staleStandbyDesignation`'s request of `h2` after the record names `h3`. The property states an order: `fenceEnd`, `fenceMark` and the `deposed` guard on `takeoverStart` order the takeover's write behind the mark, and the takeover's device steps and preempt follow its own acknowledged CAS. No Report, Register, preempt or tenure command of the model reads the mark, so the property closes no clause of I3 by itself. No action of the model relists a host whose entry reads `deposed`, so the model holds the order up to the mark and stops short of a relist behind it. That no command of an instance reaches the volume once two settled listings omit it is the provider's premise, which the model does not assume; the record `takeover-reservation-provider-premises` states it for a graceful detach and records that the loss fence's probe, whose legs record whether a detached instance's reads and writes complete, has not run at this head. The store refuses a CAS whose read the record has left, and such a CAS can stay outstanding after the successor's own reclaim drops the pair behind the mark: the reclaim runs `secondTakeoverRequestOutlivesMark`, whose second start of `h2` reads the record the first one commits over, and `timedOutTakeoverRequestOutlivesMark`, whose first start's reply times out ahead of the second start, reach that state at eleven and twelve turns from `reclaimInit`, where the form that reads every outstanding CAS fails. No exhaustive search reaches that state: the reclaim roots stop at 10 turns and neither the takeover schedule nor the handoff schedule drops a pair, so those two runs are the only cases where the two forms differ. Checked within `safety` and in its own case under the takeover schedules (`tenure-takeover-TakeoverBehindFence`); `takeover-skips-fence`, whose start drops the guard, and `takeover-fence-on-end-alone`, whose guard reads the owner's newest entry ended with no mark, each break it. |
 | `MarkFollowsEnd` | Every entry whose attach request reads `deposed` is ended: the fence's end write precedes its detach and its mark (END-RECORDED-FIRST). `reclaim-fence-marks-live-entry`, whose `fenceMark` drops its guard on the ended entry, marks the owner's live entry and breaks it at its first turn. Checked within `safety`. |
 | `FenceUnderEnrolledStandby` | The fence's end and its mark each step while the record names a standby whose newest attach is live and enrolled. Neither step changes the standby's entry, so the state a step leaves shows the standby as the step read it. The property holds for the model's step: each of `fenceEnd` and `fenceMark` takes the deposition witness's read and the write behind it as one step, and Rust checks the standby at that read alone (`Reconciler::deposition`). A standby end that lands in Rust between the read and the write is outside this property; the record it leaves equals one the model reaches with the standby's end after the fence step. `reclaim-fence-ignores-standby-attach`, whose `fenceable` drops the standby's live and enrolled attach, ends the owner while the named standby's entry is ended and breaks it. Checked within `safety`. |
 | `EndedRestartRefusesAtReport1` | A restart's Report #1 passes only while the restart's own entry is live, so the volume read after the Report refuses a restart that the fence's end reached first. `reclaim-restart-report1-ignores-ended-entry`, whose Report #1 drops that refusal, takes the lineage arm over the ended entry of `h2` and breaks it. Checked within `safety`. |
@@ -830,22 +830,61 @@ runs from an active attempt whose FB is recorded. The write history includes
 
 The fence adds two turns, `fenceEnd` and `fenceMark`, ahead of every named
 standby's takeover, and every recipe and search prefix of the family that
-starts one runs them first. The takeover schedule's searches and witnesses
-therefore run `BOUND = 14`, and the state and turn positions the prose below
-gives for a path through a named standby's takeover lie two turns later per
-takeover. A case whose base scenario returned to a deposed owner on the attach
+starts one runs them first. The takeover schedule's searches and nine of its
+ten witnesses run `BOUND = 14`; the case of `witnessSupersededPreempt` runs
+`takeoverStep` for 12 turns behind a prefix of `h1`'s fresh activation and the
+fence, at `BOUND = 18` (`FENCED_REACH`). At `BOUND = 14` the searches reach no
+preempt of a second named standby's takeover: on a path where its predecessor
+holds, that takeover's CAS reply is the 14th turn. For a case whose only change
+is the fence's prefix, the state and turn positions the prose below gives for a
+path through a named standby's takeover lie two turns later per takeover. A
+case whose root, hosts, constants or route the fence changed is stated by its
+declaration, which `quint-check cases --case NAME` lists, and where the prose
+below gives such a case another root, host count or `EMAX`, the declaration
+holds. A case whose base scenario returned to a deposed owner on the attach
 the fence ends reaches that return through a planned transfer, which leaves the
 outgoing owner's attach live, or through a fourth attached host; a case whose
 clause the fence closes in the production order carries the model edit that
 reopens the path (`deposed` read as true, or a takeover Register that ignores
 the live key), as its declaration shows, and judges the clause on that edit.
+On a case that carries `unfenced()`, which reads `deposed` as true for every
+host, `TakeoverBehindFence` holds on every state, and on a case that carries
+`stale_register()`, which registers through `withRegister` and writes no grant
+row, the Register clause of `EndedGrantsNothing` reads no Register: each such
+case judges the clause it was written for on the edited model, and its
+`safety` verdict shows neither of those two clauses. `unfenced()` is carried by
+the runs `armPreemptAfterOwnKeyRemovedRefuses`,
+`armOwnKeyRemovedAfterReport1Refuses`, `droppedKeyHolderReportHolds`,
+`droppedKeyHolderRestartHolds`, `nonHolderSelfPreemptEndsOwnRegistration`,
+`unregisteringSelfPreemptByNonHolderKeepsHolder`,
+`drainDecidedPreemptLandsAfterTargetArm`,
+`rejudgedHolderReportRecordsNoAbsence` and `handoffStalePreemptByTarget`, each
+with its `-reached` companion, by the controls
+`armPreemptAfterOwnKeyRemovedRefuses-ignores-issuer`,
+`armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key`,
+`armOwnKeyRemovedAfterReport1Refuses-reads-table`,
+`nonHolderSelfPreemptEndsOwnRegistration-keeps-registration` and
+`unregisteringSelfPreemptByNonHolderKeepsHolder-releases-unheld`, by the
+mutants `reclaim-report-retires-dropped-key-holder`,
+`reclaim-restart-retires-dropped-key-holder`,
+`reclaim-report-ignores-recorded-pair` and
+`reclaim-rejudge-report-records-absence`, and by the witness
+`witnessEndedPreemptMovesHolder`. `stale_register()` is carried by the runs
+`lateRegisterAfterDrop`, `droppedKeyHolderReportHolds`,
+`droppedKeyHolderRestartHolds` and `registerVoidsAbsence`, each with its
+`-reached` companion, by the mutants `reclaim-judges-ignore-ended-key`,
+`reclaim-report-retires-dropped-key-holder`,
+`reclaim-restart-retires-dropped-key-holder`, `reclaim-gone-key-not-ended` and
+`reclaim-register-keeps-absence`, and by the witness
+`witnessEndedRegistrantKept`.
 `TakeoverBehindFence` takes its own case under the takeover schedules, and the
 mutants `takeover-skips-fence`, whose start drops the guard, and
 `takeover-fence-on-end-alone`, whose guard reads the owner's ended entry with
-no mark, each break it. The property reads the outstanding CAS that the record
-still admits; the reclaim runs `secondTakeoverRequestOutlivesMark` and
-`timedOutTakeoverRequestOutlivesMark` hold it where a CAS the record no longer
-admits outlives the mark. The fence's two steps and the two refusals of an
+no mark, each break it. The property reads the outstanding CAS conditioned on
+the record's current generation, owner and `E`; the reclaim runs
+`secondTakeoverRequestOutlivesMark` and
+`timedOutTakeoverRequestOutlivesMark` hold it where a CAS that the record's
+fields no longer match outlives the mark. The fence's two steps and the two refusals of an
 ended entry each take a mutant with a verdict of its own:
 `reclaim-fence-marks-live-entry` (`MarkFollowsEnd`),
 `reclaim-fence-ignores-standby-attach` (`FenceUnderEnrolledStandby`),
@@ -856,8 +895,8 @@ and `reclaim-takeover-registers-ended-key` (`EndedGrantsNothing`).
 their conjunction at `BOUND = 9` steps, with at most four requests, three
 hosts, four volumes and one foreign attachment; thirty-two reachability witnesses,
 each checked as the inverted invariant `not(witness)`, `witnessRestartDevice`,
-`witnessFreshWrite` and `witnessRerunAfterDeviceRefusal` under `restartStep`, ten takeover witnesses under
-`takeoverStep`, `witnessRerunAfterRecordedRefusal` on the `recordedRefusalRerun` recipe, whose rerun lies past
+`witnessFreshWrite` and `witnessRerunAfterDeviceRefusal` under `restartStep`, nine takeover witnesses under
+`takeoverStep` and `witnessSupersededPreempt` behind its fixed prefix, `witnessRerunAfterRecordedRefusal` on the `recordedRefusalRerun` recipe, whose rerun lies past
 the takeover search's bound and which the arm root's search reaches again, and the rest over the free scheduler, among them
 `witnessKeptBesideStandby` (the three-step standby attach followed by a poll
 that keeps the owner serving beside the standby), `witnessKeptBeforeStandbyListed`
@@ -944,7 +983,8 @@ keep serving until it observes its deposition, and the
 `takeoverSuccessorLanding` run lands a successor's write while the deposed
 owner's fresh process stays active.
 
-The takeover cases run under `takeoverStep` at `BOUND = 14`: fresh activation,
+The takeover cases run under `takeoverStep` at `BOUND = 14`, and the case of
+`witnessSupersededPreempt` runs it behind its fixed prefix: fresh activation,
 a mid-tenure Abort that keeps the registration, any owner's restart with a self
 preempt that keeps its caller or the lineage arm, standby designations and
 takeovers by named and unnamed hosts. The shard record names at most one standby,
@@ -967,22 +1007,27 @@ the listing drops the instance, and the entry's attach request reads
 `deposed`, which `deposed(h)` reads as the mark until the pair drops. The
 scheduler fences whenever the record is fenceable, which stands for the
 detector's judgment that the owner reads lost and the standby does not.
-`TakeoverBehindFence` requires every outstanding takeover CAS that the record
-still admits to stand behind its predecessor's mark; a takeover's device steps and preempt follow its own
+`TakeoverBehindFence` requires every outstanding takeover CAS conditioned on
+the record's current generation, owner and `E` to stand behind its predecessor's mark; a takeover's device steps and preempt follow its own
 acknowledged CAS. The property is an order: `fenceEnd`, `fenceMark` and the
 `deposed` guard on `takeoverStart` order the takeover's write behind the
 mark. No Report, Register, preempt or tenure command of the model reads the
-mark, so the fence's model closes no clause of I3 by itself. That no command
+mark, so the fence's model closes no clause of I3 by itself. No action of the
+model relists a host whose entry reads `deposed`, so the model holds the order
+up to the mark and stops short of a relist behind it. That no command
 of an instance reaches the volume once two settled listings omit it is the
-provider's premise, which the model does not assume; the loss fence's probe,
-whose legs record whether a detached instance's reads and writes complete,
-reads it on a device (`takeover-reservation-provider-premises`).
+provider's premise, which the model does not assume; the record
+`takeover-reservation-provider-premises` states it for a graceful detach and
+records that the loss fence's probe, whose legs record whether a detached
+instance's reads and writes complete, has not run at this head.
 `Takeover::run`'s `Unfenced` refusal, which writes nothing
 and issues no device command, has no model step: a standby that would submit
 waits for the mark. The volume read after a restart's Report
 #1 refuses with no flip where it shows the restart's own entry ended
 (`Local::Ended`), and a takeover's Report #1 registers nothing where its own
-entry ended, since Rust's volume reread precedes its Register; the fence's
+entry ended, since Rust's volume reread precedes its Register; the model joins
+that reread and the Register in one step, so an end that lands in Rust between
+the reread and the Register is outside the step. The fence's
 end therefore stops the deposed owner's restart at its next volume read.
 `takeover-unnamed-reaches-device` admits an unnamed host to the CAS and its
 device steps and breaks `RecordsBeforeDevice`. The acknowledged reply activates its
@@ -1100,7 +1145,7 @@ tenure commit before the reread, which refuses with no preempt, and its
 as does its `-skips-reread-preempt-fails` control, whose preempt after that
 reread fails;
 `armAdmitsUnrecordedHolder` lets Report #1 take the arm for `UNRECORDED` and
-breaks it too; and `reusedAttachmentKeyRestartReachesFb`, at `EMAX = 5` and
+breaks it too; and `reusedAttachmentKeyRestartReachesFb`, at `EMAX = 6` and
 five requests, carries the deposed tenure of `reusedAttachmentKey` through its
 own restart's arm to FB, preempting the stale holder's key (U76-D1); and
 `armPausedPreemptRefusesAtReport2`, at `EMAX = 5` and five requests, lets
@@ -1124,8 +1169,9 @@ breaks `ArmFbConfirmed`.
 The arm root. The takeover search at `BOUND = 14` reaches the arm's Report #1
 at its thirteenth state, the bump's issue at its fourteenth and the store's commit
 of that bump at its last, and no reply that acknowledges the bump, so no
-acknowledged arm bump, Register, reread, preempt or arm FB; the two `serving` reclaim roots
-reach the arm's Register at their last turn, and the other six reclaim roots
+acknowledged arm bump, Register, reread, preempt or arm FB; the fence's two
+turns ahead of the takeover put the arm's Register past the 10 turns of the two
+`serving` reclaim roots, which stop short of it, and the other six reclaim roots
 reach no arm state. The prefixed `afterArmReport1` search therefore starts at
 the arm: its prefix is `takeoverUnknownThenRestart`'s recipe, `h2`'s committed
 takeover with a lost reply and its restart's Report #1 with `h1` holding, and
@@ -1240,13 +1286,13 @@ successor's committed takeover deposed, and it preempts that owner's key and
 reaches FB on `v1` at its generation. `pausedSuccessorRefusesLaterHolder` keeps
 the middle successor alive: once the later host holds, the middle successor's
 Report #1 shows it while the record names the later tenure, so it refuses with
-no preempt. `threeHopFreshHostRecovers`, under `EMAX = 4`, stops two
-successors in turn and the third preempts the owner three takeovers back;
+no preempt. `threeHopFreshHostRecovers`, under `EMAX = 4` with a fourth host, stops two
+successors in turn and the third, `h4`, preempts the owner three takeovers back;
 its `-one-level` control cuts `deposedBy` to the direct predecessor and its
 `-one-round` control cuts it to one earlier takeover; each breaks
 `NoPreemptOfForeignKey`, while `interruptedTakeoverFreshHostRecovers-one-round`
 still holds, so three hops need the closure. `revisitLaterHolder-skips-tenure-check`,
-under `EMAX = 4` with Report #1 skipping the tenure check, has the paused middle
+under `EMAX = 5` with four hosts and Report #1 skipping the tenure check, has the paused middle
 successor capture the later host's key while the owner takes the record back over
 that later tenure at a higher `E`; the middle successor's preempt of that key breaks
 `NoPreemptOfForeignKey` through the closure's `E` ordering alone, and the same run
@@ -1255,15 +1301,19 @@ direct predecessor under the takeover schedules: a takeover process the device t
 phase `preempted` or `active`, whose recorded preempt carries its own takeover's evidence, so an ended-key
 or lineage preempt of the same key satisfies none of it, as the reclaim run
 `endedPreemptIsNoTakeoverPreempt` shows. The direct predecessor it excludes is the one that takeover's own
-lineage row deposed, so `threeHopFreshHostRecovers`, whose host `h2` deposed the first owner directly in its
-earlier takeover, ends with the witness true. `afterSupersededPreempt`,
+lineage row deposed, so `threeHopFreshHostRecovers`, whose third hop `h4` preempts the first owner three
+takeovers back, ends with the witness true. `h4` took no earlier takeover, so the run shows the exclusion of
+the direct predecessor for a third host and leaves its per-process reading, a host that deposed the first owner
+directly and returns, to no case. `afterSupersededPreempt`,
 at `EMAX = 4` with the middle successor live, runs the free takeover schedule,
 restarts included, five turns past the two-hop preempt under every takeover
 invariant, and `afterSupersededPreempt-reached` fails unless that search reaches
 its last turn with the preempt issued.
 `restartTakeoverRace` refuses the losing restart, and `takeoverLosesToRestart`,
 the same race with the restart's bump committing first, refuses the losing
-takeover at its CAS; `takeoverLosesToRestart-ignores-e`, a takeover CAS
+takeover at its CAS, and the restart, whose own entry the fence ended, refuses at
+its Report #2, so the run ends with the record at `h1`'s bumped tenure and nobody
+serving; `takeoverLosesToRestart-ignores-e`, a takeover CAS
 conditioned on `(g, active, owner)` and the standby without `E`, lets both
 commit and breaks `NoEpochReuse` on that recipe. The takeover invariants and
 controls retain their named `tenure-takeover-` and `tenure-mutant-` cases.
@@ -1282,13 +1332,15 @@ withdrew takes one more `reportPoll`, which judges the holder
 volume under an unrecorded holder. `StalePreemptRetainsVolume` checks that the
 volume is unretired unless `UNRECORDED` holds after every issued preempt
 with admitted key evidence. A recorded host's preempt holds over a serving
-owner only after a stale preempt over a later tenure under a reused key, which
-needs four attempts, so the hold is the `reusedAttachmentKey` run's:
+owner only after a stale preempt over a later tenure under a reused key,
+which the `reusedAttachmentKey` run reaches, so the hold is that run's:
 `reusedAttachmentKey-poll-retires` restores retirement at the Report and
 `reusedAttachmentKey-status-retires` restores it at the status, and each breaks
-the invariant at its step. `reusedAttachmentKey` runs at four
-allowed attempts and 26 steps: B pauses after its CAS and its Report #1, A,
-named standby over B's tenure, takes the record back, refuses at Report #1
+the invariant at its step. `reusedAttachmentKey` runs from `reclaimInit` at
+five allowed attempts (`EMAX = 5`) and 30 steps: a planned transfer moves the
+record from A, `h1`, to `h2`; B, `h3`, takes over behind the fence and pauses
+after its CAS and its Report #1; A, named standby over B's tenure, takes the
+record back behind the fence, refuses at Report #1
 because its own pair holds, and serves again through its restart under the
 same attachment key, B's stale preempt lands over A's tenure, B's Report #2
 refuses admission, A's status completion withdraws A and A's Report holds,
@@ -1449,7 +1501,8 @@ Rust.
   listings, as the zone loop's `ReleaseAttach` does once the pair is gone.
 - A standby registers at its takeover (D18). `takeoverReport1` stands for
   Register, Report #1 and the tenure check in one step: Register relies on the
-  takeover's record read, and only Reports read the registrations, judging
+  volume read after Report #1, which the step joins to it as its `liveKey`
+  test of the process's key, and only Reports read the registrations, judging
   each key by its own entry, so a Report between Register and Report #1 judges
   the registration as it does after them. A successor paused before that step
   registers whenever it resumes, and its reread refuses when the entry under
@@ -1507,18 +1560,19 @@ retiring arm of `AttachOutsideDesiredStateRetires` on that recipe. So the
 reclaim roots re-derive `NoEpochReuse` over takeovers and those restarts, and
 no reclaim case reaches a retirement after a committed takeover or an admitted
 preempt: the retiring arms of `InterruptedTakeoverRetainsVolume` and
-`StalePreemptRetainsVolume` are checked under the takeover schedules alone. At 10 turns and `EMAX = 3` the two `serving` reclaim roots reach the
-arm's Register at their last turn and the other six roots reach no arm state; the arm's reread, preempt and
+`StalePreemptRetainsVolume` are checked under the takeover schedules alone. At 10 turns and `EMAX = 3` the two `serving` reclaim roots stop short of the
+arm's Register, which the fence's two turns ahead of the takeover put past their last turn, and the other six roots reach no arm state; the arm's Register, reread, preempt and
 Report #2 meet the reclaim actions on the recipes only (`endedHolderRestartReachesFb`,
 `armRereadRefusesEndedAttach`, `armPreemptAfterOwnKeyRemovedRefuses`, `armPreemptAfterHolderPairDropped`). The
 no-move clause of `EndedPreemptSparesLiveAttach` rests on the issuer checks
 above and on no ended key reaching the holder between a preempt's decision and its landing: the arm's
 preempt passes the reservation only to the key of a restart whose reread found
 its attach live, and an attach that ends between that reread and the
-preempt's landing lies outside the searched bounds. The roots, which start at most three takeover
+preempt's landing lies outside the searched bounds. No reclaim root reaches the arm's Register, so the arm's half
+of that argument rests on the arm root's search and the recipes named above. The roots, which start at most three takeover
 processes and commit at most two takeovers, reach no landing that moves the
 reservation. Four takeover processes, one more than the roots start, reach one
-(`witnessEndedPreemptMovesHolder`, at `EMAX = 5` and `REQUESTS = 5`, where
+(`witnessEndedPreemptMovesHolder`, on the model with `unfenced()`, at `EMAX = 5` and `REQUESTS = 5`, where
 each of the four commits its takeover): owner
 `h1` decides its preempt of `h2`'s ended key; a process of `h2` that paused
 after its Report #1 preempts `h1`'s key, which makes `h2`'s key the holder
@@ -1534,7 +1588,7 @@ a rule the parent specification does not state. `rc.retiredOn`, `rc.grants`, `rc
 | Property | Guarantee |
 |---|---|
 | `EndedAttachNeverRetires` | Every attachment a retiring poll found outside its admitted set, and every holder or registrant a retiring Report found outside its recorded pairs and ended keys, is `UNRECORDED`: no retirement follows from a listed attachment of a retained entry, a registrant with a recorded pair or a registrant under an ended key, holding or not. The active volume is retired exactly when such a check found one: a check that finds one retires in its step, and none retires with nothing found; `reclaim-poll-outside-unobserved`, whose poll ends with no verdict on a foreign attachment, and `reclaim-report-retires-kept`, whose Report retires while its own pair holds, break that clause. A third clause reads the Report's inputs apart from its verdict: a Report on which a holder or registrant under a key no entry names stands leaves the volume retired. `reclaim-report-keeps-unrecorded-holder`, whose Report keeps serving on any holder, and `reclaim-report-holder-ignores-key`, whose recorded-holder check drops its key test, each keep serving on `unrecordedHolderReportRetires`'s `x` and break it. No root search retires the volume, since the reclaim scheduler holds no foreign attach: the roots check that nothing in them retires, and the recipes reach the retiring arms. `reclaim-report-ignores-recorded-pair`, whose Report reads a registrant with a recorded pair as foreign, breaks it when a paused successor registers under its live attach; `reclaim-judges-ignore-ended-key` breaks it at the Report that judges `lateRegisterAfterDrop`'s late registrant; `reclaim-remove-while-listed` marks an entry gone while it is listed and breaks it at the next poll. `reclaim-report-retires-dropped-key-holder` and `reclaim-restart-retires-dropped-key-holder`, whose serving Report and restart Report #1 read a holder as recorded by its pair alone, break it on `droppedKeyHolderReportHolds` and `droppedKeyHolderRestartHolds`, where an ended key whose pair the record dropped holds the reservation. |
-| `EndedGrantsNothing` | No enrollment, takeover CAS or FB belongs to an attach whose entry was ended at the record read it relied on, judged by the entry under the process's key; no enrollment to an attach whose request had not landed (`reclaim-enroll-before-landed`); no takeover CAS to an attach without its enrolled pair; and no designation names a host whose newest attach was ended (`reclaim-designation-names-ended`) or unenrolled (`reclaim-designation-names-unenrolled`) when it was written. A takeover's Register relies on its CAS's read, and `takeoverRegister` records a grant row for a takeover Register under a key that no live entry holds; `reclaim-takeover-registers-ended-key`, whose `takeoverReport1` registers whatever its own entry reads, registers under the entry the fence ended and breaks it. `reclaim-enroll-admits-ended` enrolls the ended entry of `failedAttachLandsLate` and breaks it; `reclaim-ended-attach-takes-over` lets a named standby with an ended entry submit its CAS and breaks it on `designationRacesEnd`; `reclaim-reread-judges-newest-attach`, whose Reports judge the host's newest attach, gives `staleCasAfterReattach`'s stale CAS an FB under a gone attach's key; `reclaim-report2-skips-reread`, whose Report #2 does not reread the entry, grants the FB of `endLandsBeforeReport2Refuses`, where the end lands between the takeover's preempt and Report #2. Report #1's reread guards the preempt, which the property does not record: `designationRacesEndAfterCas-skips-reread` drops it, and that run's end, the ended standby refused with no preempt, is unreached. |
+| `EndedGrantsNothing` | No enrollment, takeover CAS or FB belongs to an attach whose entry was ended at the record read it relied on, judged by the entry under the process's key; no enrollment to an attach whose request had not landed (`reclaim-enroll-before-landed`); no takeover CAS to an attach without its enrolled pair; and no designation names a host whose newest attach was ended (`reclaim-designation-names-ended`) or unenrolled (`reclaim-designation-names-unenrolled`) when it was written. A takeover's Register relies on the volume read after its Report #1, which `takeoverReport1` joins to the Register in one step, while Rust rereads the volume and then registers, so an end that lands between that reread and the Register is outside the step. `takeoverRegister` records a grant row for a takeover Register under a key that no live entry holds at that read; `reclaim-takeover-registers-ended-key`, whose `takeoverReport1` registers whatever its own entry reads, registers under the entry the fence ended and breaks it. `reclaim-enroll-admits-ended` enrolls the ended entry of `failedAttachLandsLate` and breaks it; `reclaim-ended-attach-takes-over` lets a named standby with an ended entry submit its CAS and breaks it on `designationRacesEnd`; `reclaim-reread-judges-newest-attach`, whose Reports judge the host's newest attach, gives `staleCasAfterReattach`'s stale CAS an FB under a gone attach's key; `reclaim-report2-skips-reread`, whose Report #2 does not reread the entry, grants the FB of `endLandsBeforeReport2Refuses`, where the end lands between the takeover's preempt and Report #2. Report #1's reread guards the preempt, which the property does not record: `designationRacesEndAfterCas-skips-reread` drops it, and that run's end, the ended standby refused with no preempt, is unreached. |
 | `EndedPreemptSparesLiveAttach` | No ended-key preempt, however late it lands, removes a live entry's registration or moves the reservation. `reclaim-key-reused-across-attaches`, whose new entry of a host reuses its earlier key, breaks it on `pausedOwnerEndedPreemptAfterReattach` with the preempt landing after the reattached host registered and before its takeover preempt. The clause that the reservation stays has one control, `reclaim-ended-preempt-moves-holder`, which replaces two texts: the owner names the holder's key, and the device takes the preempt from an unregistered issuer. Either replacement alone moves nothing in this schedule. The roots reach no landing that moves the reservation; `witnessEndedPreemptMovesHolder` reaches one with four takeover processes, one more than the roots' three, each of which commits its takeover, so that clause is established within the roots' bound alone. |
 | `EndedOwnerServesNothing` | No attempt serves or drains a tenure after a poll of that tenure read its own entry ended or gone: `pollEntries`, on a listing with no outside instance, withdraws every attempt of the owner at the record's generation that has not ended (`UNENDED`) with no retirement when the record shows the entry under the key of the owner's tenure ended or gone (`pollWithdrawn`). `rc.endedPolls` records each such tenure from the record read alone. `witnessOwnerEntryEnded` reaches the withdrawal, and `reclaim-poll-serves-ended-owner`, whose poll keeps serving on that record, breaks it at the poll. The key of the owner's tenure is `tenureKey`, which follows a committed bump under a newer attach of the owner's host (`rc.rekeys`): on `rekeyedRestartPollKeepsServing` the poll judges the live entry under the new key and keeps the owner serving. `reclaim-tenure-key-ignores-bump`, whose tenure key leaves the bump out, judges the gone first entry, records that tenure in `rc.endedPolls` and withdraws the restart whose bump activated it, so this property holds there and the end that run's poll leaves fails (`pollEnd`). |
 | `EndedOwnerKeepsNothing` | No poll keeps serving the tenure whose own entry its record read found ended or gone: the keep verdict and `rc.endedPolls` judge the same read. `reclaim-poll-judges-newest-attach`, whose poll judges the host's newest entry in place of the one under the tenure's key, keeps the tenure of `staleCasAfterReattach`'s stale CAS serving on `h2`'s reattach and breaks it; `EndedOwnerServesNothing` holds there, since that tenure's process refused at Report #1. |
@@ -1602,9 +1656,9 @@ Each of four prefix roots runs `reclaimSafety`, `safety` and the nine reclaim
 properties, exhaustively at three and four hosts under `EMAX = 3` and
 `REQUESTS = 4`, so a root's search commits at most two takeovers, its
 prefix's included, and starts at most three takeover processes: `serving` (the initial state,
-10 turns), `takenOver` (after `h2`'s takeover to FB, 10 turns), `ended` (after
-that takeover and `h1`'s end, 10 turns) and `paused` (after `h2`'s CAS and
-`h3`'s takeover over `h2`'s tenure, 10 turns). The runs, each with a
+10 turns), `takenOver` (after the fence and `h2`'s takeover to FB, 10 turns), `ended` (after
+that takeover, in which the fence ended `h1`'s entry, and `h2`'s poll and its drop of `h1`'s pair, 10 turns) and `paused` (after the fence, `h2`'s CAS,
+the fence over `h2` and `h3`'s takeover over `h2`'s tenure, 10 turns). The runs, each with a
 `-reached` companion that must reach its stated end:
 
 - `fourthAttachTakesOver`: `h2` takes over, `h1`'s entry ends, `h4` attaches
@@ -1755,10 +1809,10 @@ that takeover and `h1`'s end, 10 turns) and `paused` (after `h2`'s CAS and
   entries than these cases hold. Depths six and seven are an open condition
   for a proof stream.
 
-`witnessFourthEntry` is reached from the `takenOver` root, and
-`reclaim-no-end`, the bound control, passes the same 10-turn search, whose
+`witnessFourthEntry` is reached from the `serving` root, and
+`reclaim-no-end`, the bound control, passes the same 10-turn search with no end and no fence, whose
 depth the case pins, with no fourth entry recorded, the baseline's limit;
-`witnessFourthAttach` is reached from the `ended` root. `reusedAttachmentKey` and its two hold controls keep
+`witnessFourthAttach` is reached from the `takenOver` root behind `h4`'s attach. `reusedAttachmentKey` and its two hold controls keep
 their outcomes, and `reusedAttachmentKeyRestartReachesFb` is the witness that
 its deposed tenure reaches its FB again by its own restart, through the
 lineage arm.
@@ -1895,7 +1949,7 @@ actions and the serving owner's Report.
 | `TransferByOwnTenure` | Every committed transfer was issued by an attempt that serves the tenure it transfers: the attempt reached its FB, its host is the owner the record named at the commit, and its generation and `E` are the record's at the commit. `transfer-by-deposed-owner`, whose draining attempt, deposed by `h2`'s takeover, issues the transfer on the record it reads then, breaks it at `EMAX = 4`. |
 | `TransferLeavesBump` | Every committed transfer leaves the record's `E` below `EMAX`, so the target's own bump has an attempt. `transfer-spends-last-attempt`, whose transfer issues at `E = EMAX - 1`, breaks it. |
 | `TransferAckMatchesCommit` | An attempt whose transfer was acknowledged as committed (`transferred`) has a committed transfer, and one acknowledged as refused (`transferRefused`) has none. `transfer-reply-before-decision`, whose reply reads the attempt's bump decision while the store holds the transfer undecided, breaks it, and so does `transfer-over-pending-request` at `EMAX = 4`, which lets a takeover process bump beside its CAS and whose transfer issues while the store holds that bump, so that request's refusal replaces the transfer's commit as the decision the reply reads. |
-| `NoEmissionAfterTransfer` | No attempt takes a command action under the tenure it transferred: from its issue turn the transferring attempt takes none, and every later attempt of its host that takes a command action holds an activation of its own, a same-host restart's bump or a takeover's CAS. An earlier attempt of the host, deposed before the transfer, commands under its own tenure, which `DetectedLossWithdraws` judges (`handoffOlderAttemptCommandsAfterTransfer`). `emit-after-transfer`, a command while the transfer is in flight, and `unknown-transfer-resumes`, a resume after a lost reply, break it; the check covers command actions, and the model's device steps take their process from restart and takeover phases a withdrawn attempt never enters. |
+| `NoEmissionAfterTransfer` | No attempt takes a command action under the tenure it transferred: from its issue turn the transferring attempt takes none, and every later attempt of its host that takes a command action holds an activation of its own, a same-host restart's bump or a takeover's CAS. An earlier attempt of the host, deposed before the transfer, commands under its own tenure, which `DetectedLossWithdraws` judges; behind the fence `handoffOlderAttemptCommandsAfterTransfer` commands from another host than the transferring one, so no case reaches that clause. `emit-after-transfer`, a command while the transfer is in flight, and `unknown-transfer-resumes`, a resume after a lost reply, break it; the check covers command actions, and the model's device steps take their process from restart and takeover phases a withdrawn attempt never enters. |
 | `TransferRetainsVolume` | No transfer flips the shard or changes its generation or volume, the volume stays unretired unless `UNRECORDED` holds, and the reservation stays held: while the record names the transfer's tenure the outgoing attempt's pair holds, and while it names a later tenure of the target with no owner-change write committed after the transfer, the tenures the target's own bumps name, the outgoing pair or the target's holds, except where a preempt of the outgoing key moved it to the preempting host, as a paused takeover's stale preempt does at the transfer's tenure (`handoffStalePreemptAfterTransfer`) and at the target's bumped tenure (`handoffStalePreemptAfterTargetBump`), both at `EMAX = 6`. At the transfer's tenure that host is another host than the target, or the target when its own earlier committed takeover succeeded a tenure of the outgoing key (`handoffStalePreemptByTarget`, `EMAX = 6`); a target with no such takeover holds only after its own bump, and `handoff-target-preempts-on-read`, whose target registers and preempts on its role read and Report #1, breaks that. `transfer-flips`, `release-by-predecessor`, a release at the withdrawal that leaves no holder, `handoff-target-preempt-releases`, whose target's lineage preempt leaves no holder at its bumped tenure, and `handoff-target-retires-recorded-holder`, whose target's Report #1 turns the outgoing owner's recorded pair into the retirement request, break it. The handoff schedule holds no status deposition and no restart retirement, so its searches reach no retired volume and no state with nobody holding after a transfer; those two clauses are exercised by these controls. |
 
 The cases check `safety`, which holds these six, from five prefix roots:
@@ -1952,9 +2006,9 @@ writes each step:
 | `handoffPlannedRestart` | The deploy restart: the drained owner withdraws with no transfer and its restart reaches FB at `E = 2`, owner and standby unchanged. | U45 requested restart |
 | `handoffResumeBeforeWithdraw` | A planned exit resumes before the withdrawal and the same tenure commands again. | U42 pre-withdrawal resume |
 | `handoffTransferAdmitsNoTargetPreempt` | The committed transfer admits no preempt of `h1`'s key by `h2` before `h2`'s own bump. | U40 transferred record |
-| `handoffOlderAttemptCommandsAfterTransfer` | `h1`'s first attempt, deposed by `h2`'s takeover and still active, commands after `h1`'s later attempt's transfer of the record back to `h2` committed. | U42 stale attempt |
-| `handoffStalePreemptAfterTransfer` | A paused takeover's stale preempt of `h1`'s key takes the reservation after `h1` transferred the record to `h3`. | U45 concurrent takeover and transfer |
-| `handoffStalePreemptAfterTargetBump` | The same stale preempt lands after `h3`'s own acknowledged bump and takes the reservation while the record names `h3`'s bumped tenure. | U45 concurrent takeover and transfer; U40 bumped target |
+| `handoffOlderAttemptCommandsAfterTransfer` | `h1`'s attempt, deposed by `h2`'s takeover behind the fence and still active, commands after `h2`'s transfer of the record to `h3` committed. The command and the transfer are of two hosts, so the run holds through the other-host clause of `NoEmissionAfterTransfer`, and no case reaches the clause of an earlier attempt of the transferring host. | U42 stale attempt |
+| `handoffStalePreemptAfterTransfer` | `h3`'s paused takeover lands its stale preempt of `h1`'s key and takes the reservation after `h1` transferred the record to `h4`. | U45 concurrent takeover and transfer |
+| `handoffStalePreemptAfterTargetBump` | The same stale preempt lands after `h4`'s own acknowledged bump and takes the reservation while the record names `h4`'s bumped tenure. | U45 concurrent takeover and transfer; U40 bumped target |
 | `handoffLastAttemptRestarts` | At `E = EMAX - 1` the drained owner has no transfer: of the two withdrawals the last step offers, the planned restart alone is enabled, and the record keeps its owner and standby. | U42 planned machine at the attempt bound |
 | `handoffStalePreemptByTarget` | `h1` transfers the record to `h2`, whose paused takeover then lands its stale preempt of `h1`'s key: `h2`'s key holds while the record names `h2`'s transfer tenure, with no bump of `h2` at that tenure. | U45 concurrent takeover and transfer; U40 transferred record |
 

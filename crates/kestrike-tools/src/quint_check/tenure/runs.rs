@@ -1,6 +1,7 @@
 //! Tenure runs use named recipes, ends, and model-text replacements.
 //!
-//! A recipe is the list of model actions a run's scheduler steps in order, one state per action after `init`. An
+//! A recipe is the list of model actions a run's scheduler steps in order, one state per action after the run's
+//! initial state: `reclaimInit` for the runs [`RECLAIM_ROOTED_RUNS`] lists, and `init` for every other run. An
 //! end is a model predicate the run's last state must satisfy. A [`Replacement`] edits the model text before a check.
 
 use std::sync::LazyLock;
@@ -74,6 +75,7 @@ pub static REUSED_KEY: LazyLock<Vec<String>> = LazyLock::new(|| [
     "statusDeposition(false)", "reportPoll",
 ].map(String::from).into());
 
+/// Recipes for these runs start at `reclaimInit`.
 pub const RECLAIM_ROOTED_RUNS: [&str; 2] =
     ["reusedAttachmentKey", "reusedAttachmentKeyRestartReachesFb"];
 
