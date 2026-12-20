@@ -1107,13 +1107,42 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
 }
 
+/// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
+/// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
+/// reference to the inode.
+///
+/// # Panics
+///
+/// `data_opened` panics if `path` contains a NUL byte, inotify initialization or watch registration fails, or a
+/// read returns an error other than `WouldBlock`.
+#[cfg(test)]
+pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: `inotify_init1` takes flags alone.
+    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(watch >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: a nonnegative result is a descriptor this call now owns.
+    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", io::Error::last_os_error());
+    act();
+    let mut buffer = [0u8; 4096];
+    match io::Read::read(&mut File::from(watch), &mut buffer) {
+        Ok(read) => read > 0,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("the watch's read: {error}"),
+    }
+}
+
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
 /// at that read. A ring reading opens no FIFO as a record, so where the
 /// path is a ring's `fdinfo` the reading takes what the writer wrote
 /// through [`piped_record`].
 #[cfg(test)]
-pub(super) fn make_fifo(path: &Path) {
+pub(crate) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.

@@ -545,15 +545,24 @@ fn every_failed_bind_step_restores_the_kernel_driver_and_reports_the_state() {
 
 #[test]
 fn a_refusal_by_the_second_check_makes_no_driver_write() {
+    use super::record_step::{RecordStep, SCRIPT, Script};
     let fixture = Fixture::new(4096);
-    // Writing the record first removes `mappings.tmp`, so a swap table
-    // linked there reads for the first check and is gone for the second.
-    let staged = fixture.state_dir().join("mappings.tmp");
-    fs::copy(fixture.host.proc.join("swaps"), &staged).unwrap();
-    fs::remove_file(fixture.host.proc.join("swaps")).unwrap();
-    symlink(&staged, fixture.host.proc.join("swaps")).unwrap();
+    // `RecordStep::Link` falls between the first and second swap-table checks.
+    let swaps = fixture.host.proc.join("swaps");
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Link {
+                fs::remove_file(&swaps).unwrap();
+            }
+        }),
+    }));
     let binder = new_binder(&fixture);
     let refused = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    let reached = SCRIPT.take().unwrap().reached;
+    let links = reached.iter().filter(|(step, _)| *step == RecordStep::Link);
+    assert_eq!(links.count(), 1, "{reached:?}");
     assert!(
         matches!(
             refused,
@@ -6693,4 +6702,57 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
         mappings_path(&fixture.state_dir()).exists(),
         "the record stays for a retry"
     );
+}
+
+#[test]
+fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let staged = fixture.state_dir().join("authority.tmp");
+    fs::write(&staged, b"a cut authority record").unwrap();
+    let (released, kept) = binder.release_kept(&[]);
+    released.unwrap();
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+#[test]
+fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() {
+    let fixture = Fixture::new(4096);
+    let staged = fixture.state_dir().join("mappings.tmp");
+    fs::write(&staged, b"format=4\ninstance=cut").unwrap();
+    let binder = new_binder(&fixture);
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, kept) = binder.bind_kept(&request);
+    let Err(BindError::Step {
+        step: "mappings",
+        error: Some(error),
+        ..
+    }) = &bound
+    else {
+        panic!("the bind refuses at its record: {bound:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"format=4\ninstance=cut");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+    assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
