@@ -1495,7 +1495,13 @@ impl VolumeEntry {
         let ending = match self.metadata {
             Some(Metadata::Unloadable) => self.load_refusal.is_some(),
             Some(Metadata::Collided | Metadata::MetadataFailed) => {
-                self.load_refusal.is_none() && self.load_cause.is_none() && self.retention.is_some()
+                let recovery = &self.recovery;
+                let unrefused = recovery.outcome != Some(RecoveryOutcome::Refused)
+                    && (recovery.check, recovery.next, recovery.store) == (None, None, None);
+                self.load_refusal.is_none()
+                    && self.load_cause.is_none()
+                    && self.retention.is_some()
+                    && unrefused
             }
             _ => false,
         };

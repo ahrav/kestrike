@@ -5190,10 +5190,11 @@ fn a_renewed_tenure_whose_warm_load_ended_refused_halts_the_load() {
 /// report carries the hold's final entry at the record's tenure, with the load's account and no refusal. The grade
 /// reads that entry as it reads a report with no entry of the shard: inconclusive, whatever the account names. A
 /// first damage, a damaged suffix and omitted entries each grade load damage on the serving entry of the same
-/// tenure. The gate's next tick halts nothing and keeps the action.
+/// tenure. An entry of either label beside a recovery that reports a refusal is no final entry of such a hold, and
+/// grades a refused restart. The gate's next tick halts nothing and keeps the action.
 #[test]
 fn a_renewed_tenure_whose_warm_load_ended_collided_or_metadata_failed_grades_inconclusive() {
-    use crate::failover::report::tests::held_unrefused;
+    use crate::failover::report::tests::{held_beside_refusal, held_unrefused};
     use crate::failover::report::{Metadata, VolumeEntry};
     let mut world = solo();
     let mut gate = gate();
@@ -5224,6 +5225,12 @@ fn a_renewed_tenure_whose_warm_load_ended_collided_or_metadata_failed_grades_inc
         ),
     ];
     for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        *world.entry(1) = held_beside_refusal(&serving, ending);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "{ending:?}: a refused recovery beside the label"
+        );
         for (name, account) in accounts {
             *world.entry(1) = VolumeEntry {
                 retention: Some(account),

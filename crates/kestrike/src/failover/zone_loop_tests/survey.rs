@@ -1544,10 +1544,13 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
 ///   reservation.
 /// - As the owner's entry beside a predecessor's device hold it keeps the plan from reserving a standby, with
 ///   `NoCandidate` and `DeviceFailureHold`, as an absent owner entry does.
+///
+/// An entry of either label beside a recovery that reports a refusal is no final entry of such a hold: it is a
+/// device hold, as a held entry with a refused recovery is.
 #[test]
 fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_unresolved() {
     use crate::failover::report::Metadata;
-    use crate::failover::report::tests::{held_unloadable, held_unrefused};
+    use crate::failover::report::tests::{held_beside_refusal, held_unloadable, held_unrefused};
     use crate::failover::zone_loop::plan::owner_hold;
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
@@ -1596,6 +1599,14 @@ fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_un
     former.tenure = Some((record().generation, ActivatedEpoch::new(2).unwrap()));
     *former = held_unloadable(former);
     assert!(guarded(&predecessor.plan()), "an unloadable hold");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let mut owner = Scene::standby_needs(1);
+        owner.shards[0].entries = vec![owner_entry(1, |entry| {
+            *entry = held_beside_refusal(entry, ending)
+        })];
+        assert_eq!(state_of(&owner.plan(), 1), (enrolling, hold), "{ending:?}");
+        assert_eq!(owner_hold(&owner.shards[0]), hold, "{ending:?}");
+    }
 }
 
 /// A host whose last accepted report holds the final entry of a hold on a collided or metadata-failed load, for the
