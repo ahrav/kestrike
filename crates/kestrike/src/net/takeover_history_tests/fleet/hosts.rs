@@ -1465,9 +1465,11 @@ pub(crate) struct HostLog {
     /// For a `Stale` takeover refusal, `stale_refusals` stores `(round, standby host, shard)` when
     /// `acked.writes()` is zero and `stopped.commands` is empty.
     pub(crate) stale_refusals: Vec<(u64, u64, u32)>,
-    /// Each tenure a committed takeover deposed before its client session opened, as its shard and the tenure. The
-    /// retained-set check asks no sweep of such a tenure (`Cell::dropped_rising`), and the takeover witness of
-    /// [`Scenario::ImpairedReread`] holds the exemption to a run whose taker swept the same volume's set.
+    /// Each tenure deposed before its client session opened, as its shard and the tenure: by a takeover's tail
+    /// behind a returned tenure, or by the hold of a taker that ended short of one under a record that names its
+    /// host owner ([`Fleet::hold_taken`]). The retained-set check asks no sweep of such a tenure
+    /// (`Cell::dropped_rising`), and the takeover witness of [`Scenario::ImpairedReread`] holds the exemption to a
+    /// run whose taker swept the same volume's set.
     pub(crate) deposed_unopened: Vec<(u32, Tenure)>,
     pub(crate) reports: u32,
     /// The inputs a host's own agent or the report reader refused: a heartbeat, a probe message, a record sync or a
@@ -6197,9 +6199,10 @@ impl<'c> Fleet<'c> {
                         self.note_waited(member, at, &exit);
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
-                    // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
-                    // any takeover, and a crash of its host before the queued incarnation's turn then counts
-                    // the shard among the ones the host held.
+                    // its period ended, and the hold deposes the live tenure of the cell's earlier holder. A
+                    // period that reads the restart role ends `Rerun(RoleChanged)` ahead of any takeover, and a
+                    // crash of its host before the queued incarnation's turn then counts the shard among the ones
+                    // the host held.
                     self.hold_taken(live, at, member);
                 } else {
                     // The wait goes on, and its status comes from the role read this period made.
@@ -6251,10 +6254,11 @@ impl<'c> Fleet<'c> {
     }
 
     /// Lists the live tenure of cell `at` as deposed unopened where its own rise has not opened its client session:
-    /// a committed takeover deposes it, it admitted nothing and it reaches no sweep, so the retained-set check asks
-    /// none of it (`Cell::dropped_rising`) and the log names it ([`HostLog::deposed_unopened`]). A rise of another
-    /// tenure of the cell lists nothing. [`Fleet::take_over`] calls it ahead of the deposition, where its taker
-    /// returned a tenure and, through [`Fleet::hold_taken`], where the taker ended short of one.
+    /// the deposition that follows this call ends it, it admitted nothing and it reaches no sweep, so the
+    /// retained-set check asks none of it (`Cell::dropped_rising`) and the log names it
+    /// ([`HostLog::deposed_unopened`]). A rise of another tenure of the cell lists nothing. [`Fleet::take_over`]
+    /// calls it ahead of the deposition its tail makes behind a returned tenure, and [`Fleet::hold_taken`] ahead of
+    /// the one its hold makes where the taker ended short of a tenure.
     fn note_deposed_unopened(&mut self, live: &Live<'_>, at: usize) {
         let Some(deposed) = live[at].as_ref().map(|serving| serving.tenure) else {
             return;
@@ -6269,9 +6273,11 @@ impl<'c> Fleet<'c> {
     }
 
     /// [`Fleet::hold_as_owner`] for a takeover by `member` that ended short of a tenure. Where the record names
-    /// `member`'s host owner and another member holds the cell, the hold deposes that member's live tenure, as the
-    /// takeover's tail does behind a returned tenure: a tenure deposed unopened is listed first
-    /// ([`Fleet::note_deposed_unopened`]).
+    /// `member`'s host owner and another member holds the cell, the hold deposes that member's live tenure
+    /// (`Fleet::depose_other`), as the takeover's tail does behind a returned tenure, and a tenure deposed unopened
+    /// is listed first ([`Fleet::note_deposed_unopened`]). The hold deposes it whichever write made the record name
+    /// the host: the period's own takeover, or a write the period read ahead of any takeover, where it ends
+    /// `Rerun(RoleChanged)`. Under a record that names another owner the hold does nothing and nothing is listed.
     fn hold_taken<'w>(&mut self, live: &mut Live<'w>, at: usize, member: usize) {
         let owner = self.record_now(at).owner == self.topology.members[member].host;
         if owner && self.cells[at].holder != member {
