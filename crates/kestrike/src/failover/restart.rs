@@ -564,7 +564,9 @@ impl Restart<'_> {
         device: &mut D,
     ) -> Result<Restarted, Refused> {
         #[cfg(test)]
-        let early = tests::planted(tests::Plant::StartBeforeRecords).then(|| device.start());
+        if tests::planted(tests::Plant::StartBeforeRecords) {
+            let _ = device.start();
+        }
         let (shard, mut volume) = self.records(client).map_err(|check| Refused {
             check,
             flip: None,
@@ -580,11 +582,8 @@ impl Restart<'_> {
         let own = own.map_err(|local| refuse(Check::Local(local)))?;
         // The attach entry step 1's record enrolls the own pair for, which every later volume read judges.
         let pin = (own, volume.pinned_attach(self.holder.host, own));
-        #[cfg(not(test))]
+        // RecordsBeforeDevice: the sequence's first call on its device, made only after steps 1 and 2 passed.
         let started = device.start();
-        // Under `Plant::StartBeforeRecords` the start ran before step 1's reads.
-        #[cfg(test)]
-        let started = early.unwrap_or_else(|| device.start());
         started.map_err(|driver| refuse(Check::Driver(driver)))?;
         device
             .ready()

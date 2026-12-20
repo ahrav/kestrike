@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-refused-open-prints-its-code-once",
+  "kind": "contract-change",
+  "changed": "The incarnation function offers one open line for each open to a writer its caller passes (host/incarnation.rs, Composition::opens), directly ahead of the call that tells the caller of the open: open volume=<id> incarnation=<n> opened warm|cold|fresh tenure=<g>.<a> for an accepted open, and open volume=<id> incarnation=<n> refused <cause> for a refused one, with the cause as host::cause::Cause prints it. The invariant of a-refused-open-prints-its-code-once gains that clause: one line an open, offered once by the incarnation function alone, one line whatever the cause's text holds, no second offer to a writer that refuses, and none for a role that waits. The clauses on the typed cause and its reason code stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-refused-open-prints-its-code-once",
+    "reason": "The record held the cause and its text on an incarnation's end and no printed line. It now also holds the line the incarnation function offers its caller's writer: its exact text for a refused restart, an attach error that names no driver condition, a refused volume attach and an accepted cold, warm and fresh open, the point of the offer, and the count of one line an open, with a control that plants a second write."
+  }
+}

@@ -260,6 +260,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     drained: Vec::new(),
                     written: Vec::new(),
                     restart_wait_us: None,
+                    busy: Vec::new(),
                     cut: ran.cut,
                 }
             };

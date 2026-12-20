@@ -95,6 +95,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         drained: Vec::new(),
         written: Vec::new(),
         restart_wait_us: None,
+        busy: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());

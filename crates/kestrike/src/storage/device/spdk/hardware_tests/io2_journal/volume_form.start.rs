@@ -1,4 +1,4 @@
-//! The baseline executor's build overlay installs this file as `volume_form.rs` in the start commit's tree.
+//! The `io2` start commit's storage takes this `volume_on` form. `the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature` checks that its signature matches the one in `volume_form.rs`.
 
 use super::super::cell::shape::Values;
 use crate::storage::owner_fixture::TestPlatform;
@@ -42,7 +42,6 @@ pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) 
     }
 }
 
-/// The baseline overlay uses 0 as its fixed write join.
 pub(super) fn joined(volume: &mut VolumeConfig, values: Values) -> Result<(), String> {
     let _ = (volume, values);
     Ok(())
