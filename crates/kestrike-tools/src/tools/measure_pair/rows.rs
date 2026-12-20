@@ -134,7 +134,7 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     figures.row(&[(large_p99, P99)], large)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
-        Form::Driven => {
+        Form::Driven { .. } => {
             figures.row(&[(fill_p99, P99)], fills)?;
             figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
             figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);

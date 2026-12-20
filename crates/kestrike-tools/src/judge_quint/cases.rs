@@ -225,17 +225,70 @@ fn produced(
     Ok((output, executable, launcher))
 }
 
-/// `failure` returns the `failure` member of `results.json` below `evidence`, or `None` where a
-/// lookup that follows links finds no regular file there or the file's object lacks the member. It
-/// records the read's digest in `reads` once [`read_json`] returns the object.
-fn failure(evidence: &Path, reads: &mut Reads) -> Result<Option<Value>, Error> {
+/// `standing` returns the object of `results.json` below `evidence`, or `None` where a lookup
+/// that follows links finds no regular file there. It records the read's digest in `reads` once
+/// [`read_json`] returns the object.
+pub(super) fn standing(evidence: &Path, reads: &mut Reads) -> Result<Option<Object>, Error> {
     let below = Path::new("results.json");
     if !is_file(&evidence.join(below)).map_err(status)? {
         return Ok(None);
     }
-    let (mut results, digest) = read_json(evidence, below)?;
+    let (results, digest) = read_json(evidence, below)?;
     reads.record(below, &digest);
-    Ok(results.remove("failure"))
+    Ok(Some(results))
+}
+
+/// `interrupted` holds for the exit of a runner that a signal or a deadline stopped.
+fn interrupted(exit: &Integer) -> bool {
+    INTERRUPTED.iter().any(|code| *exit == Integer::from(*code))
+}
+
+/// `ended` is how a runner that exited with `exit`, another exit than 0, ends its case set:
+/// the incomplete refusal of an interrupted run, and otherwise, by `failure`, the `failure`
+/// member of the run's `results.json`, the mismatch of the case the runner refused or the tool
+/// failure of a runner that recorded none.
+fn ended(exit: &Integer, failure: Option<&Value>) -> Error {
+    if interrupted(exit) {
+        return Error::Refusal(Refusal::with_completion(
+            Code::Incomplete,
+            format!("the run was interrupted (exit {exit})"),
+            "timeout",
+        ));
+    }
+    let named = match failure {
+        Some(Value::Object(failure)) => failure
+            .get("case")
+            .filter(|case| truthy(case))
+            .map(|case| (case, failure.get("reason").unwrap_or(NULL))),
+        _ => None,
+    };
+    match named {
+        Some((case, reason)) => Error::Refusal(Refusal::new(
+            Code::Mismatch,
+            format!(
+                "the runner exited {exit}: it refused {} by its outcome: {}",
+                str_of(case),
+                str_of(reason)
+            ),
+        )),
+        None => tool_failure(format!(
+            "the runner exited {exit} before recording a case outcome"
+        )),
+    }
+}
+
+/// `unjudged` is the tool failure of a run whose `results.json` states another revision than
+/// `judged`, the judged one, or `None` where the two are equal. An absent `revision` counts as
+/// null.
+pub(super) fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
+    let recorded = results.get("revision").unwrap_or(NULL);
+    (!equal(recorded, judged)).then(|| {
+        tool_failure(format!(
+            "runner revision {} differs from receipt revision {}",
+            repr(recorded),
+            repr(judged)
+        ))
+    })
 }
 
 /// `run_checks` judges the lane files of the evidence directory `evidence` for the case set
@@ -307,6 +360,35 @@ pub fn run_checks(
     directory: &Path,
     reads: &mut Reads,
 ) -> Result<RunPaths, Error> {
+    let (paths, exit) = lane_checks(
+        registry, evidence, record, cases, shard, models, directory, reads,
+    )?;
+    if interrupted(&exit) {
+        return Err(ended(&exit, None));
+    }
+    if exit != Integer::from(0u64) {
+        let results = standing(evidence, reads)?;
+        let failure = results.as_ref().and_then(|results| results.get("failure"));
+        return Err(ended(&exit, failure));
+    }
+    Ok(paths)
+}
+
+/// `lane_checks` is the part of [`run_checks`] ahead of the exit's judgment, its steps 1 to 6,
+/// with the same errors in the same order. It returns the run's paths with the runner's exit,
+/// which it does not judge: [`run_checks`] and [`judge_cases`] end a run of another exit than
+/// 0 by [`ended`].
+#[allow(clippy::too_many_arguments)]
+fn lane_checks(
+    registry: (&Object, &str),
+    evidence: &Path,
+    record: &Object,
+    cases: &[&str],
+    shard: Option<(usize, &Run)>,
+    models: Result<&Object, Error>,
+    directory: &Path,
+    reads: &mut Reads,
+) -> Result<(RunPaths, Integer), Error> {
     let (registry, registry_digest) = registry;
     check_identity(registry, record, models)?;
     let mut argv = Text::from(lane_text(evidence, "quint.argv", reads)?).splitlines();
@@ -367,41 +449,12 @@ pub fn run_checks(
             "the lane's runner command differs from its declared Quint argv".to_owned(),
         ));
     }
-    if INTERRUPTED.iter().any(|code| exit == Integer::from(*code)) {
-        return Err(Error::Refusal(Refusal::with_completion(
-            Code::Incomplete,
-            format!("the run was interrupted (exit {exit})"),
-            "timeout",
-        )));
-    }
-    if exit != Integer::from(0u64) {
-        let failure = failure(evidence, reads)?;
-        let named = match &failure {
-            Some(Value::Object(failure)) => failure
-                .get("case")
-                .filter(|case| truthy(case))
-                .map(|case| (case, failure.get("reason").unwrap_or(NULL))),
-            _ => None,
-        };
-        return Err(match named {
-            Some((case, reason)) => Error::Refusal(Refusal::new(
-                Code::Mismatch,
-                format!(
-                    "the runner exited {exit}: it refused {} by its outcome: {}",
-                    str_of(case),
-                    str_of(reason)
-                ),
-            )),
-            None => tool_failure(format!(
-                "the runner exited {exit} before recording a case outcome"
-            )),
-        });
-    }
-    Ok(RunPaths {
+    let paths = RunPaths {
         directory: raw,
         output,
         quint,
-    })
+    };
+    Ok((paths, exit))
 }
 
 /// What [`judge_cases`] returns for a case set that credits.
@@ -465,9 +518,13 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
     }
 }
 
-/// `judge_cases` checks, in order, [`run_checks`] on the case names, the runner's results record
-/// and [`check_result`] for each case in name order. The results' `revision` must equal
-/// `revision`, where `None` asks for a null or an absent member. Under [`Pinned::Checked`], each case's
+/// `judge_cases` checks, in order, the lane's files as [`run_checks`] checks them, the runner's
+/// results record and [`check_result`] for each case in name order. The results' `revision` must
+/// equal `revision`, where `None` asks for a null or an absent member, and it is compared ahead
+/// of the exit's judgment: a run that was interrupted or that failed is held to the judged
+/// revision wherever its runner wrote `results.json`, so the refusal of such a run names the
+/// commit the run was made at. A run that was stopped ahead of its results states no revision,
+/// and its refusal binds it to none. Under [`Pinned::Checked`], each case's
 /// result check takes its entry of the registry's `cases` map.
 ///
 /// Except for `runtime` and `results`, a member of `results.json` read by lookup counts as null
@@ -479,7 +536,11 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
 ///
 /// It returns the first of these, in order:
 ///
-/// 1. An error of [`run_checks`], then a refusal of [`read_json`] for `results.json`.
+/// 1. An error of the steps of [`run_checks`] ahead of the exit's judgment, its steps 1 to 6.
+///    For a runner that exited with another exit than 0: where a lookup that follows links finds
+///    a regular file at `results.json`, a refusal of [`read_json`] for it and then the tool
+///    failure of step 2; then the refusal by which [`run_checks`] ends such a run, its steps 7
+///    and 8. For an exit of 0, a refusal of [`read_json`] for `results.json`.
 /// 2. The tool failure `runner revision <recorded> differs from receipt revision <revision>`, each
 ///    as [`repr`] writes it, unless the results' `revision` equals `revision`.
 /// 3. For a shard, the tool failure `Quint shard <index>'s results record another run or attempt`
@@ -519,21 +580,28 @@ pub fn judge_cases(
         .iter()
         .map(|case| case.fields().name.as_str())
         .collect();
-    let paths = run_checks(
+    let (paths, exit) = lane_checks(
         registry, evidence, record, &names, shard, models, directory, reads,
     )?;
     let registry = registry.0;
+    let judged = revision.map_or(Value::Null, |revision| Value::String(revision.clone()));
+    if exit != Integer::from(0u64) {
+        let results = standing(evidence, reads)?;
+        if let Some(mixed) = results
+            .as_ref()
+            .and_then(|results| unjudged(results, &judged))
+        {
+            return Err(mixed);
+        }
+        let failure = results.as_ref().and_then(|results| results.get("failure"));
+        return Err(ended(&exit, failure));
+    }
     let below = Path::new("results.json");
     let (results, digest) = read_json(evidence, below)?;
     reads.record(below, &digest);
     let got = |key: &str| results.get(key).unwrap_or(NULL);
-    let judged = revision.map_or(Value::Null, |revision| Value::String(revision.clone()));
-    if !equal(got("revision"), &judged) {
-        return Err(tool_failure(format!(
-            "runner revision {} differs from receipt revision {}",
-            repr(got("revision")),
-            repr(&judged)
-        )));
+    if let Some(mixed) = unjudged(&results, &judged) {
+        return Err(mixed);
     }
     if let Some((index, run)) = shard {
         if !equal(&named_run(&results), &run_record(run)) {
