@@ -57,9 +57,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
   unknown bump, which reads `RestartHeld` while its host reads live, nor an entry that reads `entries.metadata`
   `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final entry of a
-  bring-up held on such a load (owner role, activated tenure, `entries.ended` held, zero served, retention
-  present, no load cause, recovery other than restart/refused/bump/hold with store unknown or refused, all
-  remaining fields as in an unobserved entry for this shard and volume), which raises no `DeviceFailureHold`.
+  bring-up held on such a load (`entries.phase` held, owner role, activated tenure, `entries.ended` held, zero
+  served, retention present, no load cause, recovery other than restart/refused/bump/hold with store unknown or
+  refused, all remaining fields as in an unobserved entry for this shard and volume), which raises no
+  `DeviceFailureHold`.
   For every other host the planner reads any entry
   of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure: the
   `host` of a row in state `Enrolling` (`enroll`), and on a row in state `NoCandidate` a host with a live attach in
@@ -244,8 +245,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
-  restart holds and the record names a standby on another host, and where the owner's entry matches the final
-  held-load form in the Target proof it reads as the paragraph on the health bit in
+  restart holds and the record names a standby on another host, except where the owner's entry matches the
+  final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
   [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold

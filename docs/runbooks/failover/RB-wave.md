@@ -1598,18 +1598,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      shard attached to the retired host's instance. The gate applies the report check alone: it reads the
      reports the loop holds for retired hosts and no instance state. So the instance check is the operator's
      for every retired host, one with no held report and one whose entry a fresh reading ended included, and
-     a retired host whose last report holds an entry that no fresh report reads retired or deleted, other than
-     in an entry that reads `entries.metadata` `collided` or `metadata-failed` with no `entries.load_refusal`
-     and otherwise matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step
-     D1, refuses the removal whatever its instance reads.
+     a retired host whose last report holds an entry (other than one that reads `entries.metadata` `collided`
+     or `metadata-failed` with no `entries.load_refusal` and otherwise matches the held-load form in the Target
+     proof of [RB-hold-device](RB-hold-device.md) step D1) that no fresh report reads retired or deleted
+     refuses the removal whatever its instance reads.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Command::Removed { shard, directory }` through the
   controller's command path, with `directory` the version of proof 1.
 - **Expected invariant:** the gate accepts the removal only where its own tick reads the directory at that
   version without the shard, every listed host fresh, and no name of a volume of the shard: none that a
-  fresh report of the tick lists as able to hold a role, none that a retired host's held report lists so,
-  each other than in an entry that reads `entries.metadata` `collided` or `metadata-failed` with no
-  `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
-  [RB-hold-device](RB-hold-device.md) step D1,
+  fresh report of the tick lists as able to hold a role (neither this listing nor the retired host's listing
+  counts an entry that reads `entries.metadata` `collided` or `metadata-failed` with no `entries.load_refusal`
+  and otherwise matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step
+  D1), none that a retired host's held report lists so,
   unless a fresh report read that volume retired or deleted under the shard on this tick or on an earlier
   one whose reading the gate kept, and none that the
   gate kept from an earlier tick (REMOVED, What the code does). The gate reads those checks ahead of every
