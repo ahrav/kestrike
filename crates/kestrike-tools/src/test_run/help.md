@@ -3,7 +3,8 @@ Run one Rust test by exact ID, serially, until it fails or N attempts pass.
 Usage:
   bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
       --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
-      [--run-id ID] [--lane NAME] [--cargo PATH] [--release] [--registry-key]
+      [--run-id ID] [--lane NAME] [--cargo PATH] [--workspace] [--release]
+      [--registry-key]
 
 The tree is the working directory. The command reads `--attempts` as Python's
 `int` reads a text and `--watchdog` as Python's `float` does: white space
@@ -35,6 +36,21 @@ the package root in its own session, an attempt with `--exact ID
 --test-threads=1`, `--ignored` for an ignored ID, and under the watchdog. An
 attempt passes only on exit 0 with exactly one summary
 `1 passed; 0 failed; 0 ignored` and one `ok` outcome, the requested ID's.
+
+The build is of the one package: Cargo gives NAME and its dependencies the
+features that NAME asks of them, and none that another package of the
+workspace asks. With `--workspace` the build is
+`cargo test --workspace --lib|--test INTEGRATION [--release] --locked
+--no-run --message-format=json`, over every package of the workspace that
+holds such a target, so each package is built with the features that the
+workspace's members ask of it, as `cargo test --locked --workspace` of the
+workspace lane builds it. That build names a test executable for each such
+package; the run takes the one compiler artifact of the target whose
+`package_id` is the `id` that `cargo metadata` states for NAME, and runs
+no other. Where the metadata states no such `id`, the run ends as rejected
+input ahead of the build, and so it does where the build names no such
+artifact or more than one. `verify-receipts row --mutant` reruns a row's
+tests with `--workspace`.
 
 The verdict is the one line on standard output, and every run that made its
 directory names `artifact: DIR/artifact.json` on standard error once the
@@ -73,6 +89,6 @@ exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
 It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which
 stay a run's, and writes nothing on standard error at exit 0; a write that
 fails exits 120. The quarantine lane of `scripts/rust-lane.sh` reads a
-registry row's recipe through it. A unique prefix of an option selects it, and
+registry row's recipe through it. A unique prefix of an option selects it;
 `--re`, a prefix of both `--release` and `--registry-key`, is refused as
-ambiguous.
+ambiguous, and so is `--w`, a prefix of both `--watchdog` and `--workspace`.

@@ -37,6 +37,9 @@ fn scratch(name: &str) -> Scratch {
     Scratch(scratch::own_dir(&base, name, 0o700))
 }
 
+/// The state directory [`scratch`] made, removed when the guard drops. This `Scratch` stays apart from the tools
+/// crate's checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
+/// edge to it.
 struct Scratch(PathBuf);
 
 impl std::ops::Deref for Scratch {

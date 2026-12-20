@@ -22,7 +22,7 @@ use crate::scratch_support::scratch_root;
 
 use super::children::{LIMIT, first, on_path};
 use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only};
-use super::{Scratch, directory, shell_text, write};
+use super::{Tree, directory, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
 /// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
@@ -207,7 +207,7 @@ fn history(root: &Path) -> History {
 }
 
 /// The review directory that one run of the step's body wrote.
-struct Review(Scratch);
+struct Review(Tree);
 
 impl Review {
     /// `held` reads the file `name` of the review directory as it is written, with no line ending
@@ -291,8 +291,8 @@ fn checked_out(
     head: &str,
     name: &str,
     stand_in: &str,
-) -> (Scratch, OsString) {
-    let scratch = Scratch::under(root);
+) -> (Tree, OsString) {
+    let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -320,7 +320,7 @@ fn checked_out(
 /// `scratch`. The child gets `path` as its `PATH`, the Git variables of the history's repository,
 /// `RUNNER_TEMP` as the scratch directory, and no other variable of the test process; a caller adds
 /// the variables of its step.
-fn shell(scratch: &Scratch, repository: &Repository, path: OsString, body: String) -> Command {
+fn shell(scratch: &Tree, repository: &Repository, path: OsString, body: String) -> Command {
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
         let kept = name.as_encoded_bytes().starts_with(b"GIT_");

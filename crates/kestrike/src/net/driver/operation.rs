@@ -71,6 +71,7 @@ pub enum Request {
 }
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
+#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -169,6 +170,7 @@ pub struct Object {
 
 /// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
@@ -227,7 +229,7 @@ impl Terminal {
     }
 
     /// The terminal a polling side that ran no engine publishes for `submit`: `outcome`, decided at `decided_us` by no endpoint, with the request's own buffer and instants and no admission.
-    #[cfg(test)]
+    #[cfg(any(test, kani))]
     pub(crate) fn of(submit: Submit, outcome: Outcome, decided_us: u64) -> Self {
         Self {
             buffer: submit.buffer,

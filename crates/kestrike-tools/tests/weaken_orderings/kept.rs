@@ -13,7 +13,7 @@ use super::fixture::*;
 /// regular file renamed over the link, so each link's target keeps its bytes.
 #[test]
 fn the_fixture_replaces_a_tracked_link_and_its_target_keeps_its_bytes() {
-    let outside = super::Scratch::new("kept-outside");
+    let outside = super::scratch("kept-outside");
     let (lane, catalog) = (outside.0.join("lane"), outside.0.join("catalog"));
     let outside_lane = b"#!/bin/sh\nexit 0\n".to_vec();
     let outside_catalog = fs::read(super::top().join(CATALOG)).expect("reads");
@@ -40,7 +40,7 @@ fn the_fixture_replaces_a_tracked_link_and_its_target_keeps_its_bytes() {
 /// keeps its bytes and its mode.
 #[test]
 fn the_fixture_refuses_a_linked_parent_before_any_write_outside_the_clone() {
-    let outside = super::Scratch::new("kept-outside-parent");
+    let outside = super::scratch("kept-outside-parent");
     let moved = outside.0.join("scripts");
     let lane = moved.join("rust-lane.sh");
     let mut before = None;
@@ -78,7 +78,7 @@ fn the_fixture_refuses_a_linked_parent_before_any_write_outside_the_clone() {
 
 #[test]
 fn a_case_s_link_fails_at_a_tracked_directory_link_and_the_file_it_reaches_stays() {
-    let outside = super::Scratch::new("kept-outside-tracked");
+    let outside = super::scratch("kept-outside-tracked");
     let moved = outside.0.join("scripts");
     let lane = moved.join("rust-lane.sh");
     let elsewhere = outside.0.join("elsewhere");

@@ -262,6 +262,20 @@ count, or the compared bytes or the share pass it. The probe's form of generator
 six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
 generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE
 line, so a record of exit 0 holds a generator of the probe's form.
+The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
+the rig to its reading ahead of the next, or to the loop's last reading. A turn is busy where its poll hands
+the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
+settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
+ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
+readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
+command prints one line BUSY, behind
+the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's loop: phase, busy_ns (the summed
+length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
+that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
+processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
+from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
+member of the line.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that

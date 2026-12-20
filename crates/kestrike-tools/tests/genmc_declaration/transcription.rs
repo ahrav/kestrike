@@ -6,7 +6,7 @@ use kestrike_tools::orderings::sites::SourceRefusal;
 
 use super::mutants::table;
 use super::{
-    Checkout, EXPECTED, ROOT, Scratch, array, joined, member_mut, object_mut, package, read_repo,
+    Checkout, EXPECTED, ROOT, Stage, array, joined, member_mut, object_mut, package, read_repo,
     transcription_files,
 };
 
@@ -250,7 +250,7 @@ fn a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_line_feed_a
             ],
         ),
     ];
-    let scratch = Scratch::new("returns");
+    let scratch = Stage::new("returns");
     let root = scratch.path();
     for (file, expected, line, fed) in &rows {
         for end in ["\r", "\n", "\r\n"] {
