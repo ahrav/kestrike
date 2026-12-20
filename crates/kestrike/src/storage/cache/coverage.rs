@@ -995,7 +995,7 @@ impl Coverage {
     }
 
     /// The exact blocked set of `values`, the values of pages `0..B` in order.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of_pages(pages: NonZeroU16, values: &[CoveragePage]) -> Self {
         let unbounded = Limits {
             intervals: usize::MAX,

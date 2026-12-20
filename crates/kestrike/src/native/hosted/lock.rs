@@ -43,6 +43,12 @@ impl Monotonic {
     pub(crate) fn start() -> Self {
         Self(Instant::now())
     }
+
+    /// A clock that read zero `ago` before now, for a case that needs the production timer far from zero; `None` on a host whose own clock has not run that long.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn started(ago: Duration) -> Option<Self> {
+        Instant::now().checked_sub(ago).map(Self)
+    }
 }
 
 impl Timer for Monotonic {

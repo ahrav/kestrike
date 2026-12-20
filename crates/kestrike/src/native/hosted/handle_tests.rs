@@ -1,13 +1,13 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan; a completion reads the driver's terminal as given, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
 use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
 use super::lock::Report;
 use crate::net::driver::table::{Started, Table, Work};
-use crate::net::driver::{self, Limits, Outcome, Request, Submit, Terminal};
+use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::{AdmissionRefusals, FetchReport, Status};
 use crate::storage::CacheVersion;
 
@@ -234,6 +234,68 @@ fn a_put_one_byte_above_either_limit_is_refused_and_one_at_both_limits_is_admitt
     assert_eq!(answer(&shell, Outcome::Published).len(), 1);
 }
 
+/// A loan's room is both caps of the table: a write that exactly fills what is left is taken, one byte more is not, and a put of both caps, the whole of what the loan wrote, is admitted and carries each byte.
+#[test]
+fn a_write_that_exactly_fills_the_room_is_taken_and_one_byte_more_is_not() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let room = (LIMITS.metadata_cap + LIMITS.body_cap) as usize;
+    let mut lent = written(&handle, &[1; 3]);
+    assert!(
+        lent.write(&vec![2; room - 3]),
+        "a write that exactly fills the room left is taken"
+    );
+    assert_eq!(lent.written(), room);
+    assert!(!lent.write(&[3]), "a full buffer takes no further byte");
+    assert_eq!(lent.written(), room);
+    let submitted = put(lent, &handle, LIMITS.metadata_cap, LIMITS.body_cap);
+    let submitted = submitted.expect("a put of both caps, all written, is admitted");
+    let mut carried = Vec::new();
+    turn(&shell, |submit, now_us| {
+        carried.extend_from_slice(&submit.buffer);
+        Terminal::of(submit, Outcome::Published, now_us)
+    });
+    let mut filled = vec![1; 3];
+    filled.resize(room, 2);
+    assert_eq!(carried, filled);
+    let completion = done(handle.take(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::Published);
+}
+
+/// A wait blocks for its request: with no polling turn, a wait on a get that has no terminal returns at the get's deadline with the expiry it wrote there, stamped by its own clock read, and never `Pending`. The wait runs on a thread of its own under the case's time bound: one that its deadline does not bring back is woken by a cancel, so that its thread ends and the case fails and does not hang.
+#[test]
+fn a_wait_on_a_request_with_no_terminal_blocks_to_its_deadline_and_reads_its_expiry() {
+    let handle = shell(1).handle();
+    let (ticket, deadline_us) = loop {
+        let deadline_us = handle.now_us() + 20_000;
+        match handle.get(KEY, 0, deadline_us) {
+            Ok(submitted) => break (submitted.ticket, deadline_us),
+            Err(refused) => assert_eq!(refused.cause, Refusal::Invalid),
+        }
+    };
+    let (waited, waits) = std::sync::mpsc::channel();
+    let waiter = {
+        let handle = handle.clone();
+        std::thread::spawn(move || waited.send(handle.wait(ticket)))
+    };
+    let Ok(taken) = waits.recv_timeout(std::time::Duration::from_secs(20)) else {
+        assert!(handle.cancel(ticket), "the request stands unread");
+        panic!("a wait returned by its request's deadline with no polling turn");
+    };
+    waiter.join().unwrap().expect("the case reads the wait");
+    let expired = done(taken);
+    assert_eq!(expired.outcome(), Outcome::Expired);
+    assert!(
+        deadline_us <= expired.decided_us() && expired.decided_us() == expired.end_us(),
+        "the wait wrote the expiry with its own clock read at or after the deadline"
+    );
+    assert!(expired.end_us() <= handle.now_us());
+    assert!(
+        matches!(handle.wait(ticket), Taken::Gone),
+        "it is read once"
+    );
+}
+
 #[test]
 fn a_put_through_a_loan_held_across_a_stop_is_refused_stopped_whatever_it_declares() {
     let shell = shell(2);
@@ -306,8 +368,98 @@ fn a_completion_reads_a_present_status_and_endpoint_as_given_and_absence_never_a
         (None, None, None),
         "what the driver did not observe is absent"
     );
+    assert_eq!(
+        completion.admitted_us(),
+        None,
+        "a terminal that names no admission reads none, not its deciding turn's time"
+    );
     assert_eq!((completion.metadata_len(), completion.body_len()), (0, 0));
     assert!(completion.bytes().is_empty());
+}
+
+/// The runtime's clock once it reads later than `than_us`.
+fn later(handle: &Handle, than_us: u64) -> u64 {
+    loop {
+        let now_us = handle.now_us();
+        if now_us > than_us {
+            return now_us;
+        }
+        std::hint::spin_loop();
+    }
+}
+
+/// A complete get's completion reads its object and each of its instants through that value's own accessor. The polling side publishes two complete gets whose terminals name five instants that all differ: one with an object of one metadata byte and three body bytes at allocation 7, and one with an object of no byte, from which the driver took no fragment, whose allocation is absent and never zero.
+#[test]
+fn a_complete_get_reads_its_object_and_each_instant_through_its_own_accessor() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let deadline_us = handle.now_us() + FAR_US;
+    let whole = handle.get(KEY, 5, deadline_us);
+    let whole = whole.expect("the table takes the get");
+    let empty = handle.get(KEY, 6, deadline_us);
+    let empty = empty.expect("the table takes the get");
+    later(&handle, whole.attempted_us.max(empty.attempted_us));
+    let (mut work, mut reports) = (Vec::new(), Vec::new());
+    let (turn_us, _) = shell.lock.drain(&mut work);
+    let decided_us = later(&handle, turn_us);
+    for next in work {
+        let Work::Start {
+            started,
+            mut submit,
+        } = next
+        else {
+            panic!("the turn starts both gets");
+        };
+        let object = if submit.intended_us == 5 {
+            submit.buffer[..4].copy_from_slice(b"mbod");
+            Object {
+                metadata_len: 1,
+                body_len: 3,
+                allocation: Some(7),
+            }
+        } else {
+            Object {
+                metadata_len: 0,
+                body_len: 0,
+                allocation: None,
+            }
+        };
+        let mut terminal = Terminal::of(submit, Outcome::Complete, decided_us);
+        (terminal.object, terminal.admitted_us) = (Some(object), Some(turn_us));
+        reports.extend([
+            Report::Ended { started, terminal },
+            Report::Retired { started },
+        ]);
+    }
+    later(&handle, decided_us);
+    assert_eq!(shell.lock.publish(&mut reports), 0);
+
+    let completion = done(handle.take(whole.ticket));
+    assert_eq!(completion.outcome(), Outcome::Complete);
+    assert_eq!(completion.bytes(), b"mbod", "metadata then body");
+    assert_eq!((completion.metadata_len(), completion.body_len()), (1, 3));
+    assert_eq!(completion.allocation(), Some(7));
+    assert_eq!(completion.intended_us(), 5);
+    assert_eq!(completion.attempted_us(), whole.attempted_us);
+    assert_eq!(completion.admitted_us(), Some(turn_us));
+    assert_eq!(completion.decided_us(), decided_us);
+    let end_us = completion.end_us();
+    assert!(
+        whole.attempted_us < turn_us && turn_us < decided_us && decided_us < end_us,
+        "the instants differ, so each accessor reads its own"
+    );
+    assert!(end_us <= handle.now_us() && end_us < deadline_us);
+
+    let completion = done(handle.take(empty.ticket));
+    assert_eq!(completion.outcome(), Outcome::Complete);
+    assert_eq!(
+        completion.allocation(),
+        None,
+        "an allocation the driver did not observe is absent, not zero"
+    );
+    assert_eq!((completion.metadata_len(), completion.body_len()), (0, 0));
+    assert!(completion.bytes().is_empty());
+    assert_eq!(completion.intended_us(), 6);
 }
 
 #[test]

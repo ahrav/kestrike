@@ -13,7 +13,7 @@ use super::evidence::{Decision, DurableFact, Evidence, Hypothesis, abstract_fact
 use super::history::{Admitted, History, admit, judge};
 use super::ids::{
     ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::obligation::Obligation;
 use super::outcome::{Failure, LoadCause, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
@@ -95,6 +95,7 @@ fn fill_field(row: &mut Row, field: Field, history: &mut History) {
         Field::CapturedUnits => row.captured_units = Some((0, 1)),
         Field::DamagedUnit => row.damaged_unit = Some(0),
         Field::LoadCause => row.load_cause = Some(LoadCause::Saved),
+        Field::Provider => row.provider = Some(UntrustedReading),
     }
 }
 
@@ -134,6 +135,7 @@ fn clear_field(row: &mut Row, field: Field) {
         Field::CapturedUnits => row.captured_units = None,
         Field::DamagedUnit => row.damaged_unit = None,
         Field::LoadCause => row.load_cause = None,
+        Field::Provider => row.provider = None,
     }
 }
 
@@ -1883,7 +1885,8 @@ mod remote_put {
     }
 }
 
-/// Each tenure-order field sits only on the kinds that carry it, a client's
+/// Each tenure-order field sits only on the kinds that carry it, a provider
+/// witness sits only on a publication or a replacement, a client's
 /// answer carries its tenure tag and its acceptance, an acceptance names a
 /// client and a recorded tag and belongs only to an answer, an interval is
 /// ordered, and activations rise
@@ -1908,10 +1911,11 @@ fn tenure_order_fields_admit_only_where_they_carry_meaning() {
         row
     };
     type Edit = fn(&mut Row);
-    let cases: [(Edit, Field); 7] = [
+    let cases: [(Edit, Field); 8] = [
         (|row| row.tenure = None, Field::Tenure),
         (|row| row.acceptance = None, Field::Acceptance),
         (|row| row.version = Some(1), Field::Version),
+        (|row| row.provider = Some(UntrustedReading), Field::Provider),
         (|row| row.covers = Some(Cover::All), Field::Covers),
         (|row| row.cut = Some(CutId(1)), Field::Cut),
         (|row| row.damaged_unit = Some(0), Field::DamagedUnit),

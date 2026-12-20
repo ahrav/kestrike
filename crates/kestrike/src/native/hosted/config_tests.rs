@@ -547,6 +547,22 @@ fn each_refusal_carries_the_validator_s_own_error() {
     resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
     let refused = least.validate().err();
     assert_eq!(refused, None, "buffers of one fragment pass");
+    // The passing side of the unit's two own bounds that compare with a count: the least value each admits.
+    assert_eq!(
+        refusal(|config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS),
+        ConfigError::BootstrapAttempts
+    );
+    let mut least = config();
+    least.clients[0].bootstrap_attempts = CONFIRM_REPEATS + 1;
+    let refused = least.validate().err();
+    assert_eq!(
+        refused, None,
+        "one bootstrap resend above the engine's CONFIRM repeats passes"
+    );
+    let mut least = config();
+    least.entries = least.clients[0].caps.slots;
+    let refused = least.validate().err();
+    assert_eq!(refused, None, "entries equal to the request slots pass");
 }
 
 /// A session window outside the range the engine negotiates is refused as the caps' own kind, which names the client's caps, with every other bound met, and both ends of the range pass. The ends are the engine's constants, 1 and `MAX_WINDOW`, and the refusal is the engine's own range check, called behind the endpoint's validator: a slot cap that validator refuses keeps the validator's error, whatever the window.
@@ -735,6 +751,26 @@ fn a_product_that_overflows_names_entries_under_the_largest_limit() {
         used: 0,
         requested: usize::MAX,
     };
+    assert_eq!(refused, ConfigError::EntryBytes(uncounted));
+    assert_eq!(refused.field(), "entries");
+
+    // A product past the largest count whose remainder a budget could hold: the refusal is the product's own check and no later step's. With the first values the sum of a wrapped product and the fixed bytes overflows too, so a product that wraps is refused there by that sum; with these it is not.
+    let mut config = self::config();
+    config.dataplane.engine_bytes = usize::MAX;
+    (config.entries, config.metadata_cap, config.body_cap) = (3 << 30, u32::MAX, u32::MAX);
+    let (entries, room) = (u64::from(config.entries), 2 * u64::from(u32::MAX));
+    assert_eq!(
+        room.checked_mul(entries),
+        None,
+        "the buffers' product cannot be formed"
+    );
+    let fixed = entries * u64::try_from(RECORD_BYTES + WAITER_BYTES).expect("a size is a u64");
+    let remainder = room.wrapping_mul(entries).checked_add(fixed);
+    assert!(
+        remainder.is_some_and(|bytes| usize::try_from(bytes).is_ok()),
+        "its remainder with the fixed bytes is a count a budget can hold"
+    );
+    let refused = config.validate().expect_err("the product overflows");
     assert_eq!(refused, ConfigError::EntryBytes(uncounted));
     assert_eq!(refused.field(), "entries");
 }
