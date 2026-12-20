@@ -3758,6 +3758,7 @@ impl<C: Call> Call for HaltingAt<C> {
 #[test]
 fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahead_of_their_connection()
  {
+    use super::super::cell::ledger::SCANNED;
     for (op, nth) in [(Op::Invalidate, 1), (Op::Fill, 2)] {
         let given = Given::default();
         let cycle = Cycle::new();
@@ -3765,7 +3766,7 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (filled, reused, checked), _) =
+        let (first, (filled, reused, checked, moved), _) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
                 let halting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = commands::remote(exercise, acts, opening)?;
@@ -3799,8 +3800,31 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
                 let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
-                let checked = (exit, out, dialed.get(), sent.borrow().len());
-                (filled, reused, checked)
+                let report = state::read(dir, &record_name("check", 1)).unwrap();
+                let checked = (
+                    exit,
+                    out,
+                    dialed.get(),
+                    sent.borrow().len(),
+                    report.is_some(),
+                );
+                let path = dir.join(LEDGER);
+                let torn = move || {
+                    let mut ledger = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                    std::io::Write::write_all(&mut ledger, br#"{"seq":"#).unwrap();
+                };
+                SCANNED.with(|hook| *hook.borrow_mut() = Some(Box::new(torn)));
+                let mut out = Vec::new();
+                let seams = (commands::answering, noting);
+                let held = exercise.clone();
+                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let opened = SCANNED.with(|hook| hook.borrow_mut().take().is_none());
+                let report = state::read(dir, &record_name("check", 1)).unwrap();
+                let moved = (
+                    (exit, out, dialed.get(), sent.borrow().len()),
+                    (opened, report.is_some()),
+                );
+                (filled, reused, checked, moved)
             });
         assert_eq!(
             (filled, first.open),
@@ -3823,12 +3847,90 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
             "{op:?}: the reuse exits 2 ahead of its connection, sends no request and leaves no reuse record"
         );
         assert_eq!(
-            (checked, stands("check")),
-            ((2, Vec::new(), 0, 0), false),
+            checked,
+            (2, Vec::new(), 0, 0, false),
             "{op:?}: the check exits 2 ahead of its connection, sends no request, prints no line and leaves \
              no report"
         );
+        assert_eq!(
+            moved,
+            ((2, Vec::new(), 0, 0), (true, false)),
+            "{op:?}: the check whose first open of the ledger fails exits 2 ahead of its connection as well, \
+             sends no request, prints no line and leaves no report"
+        );
+        cycle.ended(1);
+        let dialed = Cell::new(0);
+        let noting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            dialed.set(dialed.get() + 1);
+            commands::remote(exercise, acts, opening)
+        };
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let mut out = Vec::new();
+        let seams = (commands::answering, noting);
+        let held = exercise.clone();
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        assert_eq!(
+            (exit, out, dialed.get(), stands("check")),
+            (1, Vec::new(), 0, false),
+            "{op:?}: behind the end of the tenure's owner the check exits 1, as the standing check does \
+             ahead of its open of the ledger"
+        );
     }
+}
+
+/// The unterminated tail makes `Book::open` observable: opening the ledger would truncate the tail. An intact
+/// tail verifies that `check` rejects the missing pattern record before opening the ledger.
+#[test]
+fn a_check_with_no_pattern_record_exits_2_behind_a_serving_owner_and_leaves_a_torn_ledger_as_it_stood()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (checked, torn, left), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            drop(Book::create(dir, &exercise.header()).unwrap());
+            let path = dir.join(LEDGER);
+            let mut tail = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut tail, br#"{"seq":0"#).unwrap();
+            drop(tail);
+            let torn = std::fs::read(&path).unwrap();
+            let dialed = Cell::new(0);
+            let noting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                dialed.set(dialed.get() + 1);
+                commands::remote(exercise, acts, opening)
+            };
+            let seen = Seen {
+                boot: None,
+                host_time: false,
+            };
+            let mut out = Vec::new();
+            let seams = (commands::answering, noting);
+            let held = exercise.clone();
+            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let report = state::read(dir, &record_name("check", 1)).unwrap();
+            let checked = (exit, out, dialed.get(), report.is_some());
+            (checked, torn, std::fs::read(&path).unwrap())
+        });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!(
+        checked,
+        (2, Vec::new(), 0, false),
+        "the check behind a serving owner refuses a cycle that no fill gave a pattern record: it makes no \
+         connection, prints no line and leaves no report"
+    );
+    assert!(
+        torn.ends_with(br#"{"seq":0"#) && left == torn,
+        "the refused check leaves each byte of the ledger, its unterminated tail among them, as it stood"
+    );
 }
 
 /// A miss that an earlier recovery's reuse recorded under the invalidation in flight is carried to a later
@@ -8010,6 +8112,28 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
         (Ok(json!("check:missed-fill")), json!(1)),
         "each accepted open under a session of its own: the interrupted starts keep their debts"
     );
+    // Start 1 stopped cleanly before start 2 was interrupted, so its acknowledged fill of key 0 still counts.
+    // If start 3 reuses the session, the judge can mistake start 3's refill for start 1's acknowledged fill.
+    let between = [answered(2, later, (1, 1))];
+    let rejoined = [(1, SESSION), (2, later), (3, SESSION)];
+    assert_eq!(
+        among((&between, &distinct), &rows(later), "opened warm", None),
+        (Ok(json!("check:missed-fill")), json!(1)),
+        "the clean start 1 under a session of its own: its fill of key 0 binds, and the miss fails"
+    );
+    let (verdict, _) = among((&between, &rejoined), &rows(later), "opened warm", None);
+    let refusal = verdict.expect_err("a clean start under the judged start's session");
+    assert!(
+        refusal.contains(&format!(
+            "starts 1 and 3 opened under one session {SESSION}"
+        )),
+        "{refusal}"
+    );
+    assert_eq!(
+        among((&between, &rejoined), &rows(later), "check:2", None).0,
+        Ok(json!("check:2")),
+        "a standing failure of rule 2 stands ahead of the clean start's shared session"
+    );
 }
 
 /// A connection whose every reply reads under `session`, whatever session its owner serves under.
@@ -8116,7 +8240,11 @@ impl<C: Call> Call for Unserved<C> {
 /// again only behind the socket of its owner: the owner links the record, syncs the directory, holds the entry
 /// at the name to the file it linked and listens behind that alone, so a record that took the name ahead of
 /// that check would end the owner with no socket and leave the check of start 5 with no owner to dial.
-fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
+///
+/// `carried` selects the miss that the returned `check` judges. With `carried` set, the reuse of start 4
+/// records the miss and the `check` of start 5 carries it. With `carried` clear, the cycle ends at start 4,
+/// and the connection of its `check` answers a miss to each read of the refilled key.
+fn refilled_behind_a_clean_start(shared: bool, carried: bool) -> (i32, Value, Value) {
     let given = Given::default();
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -8155,24 +8283,26 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
     assert_eq!(third.open, Opened::Warm, "{third:?}");
     let fourth = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fourth);
-    let (fourth, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
-        let unserved = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-            commands::remote(exercise, acts, opening).map(Unserved)
-        };
-        reusing(exercise, own_euid(), unserved, &mut clock_us)
-    });
-    assert_eq!(
-        (reused, fourth.open, &fourth.stopped),
-        (0, Opened::Warm, &Stopped::Clean),
-        "{fourth:?}"
-    );
-    cycle.ended(4);
-    let tally: Reused = recorded(dir, "reuse", 4, base).unwrap().unwrap();
-    assert_eq!(
-        (tally.earlier, tally.exact, tally.missed.contains(&key)),
-        (Some(3), 0, true),
-        "the reuse of start 4 stands behind the kill of start 3 and read a miss of every key: {tally:?}"
-    );
+    if carried {
+        let (fourth, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+            let unserved = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                commands::remote(exercise, acts, opening).map(Unserved)
+            };
+            reusing(exercise, own_euid(), unserved, &mut clock_us)
+        });
+        assert_eq!(
+            (reused, fourth.open, &fourth.stopped),
+            (0, Opened::Warm, &Stopped::Clean),
+            "{fourth:?}"
+        );
+        cycle.ended(4);
+        let tally: Reused = recorded(dir, "reuse", 4, base).unwrap().unwrap();
+        assert_eq!(
+            (tally.earlier, tally.exact, tally.missed.contains(&key)),
+            (Some(3), 0, true),
+            "the reuse of start 4 stands behind the kill of start 3 and read a miss of every key: {tally:?}"
+        );
+    }
     assert_eq!(
         cycle.ledger().lines.len(),
         rows,
@@ -8185,10 +8315,11 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
             .as_u64()
             .expect("the session of an accepted open")
     };
-    let fifth = shape().arena(TestPlatform::heap(4096));
-    let mut rig = rebooted(&rig, &fifth);
-    let (fifth, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (5, &given), |_| {
-        let (clean, served) = (session_of(2), session_of(5));
+    let last = if carried { 5 } else { 4 };
+    let closing = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &closing);
+    let (closing, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (last, &given), |_| {
+        let (clean, served) = (session_of(2), session_of(last));
         let under = if shared { clean } else { served };
         if shared {
             // The owner listens behind its check of the entry at the open record's name.
@@ -8199,16 +8330,14 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
             }
             assert!(
                 socket.exists(),
-                "the owner of start 5 listens behind its open record"
+                "the owner of start {last} listens behind its open record"
             );
-            // The open record of start 5 names the session of start 2; its owner serves under its own.
-            let name = record_name("open", 5);
+            let name = record_name("open", last);
             let open = state::read(dir, &name).unwrap().expect("the open record");
             let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
             open["session"] = clean.into();
             state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
         }
-        // The refill that a command of start 5 sent: a row of the key under the session of start 5's open.
         let held = Book::open(dir, &exercise.header()).unwrap();
         let (_, mut book) = held.expect("the cycle's ledger");
         book.append(Op::Fill, key, version, under).unwrap();
@@ -8221,9 +8350,15 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
             let mut serving = opening.clone();
             serving.session = Some(served);
             let call = commands::remote(exercise, acts, &serving)?;
-            Ok(Under {
+            let call = Under {
                 call,
                 session: under,
+            };
+            Ok(Changing {
+                call,
+                miss: (!carried).then_some(key),
+                other: None,
+                sent: None,
             })
         };
         let mut out = Vec::new();
@@ -8231,7 +8366,7 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
         let held = exercise.clone();
         let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
         let out = String::from_utf8(out).unwrap();
-        let report = state::read(dir, &record_name("check", 5)).unwrap();
+        let report = state::read(dir, &record_name("check", last)).unwrap();
         let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());
         (
             exit,
@@ -8239,7 +8374,7 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
             report.unwrap(),
         )
     });
-    assert_eq!(fifth.open, Opened::Warm, "{fifth:?}");
+    assert_eq!(closing.open, Opened::Warm, "{closing:?}");
     checked
 }
 
@@ -8251,7 +8386,7 @@ fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
 #[test]
 fn a_carried_miss_is_no_result_where_a_later_open_shares_the_session_of_a_clean_start_that_binds_it()
  {
-    let (exit, result, report) = refilled_behind_a_clean_start(true);
+    let (exit, result, report) = refilled_behind_a_clean_start(true, true);
     let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
         (
@@ -8272,7 +8407,7 @@ fn a_carried_miss_is_no_result_where_a_later_open_shares_the_session_of_a_clean_
 #[test]
 fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_has_a_session_of_its_own()
  {
-    let (exit, result, report) = refilled_behind_a_clean_start(false);
+    let (exit, result, report) = refilled_behind_a_clean_start(false, true);
     assert_eq!(
         (
             exit,
@@ -8283,6 +8418,39 @@ fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_h
         (0, Some(true), None, None),
         "start 5 under a session of its own: its refill binds nothing at the recovery of start 4, whose \
          recorded miss passes: {report}"
+    );
+}
+
+/// Start 4's `check` and the carried judgment apply the same session-binding rule to a miss. Under a session
+/// of its own, start 4 counts the miss and passes the check. Where start 2 and start 4 share the session that
+/// recorded the refill, `check` returns `no_result` for the miss.
+#[test]
+fn a_miss_is_no_result_where_the_judged_start_shares_the_session_of_a_clean_start_that_binds_it() {
+    let (exit, result, report) = refilled_behind_a_clean_start(false, false);
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            &report["missed_fills"],
+            &report["missed_failing"],
+            report.get("refused")
+        ),
+        (0, Some(true), &json!(1), &json!(0), None),
+        "start 4 under a session of its own: the check counts the miss of the refilled key, and the refill \
+         binds nothing at the recovery of start 4: {report}"
+    );
+    let (exit, result, report) = refilled_behind_a_clean_start(true, false);
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            result_of(&report),
+            told.contains("starts 2 and 4 opened under one session")
+        ),
+        (1, &Value::Null, &Value::Null, true),
+        "start 4 opened under the session of the clean start 2 and missed a key that a row of that session \
+         refilled: the judgment is refused, and the miss is no missed fill: {report}"
     );
 }
 
