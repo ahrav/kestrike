@@ -1891,7 +1891,7 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
 fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
     let moved = "a shard on a stalled volume changed hands more than once";
     let provisioned = "a host loss changed a shard's generation or provisioned a volume";
-    let checks: [(&str, &dyn Fn()); 12] = [
+    let checks: [(&str, &dyn Fn()); 13] = [
         ("no-fault root 2", &|| {
             with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider_on(2)
         }),
@@ -1900,6 +1900,9 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
         }),
         ("impaired-brief root 2", &|| {
             an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale_on(2)
+        }),
+        ("impaired-reread root 2", &|| {
+            a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(2)
         }),
         ("stall root 2", &|| {
             a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(2)

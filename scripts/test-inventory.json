@@ -5852,6 +5852,7 @@
             "volume no-fault root 2",
             "volume impaired root 2",
             "volume impaired-brief root 2",
+            "volume impaired-reread root 2",
             "volume stall root 2",
             "volume shared-stall root 2",
             "volume control enroll-back root 2",
@@ -6183,7 +6184,7 @@
             "alarms-control-quorum-unreachable-row root 1"
           ],
           "witnesses": [
-            "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
+            "^fleet: scheduled volume: 13 checks and 21 crash cells passed$",
             "^fleet: scheduled zone: 41 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
