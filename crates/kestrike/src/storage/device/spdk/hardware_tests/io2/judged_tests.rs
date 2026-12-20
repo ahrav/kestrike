@@ -3596,12 +3596,12 @@ fn a_relayed_fill_throughput_stands_beside_a_load_entry_of_acknowledged_fills_al
     assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
 
-/// At exit 0 and at exit 1 an entry that a relayed hit row is held to, `steady` and `saturation` of the record's `spans` and of `capture.spans`, and the `restart` entry beside a seen first hit state their `hits`, 1 or more, at or below a `completed`: the measure case counts every row of an entry under `completed` and a get that hit under `hits` as well. A capture span states no count of fills, and the rule asks none of it. Passing: the fixture's `saturation` and `restart` entries, whose `hits` equal their `completed`, each capture span with its `completed` set to its `hits`, and a `steady` entry of that form in a run's record that relays no `fill-latency-p99`, whose own count would ask the entry for more rows. Refused, each by one member: a `completed` one below the `hits`, and no `completed`, for the plain `saturation` entry, the plain `steady` entry, each capture span and the `restart` entry, and a `completed` of null. A flag of false and a measure that is not relayed ask for nothing: a `restart` entry of more hits than rows reads beside a first hit stated as not seen, and a `saturation` entry of that form in a record that relays no `hit-throughput`.
+/// At exit 0 and at exit 1 an entry that a relayed hit row is held to, `steady` and `saturation` of the record's `spans` and of `capture.spans`, and the `restart` entry beside a seen first hit state their `hits`, 1 or more, at or below a `completed`: the measure case counts every row of an entry under `completed` and a get that hit under `hits` as well. A capture span states no count of fills, and the rule asks none of it. Passing: the fixture's `saturation` and `restart` entries, whose `hits` equal their `completed`, each capture span with its `completed` set to its `hits`, and a `steady` entry of that form in a run's record that relays no `fill-latency-p99`, whose own count would ask the entry for more rows. Refused, each by one member: a `completed` one below the `hits`, and no `completed`, for the plain `saturation` entry, the plain `steady` entry, each capture span and the `restart` entry, and a `completed` of null. A refused or a failed get takes a row of `completed` as a hit does, so `hits`, `refused` and `failed` together stand at or below `completed`: on the plain `saturation` entry, the `restart` entry and each capture span, with one `refused` or one `failed` get more and a row for it the record reads as before, with no row for it the record is refused though its `hits` still stand at or below its `completed`, and an entry that states no `refused` or no `failed` is refused as well. A flag of false and a measure that is not relayed ask for nothing: a `restart` entry of more hits than rows reads beside a first hit stated as not seen, and a `saturation` entry of that form in a record that relays no `hit-throughput`.
 #[test]
 fn an_entry_held_to_a_hit_states_its_hits_at_or_below_its_completed() {
     let source = include_str!("judged.rs");
-    let usage = "number. An entry that is asked for hits of 1 or more states a completed at or above its hits as well: the\nmeasure counts every row of an entry under completed and a get that hit under hits too, so an entry of more\nhits than rows, or of hits beside no completed, ends with exit 1. A capture span states no count of fills\nand is asked for none.";
-    let seen = "true beside an entry of the record's spans whose phase is restart and that does not state hits of 1 or\nmore and a completed at or above its hits, each an unsigned whole\nnumber, and a seen.refill_time of true";
+    let usage = "number. An entry that is asked for hits of 1 or more states a completed at or above its hits, refused and\nfailed together as well: the measure counts every row of an entry under completed and a get under at most\none of hits, refused and failed too, so an entry of more such gets than rows, or of hits beside no completed,\nno refused or no failed, ends with exit 1. A capture span states no count of fills\nand is asked for none.";
+    let seen = "true beside an entry of the record's spans whose phase is restart and that does not state hits of 1 or\nmore and a completed at or above its hits, refused and failed together, each an unsigned whole\nnumber, and a seen.refill_time of true";
     let whole = whole();
     let counted = |span: &Value| (span["completed"].as_u64(), span["hits"].as_u64());
     assert_eq!(counted(&whole["spans"][2]), (Some(2), Some(2)), "{whole}");
@@ -3700,6 +3700,59 @@ fn an_entry_held_to_a_hit_states_its_hits_at_or_below_its_completed() {
         }),
     ];
     read.extend(unrefused(state, &hits_alone, &steady));
+
+    // A refused or a failed get takes a row of `completed` as a hit does: the three together stand at or below it.
+    fn got(record: &mut Value, capture: bool, at: usize, member: &str, completed: u64) {
+        let spans = match capture {
+            true => &mut record["capture"]["spans"],
+            false => &mut record["spans"],
+        };
+        let stood = spans[at][member].as_u64().expect("the entry's count");
+        spans[at][member] = (stood + 1).into();
+        let others = ["hits", "refused", "failed"].map(|member| spans[at][member].as_u64());
+        let gets: u64 = others
+            .into_iter()
+            .map(|count| count.expect("a count"))
+            .sum();
+        spans[at]["completed"] = (gets - 1 + completed).into();
+    }
+    let mut gets: Vec<(String, bool, usize, &str)> = Vec::new();
+    for member in ["refused", "failed"] {
+        for (what, capture, at) in [
+            ("the saturation entry", false, 2),
+            ("the restart entry", false, 3),
+            ("the capture steady span", true, 0),
+            ("the capture saturation span", true, 1),
+        ] {
+            gets.push((format!("{what}, a {member} get more"), capture, at, member));
+        }
+    }
+    for (what, capture, at, member) in &gets {
+        for (exit, reads) in [(0, &ok), (1, &cut)] {
+            // The sum of the three equal to `completed`: the bound.
+            let at_bound = read_of(state, &whole, exit, &|record| {
+                got(record, *capture, *at, member, 1)
+            });
+            assert_eq!(&at_bound, reads, "exit {exit}: {what}, and a row for it");
+            // The sum one above `completed`, with `hits` still at or below it.
+            let above = read_of(state, &whole, exit, &|record| {
+                got(record, *capture, *at, member, 0)
+            });
+            if above != (1, None) {
+                read.push(format!("exit {exit}: {what}, and no row for it: {above:?}"));
+            }
+            let unstated = read_of(state, &whole, exit, &|record| {
+                let spans = match *capture {
+                    true => &mut record["capture"]["spans"],
+                    false => &mut record["spans"],
+                };
+                spans[*at].as_object_mut().unwrap().remove(*member);
+            });
+            if unstated != (1, None) {
+                read.push(format!("exit {exit}: {what}, no {member}: {unstated:?}"));
+            }
+        }
+    }
     assert!(read.is_empty(), "read and not refused: {read:#?}");
 
     // A first hit stated as not seen and a row that is not relayed ask for no count.
