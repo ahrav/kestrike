@@ -154,6 +154,9 @@ struct Seen {
     lsn: Option<u64>,
     /// The owner's session.
     session: u64,
+    /// The owner's turns over the loop of rounds, ahead of its kind's script, by the tenure's round counter: the
+    /// pick's rounds as the history served them.
+    ahead: u64,
     /// Whether the store's record names the capturing tenure's checkpoint at the history's end.
     named: bool,
     /// The successor's load: its outcome, its report and every certified end it offers, each with its session.
@@ -197,16 +200,19 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         );
         let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: C's suffix opens");
+        let from = serving.turn;
         for _ in 0..pick.rounds {
             serving.step();
         }
-        match kind {
+        let ahead = serving.turn - from;
+        let (unit, lsn) = match kind {
             Kind::Journal => journal(world, serving, arm, pick),
             Kind::Checkpoint => (checkpoint(world, serving, arm, pick), None),
             Kind::Payload => (payload(world, serving, arm), None),
-        }
+        };
+        (unit, lsn, ahead)
     };
-    let (unit, lsn) = serve(&mut world, taken, Source::Named, owner);
+    let (unit, lsn, ahead) = serve(&mut world, taken, Source::Named, owner);
     let killed = world.unit(unit);
 
     // C's host is lost. The reconciler designates a fresh host, which takes the shard over and loads warm.
@@ -231,6 +237,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         after: world.unit(unit),
         lsn,
         session,
+        ahead,
         named: world.checkpoint_named() == Some(world.a.named),
         outcome,
         report,
@@ -543,12 +550,12 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     unit
 }
 
-/// Runs `kind`'s three arms under `pick`. Its premises are the fixture's: every arm picked the same unit, and
-/// the lost write moved no byte of it. It then asserts that the sibling's write and the late landing each changed
-/// that unit, that at the kill the unit holds in `Landed` the bytes the sibling's write left, and what the arms of
-/// every kind share: a clean load, a completed cut, exact bytes at every hit, the world's judge with every object
-/// the successor served, and no other, counted as a retained entry served, and a successor that leaves the picked
-/// unit as the kill left it.
+/// Runs `kind`'s three arms under `pick`. Its premises are the fixture's: every arm picked the same unit and served
+/// the same rounds ahead of its kind's script, and the lost write moved no byte of the unit. It then asserts that the
+/// sibling's write and the late landing each changed that unit, that at the kill the unit holds in `Landed` the bytes
+/// the sibling's write left, and what the arms of every kind share: a clean load, a completed cut, exact bytes at
+/// every hit, the world's judge with every object the successor served, and no other, counted as a retained entry
+/// served, and a successor that leaves the picked unit as the kill left it.
 fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
     let arms = [Arm::Completed, Arm::Landed, Arm::Lost];
     let seen = arms.map(|arm| run(kind, arm, pick));
@@ -558,6 +565,11 @@ fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
         (landed.unit, lost.unit),
         (unit, unit),
         "premise: {kind:?} under {pick:?}: every arm picks the same unit"
+    );
+    assert_eq!(
+        (landed.ahead, lost.ahead),
+        (completed.ahead, completed.ahead),
+        "premise: {kind:?} under {pick:?}: every arm serves the same rounds ahead of its kind's script"
     );
     assert!(
         lost.killed == lost.before,
@@ -669,7 +681,10 @@ fn journal_arms(pick: Pick) -> String {
         "Lost under {pick:?}: block {block} ends the suffix's unflushed tail and no end above it is offered"
     );
     let blocks = below + 1;
-    format!("journal block {blocks} of {blocks} rounds {}", pick.rounds)
+    format!(
+        "journal block {blocks} of {blocks} rounds {}",
+        completed.ahead
+    )
 }
 
 /// The checkpoint history under `pick`. Every arm ends ahead of the Publish, so each successor installs and serves
@@ -693,7 +708,10 @@ fn checkpoint_arms(pick: Pick) -> String {
             "{arm} under {pick:?}: the installed count is the sibling's"
         );
     }
-    format!("checkpoint unit {} rounds {}", completed.unit, pick.rounds)
+    format!(
+        "checkpoint unit {} rounds {}",
+        completed.unit, completed.ahead
+    )
 }
 
 /// The payload history under `pick`. `Completed`: the successor serves the fill. `Landed` and `Lost`: the fill's
@@ -712,19 +730,23 @@ fn payload_arms(pick: Pick) -> String {
             "{arm} under {pick:?}: the unpublished fill answers missing and nothing else does"
         );
     }
-    format!("payload unit {} rounds {}", completed.unit, pick.rounds)
+    format!("payload unit {} rounds {}", completed.unit, completed.ahead)
 }
 
 /// The control under `pick`: the payload history's `Landed` arm with the late write's bytes planted on the payload
 /// unit of [`VICTIM`], an object of the named checkpoint, and no damage row. The successor's load opens over the
 /// intact checkpoint and installs the object's entry, its GET of the object answers missing with no byte, and the
 /// history ends in the oracle's rule for a retained entry outside every damage set that was never served. Each
-/// assertion here judges what the successor did behind the plant, and a hit whose bytes are not its label's fails
+/// judgment here is of what the successor did behind the plant, and a hit whose bytes are not its label's fails
 /// first: the stray landing is the one place of these histories where bytes of another record lie under an
-/// installed entry. The control's premises are those of the payload history's run. Returns the rule the history's
-/// violation names.
+/// installed entry. The control's premises are those of the payload history's run, and that its owner served the
+/// pick's rounds ahead of its kind's script. Returns the rule the history's violation names.
 fn control(pick: Pick) -> &'static str {
     let seen = run(Kind::Payload, Arm::Strayed, pick);
+    assert_eq!(
+        seen.ahead, pick.rounds,
+        "premise: the control under {pick:?}: the owner serves the pick's rounds ahead of its kind's script"
+    );
     assert!(
         seen.gets.inexact.is_empty(),
         "the control under {pick:?}: every hit returns its label's exact bytes: {:?}",
@@ -913,8 +935,9 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 /// count. Each pick's three arms pass their kind's judgment, and on each payload pick the control ends in its rule:
 /// 40 picks by three arms and 8 controls, 128 histories, which the test counts as they start. The judgments' texts
 /// name 40 distinct picks, 16 of the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes
-/// that came to one block or one unit would print one text. A text states its pick's rounds as the pick gives them:
-/// no judgment reads how many rounds an owner served.
+/// that came to one block or one unit would print one text. A text states the owner's turns over the loop of rounds,
+/// ahead of its kind's script, which each run reads from the tenure's round counter: a pick's three arms served one
+/// count, and the control's history served its pick's rounds.
 #[test]
 fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
     let before = RUNS.get();
