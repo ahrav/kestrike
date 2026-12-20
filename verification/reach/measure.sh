@@ -30,6 +30,13 @@ set +m
 unset -f exec
 # Clearing `TMOUT` lets `read` wait past an inherited timeout.
 TMOUT=
+# The status reads and the stop traps compare `status` and `line` as strings:
+# empty for a missing answer, `0` for success. A startup file's integer
+# attribute turns an empty value into `0`.
+if [[ -R status || -R line ]] || ! builtin unset -v status line; then
+  echo "measure.sh: \`status\` or \`line\` is a name reference or a read-only variable" >&2
+  exit 2
+fi
 
 family=$1
 state=$2

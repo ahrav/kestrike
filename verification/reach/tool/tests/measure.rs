@@ -3423,6 +3423,72 @@ fn a_stop_trap_that_reads_a_0_itself_exits_with_the_signal_s_code() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Under `declare -i`, Bash stores an empty value as 0, and the script reads an empty `status`
+/// as a missing answer.
+#[test]
+fn a_startup_file_s_attributes_on_status_and_line_leave_the_script_s_answers() {
+    let (_, first, next) = HOLDS[0];
+    let mut wrong = Vec::new();
+
+    let mut host = Host::new("integer-status-no-answer");
+    silenced(&host, Some(first));
+    let mut command = host.measure_behind("declare -i status");
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    if code != Some(125) || !stderr.contains("measure.sh: reach-measure hold gave no status") {
+        wrong.push(format!("a missing answer: exit {code:?}: {stderr}"));
+    }
+
+    let waits = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    let mut host = Host::new("integer-status-signal");
+    host.ahead_where(first, waits);
+    let mut command = host.measure_behind("declare -i status");
+    match signalled_at_the_read(&mut host, &mut command, libc::SIGTERM) {
+        Err(premise) => wrong.push(format!("a signal ahead of an answer: {premise}")),
+        Ok(Some(143)) => {}
+        Ok(code) => wrong.push(format!(
+            "a signal ahead of an answer: exit {code:?}, not 143"
+        )),
+    }
+
+    let ticks = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  printf '7\\n' >&4\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  printf '\\n' >&4\n  exec 4>&-\n  \
+        cat <&3 > /dev/null\n  exit 0";
+    let mut host = Host::new("integer-line");
+    host.ahead_where(first, ticks);
+    let mut command = host.measure_behind(&format!("declare -i line\n{BEHIND_A_COMMAND}"));
+    command
+        .env("REACH_AHEAD", "[[ -z $status ]]")
+        .env("REACH_SIGNAL", "TERM");
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    if !host.root.join("sent").exists() {
+        wrong.push(format!(
+            "an empty line behind a 7: premise: no signal went: {stderr}"
+        ));
+    }
+    if code != Some(7) {
+        wrong.push(format!(
+            "an empty line behind a 7: exit {code:?}, not 7: {stderr}"
+        ));
+    }
+
+    for lines in [
+        "declare -n status=reach_other",
+        "declare -n line=reach_other",
+        "readonly status",
+        "readonly line",
+    ] {
+        let mut host = Host::new("refused-name");
+        let mut command = host.measure_behind(lines);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let said = stderr.contains("is a name reference or a read-only variable");
+        if code != Some(2) || !said || host.root.join(next).exists() {
+            wrong.push(format!("{lines}: exit {code:?}: {stderr}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {
