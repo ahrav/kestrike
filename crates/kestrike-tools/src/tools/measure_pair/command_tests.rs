@@ -9,13 +9,17 @@ use std::os::unix::ffi::OsStringExt;
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
-    number, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, held, latencies, member,
+    number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, cleared, created, ended};
+use super::{cleared, created, ended};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
+
+/// The command on a file that the measuring driver itself writes.
+#[path = "driver_file_tests.rs"]
+mod driver_file;
 
 /// The target of a `MEASURE` line with its value, its low and its high.
 fn figures(line: &str) -> (String, [f64; 3]) {
@@ -49,18 +53,6 @@ fn targets(out: &str) -> Vec<String> {
 
 fn kind_rows(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| format!("io2.{row}")).collect()
-}
-
-/// The command's ending on the samples file `lines` with `--record` at the name `name` of
-/// `desk`, which is exit 0, and the record it wrote there, one JSON object that holds no key
-/// twice.
-fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
-    let path = desk.path(name);
-    let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let record = fs::read_to_string(&path).expect("the record stands");
-    let record = json::parse_unique(&record).expect("the record is JSON with no key twice");
-    (ended, record)
 }
 
 /// The large row is held to its own requests. The driver's fixture with two hits of the large
@@ -155,6 +147,76 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
         assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
         desk.unrecorded(&text(&driver), &ended);
     }
+}
+
+/// A driver's file states its driver's build, and a run on a build with debug assertions is a
+/// rehearsal. From the fixture, whose header states `false`, the command prints the kind's seven
+/// lines. From the same rows under a header that states `true` it prints no latency line and no
+/// throughput line and gives one note, at exit 0, and its record is the other file's but for
+/// the header's word and the digest of its own bytes, which differ in that word. Beside a
+/// targets file of two rows or of none it gives that one note alone
+/// as well. A rehearsal is read as any file is: one whose header names another workload file's
+/// digest is refused at exit 1 and creates no record. From the same rows under a header without
+/// the member the command prints no line, exits 1 with the member's name and creates no record.
+#[test]
+fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
+    let desk = Desk::new();
+    let driver = driver();
+    let stated = ",\"debug_assertions\":false}";
+    assert!(driver[0].ends_with(stated), "{}", driver[0]);
+    let headed = |to: &str| {
+        let mut lines = driver.clone();
+        lines[0] = driver[0].replace(stated, to);
+        lines
+    };
+    let (printed, mut kept) = recorded(&desk, &driver, "release.json");
+    assert_eq!(targets(&printed.out), kind_rows(&ROWS));
+    assert_eq!(held(&kept, &["debug_assertions"]), "false");
+
+    let debug = headed(",\"debug_assertions\":true}");
+    let (ended, record) = recorded(&desk, &debug, "debug.json");
+    assert_eq!(ended.out, "");
+    let note = "measure-pair: the driver ran with debug assertions, and its lines are no lines \
+                of the kind: the file gives no latency line and no throughput line";
+    assert_eq!(ended.err, [note]);
+    assert_eq!(ended, desk.lines(&debug, &[]), "without --record");
+    let Value::Object(members) = &mut kept else {
+        panic!("{kept:?} is no object");
+    };
+    assert_eq!(members.len(), 17, "the record's members");
+    *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
+    let digest = format!("\"{}\"", sha256(text(&debug)));
+    *members.get_mut("samples_sha256").expect("the member") =
+        json::parse(&digest).expect("a JSON text");
+    assert_eq!(record, kept, "the rehearsal's record");
+    let two =
+        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    for (name, targets) in [
+        ("two.json", two),
+        ("none.json", r#"{"kind":"io2","targets":[]}"#),
+    ] {
+        let path = desk.put(name, targets);
+        let beside = desk.lines(&debug, &["--targets", path.to_str().expect("UTF-8")]);
+        assert_eq!(beside, ended, "beside {name}");
+    }
+
+    let digest = "\"workload_sha256\":\"";
+    let at = debug[0].find(digest).expect("the header's digest") + digest.len();
+    let mut other = debug.clone();
+    let turned = if &debug[0][at..=at] == "0" { "1" } else { "0" };
+    other[0].replace_range(at..=at, turned);
+    let ended = desk.lines(&other, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "the header names another workload file's digest";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    desk.unrecorded(&text(&other), &ended);
+
+    let bare = headed("}");
+    let ended = desk.lines(&bare, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "line 1: is a header that holds no member debug_assertions";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    desk.unrecorded(&text(&bare), &ended);
 }
 
 /// With a targets file of two rows the command prints those two lines, as it prints them with
@@ -551,15 +613,6 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
     }
 }
 
-/// The member of `value` that the keys of `path` lead to, as one line of JSON.
-fn held(value: &Value, path: &[&str]) -> String {
-    let member = path.iter().fold(value, |value, key| match value {
-        Value::Object(object) => object.get(key).expect("the record holds the member"),
-        other => panic!("{other:?} holds no member {key}"),
-    });
-    json::line(member)
-}
-
 /// The count and the nearest-rank quantiles, as the record writes them, of the ascending
 /// latencies `sorted`.
 fn table(sorted: &[u64]) -> String {
@@ -578,7 +631,9 @@ fn table(sorted: &[u64]) -> String {
 }
 
 /// `--record` creates one JSON object with the run's counts, its table by object size, its lag,
-/// its closed-loop rates and its counts in flight, changes no line and no note, and refuses an
+/// its closed-loop rates, its counts in flight, each closed-loop phase's mean in flight and the
+/// header's word on the driver's build, its members in the order the record's module states,
+/// changes no line and no note, and refuses an
 /// entry that stands at its path. The hit gate's record states its slots and its byte comparison,
 /// counts each row under its header's source, and counts a GET in flight from its admission,
 /// where the fixture's GETs that wait for a slot make the count from first attempts larger. A
@@ -627,13 +682,44 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         (&["lag_us"], "2".to_owned()),
         (
             &["rates"],
-            r#"{"load": 64000, "saturation": 392}"#.to_owned(),
+            r#"{"load": 95522, "saturation": 392}"#.to_owned(),
         ),
         (&["in_flight", "load"], "4".to_owned()),
         (&["in_flight", "saturation"], "4".to_owned()),
+        (
+            &["in_flight_mean"],
+            r#"{"load": 4.0, "saturation": 3.88}"#.to_owned(),
+        ),
+        (&["debug_assertions"], "false".to_owned()),
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
+    // The members stand in the order the record's module states: a driver's file's three last
+    // stand behind `in_flight`, the most in flight, the mean and the header's word on the build.
+    let Value::Object(members) = &record else {
+        panic!("{record:?} is no object");
+    };
+    let keys: Vec<String> = members.iter().map(|(key, _)| key.to_string()).collect();
+    let ordered = [
+        "form",
+        "workload_sha256",
+        "samples_sha256",
+        "run",
+        "members",
+        "seed",
+        "zero_unix_us",
+        "outcomes",
+        "owners",
+        "sizes",
+        "expected",
+        "lag_us",
+        "rates",
+        "in_flight",
+        "in_flight_most",
+        "in_flight_mean",
+        "debug_assertions",
+    ];
+    assert_eq!(keys, ordered, "the record's members in their order");
 
     let again = desk.lines(&driver, &words);
     assert_eq!((again.code, again.out.as_str()), (1, ""));
@@ -786,7 +872,7 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     driver[last] = counted(&closing, "compared_bytes", |all| all - compared);
     let (_, record) = recorded(&desk, &driver, "record.json");
     for (path, expected) in [
-        (&["rates"][..], r#"{"load": 64000, "saturation": 0}"#),
+        (&["rates"][..], r#"{"load": 95522, "saturation": 0}"#),
         (&["in_flight", "load"], "4"),
         (&["in_flight", "saturation"], "0"),
     ] {
@@ -964,7 +1050,7 @@ fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     let desk = Desk::new();
     let mut driver = driver();
     let end = rows(&driver, "load").end;
-    assert_eq!(driver[end], r#"{"phase":"load","end_us":1000}"#);
+    assert_eq!(driver[end], r#"{"phase":"load","end_us":670}"#);
     driver[end] = r#"{"phase":"load","end_us":6000}"#.to_owned();
     let (_, record) = recorded(&desk, &driver, "record.json");
     let rates = r#"{"load": 10666, "saturation": 392}"#;
@@ -1617,7 +1703,7 @@ fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
 }
 
 /// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
-/// and its rate in the record is `null`: every load row of the fixture intended, started and
+/// and its rate and its mean in flight in the record are `null`: every load row of the fixture intended, started and
 /// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
 /// and the phase closed at that stamp.
 #[test]
@@ -1636,4 +1722,6 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     assert!(ended.err.contains(&note), "{:?}", ended.err);
     let rates = r#"{"load": null, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
+    let means = r#"{"load": null, "saturation": 3.88}"#;
+    assert_eq!(held(&record, &["in_flight_mean"]), means);
 }

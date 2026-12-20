@@ -249,7 +249,7 @@ fn row_of_a_kind_the_model_does_not_enroll() {
 
 #[test]
 fn model_outside_tla() {
-    let outside = super::support::Scratch::new("outside");
+    let outside = super::support::scratch("outside");
     let tree = Tree::new("outside-link");
     std::fs::copy(tree.path(MODEL), outside.0.join("Lifecycle.tla")).expect("the model copies");
     std::fs::remove_file(tree.path(MODEL)).expect("the model is removed");

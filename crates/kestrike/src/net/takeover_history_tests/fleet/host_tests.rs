@@ -5732,17 +5732,39 @@ fn held_recoveries(
     host: u64,
     shard: u32,
 ) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    held_on(report, (host, shard), None)
+}
+
+fn replacement_held(
+    report: &Report,
+    host: u64,
+    shard: u32,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    let history = &report.evidence.histories[shard as usize - 1].1;
+    let active = history.last().expect("the shard's last record").active;
+    held_on(report, (host, shard), Some(active))
+}
+
+fn held_on(
+    report: &Report,
+    (host, shard): (u64, u32),
+    volume: Option<crate::failover::records::VolumeId>,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
     let log = &report.hosts;
     assert_eq!(log.held.len(), log.held_recovery.len());
-    (log.held.iter().zip(&log.held_recovery))
-        .filter(|((_, of, at), _)| (*of, *at) == (host, shard))
-        .map(|(&(round, ..), &recovery)| {
-            let gauge = (log.headrooms.iter())
-                .rfind(|(at, of, _)| *of == host && *at <= round)
-                .map(|(.., gauges)| gauges[2]);
-            (round, recovery, gauge)
-        })
-        .collect()
+    assert_eq!(log.held.len(), log.held_volume.len());
+    let held = (log.held.iter().zip(&log.held_recovery)).zip(&log.held_volume);
+    held.filter(|(((_, of, at), _), on)| {
+        (*of, *at) == (host, shard) && volume.is_none_or(|v| v == **on)
+    })
+    .map(|((&(round, ..), &recovery), _)| (round, recovery))
+    .map(|(round, recovery)| {
+        let gauge = (log.headrooms.iter())
+            .rfind(|(at, of, _)| *of == host && *at <= round)
+            .map(|(.., gauges)| gauges[2]);
+        (round, recovery, gauge)
+    })
+    .collect()
 }
 
 /// The recovery of a held entry whose attempt of `kind` still runs: no refusing check, no next step and no store
@@ -5762,7 +5784,9 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 /// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
     let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
-    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && fleet.hosts[0].held.contains(&4)
+    let active = fleet.record_now(hosts::FAULTED).active;
+    let reported = fleet.hosts[0].held_volumes.contains(&(4, active));
+    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reported
 }
 
 /// [`s3_fresh_held_by_h0`] fires when H0 holds s3 as an activation's hold and H0's report carries s3, and in no case
@@ -5793,6 +5817,12 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         ("H1's fresh hold", vec![(1, fresh)], 4, false),
         ("H0's held restart", vec![(0, restart)], 4, false),
         (
+            "H0's fresh hold beside a report of another volume",
+            vec![(0, fresh)],
+            5,
+            false,
+        ),
+        (
             "H0's fresh hold outside its report",
             vec![(0, fresh)],
             1,
@@ -5811,7 +5841,14 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         for (member, hold) in holds {
             fleet.held(hosts::FAULTED, member, hold);
         }
-        fleet.hosts[0].held = vec![reported];
+        let active = fleet.record_now(hosts::FAULTED).active;
+        let volume = match reported {
+            5 => fleet.record_now(0).active,
+            _ => active,
+        };
+        let shard = reported.min(4);
+        fleet.hosts[0].held = vec![shard];
+        fleet.hosts[0].held_volumes = vec![(shard, volume)];
         assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
     }
 }
@@ -5902,7 +5939,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };
@@ -5956,7 +5993,7 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
 
 /// The recovery kind of each start of H0's held entry for s3, in order.
 fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
-    (held_recoveries(report, H0, 4).iter())
+    (replacement_held(report, H0, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
@@ -6119,7 +6156,7 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };

@@ -57,9 +57,9 @@
 # implementer 0x41, part 0xd84), `build` appends `-Dplatform=v2` to
 # DPDKBUILD_FLAGS. `v2` is the DPDK platform of Neoverse V2 (part 0xd4f), so
 # the install's flags name `-mcpu=neoverse-v2` and the install selects the
-# record <target>-neoverse-v2. Where the MIDR_EL1 path names no entry, as on
-# x86-64, `build` passes MAKE_VARIABLES as pinned. A failed read, or a text
-# other than `0x` and 1 to 16 hexadecimal digits, stops `build` before
+# record <target>-neoverse-v2. If the MIDR_EL1 path is missing on x86-64 or
+# on an Arm host, `build` passes MAKE_VARIABLES as pinned. A failed read, or a
+# text other than `0x` and 1 to 16 hexadecimal digits, stops `build` before
 # cloning.
 #
 # `record` rewrites the lineage of the install record the install selects,

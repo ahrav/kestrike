@@ -7,7 +7,11 @@
 //!
 //! The rows hold the script's rules as they stood when it was frozen. A change that departs from
 //! one of those rules by intent removes the rows that rule decides in the same change and names
-//! them with its reason.
+//! them with its reason. The admit rows `violation-outside-expected-text` and
+//! `unreadable-expected-text` state a rule the tool adds to the script's, as a difference. The
+//! script left the tree before they were written, so each holds under `script` a copy, written
+//! by hand, of the result of the row `committed`, which the script's rules give the row's
+//! checkout, and says so in its `difference`. A case below holds each copy to that row.
 
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
@@ -87,12 +91,44 @@ const ADMIT_CASE: &str =
 
 #[test]
 fn admit_replays_its_recorded_rows_through_the_command_line() {
-    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(67));
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(69));
 }
 
 #[test]
 fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
+}
+
+/// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
+/// the result of the row `committed`. The replay compares a run with the tool's stated result
+/// alone, so this case holds each copy to that row: its whole `script` member equals the row's.
+#[test]
+fn a_hand_written_script_result_of_an_admit_row_is_the_committed_row_s() {
+    let document = document(ADMIT);
+    let script = |name: &str| {
+        let json::Value::Object(document) = &document else {
+            panic!("the recorded file is an object");
+        };
+        let Some(json::Value::Array(rows)) = document.get("rows") else {
+            panic!("the recorded file holds its rows");
+        };
+        let quoted = format!("\"{name}\"");
+        let found = rows.iter().find_map(|row| match row {
+            json::Value::Object(row)
+                if row.get("name").map(json::line).as_deref() == Some(quoted.as_str()) =>
+            {
+                row.get("script")
+            }
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("the recorded file holds the row {name} with its script"))
+    };
+    for copied in [
+        "violation-outside-expected-text",
+        "unreadable-expected-text",
+    ] {
+        assert_eq!(script(copied), script("committed"), "{copied}");
+    }
 }
 
 const CREDIT: &str = include_str!("credit_replay_recorded.json");
@@ -134,7 +170,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 
 #[test]
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
-    escaping(&CommandLine, "admit", ADMIT, 67);
+    escaping(&CommandLine, "admit", ADMIT, 69);
     escaping(&CommandLine, "credit", CREDIT, 70);
     escaping(&CommandLine, "aggregate", CHILDREN, 22);
 }

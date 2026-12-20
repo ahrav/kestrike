@@ -1388,6 +1388,7 @@ pub(crate) struct HostActor {
     pub(super) watched: Vec<(u64, LinkStatus)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
+    pub(super) held_volumes: Vec<(u32, VolumeId)>,
     pub(super) log: MemLog,
 }
 
@@ -1535,13 +1536,15 @@ pub(crate) struct HostLog {
     /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
     /// by, covers the list.
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
+    /// `held_volume[i]` identifies the volume of `held[i]`.
+    pub(crate) held_volume: Vec<VolumeId>,
 }
 
 /// The derived form less [`HostLog::dropped_targets`], [`HostLog::stale_refusals`] and
 /// [`HostLog::deposed_unopened`]: no report line and no digest reads the three, and a report's equality, which a
 /// replay is compared by, covers them. A report's hash line reads the report's `Debug` form, so a field printed
 /// here is part of every run's digest, and the host run's digest test edits each printed field in turn: a field
-/// this impl stops printing fails its case there.
+/// this impl stops printing fails its case there. The form leaves out [`HostLog::held_volume`] as well.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
@@ -1592,6 +1595,7 @@ impl core::fmt::Debug for HostLog {
             dropped_targets: _,
             stale_refusals: _,
             deposed_unopened: _,
+            held_volume: _,
         } = self;
         f.debug_struct("HostLog")
             .field("nominations", nominations)
@@ -3900,6 +3904,7 @@ impl<'c> Fleet<'c> {
         host.probes.clear();
         host.published.clear();
         host.held.clear();
+        host.held_volumes.clear();
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
@@ -3946,6 +3951,7 @@ impl<'c> Fleet<'c> {
                 watch: None,
                 watched: Vec::new(),
                 held: Vec::new(),
+                held_volumes: Vec::new(),
                 log: MemLog::default(),
             })
             .collect();
@@ -4241,13 +4247,19 @@ impl<'c> Fleet<'c> {
                         .filter(|entry| entry.phase == Some(OwnerPhase::Held))
                         .collect();
                     let shards = held.iter().map(|entry| entry.shard.get()).collect();
-                    let before = std::mem::replace(&mut self.hosts[member].held, shards);
+                    self.hosts[member].held = shards;
+                    let volumes = held
+                        .iter()
+                        .map(|entry| (entry.shard.get(), entry.volume))
+                        .collect();
+                    let before = std::mem::replace(&mut self.hosts[member].held_volumes, volumes);
                     for entry in held
                         .into_iter()
-                        .filter(|entry| !before.contains(&entry.shard.get()))
+                        .filter(|entry| !before.contains(&(entry.shard.get(), entry.volume)))
                     {
                         let round = self.round - self.host_start;
                         self.log.held.push((round, host, entry.shard.get()));
+                        self.log.held_volume.push(entry.volume);
                         let r = entry.recovery;
                         self.log
                             .held_recovery
@@ -5511,7 +5523,7 @@ impl<'c> Fleet<'c> {
         });
         // A settled run ends once no reclaim is due and the fixpoint count has covered `FIXPOINT_TICKS` ticks, or, in
         // a run whose loops keep planning steps, after four times as many rounds settled with no reclaim due.
-        let unwinding = self.unwinding();
+        let unwinding = self.unwinding() || self.fencing();
         if unwinding {
             self.recon.unwound_at = turns;
         }

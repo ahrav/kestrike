@@ -1,0 +1,13 @@
+[package]
+name = "campaign-perf-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The correctness check of the contract campaign-perf: builds the measure and judges one measure run."
+
+# The check is a Cargo workspace of its own and uses the Rust standard library alone.
+[workspace]
+
+[[bin]]
+name = "check"
+path = "src/main.rs"

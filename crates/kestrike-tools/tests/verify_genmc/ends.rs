@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{Host, Verdict, verified_in};
-use crate::genmc_declaration::{Scratch, object, string};
+use crate::genmc_declaration::{Stage, object, string};
 
 fn crash(verdict: &Verdict) -> Option<&str> {
     object(&verdict.report).get("crash").map(string)
@@ -28,7 +28,7 @@ fn credited(host: &Host, cwd: &Path, module: &str, evidence: &str) -> Verdict {
 /// `judge-genmc derive` receives module `-x` as a profile and refuses credit with `uncovered-lane`.
 #[test]
 fn values_that_begin_with_a_dash_reach_judge_genmc_as_values() {
-    let scratch = Scratch::new("verify-dash");
+    let scratch = Stage::new("verify-dash");
     let host = Host::new(scratch.path().join("host"));
     let judged = host.judged("pr", &[]);
     std::fs::rename(&judged, host.dir.join("-lane")).expect("the evidence is renamed");

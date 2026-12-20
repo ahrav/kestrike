@@ -12,7 +12,8 @@ use kestrike_tools::host_stop::{
 };
 use kestrike_tools::json::{Object, Value, text as text_of};
 
-use crate::host_stop_support::Scratch;
+use crate::host_stop_support::scratch;
+use crate::paths::tests::Scratch;
 
 /// The stand-in: it touches `$FAKE_AWS_STARTED`, then acts as `$FAKE_AWS_MODE` names. It names each
 /// program beyond the shell's builtins by its absolute path, since its `PATH` holds its own directory
@@ -41,7 +42,7 @@ struct Standin {
 
 impl Standin {
     fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let bin = scratch.0.join("bin");
         fs::create_dir(&bin).expect("bin is made");
         fs::create_dir(scratch.0.join("empty")).expect("empty is made");
