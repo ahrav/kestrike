@@ -31,9 +31,13 @@
 //! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
 //! was outstanding at the disable, and no status of the fence.
 //!
-//! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
-//! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
-//! the two forms run in separate boots. It reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! Each case starts as root, alone in its process on one test thread, by `--exact`, its own name and
+//! `--test-threads=1`, in a boot of its host in which no attach under another host identifier came first: a host
+//! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
+//! that selects another count of test threads than one or none, that leaves `--exact` out or that names another
+//! case beside its own is refused at the case's first statement, ahead of the binding step, with nothing
+//! attached: beside more than one test thread libtest writes to descriptor 1 from a thread of its own, which no
+//! latch of the side covers. The case reads `KESTRIKE_MAPPINGS` and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
