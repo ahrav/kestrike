@@ -31,7 +31,7 @@ pub(crate) struct Shell {
 /// What the polling thread's finished turns left.
 #[derive(Clone, Copy, Default)]
 struct Turns {
-    /// The engine's counters at the end of the last finished turn; absent until one has finished.
+    /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
     engine: Option<driver::Counters>,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
     refused_reports: u64,
@@ -49,10 +49,16 @@ impl Shell {
         })
     }
 
-    /// Records the end of a polling turn: the driver's counters, and `refused`, the count of the turn's reports that the table refused, added to the count of the turns before it.
+    /// Records a polling turn's report: the driver's counters as the turn left them, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     pub(crate) fn report(&self, counters: driver::Counters, refused: usize) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.engine = Some(counters);
+        turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// Adds `refused`, the count of the reports the table refused in a turn's publication, to the count of the turns before it. The polling side calls it behind that publication, and only for a turn the table refused a report of.
+    pub(crate) fn refused(&self, refused: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
@@ -100,7 +106,7 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes, so a caller that holds a completion of a turn reads counters that hold that turn.
     pub fetch: Option<FetchReport>,
     /// The engine's refusals of a get at admission, as the last finished turn left them; absent until a turn has finished. Each field counts refused offers of a get for that cause, repeat offers of one waiting get among them: neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals.
     pub refusals: Option<AdmissionRefusals>,

@@ -7,6 +7,7 @@
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. The table refuses a report under any other key, a second one and a terminal over another buffer, and hands a refused terminal back; the turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
+//! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what it decided, so a caller that holds a completion a turn published reads counters that hold that turn, and never counters of a turn before it.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
@@ -892,7 +893,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then records the driver's counters with the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -998,11 +999,15 @@ impl Polling {
                 outstanding = true;
             }
         }
+        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
+        shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
-        // A refused report comes back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report ends here, outside the lock.
+        // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.
         self.reports.clear();
-        shell.report(driver.counters(), refused + unreturned);
+        if refused > 0 {
+            shell.refused(refused);
+        }
         let period = if outstanding {
             OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
         } else {

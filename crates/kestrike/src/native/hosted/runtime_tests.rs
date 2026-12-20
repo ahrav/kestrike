@@ -1425,6 +1425,39 @@ fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_c
     );
 }
 
+/// A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a caller that holds a completion a turn published reads engine counters that hold that turn. Over the link, behind each of 64 misses read through `wait`, the missing gets the engine's counters then show are at least those of the settled runtime ahead of the run and the misses the caller has had in hand since.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_completion_in_hand_reads_counters_that_hold_its_turn() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let missing = || {
+        let fetch = handle.counters().fetch;
+        fetch
+            .expect("a turn recorded its counters")
+            .outcomes
+            .missing
+    };
+    // The turns behind the session's first answer finish, so the count ahead of the run is settled.
+    gate.passed(8);
+    let before = missing();
+    for held in 1..=64 {
+        let completion = fetched(&handle, KEY);
+        assert_eq!(completion.outcome(), Outcome::Missing);
+        let counted = missing();
+        assert!(
+            counted >= before + held,
+            "behind miss {held} the counters hold {counted} misses, {before} ahead of the run"
+        );
+        drop(completion);
+    }
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// The polling side answers each start once under the start's key, so the table refuses none of its reports and the get reads the driver's own terminal.
 #[cfg_attr(
     miri,
