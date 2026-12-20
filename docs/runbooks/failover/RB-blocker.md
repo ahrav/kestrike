@@ -1583,10 +1583,9 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `writer.boot` gives, is no rise and lowers nothing, and a return from it to that highest count is none either.
   Take the reads below over the span from the row's baseline report to its firing report, as the two reports'
   `sealed_at_us` give it: that span is `{stall_window}` where every report of it was sealed and received, and
-  longer where one was not. At a repeat of this step behind an idle diagnosis, take them over the span from the
-  baseline report to the latest report of the tenure. Confirm from the client's side that reads for the shard
-  were outstanding inside that span and stayed unanswered: a read sent inside it, or one sent ahead of the
-  baseline report and still unanswered at it. A flat count with no such read is an idle owner, on which
+  longer where one was not. Confirm from the client's side that reads for the shard were outstanding inside
+  that span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still
+  unanswered at it. A flat count with no such read is an idle owner, on which
   `owner-stalled` fires as well. A read that was
   answered shows an owner that answers, whatever the answer: a miss completes no read and leaves the count flat,
   and an answer that reports an error is an outcome of its own, no stall of this procedure and no idle owner. The
@@ -1596,7 +1595,15 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   work outstanding with no progress: its own status counts `pending` above zero while its `io` and `completions`
   stay flat over the span. Those counts are not in the host report, and the heartbeat header
   (`detect::beat::Header`) carries `io`, `completions` and `pending` summed over the host's owner
-  processes; the tool that shows them: `TBD - BLOCKS EXECUTION`.
+  processes; the tool that shows them: `TBD - BLOCKS EXECUTION`. A repeat of this step is a take behind an idle
+  diagnosis, on a return from step T2, or once `health` reads `healthy` again. At a repeat, take both reads over
+  the last `{stall_window}` that ends at the latest report of the tenure, in the place of the span from the
+  baseline, and confirm a stall on reads for the shard outstanding and unanswered through that window, `pending`
+  above zero, and `io` and `completions` no higher than the counts that a take of this step recorded at least
+  `{stall_window}` earlier; counts that rose earlier in the run then do not hide a stall that starts later, and
+  a repeat confirms a stall on no less than the row's own window. A repeat that has no such earlier take, or
+  whose unanswered reads were not outstanding through that window, confirms no stall and repeats at the next
+  report of the tenure.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
   outstanding and stay unanswered, and the owner's process holds work outstanding with no progress.
 - **Timeout:** `{stall_window}`, the window of `owner-stalled`: six consecutive reports of one tenure behind a
@@ -1613,22 +1620,23 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   completed, as a miss answers: the owner is idle or answers; diagnose no stall and keep the ticket open.
   `owner-stalled` fires once on a flat run and raises nothing more while that run lasts, until the count rises,
   the tenure changes, or a report outside the row's filter or with no count ends it. So repeat this step at each
-  later report of the tenure, over the span from the baseline report to that report, until the run ends; where
-  reads are then outstanding and stay unanswered, go on as for a stall. Where the run ends with no stall
-  confirmed, close the ticket: a rise shows no stall, and behind a new tenure, or behind a report outside the
-  row's filter or with no count, the row counts a new run and fires on its next flat window. The
+  later report of the tenure, over the last `{stall_window}` that ends at that report, until the run ends; where
+  reads are then outstanding and unanswered through that window, go on as for a stall. Where the run ends with
+  no stall confirmed, close the ticket: a rise shows no stall, and behind a new tenure, or behind a report
+  outside the row's filter or with no count, the row counts a new run and fires on its next flat window. The
   read of a client's reads is not available: neither a stall nor an idle owner is shown; record the flat entries,
   escalate to `{escalation_owner}` and stop, and step T2 does not run. Reads stayed unanswered and the owner-side
-  read is not available, or shows no work outstanding at this tenure's process: the stall is not shown at this
-  owner, and the owner is not shown idle either; record the report entries and the client-side read, escalate to
-  `{escalation_owner}` and stop, and step T2 does not run.
-- **Retry or reconcile:** the repeats the Deviation states, behind an idle diagnosis and once `health` reads
-  `healthy` again; otherwise none.
+  read is not available, shows no work outstanding at this tenure's process, or shows `pending` above zero with
+  `io` or `completions` risen inside the span: the stall is not shown at this owner, and the owner is not shown
+  idle either; record the report entries, the client-side read and the owner-side read where it was made,
+  escalate to `{escalation_owner}` and stop, and step T2 does not run.
+- **Retry or reconcile:** the repeats the Action and the Deviation state: behind an idle diagnosis, once
+  `health` reads `healthy` again and, as the third, on a return from step T2; otherwise none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report entries over the span with the baseline report's and the firing report's
   `sealed_at_us`; the client-side read of the reads for the shard that were outstanding inside it, with those
   left unanswered and the answers of the others; the owner-side read of the process's `pending`, `io` and
-  `completions`; and each repeat of the step behind an idle diagnosis.
+  `completions`; each take's counts with its time; and each repeat of the step.
 
 ### Step T2: Stop the stalled owner process
 
@@ -1669,7 +1677,8 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `completions`, held against the counts step T1 recorded. Make no stop where no read for the shard is
   outstanding and unanswered, where a read was answered behind step T1, where `pending` reads zero, or where
   `io` or `completions` rose above step T1's counts: an owner that went idle, or that answers or progresses,
-  behind step T1 is not stalled. Where one of the two reads cannot be made, escalate to
+  behind step T1 is not stalled; make no stop and return to step T1, which keeps the ticket open and repeats its
+  reads while the flat run lasts. Where one of the two reads cannot be made, escalate to
   `{escalation_owner}` and make no stop.
 - **Action:** stop the owner process: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this
   tree; see [RB-activation](RB-activation.md)). A stop request ends the serving loop `Exit::Stopped` after the
