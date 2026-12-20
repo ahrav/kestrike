@@ -16,9 +16,9 @@ use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, NAMED_ELSEWHERE, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums,
-    class_admitted, executable_sha256, fio_listed, fio_named, fio_of, fio_placed, guarded_lock,
-    guarded_lock_by, held_admitted, limit_admitted, misses_admitted, node_of, node_opened, printed,
-    procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
+    class_admitted, executable_sha256, fio_listed, fio_named, fio_named_by, fio_of, fio_placed,
+    guarded_lock, guarded_lock_by, held_admitted, limit_admitted, misses_admitted, node_of,
+    node_opened, printed, procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
 use super::measure_tests::{inputs, once_free, quoted};
@@ -1623,12 +1623,73 @@ fn a_mount_list_that_cannot_be_read_refuses_fio_s_variable_ahead_of_the_state_di
         assert_eq!(fio_listed(&named, Err(kind.into())), refused, "{kind:?}");
     }
     let source = include_str!("characterize.rs");
-    let read = "fio_listed(var, std::fs::read(MOUNTS))";
+    let read = "fio_listed(var, regular(list))";
     assert_eq!(source.matches(read).count(), 1, "the read handed over");
+    let named_at = "fio_named_by(var, Path::new(MOUNTS))";
+    assert_eq!(source.matches(named_at).count(), 1, "the list's own name");
+    assert_eq!(source.matches("std::fs::read(MOUNTS)").count(), 0);
     let (_, admission) = source.split_once("\nfn admission(").expect("the admission");
     let asked = admission.find("fio_named(var)?;").expect("the first read");
     let created = admission.find("settled(&inputs.state, 0)?;");
     assert!(asked < created.expect("the state directory's creation"));
+}
+
+/// The mount list is read through the cell's bounded reader of regular files, at 1 MiB, the bound `fio-run` holds its own reads of the list to: `fio-run` refuses a longer list behind the run's mark, so the preflight refuses it ahead of the state directory. A list of exactly the bound is taken and one of a byte more refuses fio's variable; both state their length at the open, so the longer one is refused by that length with no byte read.
+#[test]
+fn a_mount_list_at_the_runner_s_bound_is_taken_and_one_byte_above_it_refuses_fio_s_variable() {
+    const BOUND: usize = 1 << 20;
+    let held = Dir::new();
+    let fio = held.path().join("fio");
+    std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
+    let named = |_: &str| Some(fio.as_os_str().to_owned());
+    let (taken, refused) = (Ok(fio.clone()), Err("KESTRIKE_CELL_FIO".to_owned()));
+    let list = held.path().join("mountinfo");
+    let row = b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
+    let mut rows = row.repeat(BOUND / row.len() + 1);
+    rows.truncate(BOUND - 1);
+    rows.push(b'\n');
+
+    std::fs::write(&list, &rows).unwrap();
+    assert_eq!(std::fs::metadata(&list).unwrap().len(), BOUND as u64);
+    assert_eq!(fio_named_by(&named, &list), taken, "a list at the bound");
+    rows.push(b'\n');
+    std::fs::write(&list, &rows).unwrap();
+    assert_eq!(fio_named_by(&named, &list), refused, "one byte above it");
+    std::fs::write(&list, row).unwrap();
+    assert_eq!(fio_named_by(&named, &list), taken, "a short list");
+}
+
+/// An entry of another type than a regular file at the mount list's name refuses fio's variable, with no wait: a character device, which a plain read would take as an empty list; a link to a list the reader takes, which a plain read would follow; a FIFO with no writer, which a plain read would wait on; a directory; and a name with no entry.
+#[test]
+fn a_mount_list_that_is_no_regular_file_refuses_fio_s_variable_with_no_wait() {
+    let held = Dir::new();
+    let fio = held.path().join("fio");
+    std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
+    let named = |_: &str| Some(fio.as_os_str().to_owned());
+    let (taken, refused) = (Ok(fio.clone()), Err("KESTRIKE_CELL_FIO".to_owned()));
+    let list = held.path().join("mountinfo");
+    let row = b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
+    std::fs::write(&list, row).unwrap();
+    assert_eq!(fio_named_by(&named, &list), taken, "a regular file");
+
+    let null = Path::new("/dev/null");
+    assert_eq!(std::fs::read(null).ok(), Some(Vec::new()), "the premise");
+    assert_eq!(fio_named_by(&named, null), refused, "a character device");
+    let link = held.path().join("link");
+    std::os::unix::fs::symlink(&list, &link).unwrap();
+    assert_eq!(fio_named_by(&named, &link), refused, "a link to a list");
+    let fifo = held.path().join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `mkfifo` reads the NUL-terminated path `name` and keeps no pointer.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the FIFO");
+    assert_eq!(
+        fio_named_by(&named, &fifo),
+        refused,
+        "a FIFO with no writer"
+    );
+    assert_eq!(fio_named_by(&named, held.path()), refused, "a directory");
+    let absent = held.path().join("absent");
+    assert_eq!(fio_named_by(&named, &absent), refused, "no entry");
 }
 
 /// `Workload::parse` admits `0`, `0.0`, and `0.000000000` for `rates.miss_share`; `misses_admitted` rejects all three but accepts `0.000000001`.
