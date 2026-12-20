@@ -10,7 +10,9 @@ block device.
   adding types or helpers. Name the safety invariant each protocol change preserves.
 - After Rust changes, run
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
-  then only the tests for the changed code and `/doc-rigor`. Select tests by
+  then only the tests for the changed code and `/doc-rigor`, a skill of the
+  session's own: a session that has none by that name reads the change's
+  comments against `docs/agents/comments.md` instead. Select tests by
   the crate and module touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
