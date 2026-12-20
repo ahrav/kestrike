@@ -1,8 +1,16 @@
 //! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, and a refused row that is let through reaches the engine's own refusal.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 use super::super::bringup_tests;
+use super::super::burst::Burst;
+use super::super::dataplane::SOURCE_PORTS;
+use super::super::ena::EnaPort;
+use super::super::env::EnvError;
+use super::super::env::init_tests::scripted;
+use super::super::wire::{Station, Wire, WireError};
 use super::config::{
     Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Valid,
 };
@@ -113,6 +121,36 @@ pub(super) const ROWS: &[Row] = &[
         bound: "a teardown deadline of no time",
         field: "dataplane.teardown",
         change: |config| config.dataplane.teardown = std::time::Duration::ZERO,
+    },
+    Row {
+        bound: "a base port whose last source port is past the port numbers",
+        field: "dataplane.port",
+        change: |config| config.dataplane.port = PAST_LAST_PORT,
+    },
+    Row {
+        bound: "a peer's base port whose last source port is past the port numbers",
+        field: "dataplane.peers",
+        change: |config| config.dataplane.peers[0].1 = PAST_LAST_PORT,
+    },
+    Row {
+        bound: "a hugepage directory that is not UTF-8",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = not_utf8(),
+    },
+    Row {
+        bound: "a hugepage directory with a NUL byte inside",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = PathBuf::from(NUL_INSIDE),
+    },
+    Row {
+        bound: "a relative hugepage directory",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = PathBuf::from(RELATIVE),
+    },
+    Row {
+        bound: "a batch whose retained state the burst cannot size",
+        field: "dataplane.batch",
+        change: |config| config.dataplane.batch = usize::MAX,
     },
     Row {
         bound: "no pool",
@@ -293,6 +331,29 @@ pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
         .iter_mut()
         .find(|pool| pool.kind == kind);
     pool.expect("a pool of the kind").buffer_len = buffer_len;
+}
+
+/// The first base port whose last source port is no port number: one above the last base port that holds every source port.
+const PAST_LAST_PORT: u16 = u16::MAX - (SOURCE_PORTS - 1) + 1;
+
+/// An absolute hugepage directory with a NUL byte inside, which no C string holds.
+const NUL_INSIDE: &str = "/dev/huge\0pages";
+/// A hugepage directory that names no root.
+const RELATIVE: &str = "dev/hugepages";
+
+/// An absolute hugepage directory whose bytes are no UTF-8.
+fn not_utf8() -> PathBuf {
+    PathBuf::from(OsString::from_vec(b"/dev/huge\xffpages".to_vec()))
+}
+
+/// A station of the wire at `ip` whose source ports start at `port`, as many as the dataplane sends from.
+fn station(ip: [u8; 4], port: u16) -> Station {
+    Station {
+        mac: [2, 0, 0, 0, 0, ip[3]],
+        ip,
+        port,
+        ports: SOURCE_PORTS,
+    }
 }
 
 /// Gives `config`'s client a batch of `batch` datagrams inside a reserve that holds it and a receive pool that holds the reserve.
@@ -1019,4 +1080,129 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
         prior,
         "a refused debit leaves the use unchanged"
     );
+}
+
+/// What the wire's own construction says of `config`'s base ports: the stage's refusal, asked directly, over stations at the configuration's local port and at each peer's.
+fn wired(config: &Config) -> Result<(), WireError> {
+    let dataplane = &config.dataplane;
+    let peers: Vec<Station> = (dataplane.peers.iter())
+        .map(|&(ip, port)| station(ip.octets(), port))
+        .collect();
+    let local = station([10, 0, 2, 1], dataplane.port);
+    Wire::new(local, &peers, &mut EngineBudget::unlimited()).map(drop)
+}
+
+/// A base port is judged at load as the wire judges it, by the wire's own predicate: the last base port that holds every source port passes the checks and the wire's construction, for this host, for a peer and for both, and one above it is refused by both, at load by the field of the port that is past the range, the local one first.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_base_port_is_refused_one_above_the_last_with_every_source_port_at_load_and_by_the_wire() {
+    let last = u16::MAX - (SOURCE_PORTS - 1);
+    assert_eq!(last, 65_528, "the last base port with every source port");
+    assert_eq!(PAST_LAST_PORT, last + 1);
+    let fixture = config().dataplane;
+    let (local, peer) = (fixture.port, fixture.peers[0].1);
+    let ported = |local: u16, peer: u16| {
+        let mut config = config();
+        (config.dataplane.port, config.dataplane.peers[0].1) = (local, peer);
+        let wire = wired(&config);
+        (config.validate().map(drop), wire)
+    };
+    for admitted in [(last, peer), (local, last), (last, last)] {
+        let (local, peer) = admitted;
+        assert_eq!(ported(local, peer), (Ok(()), Ok(())), "{admitted:?}");
+    }
+    assert_eq!(
+        ported(last + 1, peer),
+        (Err(ConfigError::Port), Err(WireError::Ports))
+    );
+    assert_eq!(
+        ported(local, last + 1),
+        (Err(ConfigError::PeerPort), Err(WireError::Ports))
+    );
+    assert_eq!(
+        ported(last + 1, last + 1),
+        (Err(ConfigError::Port), Err(WireError::Ports)),
+        "the first failing check decides"
+    );
+    assert_eq!(ConfigError::Port.field(), "dataplane.port");
+    assert_eq!(ConfigError::PeerPort.field(), "dataplane.peers");
+}
+
+/// A hugepage directory is judged at load by its form alone. The fixture's absolute UTF-8 directory passes the checks and the environment's initialization over its scripted steps. A directory whose bytes are no UTF-8, or that holds a NUL byte, is refused by the initialization ahead of its first step and at load by its field, through the one function both call. A relative directory is refused at load, and the same directory named from the root passes. Whether a directory exists and is a hugepage mount is the initialization's to find and no part of this case.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initialization_too() {
+    let loaded = |dir: &Path| {
+        let mut config = config();
+        config.dataplane.hugepage_dir = dir.to_owned();
+        config.validate().map(drop)
+    };
+    let fixture = config().dataplane.hugepage_dir;
+    assert!(fixture.is_absolute() && fixture.to_str().is_some());
+    assert_eq!(loaded(&fixture), Ok(()));
+    let (started, steps) = scripted(&fixture);
+    assert_eq!(started, Ok(()));
+    assert!(steps > 0, "the initialization ran its steps");
+    for dir in [not_utf8(), PathBuf::from(NUL_INSIDE)] {
+        assert!(dir.is_absolute(), "the encoding alone is refused: {dir:?}");
+        assert_eq!(scripted(&dir), (Err(EnvError::Config), 0), "{dir:?}");
+        let refused = loaded(&dir).expect_err("the encoding is refused at load");
+        assert_eq!(refused, ConfigError::HugepageDir, "{dir:?}");
+        assert_eq!(refused.field(), "dataplane.hugepage_dir");
+    }
+    let relative = Path::new(RELATIVE);
+    assert_eq!(loaded(relative), Err(ConfigError::HugepageDir));
+    assert_eq!(
+        loaded(&Path::new("/").join(relative)),
+        Ok(()),
+        "the same directory from the root passes"
+    );
+}
+
+/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the checks and the next is refused naming `dataplane.batch`. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_state() {
+    let fixture = config().dataplane;
+    let sources = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = fixture.pools.iter().find(sources);
+    let translations = pool.expect("a read-response pool").count as usize;
+    assert_ne!(
+        translations, fixture.descriptors as usize,
+        "premise: the limit tells the pool's count from the descriptors'"
+    );
+    let peers = fixture.peers.len();
+    let sized = |batch| Burst::<EnaPort<'_>>::charge(translations, peers, batch).is_some();
+    // The state grows with the batch, so a bisection finds the largest batch the burst sizes.
+    let (mut largest, mut past) = (0, usize::MAX);
+    assert!(sized(largest) && !sized(past));
+    while past - largest > 1 {
+        let middle = largest + (past - largest) / 2;
+        if sized(middle) {
+            largest = middle;
+        } else {
+            past = middle;
+        }
+    }
+    let loaded = |batch: usize| {
+        let mut config = config();
+        config.dataplane.batch = batch;
+        config.validate().map(drop)
+    };
+    assert_eq!(loaded(largest), Ok(()));
+    let refused = loaded(past).expect_err("the first batch the burst cannot size");
+    assert_eq!(refused, ConfigError::DataplaneBatch);
+    assert_eq!(refused.field(), "dataplane.batch");
+    for batch in [0, 65_535, 65_536] {
+        assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
+    }
 }

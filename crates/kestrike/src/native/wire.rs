@@ -133,6 +133,11 @@ pub enum WireError {
     Budget(EngineBudgetExceeded),
 }
 
+/// Whether `ports` consecutive UDP ports that start at `port` are port numbers: at least one port, and the last of them within `u16`. [`Wire::new`] refuses a station outside it as [`WireError::Ports`], and a caller that refuses a configuration ahead of the wire's stage asks this same question and copies no bound.
+pub(crate) fn ports_in_range(port: u16, ports: u16) -> bool {
+    ports > 0 && port.checked_add(ports - 1).is_some()
+}
+
 impl<'c> Wire<'c> {
     /// The addressing of `local` and its `peers`, indexed by [`PeerId`],
     /// charging its source table and header templates to `budget`.
@@ -150,9 +155,7 @@ impl<'c> Wire<'c> {
         peers: &'c [Station],
         budget: &mut EngineBudget,
     ) -> Result<Self, WireError> {
-        let ranges = |station: &Station| {
-            station.ports > 0 && station.port.checked_add(station.ports - 1).is_some()
-        };
+        let ranges = |station: &Station| ports_in_range(station.port, station.ports);
         if !ranges(&local) || !peers.iter().all(ranges) {
             return Err(WireError::Ports);
         }

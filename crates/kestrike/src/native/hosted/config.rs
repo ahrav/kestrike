@@ -3,22 +3,26 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
-//! Some refusals are not this module's. Two are the engine client's alone, made inside its own construction on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither. The first needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check of the engine's that a start can call: `fetch.boxes` below the fetch window as the fetch core clamps it, or above the receive pool's data capacity. The bring-up's payload pool refuses a zero descriptor count at its own stage, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
+//! Some refusals are not this module's. Two are the engine client's alone, made inside its own construction on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither. The first needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check of the engine's that a start can call: `fetch.boxes` below the fetch window as the fetch core clamps it, or above the receive pool's data capacity. The hugepage directory is judged here by its form alone: whether the directory exists and is a hugepage mount is the environment's initialization's to find, behind the reservation. The bring-up's payload pool refuses a zero descriptor count at its own stage, its burst a batch of zero, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use super::super::bringup::DataplaneConfig;
+use super::super::burst::Burst;
+use super::super::dataplane::SOURCE_PORTS;
 use super::super::dma::DmaPolicy;
-use super::super::ena::holds_frame;
+use super::super::ena::{EnaPort, holds_frame};
+use super::super::env::hugedir;
 use super::super::mempool::mbuf_room;
+use super::super::wire::ports_in_range;
 use super::lock::WAITER_BYTES;
 use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, SessionPolicy};
@@ -207,6 +211,14 @@ pub enum ConfigError {
     Recovery,
     /// The deadline of the release's watched steps is zero. The teardown watchdog reads a zero deadline as passed at its first check, so a release that runs as it should would be held there and containment asked for.
     Teardown,
+    /// This host's base UDP port leaves no room for its source ports: the last of the [`SOURCE_PORTS`] consecutive ports that start there is no port number. The wire's own construction refuses the same range at its stage, behind the reservation; this refusal comes ahead of any native step, from the wire's own predicate.
+    Port,
+    /// A peer's base UDP port leaves no room for its source ports, by the same predicate.
+    PeerPort,
+    /// The hugepage directory is a relative path, or one the environment's initialization cannot hand the native library: its bytes are no UTF-8, or hold a NUL byte. The encoding is judged by the function the initialization itself calls. Whether the directory exists and is a hugepage mount stays the initialization's to find.
+    HugepageDir,
+    /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero stays the burst's to refuse.
+    DataplaneBatch,
     /// The mappings path is relative or names no `mappings` file; or, at the start, the lock of its directory could not be taken, the file could not be read, or it records another host's or another boot's devices, as the text says.
     Mappings(String),
     /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
@@ -256,6 +268,10 @@ impl ConfigError {
             Self::Arena(_) => "dataplane.pools",
             Self::Recovery => "dataplane.recovery",
             Self::Teardown => "dataplane.teardown",
+            Self::Port => "dataplane.port",
+            Self::PeerPort => "dataplane.peers",
+            Self::HugepageDir => "dataplane.hugepage_dir",
+            Self::DataplaneBatch => "dataplane.batch",
             Self::Mappings(_) => "mappings",
             Self::Clients => "clients",
             Self::Peers => "dataplane.peers",
@@ -358,6 +374,25 @@ impl Config {
         }
         if self.dataplane.teardown.is_zero() {
             return Err(ConfigError::Teardown);
+        }
+        // CALLED, NOT COPIED: the wire's stage refuses a station whose source ports pass the port numbers; the same predicate, with the dataplane's own count of source ports, refuses it here.
+        if !ports_in_range(self.dataplane.port, SOURCE_PORTS) {
+            return Err(ConfigError::Port);
+        }
+        let ranged = |&(_, port): &(Ipv4Addr, u16)| ports_in_range(port, SOURCE_PORTS);
+        if !self.dataplane.peers.iter().all(ranged) {
+            return Err(ConfigError::PeerPort);
+        }
+        // The path's form alone: a relative directory is refused as the configuration's loader refuses it, and the encoding by the function the environment's initialization calls. Its existence and its mount are the initialization's.
+        let hugepages = &self.dataplane.hugepage_dir;
+        if !hugepages.is_absolute() || hugedir(hugepages).is_none() {
+            return Err(ConfigError::HugepageDir);
+        }
+        // The burst's payload descriptors reference the `ReadResponse` pool, so its retained state is sized by that pool's count, the peers and the batch; the burst's own charge says whether it can be formed.
+        let translations = arena.pool(PoolKind::ReadResponse).count as usize;
+        let (peers, batch) = (self.dataplane.peers.len(), self.dataplane.batch);
+        if Burst::<EnaPort<'_>>::charge(translations, peers, batch).is_none() {
+            return Err(ConfigError::DataplaneBatch);
         }
         if !self.mappings.is_absolute() || !crate::soak::names_mappings(&self.mappings) {
             let refusal = format!(

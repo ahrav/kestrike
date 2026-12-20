@@ -76,6 +76,11 @@ pub enum EnvError {
     Core { expected: u32, found: u32 },
 }
 
+/// The hugepage directory as the C string the native initialization takes, or `None` for a path that is no UTF-8 or holds a NUL byte, which the initialization refuses as [`EnvError::Config`] ahead of its first step. A caller that refuses a configuration ahead of the environment's stage asks this same question and copies no rule of the encoding.
+pub(crate) fn hugedir(path: &Path) -> Option<CString> {
+    path.to_str().and_then(|dir| CString::new(dir).ok())
+}
+
 /// A finish that stopped short of finalizing the environment, or whose
 /// watchdog had expired when the environment finalizer returned. A refusal
 /// returns the environment live and unchanged, and a later finish with no
@@ -568,11 +573,7 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let dir = config
-            .hugepage_dir
-            .to_str()
-            .and_then(|dir| CString::new(dir).ok())
-            .ok_or(EnvError::Config)?;
+        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }
@@ -759,7 +760,7 @@ impl Environment {
 
 #[cfg(test)]
 #[path = "env_init_tests.rs"]
-mod init_tests;
+pub(crate) mod init_tests;
 
 #[cfg(test)]
 mod tests {

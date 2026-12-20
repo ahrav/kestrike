@@ -179,6 +179,18 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     }
 }
 
+/// Runs the environment's initialization over the scripted steps with `hugepage_dir` as its hugepage directory, and returns its result with the count of the steps it called.
+pub(crate) fn scripted(hugepage_dir: &Path) -> (Result<(), EnvError>, usize) {
+    let mut script = Script::healthy(CORE);
+    let latch = Arc::clone(&script.latch);
+    let config = EnvConfig {
+        hugepage_dir,
+        ..config(&[])
+    };
+    let observed = attempt(&config, &latch, &mut script);
+    (observed.result, observed.steps.len())
+}
+
 struct Case {
     name: &'static str,
     script: Script,
