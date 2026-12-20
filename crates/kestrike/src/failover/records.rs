@@ -32,6 +32,10 @@
 //! shard refuses with [`CodecError::Field`]. A rule below that reads whether format 2 expresses a record, or whether a
 //! record needs format 3, reads the record's events alone.
 //!
+//! ROLLBACK-MARK: a TAKEOVER-FENCE mark is a detach event with no instance that immediately follows its host's ended
+//! or gone entry, in the same formats. A reader of a host's raw latest event (`VolumeRecord::latest`) reads the mark
+//! as that host's detach.
+//!
 //! Invariants owned here:
 //!
 //! - SUCCESSOR-RULES: a shard record keeps its shard, page count `B`, page cap `C_page` and store namespace from
@@ -1860,7 +1864,8 @@ impl VolumeRecord {
 
     /// Yields indices of instance-bound `Gone` entries removable when `host` gets a new `Attach`. The iterator skips
     /// another host's final `Gone` entry when that host's preceding event has a kind in `KINDS`: removal would make
-    /// that event the host's latest.
+    /// that event the host's latest. The iterator retains another host's nonfinal `Gone` entry when its sequence
+    /// matches the sequence returned by [`VolumeRecord::latest_entry`] for that host.
     pub(crate) fn removable_gone(&self, host: Host) -> impl Iterator<Item = usize> + '_ {
         self.events
             .iter()
@@ -1869,13 +1874,15 @@ impl VolumeRecord {
                 let last = self.events[at + 1..]
                     .iter()
                     .all(|later| later.host != event.host);
+                let behind_mark = !last
+                    && (self.latest_entry(event.host)).is_some_and(|(seq, _)| seq == event.seq);
                 let exposed = self.events[..at]
                     .iter()
                     .rfind(|earlier| earlier.host == event.host)
                     .is_some_and(|earlier| KINDS.contains(&earlier.kind));
                 event.kind == EventKind::Gone
                     && event.instance.is_some()
-                    && (event.host == host || !last || !exposed)
+                    && (event.host == host || (!behind_mark && (!last || !exposed)))
             })
             .map(|(at, _)| at)
     }
@@ -6142,6 +6149,33 @@ mod tests {
             );
             Ok(Some(written))
         });
+    }
+
+    #[test]
+    fn a_gone_entry_behind_a_fence_mark_stays_through_another_hosts_shed() {
+        let marked = VolumeRecord {
+            next: 4,
+            forced: false,
+            fence: 0,
+            pairs: Vec::new(),
+            events: vec![
+                entry(0, EventKind::Attach, 12, ERA, Some("i-0000000c")),
+                entry(1, EventKind::Gone, 13, ERA, Some("i-0000000d")),
+                entry(2, EventKind::Detach, 13, ERA, None),
+                entry(3, EventKind::Gone, 15, ERA, Some("i-0000000f")),
+            ],
+            ..volume()
+        };
+        assert_eq!(VolumeRecord::decode(&marked.encode()), Ok(marked.clone()));
+        assert_eq!(marked.latest_entry(host(13)).map(|(seq, _)| seq), Some(1));
+        assert_eq!(marked.removable_gone(host(14)).collect::<Vec<_>>(), [3]);
+        assert_eq!(marked.removable_gone(host(13)).collect::<Vec<_>>(), [1, 3]);
+        let mut shed = marked.clone();
+        shed.events.remove(3);
+        assert!(!crate::failover::standbys::own_entry_closed(
+            &shed,
+            host(13)
+        ));
     }
 
     #[test]

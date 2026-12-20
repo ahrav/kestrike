@@ -245,6 +245,7 @@ impl Scene {
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
+                held_us: 0,
             })
             .collect();
         let shards = (self.shards.iter())

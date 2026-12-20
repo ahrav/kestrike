@@ -452,7 +452,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             DetachReply::Unknown => (Verdict::Wait(Reason::Unknown), Reclaim::DetachUnknown),
         };
-        match owner && self.fence_due(tick, (volume, seq)) {
+        let marked = owner && records.active.deposed(host).is_some();
+        match marked || (owner && self.fence_due(tick, (volume, seq))) {
             true => (Verdict::Alarm(Reason::Fence), Some(reclaim)),
             false => (verdict, Some(reclaim)),
         }
@@ -535,6 +536,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.clean.remove(&(volume, seq));
             return (Verdict::Alarm(Reason::Foreign), None);
         }
+        let kept = self.clean.get(&(volume, seq));
+        if owner && kept.is_some_and(|kept| kept.ids.iter().any(unrecorded)) {
+            self.clean.remove(&(volume, seq));
+        }
         let Some(kept) = self.clean.get(&(volume, seq)) else {
             let kept = Kept {
                 shard,
@@ -551,6 +556,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if owner {
             return self.mark(
                 gate,
+                tick,
                 &record,
                 (seq, instance),
                 (at, ids, &peers),
@@ -633,6 +639,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn mark(
         &mut self,
         gate: &StandbyGate,
+        tick: &Tick<'_>,
         record: &ShardRecord,
         (seq, instance): (u32, InstanceId),
         (at, ids, peers): (u64, &[String], &[Peer]),
@@ -669,6 +676,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.clean.remove(&(volume, seq));
                 self.deposing.remove(&(volume, seq));
                 (Verdict::Advance, None)
+            }
+            Err(ReconcileError::Conflict) => {
+                self.telemetry.events.failed(ReconcileError::Conflict);
+                let entry = (volume, seq, record.shard);
+                (self.fencing(tick, true, entry, Reason::Moved), None)
             }
             Err(error) => (self.failed(error), None),
         }

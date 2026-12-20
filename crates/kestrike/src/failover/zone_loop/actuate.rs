@@ -339,6 +339,9 @@ pub enum Reason {
     Attacher,
     /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
     Fence,
+    /// TAKEOVER-FENCE: the volume record holds at least `MAX_EVENTS` events and `removable_gone(owner)` is empty, so
+    /// the plan refuses the owner's `End` (`Plan::capped`).
+    EntryCap,
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
@@ -1015,7 +1018,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             reclaim: None,
             replaced: None,
         });
-        Ok(outcomes.into_iter().flatten().chain(refused).collect())
+        let capped = survey.plan().capped.iter().map(|&step| Outcome {
+            step,
+            verdict: Verdict::Alarm(Reason::EntryCap),
+            reply: None,
+            reclaim: None,
+            replaced: None,
+        });
+        Ok(outcomes
+            .into_iter()
+            .flatten()
+            .chain(refused)
+            .chain(capped)
+            .collect())
     }
 
     /// Feeds a `Reconciler` step's error to the status's events and returns its verdict.
