@@ -3198,7 +3198,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (
                 // `all` holds over no shard: a run with no stalled shard refused no nomination.
                 !volumes.stalled.is_empty()
-                    && (volumes.stalled.iter()).all(|&shard| refused_stale(report, shard)),
+                    && (volumes.stalled.iter()).all(|&shard| {
+                        let window = (volumes.stall_versions.iter()).find(|&&(of, ..)| of == shard);
+                        window.is_some_and(|&(_, from, until)| {
+                            refused_stale(report, shard, (from, until))
+                        })
+                    }),
                 STALE_NOMINATIONS,
             ),
         ],
@@ -6515,7 +6520,15 @@ pub(crate) fn moved_in_stall(
 /// restart's bump wrote, and consumed a nomination, addressed to its host for the shard, standing on the list of
 /// addresses and sent no later than the round the period ended in, whose target names the record ahead of that
 /// bump.
-fn refused_stale(report: &super::Report, shard: u32) -> bool {
+///
+/// `window` is the shard's stall, as [`VolumeLog::stall_versions`](super::volumes::VolumeLog::stall_versions)
+/// keeps it. The record that bump wrote stands inside it, so a refusal behind a bump ahead of the stall, the
+/// boot's among them, earns nothing.
+fn refused_stale(
+    report: &super::Report,
+    shard: u32,
+    (from, until): (usize, Option<usize>),
+) -> bool {
     use crate::failover::flip;
     use crate::failover::retire::Target;
     let log = &report.hosts;
@@ -6533,6 +6546,7 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
         return false;
     };
     let kept = versions.iter().all(|v| v.owner == versions[0].owner);
+    let stall = from..until.unwrap_or(versions.len());
     let borne = |attempt: &Attempt, (round, host): (u64, u64)| {
         let stopped = (attempt.round, attempt.host) == (round, host)
             && attempt.refused.as_deref() == Some("Stopped")
@@ -6540,8 +6554,9 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
         stopped
             && attempt.consumed.is_some_and(|consumed| {
                 let (sent, addressed, of, target) = consumed.nomination;
-                let behind_bump = versions.windows(2).any(|edge| {
-                    flip::bumped(&edge[0]).ok() == Some(edge[1])
+                let behind_bump = versions.windows(2).enumerate().any(|(read, edge)| {
+                    stall.contains(&(read + 1))
+                        && flip::bumped(&edge[0]).ok() == Some(edge[1])
                         && Target::of(&edge[0]) == target
                         && consumed.read.map(|read| Target::of(&read)) == Some(Target::of(&edge[1]))
                 });

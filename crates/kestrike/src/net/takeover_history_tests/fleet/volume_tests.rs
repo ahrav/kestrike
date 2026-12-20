@@ -272,6 +272,25 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         r.hosts.addressed_witnesses[0] = consumed.nomination;
     });
     assert_eq!(late_send, missing(hosts::STALE_NOMINATIONS));
+    // The bump that a refusal stands behind lies in the shard's stall window. A refusal whose nomination names the
+    // seed record and whose period read the boot's bump stands behind a bump ahead of the stall, and a window
+    // moved to the empty interval at the history's end holds no bump: each reads the witness missing.
+    let seeded = altered(&served, |r| {
+        let versions = history(r, S3);
+        let (seed, boot) = (versions[0], versions[1]);
+        assert_eq!(crate::failover::flip::bumped(&seed).ok(), Some(boot));
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.nomination.3 = crate::failover::retire::Target::of(&seed);
+        consumed.read = Some(boot);
+        r.hosts.addressed_witnesses[0] = consumed.nomination;
+    });
+    assert_eq!(seeded, missing(hosts::STALE_NOMINATIONS));
+    let emptied = altered(&served, |r| {
+        let end = history(r, S3).len();
+        let window = &mut r.volumes.stall_versions[0];
+        (window.1, window.2) = (end, Some(end));
+    });
+    assert_eq!(emptied, missing(hosts::STALE_NOMINATIONS));
     let taken = passing(&Config::impaired_reread(1));
     let unnamed = altered(&taken, |r| r.hosts.addressed_witnesses.clear());
     assert_eq!(unnamed, missing(hosts::CURRENT_TAKEOVER));
