@@ -7979,7 +7979,7 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
-            assert_eq!(recovery.share.bytes, 32_768, "root {root} s{at}");
+            assert_eq!(recovery.share.bytes, 36_864, "root {root} s{at}");
             assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
@@ -7994,9 +7994,9 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(within, &Verdict::Pass, "root {root}");
         let used = &limited.evidence.host_use;
         let h3 = used.iter().find(|used| used.host.get() == H3);
-        assert_eq!(h3.map(|used| used.peak_bytes), Some(65_536), "root {root}");
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(73_728), "root {root}");
         let most = used.iter().map(|used| used.peak_bytes).max();
-        assert_eq!(most, Some(65_536), "root {root}: {used:?}");
+        assert_eq!(most, Some(73_728), "root {root}: {used:?}");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = limited.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.owners);
@@ -8022,13 +8022,13 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     assert!(report.hosts.overlapped >= 1, "{}", report.summary());
     let loads = h3_takeovers(&report);
     for (at, recovery) in loads.iter().enumerate() {
-        assert_eq!(recovery.share.bytes, 32_768, "s{at}");
+        assert_eq!(recovery.share.bytes, 36_864, "s{at}");
         assert_eq!(
             recovery.saturated, 0,
             "s{at} met a refused window under the bypass: {recovery:?}"
         );
     }
-    let at_host = format!("host {H3} share 32768 over 3");
+    let at_host = format!("host {H3} share 36864 over 3");
     assert_eq!(
         oracles::meets_limiter(&loads),
         Verdict::Fail(unrefused, at_host)
@@ -8719,7 +8719,7 @@ fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charg
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
         let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
-        assert_eq!(refused.share.bytes, 32_768, "root {root}");
+        assert_eq!(refused.share.bytes, 36_864, "root {root}");
         assert!(refused.saturated > 0, "root {root}: {refused:?}");
         let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
@@ -16171,7 +16171,12 @@ fn overlapping_takeover_loads_report_the_rounds_until_their_own_sessions_became_
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!(report.hosts.overlapped, 1);
     let rounds = [0, 1, 2].map(|at| report.shards[at].recoveries.last().unwrap().rounds);
-    assert_eq!(rounds, [24, 24, 24], "{}", report.summary());
+    assert_eq!(
+        rounds,
+        [25, 25, 25],
+        "each load reads its suffix's tail once more, one round: {}",
+        report.summary()
+    );
 }
 
 /// A recovery's sweep logs its row (`HostLog::sweeps`) from the hosts' start on, whatever round they started in.

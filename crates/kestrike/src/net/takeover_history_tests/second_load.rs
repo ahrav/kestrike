@@ -237,8 +237,8 @@ fn attached_under_a_corrupt_read<'w>(
     let ended = !serving.owner.readiness().initializing();
     assert!(ended, "premise: C's bootstrap finished");
     assert_eq!(
-        armed, 1,
-        "premise: one read of C's bootstrap was armed with the fault"
+        armed, 2,
+        "premise: the read of C's bootstrap and its second read of the failed unit were armed with the fault"
     );
     let kept = world.unit(unit) == at_rest;
     assert!(kept, "premise: the media keep unit {unit}'s bytes");

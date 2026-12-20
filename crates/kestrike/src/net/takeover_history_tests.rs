@@ -1019,10 +1019,12 @@ impl World {
             let per_unit = (IO_UNIT / 512) as u32;
             let units = first..first + sectors.div_ceil(per_unit);
             let listed = |(unit, _): &(u32, Lie)| op == 0 && units.contains(unit);
-            let Some(at) = self.lies.iter().position(listed) else {
+            let Some(&(unit, lie)) = self.lies.iter().find(|lie| listed(lie)) else {
                 continue;
             };
-            let (unit, lie) = self.lies.remove(at);
+            if self.lied.iter().any(|&(_, armed, _)| armed == ordinal) {
+                continue;
+            }
             assert_eq!(
                 (first, sectors),
                 (unit, per_unit),
@@ -1053,11 +1055,15 @@ impl World {
     /// media are the ones the arming found. Returns the units of the lies it checked, in arming order, for the
     /// damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
-        let unread = &self.lies;
+        let armed = |(unit, _): &(u32, Lie)| self.lied.iter().any(|(at, ..)| at == unit);
+        let unread: Vec<(u32, Lie)> = (self.lies.iter().copied())
+            .filter(|lie| !armed(lie))
+            .collect();
         assert!(
             unread.is_empty(),
             "the bootstrap read no unit of {unread:?} with its lie armed"
         );
+        self.lies.clear();
         if self.lied.is_empty() {
             return Vec::new();
         }
@@ -1073,8 +1079,13 @@ impl World {
                 "unit {unit} keeps its bytes on the media"
             );
         }
-        let checked = std::mem::take(&mut self.lied).into_iter();
-        checked.map(|(unit, ..)| unit).collect()
+        let mut units: Vec<u32> = Vec::new();
+        for (unit, ..) in std::mem::take(&mut self.lied) {
+            if !units.contains(&unit) {
+                units.push(unit);
+            }
+        }
+        units
     }
 
     /// Lands again every write attempt of A that wrote device unit `unit`, in A's order.
