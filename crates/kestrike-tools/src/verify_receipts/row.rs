@@ -941,7 +941,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
 /// run's one temporary directory, by [`temporary`], the files of the checker jobs that the
-/// admission reads, the catalog's admission, the project file, the arm's plan, which reads the target of exact
+/// admission reads, the catalog's admission, the judge's record, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
@@ -997,7 +997,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// command's environment and its process name differently, that stands inside
 /// the tree, one of its Git directories or the stored evidence, or whose name another user
 /// can replace, by [`temporary`],
-/// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
+/// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; a
+/// judge that selects a record that the catalog lacks or holds under another job than the
+/// judge's, for every arm and ahead of the live judgment; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
@@ -1148,6 +1150,26 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         if record(&checkout.catalog, assumed)?.is_none() {
             return Err(refusal(format!(
                 "the row {id} assumes the record {assumed}, which the catalog lacks"
+            )));
+        }
+    }
+    // The record that a judge selects is a record of the judge's own job. The live judgment
+    // takes a refusal of the whole lane run ahead of its look into the records that the run
+    // judged, so a run that stopped would end as incomplete, with a receipt, a row whose
+    // judge selects a record that the catalog lacks or that another lane judges.
+    if let Some(own) = asked.record() {
+        let lane = match record(&checkout.catalog, own)? {
+            Some(Value::Object(held)) => text(held, "job"),
+            _ => {
+                return Err(refusal(format!(
+                    "the judge of the row {id} selects the record {own}, which the catalog lacks"
+                )));
+            }
+        };
+        if lane != Some(job) {
+            return Err(refusal(format!(
+                "the judge of the row {id} selects the record {own}, which is no record of the job {job}: the catalog holds it under {}",
+                lane.map_or("no job".to_owned(), |lane| format!("the job {lane}"))
             )));
         }
     }

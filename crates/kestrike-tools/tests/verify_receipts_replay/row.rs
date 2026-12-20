@@ -171,6 +171,7 @@ const TWO: &str = "e-unit-two-holds";
 const UNITS: &str = "e-units-pass";
 const GUEST: &str = "e-guest-binds";
 const OTHER_JOB: &str = "e-ledger-one";
+const ABSENT: &str = "e-names-a-record-the-catalog-lacks";
 const ASSUMES: &str = "e-assumes-the-interpreter";
 const ASSUMES_NONE: &str = "e-assumes-no-record";
 const ASSUMES_PROVED: &str = "e-assumes-while-proved";
@@ -324,7 +325,7 @@ fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &st
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
-/// another job, three that assume a record, one whose assumptions are a text, one that
+/// another job and one on a record that the catalog lacks, three that assume a record, one whose assumptions are a text, one that
 /// assumes an id of two entries, one that assumes an id with a rooted part behind a colon and
 /// one that assumes an id that opens with `/`, one whose
 /// mutant holds no expected text, two whose judge names its project file and one that names a
@@ -362,6 +363,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(UNITS, tests(UNITS, "--test unit::two --test unit::one")),
         plain(GUEST, tests(GUEST, "--test unit::one --test guest::binds")),
         plain(OTHER_JOB, record(OTHER_JOB, "ledger-one")),
+        plain(ABSENT, record(ABSENT, "no-such-record")),
         assumes(ASSUMES, "sampled", ASSUMED),
         assumes(ASSUMES_NONE, "sampled", UNRESOLVED),
         assumes(ASSUMES_PROVED, "proved", ASSUMED),
@@ -2274,9 +2276,17 @@ const CASES: &[Case] = &[
         shows: "no credit without a judgment: exit 0 on passed-over refusals alone, for exact tests as for a record",
         evidence: SELECTION, row: UNITS,
         said: "replay lib: workspace selection-refused: the saved judgment refused; no refusal names the row's selection", ..REFUSED },
-    Case { name: "a record the run did not judge",
-        shows: "no credit without a judgment: exit 0 on a record the run did not judge",
-        row: OTHER_JOB, said: "ledger-one: workspace unjudged: the lane's run did not judge the record", ..REFUSED },
+    Case { name: "a record of another job than the judge's",
+        shows: "no credit without a judgment: exit 0 on a record the run did not judge: the judge selects a record that the catalog holds under another job, which the lane's run judges under no name; exit 2 ahead of the live judgment",
+        row: OTHER_JOB, said: "selects the record ledger-one, which is no record of the job workspace", ..REFUSED },
+    Case { name: "a record of another job than the judge's, over a lane run that was cancelled",
+        shows: "no credit without a judgment: an incomplete receipt for a row that names no record of its lane: the cancelled run's refusal names no record and stands ahead of the look into the records the run judged, so the row would end at exit 3 with a receipt; the record is held to the judge's job ahead of the live judgment; exit 2 and no receipt",
+        row: OTHER_JOB, evidence: CANCELLED,
+        said: "selects the record ledger-one, which is no record of the job workspace", ..REFUSED },
+    Case { name: "a record that the catalog lacks, over a lane run that was cancelled",
+        shows: "no credit without a judgment: an incomplete receipt for a row whose record no catalog holds: the judge's record is looked up ahead of the live judgment, for every arm; exit 2 and no receipt",
+        row: ABSENT, evidence: CANCELLED,
+        said: "selects the record no-such-record, which the catalog lacks", ..REFUSED },
     Case { name: "a receipt of another revision",
         shows: "one full commit: the evidence's revision is not the head",
         revision: Some(OTHER_REVISION),
