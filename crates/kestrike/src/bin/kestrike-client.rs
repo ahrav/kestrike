@@ -61,7 +61,9 @@
 //! checks, ahead of every stage: one `--peer`, and a `read-response` pool
 //! of at least one buffer of 8,192 bytes or more beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
-//! record whose `failed` reads `unstarted`.
+//! record whose `failed` reads `unstarted`, with one exception: where the
+//! words give the arena no valid configuration, `failed` reads `Arena`,
+//! the arena's stage, though no stage ran.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -75,7 +77,12 @@
 //!                                 up to 65535
 //! --port <UDP port>               this host's base UDP port
 //! --hugepage-dir <dir>            the hugepage mount of the environment
-//! --engine-bytes <bytes>          the bytes the start may charge: the arena's
+//! --engine-bytes <bytes>          the bytes the start may charge: first the one
+//!                                 entry of the program's own table, its buffer
+//!                                 of one byte, its record and its waiter, which
+//!                                 the configuration's checks debit ahead of
+//!                                 every stage, so a budget short of them is a
+//!                                 word those checks refuse; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
