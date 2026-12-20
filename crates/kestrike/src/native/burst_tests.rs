@@ -2538,10 +2538,25 @@ struct StallState {
     /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
     wakes: Mutex<u32>,
     crossed: Mutex<bool>,
+    /// `pending` stores the designated thread, its remaining `now` calls before the crossing, and the clock value to install at the crossing.
+    pending: Mutex<Option<(std::thread::ThreadId, u32, Duration)>>,
 }
 
 impl Timer for StallClock {
     fn now(&self) -> Duration {
+        let mut pending = self.0.pending.lock().unwrap();
+        if let Some((reader, first, reading)) = pending.as_mut()
+            && *reader == std::thread::current().id()
+        {
+            if *first == 0 {
+                *self.0.crossed.lock().unwrap() = true;
+                *self.0.reading.lock().unwrap() = Some(*reading);
+                *pending = None;
+            } else {
+                *first -= 1;
+            }
+        }
+        drop(pending);
         self.0.reading.lock().unwrap().unwrap_or(Duration::ZERO)
     }
 
@@ -2569,6 +2584,7 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the episode armed its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.0.crossed.lock().unwrap() = false;
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
@@ -2578,6 +2594,22 @@ impl StallClock {
     /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
     /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
+        self.timing(deadline);
+        let armed = self.0.armed.lock().unwrap().clone();
+        let shared = armed.expect("the watch started its watchdog");
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.0.crossed.lock().unwrap() = true;
+        *self.0.reading.lock().unwrap() = Some(reading);
+        drop(guard);
+    }
+
+    /// After the worker's latest recorded wait equals `deadline`, `cross_behind` schedules the calling thread to install `reading` on its (`first` + 1)th subsequent `now` call.
+    pub(super) fn cross_behind(&self, first: u32, deadline: Duration, reading: Duration) {
+        self.timing(deadline);
+        *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
+    }
+
+    fn timing(&self, deadline: Duration) {
         let waits = self.0.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
@@ -2588,12 +2620,6 @@ impl StallClock {
             .unwrap();
         assert!(!timeout.timed_out(), "the worker timed the deadline");
         drop(waits);
-        let armed = self.0.armed.lock().unwrap().clone();
-        let shared = armed.expect("the watch started its watchdog");
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = true;
-        *self.0.reading.lock().unwrap() = Some(reading);
-        drop(guard);
     }
 
     /// `wake` models a spurious wake, or the notify of `Rearmable::rearm` when the worker starts waiting between

@@ -646,7 +646,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// a deadline still running and waits out a containment in progress, so
     /// no request follows the settling stop.
     pub fn into_port(mut self) -> P {
-        if self.poisoned() && !self.watch.disarm() {
+        let expired = self.watch.disarm();
+        if !expired && self.poisoned() {
             let _unproven = self.settle();
         }
         self.port
