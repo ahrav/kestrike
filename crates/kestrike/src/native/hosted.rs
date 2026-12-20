@@ -1,9 +1,21 @@
-//! The steps of the program `kestrike-client`: one start of a hosted
-//! client's dataplane, held until the service manager's stop, and the
-//! records a host exercise reads to show that a stop and a failed start
-//! leave every hugepage free.
+//! The hosted client: the library a service links to reach one owner
+//! endpoint, and the steps of the program `kestrike-client` over it.
 //!
-//! Invariants owned by this module:
+//! The library is this module's public surface. [`start`] takes a
+//! [`Config`] and gives a [`Runtime`], the one owner of the polling thread
+//! that brings the dataplane up, turns the request driver and releases in
+//! order at [`Runtime::stop`]. A [`Handle`] submits gets, puts and
+//! invalidates from any thread and reads one [`Completion`] for each.
+//! `docs/agents/hosted-client.md` states what a service may rely on, and
+//! the modules `config`, `handle`, `lock` and `runtime` own the library's
+//! invariants.
+//!
+//! The program is the module's second part: one start of a hosted
+//! client's dataplane through [`start`]'s own path, held until the service
+//! manager's stop, and the records a host exercise reads to show that a
+//! stop and a failed start leave every hugepage free.
+//!
+//! Invariants of the program's steps, owned by this module:
 //!
 //! - WORDS: every input is a word of the command line. The one variable the
 //!   program reads is the service manager's notify socket, which its `main`
@@ -255,7 +267,7 @@ use runtime::{Observer, Rig, Wire};
 use trust::{outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -304,7 +316,8 @@ const KEY_EPOCH: u32 = 0;
 /// The request slots of the program's own client, and with them the
 /// entries of its table: the least a hosted client starts with. The table's
 /// metadata cap is zero and its body cap one byte, the least an entry's
-/// buffer holds, so its one buffer charges the words' budget one byte.
+/// buffer holds, so the one entry's debit to the words' budget is one byte
+/// for its buffer beside its record and its waiter.
 const SLOTS: u32 = 1;
 /// The retry time of the program's own client for its uploads and its
 /// handshake, in microseconds. Its resends reach the silent transport alone.
@@ -406,8 +419,13 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge: the arena's page-rounded
-    /// hugepage backing and its pool records first, then the heap state
+    /// The bytes the start may charge. The first charge is the one entry
+    /// of the program's own completion table, its buffer, its record and
+    /// its waiter, which the configuration's checks debit ahead of every
+    /// stage: a budget short of it is refused as the configuration's, with
+    /// no stage called and no release to run, and the end record's `failed`
+    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
     /// source slots, its routes and its driver. A

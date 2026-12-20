@@ -6,7 +6,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -74,8 +74,10 @@ struct Gate {
     silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
     sources: AtomicUsize,
-    /// The instants of the passes a case asked to have timed, and how many it still wants.
-    timed: Mutex<(Vec<Instant>, usize)>,
+    /// The PUT DATA frames the link took from the driver's sends.
+    put_data: AtomicU64,
+    /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
+    asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
     cut: Mutex<Cut>,
     /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, reports no frame taken, and sets the frame aside.
@@ -86,6 +88,16 @@ struct Gate {
 
 /// The owner's replies to one get, each by its kind and its index.
 type Replies = Vec<(Kind, u32)>;
+
+/// A gate its case shut. The drop opens the gate: a case that fails while its polling thread waits at the shut gate unwinds through this, the thread passes, and the drop of the case's runtime, which joins that thread, returns, so the failure is reported. A case that holds it declares it behind its runtime, so it drops first.
+#[must_use = "the gate opens where this is dropped"]
+struct Shut<'g>(&'g Gate);
+
+impl Drop for Shut<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
 
 /// A cut of the owner's replies to a get of [`KEY`]: the driver's transport drops each START, DATA, COMPLETE and ERROR whose kind and index `withholds` names, ahead of the driver's receive. `crossed` and `withheld` hold each distinct kind and index that passed and that was dropped, in the order first seen.
 #[derive(Default)]
@@ -173,36 +185,50 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         let taken = self.end.send(batch)?;
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
+        // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
+        let data = batch[..taken].iter().filter(|sent| carries_put_data(sent));
+        (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
         Ok(taken)
     }
 }
 
+/// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it.
+fn carries_put_data(datagram: &Outgoing<'_, '_>) -> bool {
+    let mut bytes = datagram.header.to_vec();
+    for piece in &datagram.payload {
+        bytes.extend_from_slice(piece.bytes());
+    }
+    let header = Message::decode(0, 1, 0, &bytes).header;
+    header.is_some_and(|header| header.kind == Kind::PutData)
+}
+
 impl Gate {
+    /// The gate's state. A poisoned lock is taken as it stands: a case that failed its bound at the gate held the lock, and what opens the gate behind that failure is not to fail in its turn.
+    fn state(&self) -> MutexGuard<'_, (bool, bool, u32)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The polling thread's pass between two turns: it waits here while the gate is shut and lets no pass through.
     fn pass(&self) {
         self.passes.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut timed = self.timed.lock().unwrap();
-            if timed.1 > 0 {
-                timed.0.push(Instant::now());
-                timed.1 -= 1;
-            }
-        }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         while state.0 && state.2 == 0 {
             state.1 = true;
             self.changed.notify_all();
-            state = self.changed.wait(state).unwrap();
+            state = (self.changed.wait(state)).unwrap_or_else(PoisonError::into_inner);
         }
         state.2 = state.2.saturating_sub(1);
         state.1 = false;
     }
 
-    /// Shuts the gate and returns once the polling thread waits at it.
-    fn stall(&self) {
-        let mut state = self.state.lock().unwrap();
+    /// Shuts the gate and returns once the polling thread waits at it. The gate stays shut until [`open`](Self::open) or the drop of the returned [`Shut`], whichever comes first.
+    fn stall(&self) -> Shut<'_> {
+        // The guard stands ahead of the wait, whose bound fails the case with the gate shut.
+        let shut = Shut(self);
+        let mut state = self.state();
         state.0 = true;
         drop(self.waited(state));
+        shut
     }
 
     /// Returns once the polling thread waits at the shut gate.
@@ -223,30 +249,20 @@ impl Gate {
 
     /// Lets the polling thread, which waits at the shut gate, make one turn, and returns once it waits there again: one poll of the driver and, behind it, one turn of the owner's side.
     fn step(&self) {
-        let mut state = self.waited(self.state.lock().unwrap());
+        let mut state = self.waited(self.state());
         (state.1, state.2) = (false, 1);
         self.changed.notify_all();
         drop(self.waited(state));
     }
 
     fn open(&self) {
-        self.state.lock().unwrap().0 = false;
+        self.state().0 = false;
         self.changed.notify_all();
     }
 
-    /// The instants of the polling thread's next `count` passes.
-    fn instants(&self, count: usize) -> Vec<Instant> {
-        *self.timed.lock().unwrap() = (Vec::with_capacity(count), count);
-        let began = Instant::now();
-        loop {
-            let mut timed = self.timed.lock().unwrap();
-            if timed.1 == 0 {
-                return std::mem::take(&mut timed.0);
-            }
-            drop(timed);
-            assert!(began.elapsed() < PROMPT, "the polling thread turns");
-            thread::sleep(Duration::from_micros(500));
-        }
+    /// What the link's polling thread read behind its last turn: the runtime's clock in the hook, which stands at or behind that turn's own time, and the time the turn returned for the thread to wait to. A case reads it behind a [`step`](Self::step), whose one turn it then names.
+    fn asked(&self) -> (u64, u64) {
+        *self.asked.lock().unwrap()
     }
 
     /// Returns once the polling thread made `more` further passes.
@@ -353,7 +369,7 @@ fn done(taken: Taken) -> Completion {
     }
 }
 
-/// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and no instant is the deadline.
+/// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
 fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
     assert_eq!(completion.attempted_us(), attempted_us);
     let admitted_us = completion.admitted_us().unwrap_or(attempted_us);
@@ -513,7 +529,9 @@ fn link_start(
                 &mut budget,
                 fixed,
                 lent,
-                |_| {
+                |until_us| {
+                    // The clock is read first, as close behind the turn as the hook stands.
+                    *gate.asked.lock().unwrap() = (shell.lock.now_us(), until_us);
                     if !gate.silent.load(Ordering::SeqCst) {
                         owner.turn(shell.lock.now_us());
                     }
@@ -1136,7 +1154,7 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
     // Two requests the dark owner ends: one stays unread, the other's completion is held across the stop.
     let (unread, read) = (get(&handle, KEY), get(&handle, KEY));
     let held = done(handle.wait(read));
-    scene.gate.stall();
+    let _shut = scene.gate.stall();
     let pending = [get(&handle, KEY), get(&handle, KEY)];
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"body"));
@@ -1195,7 +1213,7 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
     let scene = Scripted::new();
     let runtime = dark_start(&scene, None);
     let handle = runtime.handle();
-    scene.gate.stall();
+    let _shut = scene.gate.stall();
     let pending = get(&handle, KEY);
     let dropper = thread::spawn(move || drop(runtime));
     let began = Instant::now();
@@ -1278,7 +1296,7 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Unproven);
     let handle = runtime.handle();
-    gate.stall();
+    let _shut = gate.stall();
     let deadline_us = handle.now_us() + 2_000_000;
     let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
@@ -1321,7 +1339,7 @@ fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
     let runtime = scene.faulted(config(), fault);
     let runtime = runtime.expect("the start comes up: the fault stands in its release");
     let handle = runtime.handle();
-    scene.gate.stall();
+    let _shut = scene.gate.stall();
     let submitted = handle.get(KEY, 0, handle.now_us() + 1_000_000);
     let ticket = submitted.expect("the table takes the get").ticket;
     let stopper = thread::spawn(move || runtime.stop());
@@ -1377,7 +1395,7 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
 fn with_the_polling_side_stalled_waiters_return_at_their_deadlines() {
     let scene = Scripted::new();
     let runtime = dark_start(&scene, None);
-    scene.gate.stall();
+    let _shut = scene.gate.stall();
     let waiters: Vec<_> = (0..4)
         .map(|_| {
             let handle = runtime.handle();
@@ -1403,6 +1421,34 @@ fn with_the_polling_side_stalled_waiters_return_at_their_deadlines() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// The gate opens where its case unwinds. A case that fails while its polling thread waits at the shut gate drops its runtime as it unwinds, and that drop joins the thread: behind a gate left shut the join never returns and the failure is never reported. So a case on a thread of its own starts a runtime, shuts the gate and panics, and that thread ends within the bound, by its own panic.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_case_that_fails_at_a_shut_gate_opens_it_and_reports_its_failure() {
+    let (ends, ended) = mpsc::channel::<()>();
+    let case = thread::spawn(move || {
+        // Declared first and so dropped last: the channel closes once the unwind is behind the runtime's drop.
+        let _ends = ends;
+        let scene = Scripted::new();
+        let _runtime = dark_start(&scene, None);
+        let _shut = scene.gate.stall();
+        panic!("a case's failed assertion");
+    });
+    assert_eq!(
+        ended.recv_timeout(PROMPT),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the failed case's unwind opened the gate, and its runtime's drop joined the polling thread"
+    );
+    let failure = case.join().expect_err("the case failed");
+    assert_eq!(
+        failure.downcast_ref::<&str>(),
+        Some(&"a case's failed assertion")
+    );
+}
+
 /// A put of `object`, its first `metadata_len` bytes the metadata, at cache `version`, through a loan written in one call; returns the completion, with its instants judged.
 fn put(
     handle: &Handle,
@@ -1423,14 +1469,16 @@ fn put(
     completion
 }
 
-/// A get of `key` waited for to its completion, with its instants in order.
+/// A get of `key` waited for to its completion, with its instants in order. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
 fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
     let deadline_us = handle.now_us() + FAR_US;
+    let began = Instant::now();
     let submitted = loop {
         match handle.get(key, 0, deadline_us) {
             Ok(submitted) => break submitted,
             Err(refused) => assert_eq!(refused.cause, Refusal::Busy),
         }
+        assert!(began.elapsed() < PROMPT, "the table frees an entry");
         thread::yield_now();
     };
     let completion = done(handle.wait(submitted.ticket));
@@ -1489,7 +1537,8 @@ fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give
             let (handle, object) = (handle.clone(), Arc::clone(&object));
             thread::spawn(move || {
                 for _ in 0..25 {
-                    // A get the owner refuses under pressure is a result, not a fault: the caller submits a fresh one.
+                    // A get the owner refuses under pressure is a result, not a fault: the caller submits a fresh one, within the case's time bound.
+                    let began = Instant::now();
                     let completion = loop {
                         let completion = fetched(&handle, stored.key);
                         if completion.outcome() != Outcome::Pressure {
@@ -1498,6 +1547,7 @@ fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give
                         assert!(completion.status().is_some(), "the owner's status");
                         assert!(completion.bytes().is_empty());
                         drop(completion);
+                        assert!(began.elapsed() < PROMPT, "the owner's pressure clears");
                         thread::yield_now();
                     };
                     assert_eq!(completion.outcome(), Outcome::Complete);
@@ -1752,7 +1802,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
     gate.passed(8);
-    gate.stall();
+    let _shut = gate.stall();
     let queued = get(&handle, KEY);
     let stopper = thread::spawn(move || runtime.stop());
     let began = Instant::now();
@@ -1833,14 +1883,14 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
-/// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once source slots hold fragments of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the source slots that held a fragment at the last finished turn.
-fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
+/// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once the link took a PUT DATA frame of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the PUT DATA frames the link took from the driver. The link carried no other put, so each such frame is this put's.
+fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
     // The turns behind the session's first answer retire it.
     gate.passed(8);
-    gate.stall();
+    let _shut = gate.stall();
     gate.silent.store(!granted, Ordering::SeqCst);
     let object = vec![0xB7; 20 * FRAGMENT_LEN as usize];
     let mut lent = handle.lend().expect("an entry is free");
@@ -1848,13 +1898,10 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
     let deadline_us = handle.now_us() + FAR_US;
     let submitted = lent.put(KEY, 1, 0, object.len() as u32, 60_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
-    // Each step is one poll of the driver and, unless the owner is silent, one turn of the owner behind it. Behind a grant the steps end with the first turn that leaves a source slot holding a fragment.
+    let carried = || gate.put_data.load(Ordering::SeqCst);
+    // Each step is one poll of the driver and, unless the owner is silent, one turn of the owner behind it. Behind a grant the steps end with the first turn whose send the link took a PUT DATA frame of.
     let mut steps = 0;
-    while if granted {
-        handle.sources_held() == 0
-    } else {
-        steps < 8
-    } {
+    while if granted { carried() == 0 } else { steps < 8 } {
         assert!(steps < 64, "the owner's grant brings the put's fragments");
         gate.step();
         steps += 1;
@@ -1872,27 +1919,26 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
     gate.open();
     let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
-    let held = handle.sources_held();
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
-    (completion.outcome(), admitted, held)
+    (completion.outcome(), admitted, carried())
 }
 
-/// A stopped put that names its admission does not witness that a byte of its payload left. Two puts of one object are each admitted by the engine and ended by the stop, and each reads `Stopped` with its admission. The first stands ahead of its BEGIN's answer, the owner silent throughout, and no source slot held a fragment of it at the last finished turn. The second stands behind the owner's grant, and source slots held its fragments at that turn. So the positive count of source slots is the witness of a payload send, and the admission alone is none.
+/// A stopped put that names its admission does not witness that a byte of its payload left. Two puts of one object are each admitted by the engine and ended by the stop, and each reads `Stopped` with its admission. The first stands ahead of its BEGIN's answer, the owner silent throughout, and the link took no PUT DATA frame of it. The second stands behind the owner's grant, and the link took PUT DATA frames of it. So a PUT DATA frame the link took is the witness of a payload send, and the admission alone is none. A driver that copies a put's fragments into its source slots and sends none of them fails the second put's premise.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
-    let (outcome, admitted, held) = stopped_upload(false);
+    let (outcome, admitted, carried) = stopped_upload(false);
     assert_eq!((outcome, admitted), (Outcome::Stopped, true));
-    assert_eq!(held, 0, "no fragment was supplied ahead of a grant");
-    let (outcome, admitted, held) = stopped_upload(true);
+    assert_eq!(carried, 0, "no fragment left ahead of a grant");
+    let (outcome, admitted, carried) = stopped_upload(true);
     assert_eq!((outcome, admitted), (Outcome::Stopped, true));
     assert!(
-        held > 0,
-        "the premise: source slots hold the put's fragments at the last finished turn"
+        carried > 0,
+        "the premise: the link took a PUT DATA frame of the put"
     );
 }
 
@@ -1920,7 +1966,7 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
     assert_eq!(published.outcome(), Outcome::Published);
     drop(published);
     gate.passed(8);
-    gate.stall();
+    let _shut = gate.stall();
     gate.cut(history.withholds);
     let ticket = get(&handle, KEY);
     let expected = (history.crossed.to_vec(), history.withheld.to_vec());
@@ -2076,7 +2122,7 @@ fn timed_miss(plant: Option<Plant>) {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The shell's clause of `b-every-request-ends-once`: a completion the driver decided holds the contract's order of instants, and none is the deadline.
+/// The shell's clause of `b-every-request-ends-once`: a completion the driver decided holds the contract's order of instants, each a reading of the clock and none the deadline copied. The get's deadline stands a minute out, so each instant stands before it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2289,40 +2335,75 @@ fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_co
     );
 }
 
-/// An idle runtime services its device at a period of its own: with the session up, no request and no time from the driver, the polling thread turns once in each idle period. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks stand 64 idle periods apart or more: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The timed wait bounds each gap from below alone.
+/// The contract's period of a polling thread that holds a request, in microseconds, as the guide states it; the cases hold it apart from the runtime's own constant.
+const HELD_PERIOD_US: u64 = 100;
+
+/// A runtime over the link whose idle sleep is `idle_sleep_us`, with its session up and every entry free again: the turns behind the session's first answer retired it.
+fn settled(idle_sleep_us: u64, gate: &Arc<Gate>) -> Runtime {
+    let mut config = link_config();
+    config.idle_sleep_us = idle_sleep_us;
+    let runtime = link_up_over(config, None, gate, Custody::Lent);
+    gate.passed(8);
+    runtime
+}
+
+/// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods() {
-    for period_us in [5_000, 20_000] {
+    for period_us in [0, 5_000, 20_000] {
         let gate: Arc<Gate> = Arc::default();
-        let mut idle = link_config();
-        idle.idle_sleep_us = period_us;
-        let runtime = link_start(idle, None, &gate, Custody::Lent).expect("the link starts");
-        let handle = runtime.handle();
-        let began = Instant::now();
-        while fetched(&handle, KEY).outcome() == Outcome::OwnerUnavailable {
-            assert!(began.elapsed() < PROMPT, "the session opens");
-            thread::sleep(Duration::from_micros(200));
-        }
-        // The turns behind the last request retire it; the thread is idle from then on.
-        gate.passed(8);
-        let services = gate.instants(2 * CAUSE_TURNS as usize + 1);
+        let runtime = settled(period_us, &gate);
+        let _shut = gate.stall();
         let mut cadence = Cadence::START;
-        let checks: Vec<Instant> = (services.into_iter())
-            .filter(|_| cadence.check_due())
-            .collect();
-        assert_eq!(checks.len(), 3, "the first, the 65th and the last service");
-        let spacing = Duration::from_micros(u64::from(CAUSE_TURNS) * period_us);
-        for pair in checks.windows(2) {
-            let spaced = pair[1] - pair[0];
+        let mut checks = 0;
+        for service in 0..=2 * CAUSE_TURNS {
+            gate.step();
+            let (now_us, until_us) = gate.asked();
             assert!(
-                spaced >= spacing,
-                "two checks stand {spaced:?} apart at a period of {period_us} microseconds"
+                until_us <= now_us + period_us,
+                "idle service {service} at a period of {period_us} microseconds asks at {now_us} to wait to {until_us}"
+            );
+            checks += u32::from(cadence.check_due());
+        }
+        assert_eq!(checks, 3, "the first, the 65th and the last service");
+        gate.open();
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    }
+}
+
+/// A polling thread that holds a request turns again within a period of its own, whatever later time the driver names: each turn returns a time to wait to that is at most the turn's own time plus the smaller of 100 microseconds and `idle_sleep_us`. A get the silent owner never answers stays with the thread through sixteen turns, and the hook behind each reads the clock and the returned time as the idle case does. At an idle sleep of zero no turn asks for a wait, at 50 microseconds the idle sleep is the smaller, and at five milliseconds the 100 microseconds are. A turn that keeps its idle period while it holds a request fails the case at five milliseconds, where the driver's own time, the get's first retry, stands three milliseconds behind the send.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_period() {
+    for idle_sleep_us in [0, 50, 5_000] {
+        let gate: Arc<Gate> = Arc::default();
+        let runtime = settled(idle_sleep_us, &gate);
+        let handle = runtime.handle();
+        let _shut = gate.stall();
+        // The owner takes no further turn, so nothing decides the get the thread is given.
+        gate.silent.store(true, Ordering::SeqCst);
+        let held = get(&handle, KEY);
+        let period_us = idle_sleep_us.min(HELD_PERIOD_US);
+        for turn in 0..16 {
+            gate.step();
+            let (now_us, until_us) = gate.asked();
+            assert!(
+                until_us <= now_us + period_us,
+                "turn {turn} with a request held, at an idle sleep of {idle_sleep_us} microseconds, asks at {now_us} to wait to {until_us}"
             );
         }
+        assert!(
+            matches!(handle.take(held), Taken::Pending),
+            "the premise: the thread held the get through every turn"
+        );
+        gate.open();
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     }
 }
@@ -2340,7 +2421,7 @@ fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
-    gate.stall();
+    let _shut = gate.stall();
     let decided = || {
         let fetch = handle.counters().fetch.expect("a turn left its report");
         let outcomes = fetch.outcomes;
@@ -2386,8 +2467,9 @@ fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_
     gate.step();
     let expired = done(handle.take(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
+    // Each instant is a reading of the clock: the deciding turn's time, read behind the wait above and so behind the deadline, and the read behind that turn, which can meet it within one microsecond. A deadline copied into the terminal would read the deadline itself.
     assert!(
-        expired.decided_us() > deadline_us && expired.decided_us() < expired.end_us(),
+        expired.decided_us() > deadline_us && expired.decided_us() <= expired.end_us(),
         "the poll behind the deadline decided: {expired:?}"
     );
     drop(expired);
@@ -2397,6 +2479,69 @@ fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_
         "the engine's wait ended the get, and the reply in the same batch decided nothing"
     );
     gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// One cancel through the polling turn. Two gets of two keys stand with the driver, undecided under an owner that takes no turn, and the caller cancels one of them. The turn behind the cancel hands it to the driver for the request whose key it carries and for no other: the engine counts one cancelled get, the cancelled ticket reads `Gone`, and its entry is free once the driver's request retired, while the other get stays pending. Once the owner takes its turns again that get reads its own answer, `Missing`, and no result is counted late. A turn that drops the cancel leaves the cancelled get's entry occupied and the engine's count as it was. A turn that cancels another operation than the named one ends the kept get: the cancelled get is the one in the higher entry, so the first operation such a turn holds is the kept one.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_cancel_reaches_the_driver_for_its_own_request_and_for_no_other() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    let _shut = gate.stall();
+    // The owner takes no turn, so nothing but the cancel ends a get from here on.
+    gate.silent.store(true, Ordering::SeqCst);
+    let cancelled = || {
+        let fetch = handle.counters().fetch.expect("a turn left its report");
+        fetch.outcomes.cancelled
+    };
+    let before = cancelled();
+    let (first, second) = (get(&handle, [0x71; 32]), get(&handle, [0x72; 32]));
+    let (kept, given_up) = if first.entry < second.entry {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // The turn behind the submits starts both gets with the driver, and the next sends them.
+    gate.step();
+    gate.step();
+    assert_eq!(handle.counters().entries_in_use, 2);
+    assert!(handle.cancel(given_up), "this call cancelled the get");
+    assert!(matches!(handle.take(given_up), Taken::Gone));
+    let mut turns = 0;
+    while handle.counters().entries_in_use > 1 {
+        assert!(
+            turns < 16,
+            "the cancelled get ends with the driver and its entry is free once its request retired"
+        );
+        gate.step();
+        turns += 1;
+    }
+    assert_eq!(cancelled(), before + 1, "the engine cancelled one get");
+    assert!(
+        matches!(handle.take(kept), Taken::Pending),
+        "the get that was not cancelled stands"
+    );
+    gate.silent.store(false, Ordering::SeqCst);
+    gate.open();
+    let answered = done(handle.wait(kept));
+    assert_eq!(
+        (answered.outcome(), answered.endpoint()),
+        (Outcome::Missing, Some(0)),
+        "the kept get reads its owner's answer"
+    );
+    drop(answered);
+    // The turns behind the answer retire the kept get and read what the owner still sends for the cancelled one.
+    gate.passed(8);
+    let counters = handle.counters();
+    assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+    assert_eq!(cancelled(), before + 1, "and no other");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
