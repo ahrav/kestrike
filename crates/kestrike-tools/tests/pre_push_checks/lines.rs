@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use kestrike_tools::hook::{Check, Failure, Plan};
 
 use super::push::{ADMISSION, ARGUMENTS};
-use super::repository::{Repository, STUB, ZERO, child, id};
+use super::repository::{Repository, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
 /// `fixture` is the self-test's base: the receipt verifier's argument rules, a Verus inventory that
@@ -19,7 +19,6 @@ pub fn fixture(name: &str) -> (Repository, String) {
 fn based(repository: Repository) -> (Repository, String) {
     let base = repository.commit(&[
         (ADMISSION, ARGUMENTS),
-        ("scripts/judge-verus.py", STUB),
         (
             "verification/verus/inventory.json",
             r#"{"sources": {"crates/v.rs": "d"}}"#,

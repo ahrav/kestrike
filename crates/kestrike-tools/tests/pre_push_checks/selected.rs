@@ -883,7 +883,7 @@ fn an_ignore_attribute_change_runs_selection_checks() {
 #[test]
 fn a_judge_script_change_runs_selection_checks() {
     let fx = Fixture::admitting();
-    let head = fx.commit(&[("scripts/judge-kani.py", "x = 1\n")]);
+    let head = fx.commit(&[("scripts/judge-kani.py", "plain words\n")]);
     admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 

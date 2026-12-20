@@ -4,7 +4,7 @@
 //!
 //! The stand-in is a POSIX `sh` program named `python3`. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
-//! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
+//! `# exit N` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, and exits with the value of `STUB_<NAME>`,
 //! the name upper-cased
 //! without `.py` and with each `-` as `_`, or 0. A script that holds the line `# hang` first starts a
@@ -31,7 +31,9 @@
 //! first appends the process state that `/proc` gives for the first process id of `STUB_LOG.leaders`
 //! to `STUB_LOG.first`, or `gone` where `/proc` holds no such process. With `STUB_LEAVE_AT` set to a
 //! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
-//! `STUB_LEAVE`.
+//! `STUB_LEAVE`. For the word `thread` of `STUB_LEAVE` it starts the program `role` in the directory
+//! `STUB_THREAD` names and waits until `/proc` gives that process the state of a zombie or 1000 sleeps
+//! of 0.01 seconds pass.
 //!
 //! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `python3` appends its
 //! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
@@ -41,7 +43,8 @@
 //! hook's output records the admission. [`Run::admitted`] checks the hook's announcement, the crash
 //! document the image writes for the fixture's tree and the hook's failure line.
 //!
-//! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
+//! [`records`] and [`cases`] supply the contents of the record file and of the cases' text file for
+//! `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
 //! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
 //! two index flags. [`index_and_worktree`] returns a [`State`], each part's name mapped to its bytes:
@@ -65,8 +68,9 @@ use super::chaos_checks::{CONTROLS, JUDGES};
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
-/// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
-pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
+/// The stub every check script of the fixtures holds: one line of plain words, which is no marker line
+/// of the stand-in.
+pub const STUB: &str = "A check script of the fixtures, which the stand-in logs by its name.\n";
 
 /// The file of the receipt verifier's argument rules. A tip that holds it runs the receipt admission,
 /// and the admission of a tip whose file holds `--base` between double quotes takes a base.
@@ -179,7 +183,7 @@ if [ ! -f "$script" ]; then
   printf "python3: can't open file '%s': [Errno 2] No such file or directory\n" "$script" >&2
   exit 2
 fi
-fixed=$(sed -n 's/^sys\.exit(\([0-9][0-9]*\))$/\1/p' "$script" | head -n 1)
+fixed=$(sed -n 's/^# exit \([0-9][0-9]*\)$/\1/p' "$script" | head -n 1)
 if [ -n "$fixed" ]; then exit "$fixed"; fi
 name=${script##*/}
 line=$name
@@ -250,14 +254,7 @@ for leave in ${STUB_LEAVE-}; do
   case "$leave" in
     group) ( released ) > /dev/null 2>&1 < /dev/null & ;;
     thread)
-      "$STUB_PYTHON" -c 'import ctypes, os, sys, threading, time
-def held():
-    n = 0
-    while not os.path.exists(sys.argv[1] + ".release") and n < 6000:
-        time.sleep(0.01)
-        n += 1
-threading.Thread(target=held).start()
-ctypes.CDLL(None).pthread_exit(None)' "$STUB_LOG" > /dev/null 2>&1 < /dev/null &
+      "$STUB_THREAD/role" > /dev/null 2>&1 < /dev/null &
       n=0
       while [ "$n" -lt 1000 ]; do
         case "$(cut -d' ' -f3 "/proc/$!/stat" 2>/dev/null)" in Z) break ;; esac
@@ -573,7 +570,9 @@ impl Drop for Fixture {
 impl Fixture {
     /// `new` builds the self-test's repository: `scripts/judge-verus.py` as a stub, a Verus declaration
     /// and an inventory whose digest matches `crates/v.rs`, and a plain Rust file, with `origin/main`
-    /// at that commit. This tree holds no script of a check that starts `python3`. The tool's own
+    /// at that commit. This tree holds no script of a check that starts `python3`. No check reads the
+    /// stub's words; its path matches the selection pattern, so a tip that removes it, as a link at
+    /// `scripts` does, selects the selection checks. The tool's own
     /// image runs the Verus reconciliation on this tree, the test selection's check only at a tip to
     /// which a case commits a test inventory, and the receipt admission only at a tip that holds
     /// [`ADMISSION`].
@@ -1349,18 +1348,18 @@ pub fn records() -> String {
     format!("[\n{rows}  {{\"id\": \"last\"}}\n]\n")
 }
 
-/// Eight functions keep the line [`hunks`] stages above them and the test it adds below them in separate
-/// hunks.
+/// Eight blocks of plain words keep the line [`hunks`] stages above them and the block it adds below
+/// them in separate hunks.
 pub fn cases() -> String {
     (0..8)
-        .map(|at| format!("def test_{at}():\n    pass\n\n\n"))
+        .map(|at| format!("The case {at}.\nIt holds plain words.\n\n\n"))
         .collect()
 }
 
 /// Each entry holds a repository-relative path, its worktree text and its staged text, in that order.
 pub struct Hunks([(&'static str, String, String); 2]);
 
-/// `staged_line` opens the staged hunk of the test file. Each worktree text differs from its staged text
+/// `staged_line` opens the staged hunk of the cases' text file. Each worktree text differs from its staged text
 /// at the file's end alone, so the staged and the unstaged diff are both non-empty and touch different
 /// lines.
 pub fn hunks(staged_line: &str) -> Hunks {
@@ -1373,8 +1372,8 @@ pub fn hunks(staged_line: &str) -> Hunks {
             records,
         ),
         (
-            "test_cases.py",
-            format!("{cases}def test_unstaged():\n    pass\n"),
+            "test_cases.txt",
+            format!("{cases}The unstaged case.\nIt holds plain words.\n"),
             cases,
         ),
     ])

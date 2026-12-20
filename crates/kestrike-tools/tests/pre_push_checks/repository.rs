@@ -18,9 +18,6 @@ const PASSED: &str = "the row's child passed: ";
 
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
-/// The stub every check script of the fixtures holds; the library starts no check, so its text is inert.
-pub const STUB: &str = "import sys\nsys.exit(0)\n";
-
 /// `child` returns the row's values when this process is the child of a row.
 pub fn child() -> Option<Values> {
     started_again(ROLE).map(|_| Values)

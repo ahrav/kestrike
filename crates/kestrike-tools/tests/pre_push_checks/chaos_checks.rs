@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use super::push::directory;
-use super::push::{ADMIT, Fixture, STUB, ZERO};
+use super::push::{ADMIT, Fixture, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -726,9 +726,11 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
 
 /// The host stop controller's cases run for a fixture they read only at a tip that holds them, with a base
 /// or with none, in the launcher's target directory under the checkout's top, and their failure fails the
-/// push. A tip that holds the Python self-test alone runs nothing for the row; a change to the Rust module
-/// runs the row at a tip that lacks the cases, where its filter matches no case, and the weakened-test
-/// scan blocks the removal.
+/// push. A tip that holds another file of the cases' directory and not their root file runs nothing for the
+/// row; that file enters in the commit that is its pair's base, outside the pair's changed paths, since a
+/// change under the cases' directory runs the row at any tip. A change to the Rust module runs the row at
+/// a tip that lacks the cases, where its filter matches no case, and the weakened-test scan blocks the
+/// removal.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
@@ -742,9 +744,12 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let head = fx.commit(&[(fixture, "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert!(!fx.ran().iter().any(|line| line.starts_with("cargo")));
-    let python = fx.commit(&[("scripts/test-host-stop-controller.py", STUB)]);
+    let sibling = fx.commit(&[(
+        "crates/kestrike-tools/tests/host_stop_controller/started.rs",
+        "",
+    )]);
     let head = fx.commit(&[(fixture, "{\"y\": 1}\n")]);
-    assert_eq!(fx.push(&[(&head, &python)]).code, Some(0));
+    assert_eq!(fx.push(&[(&head, &sibling)]).code, Some(0));
     assert_eq!(fx.ran(), Vec::<String>::new());
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     fx.clear();

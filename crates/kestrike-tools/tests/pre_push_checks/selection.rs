@@ -7,7 +7,7 @@ use kestrike_tools::hook::Check;
 use super::guard::contract;
 use super::lines::{assert_plan, fixture, plan_row};
 use super::push::LINKS_REGISTRY;
-use super::repository::{Repository, STUB, ZERO, child, id};
+use super::repository::{Repository, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [Check; 2] = [Check::SelectTests, Check::Admit];
@@ -382,7 +382,9 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
 }
 
 /// A change to a file the host stop controller's cases read runs them only at a tip that holds them; a tip
-/// that holds the Python self-test alone runs nothing for the row.
+/// that holds another file of the cases' directory and not their root file runs nothing for the row. That
+/// file enters in the commit that is its pair's base, outside the pair's changed paths, since a change
+/// under the cases' directory runs the row at any tip.
 #[test]
 fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     if child().is_some() {
@@ -391,8 +393,11 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let (repository, base) = fixture("host-stop");
     let fixture = "scripts/host-stop-fixtures/operator.json";
     let unheld = repository.commit(&[(fixture, "{}\n")]);
-    let python = repository.commit(&[("scripts/test-host-stop-controller.py", STUB)]);
-    let python_head = repository.commit(&[(fixture, "{\"y\": 1}\n")]);
+    let sibling = repository.commit(&[(
+        "crates/kestrike-tools/tests/host_stop_controller/started.rs",
+        "",
+    )]);
+    let sibling_head = repository.commit(&[(fixture, "{\"y\": 1}\n")]);
     let held = repository.commit(&[(
         "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
         "",
@@ -404,7 +409,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
             module_path!(),
             "the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it",
         ),
-        &[(&unheld, &base), (&python_head, &python), (&head, &held)],
+        &[(&unheld, &base), (&sibling_head, &sibling), (&head, &held)],
         &[(&head, &[Check::HostStop])],
     );
 }

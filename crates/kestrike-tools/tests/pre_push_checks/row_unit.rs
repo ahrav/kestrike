@@ -1,10 +1,13 @@
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
@@ -12,6 +15,7 @@ use super::push::{
     waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
+use crate::restart::{executable, shell_token, shell_word, started_by_shell};
 
 const WAITING: &str = "waiting for the lock";
 
@@ -1184,20 +1188,79 @@ fn cleanup_line_waits(refused: bool) {
     );
 }
 
-fn python() -> Result<PathBuf, String> {
-    let path = std::env::var_os("PATH").ok_or("PATH is not set")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("python3"))
-        .find(|candidate| {
-            std::process::Command::new(candidate)
-                .args(["-c", "import ctypes; ctypes.CDLL(None).pthread_exit"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-        .ok_or_else(|| "no python3 on PATH loads ctypes and finds pthread_exit".to_owned())
+/// The variable that names the directory of the thread role's start. The row's stub starts the program
+/// `role` in that directory, the role claims the token the program left there, and the role's standard
+/// error is the file `errors` there.
+const THREAD: &str = "STUB_THREAD";
+
+/// `thread_role` writes the program `role` into the new directory `thread` of the fixture, names the
+/// directory in [`THREAD`] and returns the file that takes the role's standard error. The program is a
+/// POSIX `sh` text that leaves its token and becomes this test executable, started again for the case
+/// `case`.
+fn thread_role(fx: &mut Fixture, case: &str) -> PathBuf {
+    let starts = fx.temp.join("thread");
+    directory(&starts, 0o700);
+    let exe = std::env::current_exe().expect("the test executable is known");
+    executable(
+        &starts.join("role"),
+        &format!(
+            "#!/bin/sh\n{}exec {} --exact {case} --nocapture --test-threads 1 2> \"${{{THREAD}}}/errors\"\n",
+            shell_token(THREAD),
+            shell_word(&exe)
+        ),
+    );
+    let errors = starts.join("errors");
+    fx.set(THREAD, starts);
+    errors
+}
+
+/// `first_thread_ended` is the role of the thread case. The harness runs a case on a thread of its own
+/// while the process's first thread waits for it, so the role spawns no thread. It ends the first thread
+/// alone, by a signal sent to that thread whose handler makes the `exit` system call, and `/proc` then
+/// gives the process the state of a zombie with two threads. The first thread takes the signal only
+/// where the run started with SIGUSR1 unblocked; a blocked signal stays pending, and the case then reads
+/// a first thread that still runs. The role's thread waits until `STUB_LOG.release` stands or 60 seconds
+/// pass and ends the process. The signal can meet the first thread while it holds a lock of the process,
+/// so behind the signal the role makes system calls alone: it takes no lock, allocates nothing and runs
+/// no exit handler.
+fn first_thread_ended() -> ! {
+    extern "C" fn exit_thread(_: libc::c_int) {
+        // SAFETY: the `exit` system call takes one integer, ends the calling thread alone and is
+        // async-signal-safe.
+        unsafe { libc::syscall(libc::SYS_exit, 0) };
+    }
+    let mut release = std::env::var_os("STUB_LOG").expect("the stub names its log");
+    release.push(".release");
+    let release = CString::new(release.into_vec()).expect("the log's path holds no NUL");
+    // SAFETY: `getpid` and `gettid` take no argument and cannot fail.
+    let (process, thread) = unsafe { (libc::getpid(), libc::gettid()) };
+    assert_ne!(
+        process, thread,
+        "the harness runs the role beside the process's first thread"
+    );
+    // SAFETY: `action` is a zeroed `sigaction` with its handler and an empty mask set, and it outlives
+    // the call; the handler makes one system call; `tgkill` takes three integers.
+    let sent = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = exit_thread as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) == 0
+            && libc::syscall(libc::SYS_tgkill, process, process, libc::SIGUSR1) == 0
+    };
+    assert!(
+        sent,
+        "the first thread takes the signal: {}",
+        std::io::Error::last_os_error()
+    );
+    for _ in 0..6000 {
+        // SAFETY: `access` reads the NUL-terminated `release`, which outlives the call.
+        if unsafe { libc::access(release.as_ptr(), libc::F_OK) } == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: `_exit` takes one integer and ends the process without a return.
+    unsafe { libc::_exit(0) }
 }
 
 fn threads(pid: libc::pid_t) -> Option<(char, u32)> {
@@ -1210,16 +1273,20 @@ fn threads(pid: libc::pid_t) -> Option<(char, u32)> {
 
 #[test]
 fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_ends() {
+    if started_by_shell(THREAD).is_some() {
+        first_thread_ended();
+    }
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
-    match python() {
-        Ok(python) => fx.set("STUB_PYTHON", python),
-        Err(reason) => {
-            eprintln!("skipped: {reason}");
-            return;
-        }
-    }
+    let role_errors = thread_role(
+        &mut fx,
+        &crate::case_id(
+            module_path!(),
+            "a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_ends",
+        ),
+    );
+    let role_said = || fs::read_to_string(&role_errors).unwrap_or_default();
     fx.set("STUB_LEAVE", "thread");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -1234,7 +1301,8 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     }
     assert!(
         !taken,
-        "the lock stays held while a thread of the row's group runs: {state:?}"
+        "the lock stays held while a thread of the row's group runs: {state:?}: {}",
+        role_said()
     );
     fx.unset("STUB_LEAVE");
     let (second, errors) = start(&fx, &fx.top, &input);
@@ -1247,7 +1315,8 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     assert_eq!(
         state,
         Some(('Z', 2)),
-        "python3 ends its first thread while a second runs"
+        "the role ends its first thread while a second runs: {}",
+        role_said()
     );
     assert_eq!(held_on, Some(('Z', 2)), "the second thread still runs");
     assert!(
