@@ -176,8 +176,9 @@ Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)
 \* A survey's witness (`Reconciler::displacement`), behind the stamp of the
 \* last survey's detach request, whose return is this survey's time. A
 \* witness that differs from the fence's in a read drops the first listing,
-\* and one whose shard read moved also raises the origin to this survey. A
-\* flipped shard reads Past and drops the fence; a held receipt refuses.
+\* and one whose shard read moved also raises the origin to this survey's
+\* time plus a tick, the origin a fence made at this survey takes. A flipped
+\* shard reads Past and drops the fence; a held receipt refuses.
 Witness(l) ==
     /\ pc[l] = "idle" /\ ~done[l]
     /\ sent' = [sent EXCEPT ![l] = FALSE]
@@ -193,21 +194,32 @@ Witness(l) ==
                /\ cur' = [cur EXCEPT ![l] = TRUE]
                /\ rcur' = [rcur EXCEPT ![l] = TRUE]
                /\ went' = [went EXCEPT ![l] = dent]
-               /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(Stamped(l), now) ELSE Stamped(l)]
+               /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(Stamped(l), now + Floor) ELSE Stamped(l)]
                /\ kept' = [kept EXCEPT ![l] = IF renew THEN None ELSE kept[l]]
                /\ UNCHANGED << done, held >>
     /\ UNCHANGED << store, world, binder, ghosts, past, dmax, commits >>
 
 \* The unconfirmed wait (`ZoneLoop::fence_restaged`, then `fence_overdue`):
 \* a loop that holds no fence of the shard takes one, and its bound, from
-\* this survey, and an overdue fence raises Fence.
+\* this survey, and an overdue fence raises Fence. The survey's listing
+\* shows the attached instances, and any one of them drops the first
+\* listing (SIGHTING-RESETS). A bound instance listed writes the barrier
+\* (`ZoneLoop::barred`), whose committed receipt write-back renews the
+\* fence and pays the barrier a stamped return owes.
 Wait(l) ==
     /\ pc[l] = "read" /\ ~confirmed
     /\ held' = [m \in Loops |-> held[m] \/ m = l]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
+    /\ seen' = IF flipped THEN seen ELSE seen \cup att
+    /\ IF att \cap went[l] # {}
+       THEN /\ Barred(l)
+            /\ due' = [due EXCEPT ![l] = due[l] /\ ~BarReceipt(l)]
+       ELSE UNCHANGED << cur, pkCur, bcur, rcur, due >>
+    /\ kept' = [kept EXCEPT ![l] = IF att # {} THEN None ELSE kept[l]]
     /\ Ended(l, TRUE)
-    /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
-    /\ UNCHANGED << cur, rcur, went, kept, sent, due, past, dmax, commits >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bph, bdcur, heldSend, fwith, early >>
+    /\ UNCHANGED << went, sent, past, dmax, pkOn, pkEarly >>
 
 \* The barrier owed behind a stamped return (`ZoneLoop::fence_bar_due`,
 \* then `Reconciler::bar`), ahead of the fence step of the same survey. A

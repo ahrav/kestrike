@@ -11,6 +11,12 @@ pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", 
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
                          ("Ends", "1"), ("Turns", "1"), ("Alarms", "1"), ("Floor", "0")];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land",
+                              "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Evidence",
+                              "Tick", "Leave"];
 
 pub(super) fn loss_fence(
     name: &str,
@@ -36,8 +42,10 @@ pub(super) fn loss_fence(
 pub(super) fn cases() -> Vec<Case> {
     let none = Settings::new();
     let live = pairs(LOSS_FENCE_LIVE);
+    let turning = pairs(LOSS_FENCE_TURNING);
     let mut all = vec![
         loss_fence("loss-fence", &none, None),
+        loss_fence("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
     ];
@@ -55,16 +63,14 @@ pub(super) fn cases() -> Vec<Case> {
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
     let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
                       "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
-    let after_return = ("    /\\ due' = [due EXCEPT ![l] = due[l] \\/ sent[l]]\n", "    /\\ due' = due\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 7] = [
+    let mutations: [(&str, &str, &str, (&str, &str)); 6] = [
         ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
         ("detach-without-barrier", "FlipUnreachable", "Land",
          ("    /\\ Barred(l) /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n",
           "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n")),
-        ("return-without-barrier", "FlipBehindDetaches", "Land", after_return),
         ("origin-ignores-moved-version", "FlipBehindDetaches", "Land",
-         ("IF moved THEN Max(Stamped(l), now) ELSE Stamped(l)]", "Stamped(l)]")),
+         ("IF moved THEN Max(Stamped(l), now + Floor) ELSE Stamped(l)]", "Stamped(l)]")),
         ("fresh-fence-without-floor", "FlipBehindDetaches", "Land",
          ("Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)", "Made(l) == origin[l]")),
         ("barrier-skips-receipt", "DetachUnheld", "Detach",
@@ -73,6 +79,16 @@ pub(super) fn cases() -> Vec<Case> {
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
                         ends: owned(&[last]), ..loss_fence(name, &none, Some(&[])) });
+    }
+    let turned: [(&str, &str, &str, (&str, &str)); 2] = [
+        ("origin-at-the-moved-survey", "FlipBehindDetaches", "Land",
+         ("IF moved THEN Max(Stamped(l), now + Floor)", "IF moved THEN Max(Stamped(l), now)")),
+        ("wait-without-barrier", "FlipUnreachable", "Land",
+         ("    /\\ IF att \\cap went[l] # {}\n", "    /\\ IF FALSE\n")),
+    ];
+    for (name, invariant, last, (old, new)) in turned {
+        all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
+                        ends: owned(&[last]), ..loss_fence(name, &turning, Some(&[])) });
     }
     all.push(Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                     extra: "PROPERTY AlarmAtBound\n".to_owned(),

@@ -925,7 +925,7 @@ fn each_generated_configuration_checks_the_registry_s_lists() {
         json::parse_unique(&read).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let entries = object_of(member(object_of(&declaration), "cases"));
     let declared = cases();
-    assert_eq!(declared.len(), 178);
+    assert_eq!(declared.len(), 180);
     for case in &declared {
         let entry = object_of(member(entries, &case.name));
         let names = |list: &Value| match list {

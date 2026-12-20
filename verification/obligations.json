@@ -11681,6 +11681,7 @@
       "module": "pr",
       "tests": [
         "loss-fence",
+        "loss-fence-turning",
         "LfNoHeldRefusal"
       ],
       "controls": [
@@ -11689,17 +11690,18 @@
           "violation": "DetachUnheld"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
       "property": "loss-flip-behind-the-version-barrier",
       "transition": "the loss flip of one shard from its displaced active volume to its verified spare behind the takeover fence of two zone reconcilers, a binder of a standby entry on the displaced volume, an operator's hold, a relisting of the displaced owner's instance and a loop restart, in the loss fence model; the model is of the ebs kind's loss flip, whose displaced and spare volumes are EBS volumes, and its check is a model check that runs on no device",
-      "invariant": "once the flip commits, every host attached to the displaced volume is a relisting that no listing showed before the commit, and a binder and a flip that read one shard version never both commit: the barrier's shard write-back ahead of every detach and the binder's shard write-back behind its volume write each make a parked or later flip commit at an earlier read refuse. LIMITS: a commit applied between the relisting and any loop's next listing commits with the relisted instance attached (LfNoLandOverRelisting reaches it); listings show exactly the attached instances, a fence step's listing and its barrier write are one step, and the standby's attach takes effect within the tick of its request. A binder without its write-back and a detach without its barrier each violate the property",
+      "invariant": "once the flip commits, every host attached to the displaced volume is a relisting that no listing showed before the commit, and a binder and a flip that read one shard version never both commit: the barrier's shard write-back ahead of every detach, the same write-back in the unconfirmed wait over a listing of a bound instance, and the binder's shard write-back behind its volume write each make a parked or later flip commit at an earlier read refuse, with the loss evidence confirmed and with it turning. LIMITS: a commit applied between the relisting and any loop's next listing commits with the relisted instance attached (LfNoLandOverRelisting reaches it); listings show exactly the attached instances, a fence step's listing and its barrier write are one step, and the standby's attach takes effect within the tick of its request. A binder without its write-back, a detach without its barrier and an unconfirmed wait without its barrier under the turning evidence each violate the property",
       "job": "tlc",
       "module": "pr",
       "tests": [
         "loss-fence",
+        "loss-fence-turning",
         "LfNoFlip",
         "LfNoBoundFlip",
         "LfNoLandOverRelisting",
@@ -11717,27 +11719,32 @@
         {
           "test": "detach-without-barrier",
           "violation": "FlipUnreachable"
+        },
+        {
+          "test": "wait-without-barrier",
+          "violation": "FlipUnreachable"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-flip-settles-behind-every-detach",
       "property": "loss-flip-settle-origin-across-loops",
       "transition": "the loss flip of one shard from its displaced active volume to its verified spare behind the takeover fence of two zone reconcilers, a binder of a standby entry on the displaced volume, an operator's hold, a relisting of the displaced owner's instance and a loop restart, in the loss fence model; the model is of the ebs kind's loss flip, whose displaced and spare volumes are EBS volumes, and its check is a model check that runs on no device",
-      "invariant": "the committed flip's first listing stands at least a tick and a settle period behind every detach any loop sent: the barrier behind a stamped return moves the shard version, a witness whose shard read moved raises the fence's settle origin to that survey, and a fence made fresh takes its making survey's time plus a tick as its origin. LIMITS: every loop surveys once in every tick, and a restart takes place between two surveys at which the loop owes no stamp and no barrier, so a loop that stops between its two write-backs is outside the check; a peer's reclaim detaches and attach requests have no step, and the fresh fence's floor covers those that returned before the fence was made. A return that owes no barrier, an origin that a moved shard read leaves where it stood and a fresh fence with no floor each violate the property",
+      "invariant": "the committed flip's first listing stands at least a tick and a settle period behind every detach any loop sent, with the loss evidence confirmed and with it turning, so that a loop waits in the unconfirmed wait behind its own detach: the barrier behind a stamped return moves the shard version, a witness whose shard read moved raises the fence's settle origin to that survey's time plus a tick, and a fence made fresh takes its making survey's time plus a tick as its origin; at the model's tick the moved-version rule's tick covers the stamp of every return that moved the shard version, so a return that owes no barrier keeps the property and the barrier behind a return is the code's guard for a return the provider answers later than a reader's survey plus a tick. LIMITS: every loop surveys once in every tick, and a restart takes place between two surveys at which the loop owes no stamp and no barrier, so a loop that stops between its two write-backs is outside the check; a peer's reclaim detaches and attach requests have no step, and the fresh fence's floor covers those that returned before the fence was made. An origin that a moved shard read leaves where it stood, an origin that a moved shard read raises to that survey alone under the turning evidence, and a fresh fence with no floor each violate the property",
       "job": "tlc",
       "module": "pr",
       "tests": [
-        "loss-fence"
+        "loss-fence",
+        "loss-fence-turning"
       ],
       "controls": [
         {
-          "test": "return-without-barrier",
+          "test": "origin-ignores-moved-version",
           "violation": "FlipBehindDetaches"
         },
         {
-          "test": "origin-ignores-moved-version",
+          "test": "origin-at-the-moved-survey",
           "violation": "FlipBehindDetaches"
         },
         {
@@ -11745,7 +11752,7 @@
           "violation": "FlipBehindDetaches"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-host-loss-and-correlated-hold-model",
