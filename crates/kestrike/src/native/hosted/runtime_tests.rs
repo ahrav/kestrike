@@ -802,6 +802,56 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
     assert_eq!(second, Some(StartError::Started), "behind the drop's stop");
 }
 
+/// What a service holds across a stop stays its own: a loan written ahead of the stop takes further bytes behind it, and its put is refused `Stopped` with the lend's time; a completion taken ahead of the stop still reads its object's bytes behind it, since the entry's buffer is process heap and no memory of the device's. Each returns its entry at its drop, and the gauge then reads zero.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_their_entries() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let published = put(&handle, KEY, 1, b"mheld-body", 1);
+    assert_eq!(published.outcome(), Outcome::Published);
+    drop(published);
+    let held = fetched(&handle, KEY);
+    assert_eq!(held.outcome(), Outcome::Complete);
+    // The turns behind the get retire it, so its entry waits for the held completion alone.
+    gate.passed(8);
+    let before_us = handle.now_us();
+    let mut lent = handle.lend().expect("an entry is free");
+    let after_us = handle.now_us();
+    assert!(lent.write(b"ab"));
+    assert_eq!(handle.counters().entries_in_use, 2);
+    let report = runtime.stop();
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    let stages = report.release.expect("the release ran to its end").stages;
+    assert!(stages.contains(&ReleaseStage::PortStop), "a proven stop");
+    assert_eq!(
+        (held.outcome(), held.bytes(), held.metadata_len()),
+        (Outcome::Complete, &b"mheld-body"[..], 1),
+        "the taken completion reads its object behind the stop"
+    );
+    assert!(lent.write(b"cd"), "the loan takes bytes behind the stop");
+    assert_eq!(lent.written(), 4);
+    assert_eq!(handle.counters().entries_in_use, 2);
+    let deadline_us = handle.now_us() + FAR_US;
+    let refused = lent.put(KEY, 2, 0, 4, 1_000, 0, deadline_us).unwrap_err();
+    assert_eq!(refused.cause, Refusal::Stopped);
+    assert!(
+        (before_us..=after_us).contains(&refused.attempted_us),
+        "the refusal carries the lend's time: {refused:?}"
+    );
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "the refused put returned"
+    );
+    drop(held);
+    assert_eq!(handle.counters().entries_in_use, 0);
+}
+
 /// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
 #[cfg_attr(
     miri,
