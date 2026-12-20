@@ -4742,6 +4742,101 @@ fn a_reader_holds_its_window_cap_across_suffix_and_slot_reads() {
     );
 }
 
+/// The slot spans more than [`WINDOWS`] windows, and the replay requests a reread of the suffix's last block. The
+/// lagging slot read fails its chunk check while all `WINDOWS` windows are occupied. The helper returns `None` if
+/// the reader runs out of reads and decode jobs before finishing.
+fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad> {
+    use crate::storage::recovery::checkpoint::Work;
+    let count = 41 * 64 * (WINDOWS + 4);
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 2 * count + 1200;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let fresh = (1000..1080).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
+    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
+    let (_, _, whole, _) = suffix_image(&entries, &levels, (&[], true));
+    let last = whole[0].end - 1;
+    let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[last], true));
+    let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
+    let read = |range: DeviceRange| bytes[range.start() as usize..range.end() as usize].to_vec();
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+    let (suffix, mut flight): (Vec<_>, Vec<_>) =
+        issued.into_iter().partition(|range| range.start() >= delta);
+    for range in suffix {
+        assert!(reader.completed(range, read(range)).is_none());
+    }
+    let replay = reader.decode().work().expect("every suffix block landed");
+    assert!(matches!(replay, Work::Replay(_)));
+    let lagging = flight[0];
+    let mut slot_reads = flight.len();
+    loop {
+        while let Some(range) = reader.next_read() {
+            assert!(range.start() < delta, "the replay requested no read");
+            flight.push(range);
+            slot_reads += 1;
+        }
+        let Some(at) = flight.iter().position(|range| *range != lagging) else {
+            break;
+        };
+        let range = flight.swap_remove(at);
+        let job = reader.completed(range, read(range)).expect("a slot read");
+        reader.decode().landed(run(job));
+    }
+    assert_eq!(
+        slot_reads, WINDOWS,
+        "the lagging window holds the reader at its cap"
+    );
+    let mut misread = read(lagging);
+    *misread.last_mut().unwrap() ^= 1;
+    let window = reader.completed(lagging, misread).expect("a slot read");
+    match replay_first {
+        true => {
+            reader.decode().landed(run(replay));
+            reader.decode().landed(run(window));
+        }
+        false => {
+            reader.decode().landed(run(window));
+            reader.decode().landed(run(replay));
+        }
+    }
+    loop {
+        let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+        let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
+        if reads.is_empty() && jobs.is_empty() {
+            break;
+        }
+        for range in reads {
+            if let Some(job) = reader.completed(range, read(range)) {
+                reader.decode().landed(run(job));
+            }
+        }
+        for job in jobs {
+            reader.decode().landed(run(job));
+        }
+    }
+    reader
+        .done()
+        .then(|| reader.finish().expect("no helper failed"))
+}
+
+/// A slot reread reuses the window that the slot's first read holds. The reader can issue the slot reread even when
+/// an earlier suffix reread is waiting for a free window. Both request orders give the same load.
+#[test]
+fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window() {
+    let slot_first = load_with_a_lagging_window_at_the_cap(false)
+        .expect("control: the slot reread requested first is issued at the cap");
+    assert_eq!(
+        (slot_first.reread_units, slot_first.damage.is_none()),
+        (1, true),
+        "control: the misread unit verified on its second read"
+    );
+    assert_eq!(slot_first.suffix.tails.len(), 1, "one suffix tail");
+    let suffix_first = load_with_a_lagging_window_at_the_cap(true)
+        .expect("the slot reread behind a waiting suffix reread is issued, and the load ends");
+    assert_eq!(suffix_first, slot_first);
+}
+
 /// A matching capture number identifies a pass only within its shard and session.
 #[test]
 fn a_publish_under_the_same_counters_proof_of_another_tenure_refuses() {

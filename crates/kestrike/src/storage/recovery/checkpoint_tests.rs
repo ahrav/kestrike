@@ -288,7 +288,7 @@ impl Fed {
     }
 
     fn confirm(&mut self, bytes: &[u8]) {
-        while let Some(reread) = self.decode.take_reread() {
+        while let Some(reread) = self.decode.take_reread(true) {
             let job = match reread {
                 Reread::Units { first, count } => {
                     Some(self.decode.window(first, count, bytes.to_vec()))

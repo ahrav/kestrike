@@ -23,6 +23,8 @@
 //!   A unit counts as unread when the second read fails a different check or returns fewer bytes.
 //!   The replay applies the same rule to each suffix's first hole and to each block that verifies under the other
 //!   block-write encoding: it requests the read that held the block again and runs over the second read.
+//!   Two reads of a block fail the same check when their `BlockHole` values match and verification under the other
+//!   encoding succeeds for both reads or fails for both.
 //!   The replay runs at most [`CONFIRM_ROUNDS`] such rounds; after the last, such a block in a read issued once
 //!   counts as unread.
 //! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
@@ -61,7 +63,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, verify_header,
 };
 use super::capture::CaptureEntry;
-use super::delta::{Block, BlockHole, Identity, identity_of, open};
+use super::delta::{Block, BlockHole, Identity, identity_of, open, verifies};
 use super::delta_replay::{Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
@@ -1108,6 +1110,8 @@ thread_local! {
     pub(crate) static WINDOW_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Replay jobs run on this thread panic.
     pub(crate) static REPLAY_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Counts the suffix replay passes that replay jobs ran on this thread.
+    pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -1585,12 +1589,18 @@ pub struct ReplayJob {
     rounds: u32,
     confirmed: Vec<u64>,
     tails: Option<Vec<Hole>>,
-    first: Vec<(u64, Option<BlockHole>)>,
+    kept: Option<Kept>,
+    /// `changed` pairs each read's starting LSN with its original bytes when the second read differs.
+    changed: Vec<(u64, Vec<u8>)>,
+    /// The LSNs whose two reads fail different checks, in ascending order. The replay reads them as unread.
     withheld: Vec<u64>,
 }
 
 /// The maximum number of second-read rounds one replay requests.
 pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
+
+/// The replay result retained while its requested second reads are pending.
+type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>);
 
 /// A replay job and the `(first LSN, block count)` reads it requests again.
 type Again = (Box<ReplayJob>, Vec<(u64, u64)>);
@@ -1612,7 +1622,6 @@ pub struct Replayed {
     report: SuffixReport,
     chunks: Vec<Chunk>,
     units: u64,
-    again: Option<Again>,
     reread_tails: u32,
 }
 
@@ -1633,6 +1642,8 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
+    /// A replay job that waits for second reads, with the `(first LSN, block count)` of each read it requests.
+    Reread(Box<ReplayJob>, Vec<(u64, u64)>),
 }
 
 impl Done {
@@ -1678,71 +1689,45 @@ pub fn run(work: Work) -> Done {
             job.refused |= job.guard.key == Some(LoadRefusal::Memory);
             Done::Dest(job)
         }
-        Work::Replay(job) => Done::Replay(Box::new(job.replay())),
+        Work::Replay(job) => match job.replay() {
+            Ok(replayed) => Done::Replay(Box::new(replayed)),
+            Err((job, reads)) => Done::Reread(job, reads),
+        },
     }
 }
 
 impl ReplayJob {
     /// Replays the suffix, whose live entries fit the limits, routes them and sums their units. Invalid limits, which the
     /// slot's verdict refuses, replay nothing and leave the suffix's first LSN unread, so the report stays uninstallable.
-    fn replay(mut self: Box<Self>) -> Replayed {
+    ///
+    /// # Errors
+    ///
+    /// If a read issued once contains a first hole or a block of the other encoding and
+    /// `self.rounds < CONFIRM_ROUNDS`, `replay` returns `Err((self, reads))` so the caller can reread each affected
+    /// range once. The job keeps the replay's result, and the next call returns that result when every reread
+    /// returned its first read's bytes.
+    fn replay(mut self: Box<Self>) -> Result<Replayed, Again> {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         let context = Arc::clone(&self.context);
-        let reader = (context.crc, context.checkpoint.shard, context.reader);
-        for (lsn, first) in std::mem::take(&mut self.first) {
-            let second = self.judged(lsn);
-            if second.is_some() && second != first {
-                self.withheld.push(lsn);
-            }
-        }
-        let replayed = patch(
-            context.write,
-            reader,
-            (&self.prefix, &context.limits),
-            self.cut,
-            &self.ancestry,
-            |lsn, unit| {
-                let bytes = self.unit(lsn).filter(|_| !self.withheld.contains(&lsn));
-                bytes.inspect(|bytes| unit.copy_from_slice(bytes)).is_some()
-            },
-        );
-        let (live, mut report, patch) = replayed.unwrap_or_else(|_| {
-            let first = self
-                .ancestry
-                .first()
-                .map_or(self.cut, |suffix| suffix.start.max(self.cut));
-            let unread = vec![first];
-            (
-                Vec::new(),
-                SuffixReport {
-                    unread,
-                    ..SuffixReport::default()
-                },
-                Patch::new(&SuffixReport::default(), std::iter::empty()),
-            )
+        let changed = std::mem::take(&mut self.changed);
+        let kept = self.kept.take().filter(|_| changed.is_empty());
+        let (live, mut report, patch) = kept.unwrap_or_else(|| {
+            self.withhold(changed);
+            self.patched()
         });
-        let context = &context;
-        let patch = Arc::new(patch);
-        let once = self.unconfirmed(&report);
-        if !once.is_empty() && self.rounds < CONFIRM_ROUNDS {
+        let holes = self.unconfirmed_holes(&report);
+        if !holes.is_empty() && self.rounds < CONFIRM_ROUNDS {
+            let mut reads: Vec<(u64, u64)> = holes.into_iter().map(|(_, read)| read).collect();
+            reads.sort_unstable();
+            reads.dedup();
             self.rounds += 1;
-            self.confirmed.extend(once.iter().map(|read| read.0));
+            self.confirmed.extend(reads.iter().map(|read| read.0));
             self.tails.get_or_insert_with(|| report.tails.clone());
-            let blocks = once.iter().flat_map(|&(first, count)| first..first + count);
-            let first: Vec<_> = blocks.map(|lsn| (lsn, self.judged(lsn))).collect();
-            self.first = first;
-            return Replayed {
-                context: Arc::clone(context),
-                patch,
-                report,
-                chunks: Vec::new(),
-                units: 0,
-                again: Some((self, once)),
-                reread_tails: 0,
-            };
+            self.kept = Some((live, report, patch));
+            return Err((self, reads));
         }
-        for (lsn, _) in self.unconfirmed_holes(&report) {
+        for (lsn, _) in holes {
             report.unread.push(lsn);
             report.missed += 1;
         }
@@ -1759,15 +1744,73 @@ impl ReplayJob {
             chunks[dest].push(&entry, print);
         }
         let chunks = chunks.into_iter().map(Chunk::of).collect();
-        Replayed {
-            context: Arc::clone(context),
+        Ok(Replayed {
+            context,
             patch,
             report,
             chunks,
             units,
-            again: None,
             reread_tails,
+        })
+    }
+
+    fn patched(&self) -> Kept {
+        #[cfg(test)]
+        REPLAYS.with(|replays| replays.set(replays.get() + 1));
+        let context = &self.context;
+        let reader = (context.crc, context.checkpoint.shard, context.reader);
+        let replayed = patch(
+            context.write,
+            reader,
+            (&self.prefix, &context.limits),
+            self.cut,
+            &self.ancestry,
+            |lsn, unit| {
+                let withheld = self.withheld.binary_search(&lsn).is_ok();
+                let bytes = self.unit(lsn).filter(|_| !withheld);
+                bytes.inspect(|bytes| unit.copy_from_slice(bytes)).is_some()
+            },
+        );
+        let (live, report, patch) = replayed.unwrap_or_else(|_| {
+            let first = self
+                .ancestry
+                .first()
+                .map_or(self.cut, |suffix| suffix.start.max(self.cut));
+            let unread = vec![first];
+            (
+                Vec::new(),
+                SuffixReport {
+                    unread,
+                    ..SuffixReport::default()
+                },
+                Patch::new(&SuffixReport::default(), std::iter::empty()),
+            )
+        });
+        (live, report, Arc::new(patch))
+    }
+
+    /// Marks a block withheld when its two reads returned different bytes, the second read fails a check, and the
+    /// first read gave a different verdict ([`judged`](Self::judged)). `changed` holds the bytes from the first read
+    /// of each range whose second read differed.
+    fn withhold(&mut self, changed: Vec<(u64, Vec<u8>)>) {
+        for (read, first) in changed {
+            let Some((count, second)) = self.blocks.get(&read) else {
+                continue;
+            };
+            for at in 0..*count {
+                let range = at as usize * UNIT_LEN..(at as usize + 1) * UNIT_LEN;
+                let (first, second) = (first.get(range.clone()), second.get(range));
+                if first == second {
+                    continue;
+                }
+                let lsn = read + at;
+                let second = self.judged(lsn, second);
+                if second.is_some() && second != self.judged(lsn, first) {
+                    self.withheld.push(lsn);
+                }
+            }
         }
+        self.withheld.sort_unstable();
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
@@ -1776,12 +1819,14 @@ impl ReplayJob {
         bytes.get(at..at + UNIT_LEN)
     }
 
-    fn judged(&self, lsn: u64) -> Option<BlockHole> {
+    /// Returns the check that `bytes` fail as block `lsn`, paired with whether they verify under the other
+    /// block-write encoding, or `None` for a block that opens.
+    fn judged(&self, lsn: u64, bytes: Option<&[u8]>) -> Option<(BlockHole, bool)> {
         let context = &self.context;
         let holds = |suffix: &&Suffix| lsns(suffix, self.cut, &self.prefix).contains(&lsn);
         let session = self.ancestry.iter().find(holds)?.session;
-        let Some(bytes) = self.unit(lsn) else {
-            return Some(BlockHole::Unread);
+        let Some(bytes) = bytes else {
+            return Some((BlockHole::Unread, false));
         };
         let mut unit = bytes.to_vec();
         let block = Block {
@@ -1789,15 +1834,11 @@ impl ReplayJob {
             session,
             lsn,
         };
-        open(
-            context.crc,
-            context.write,
-            block,
-            context.reader,
-            &mut unit,
-            Vec::new(),
-        )
-        .err()
+        let (crc, write, reader) = (context.crc, context.write, context.reader);
+        let hole = open(crc, write, block, reader, &mut unit, Vec::new()).err()?;
+        let crossed = hole == BlockHole::Header(HeaderMismatch::Key)
+            && verifies(crc, write.other(), block, reader, bytes);
+        Some((hole, crossed))
     }
 
     fn unconfirmed_holes(&self, report: &SuffixReport) -> Vec<(u64, (u64, u64))> {
@@ -1812,15 +1853,6 @@ impl ReplayJob {
                 .then_some((lsn, (first, count)))
         });
         held.collect()
-    }
-
-    fn unconfirmed(&self, report: &SuffixReport) -> Vec<(u64, u64)> {
-        let mut reads: Vec<(u64, u64)> = (self.unconfirmed_holes(report).into_iter())
-            .map(|(_, read)| read)
-            .collect();
-        reads.sort_unstable();
-        reads.dedup();
-        reads
     }
 }
 
@@ -2060,7 +2092,8 @@ impl SlotDecode {
                 rounds: 0,
                 confirmed: Vec::new(),
                 tails: None,
-                first: Vec::new(),
+                kept: None,
+                changed: Vec::new(),
                 withheld: Vec::new(),
             })),
             left: lsns.try_fold(0, |sum: u64, lsns| {
@@ -2180,7 +2213,11 @@ impl SlotDecode {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         if let Some(replay) = &mut self.replay {
-            replay.blocks.insert(lsn, (count, bytes));
+            let first = replay.blocks.insert(lsn, (count, bytes));
+            let second = replay.blocks.get(&lsn).map(|read| &read.1);
+            if let Some((_, first)) = first.filter(|first| Some(&first.1) != second) {
+                replay.changed.push((lsn, first));
+            }
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
@@ -2265,16 +2302,14 @@ impl SlotDecode {
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
             }
-            Done::Replay(mut replayed) if ours(&replayed.context) => match replayed.again.take() {
-                Some((job, reads)) => {
-                    self.left = reads.iter().map(|read| read.1).sum();
-                    self.replay = Some(job);
-                    let reads = reads.into_iter();
-                    self.rereads
-                        .extend(reads.map(|(lsn, count)| Reread::Blocks { lsn, count }));
-                }
-                None => self.replayed = Some(replayed),
-            },
+            Done::Replay(replayed) if ours(&replayed.context) => self.replayed = Some(replayed),
+            Done::Reread(job, reads) if ours(&job.context) => {
+                self.left = reads.iter().map(|read| read.1).sum();
+                self.replay = Some(job);
+                let reads = reads.into_iter();
+                self.rereads
+                    .extend(reads.map(|(lsn, count)| Reread::Blocks { lsn, count }));
+            }
             _ => {}
         }
         while let Some(out) = self.landed.remove(&self.next) {
@@ -2305,9 +2340,12 @@ impl SlotDecode {
         self.confirmed.iter().min().copied().unwrap_or(0) + self.reads
     }
 
-    /// Removes and returns a queued reread request.
-    pub fn take_reread(&mut self) -> Option<Reread> {
-        self.rereads.pop_front()
+    /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
+    /// window. A suffix reread takes a window, so it stays queued unless `window` is true.
+    pub fn take_reread(&mut self, window: bool) -> Option<Reread> {
+        let issuable = |reread: &Reread| window || matches!(reread, Reread::Units { .. });
+        let at = self.rereads.iter().position(issuable)?;
+        self.rereads.remove(at)
     }
 
     /// Returns a queued reread request and leaves the queue unchanged.
