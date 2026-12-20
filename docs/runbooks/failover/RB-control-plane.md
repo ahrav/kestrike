@@ -9,14 +9,14 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, and for step 3's match of a refused start's directory file with the file under the lock, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read the device and inode numbers of `{config}` and the right to read `{config}`, which holds no key, where a load parsed it and it stands unchanged, as step 2's Action has it for each value read: a `{config}` that a run refused, or that no load is shown to have parsed, is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, and for step 3's match of a refused start's directory file with the file under the lock, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read the device and inode numbers, the type and the change time of `{config}`, of the file it resolves to and of every directory and link above it on its path, the device and inode numbers and the change time of `{directory_file}`, and the right to read `{config}`, which holds no key, where a load parsed it and it stands unchanged, as step 2's Action has it for each value read: a `{config}` that a run refused, or that no load is shown to have parsed, is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others or refused behind its open (step 3), the running service does not end the possible exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others or refused behind its open by the line on a key file's owner and permissions; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
 | Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
-| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`; a journal line on a refused `{config}` in a form this tree's loader does not print, which a build older than the loader's rule printed and which can quote the file, and a refused `{config}` as found stay out of it: step 3's branch for exit 2 records a fixed label and the disposition for each and sends the whole to `{escalation_security}` alone by a protected channel, or withholds it. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
+| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`; a journal excerpt that holds a refusal of `{config}` in a form this tree's loader does not print, which a build older than the loader's rule printed and which can quote the file, and a refused `{config}` as found stay out of it: step 3's branch for exit 2 tells such an excerpt by two counts, records a fixed label and the disposition for each and sends the whole to `{escalation_security}` alone by a protected channel, or withholds it. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
 
@@ -102,8 +102,8 @@
   with the journal.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit status and journal, less each journal line that the header's Evidence row keeps out
-  of `{evidence_store}`; for the directory branch, the reply of `systemctl show` at each
+- **Evidence:** the unit status and the journal's excerpt, where the header's Evidence row lets it into
+  `{evidence_store}`; for the directory branch, the reply of `systemctl show` at each
   boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`) and the closing reading where one was
   taken, each as read, and the document the branch was taken on, or that no document counted.
 
@@ -130,12 +130,14 @@
   `{config}` between two prepared releases, and the name and the file then both read a change time older
   than the unit's start. So an old change time is no proof that the run and the unit read one configuration,
   and a recent one shows a possible change. Two readings prove that the configuration the run parsed stands
-  through the reads: the file's device and inode numbers with its last change, and the last change of the
-  name (`sudo stat -L -c '%d:%i %z' -- {config}` and `sudo stat -c '%F %z' -- {config}`), taken once just
-  ahead of the run and once
+  through the reads. Each holds the device and inode numbers and the last change of the file that `{config}`
+  resolves to (`sudo stat -L -c '%d:%i %z' -- {config}`), and the device and inode numbers, the type and the
+  last change of `{config}` itself and of every directory and link above it on its path, from the root down
+  (`sudo stat -c '%n %d:%i %F %z' --` with each of them named). Take one just
+  ahead of the run and one
   behind the last read of a value and the `stat` it serves; keep both. A value counts only where the two
-  readings are equal, which sends a change between a run's load and its exit, a switched parent directory
-  among them, to the changed side.
+  readings are equal, line for line, which sends a change between a run's load and its exit to the changed
+  side, a parent directory or link switched and switched back among them.
   Where the run was left out, where it refused `{config}`, or where a
   reading fails, is not to be had or differs from the other, record the three values as unread, open
   `{config}` for none of them, make no comparison with `pages`, and route a run's line by the line alone.
@@ -191,24 +193,37 @@
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
   terminal. Classify a captured stream by reads that print nothing of it and are anchored where the program
-  prints its label, directly behind `kestrike-reconciler:` and the path of `{config}`. The first tells a
+  prints its label, directly behind `kestrike-reconciler:` and the path of `{config}`. No character of
+  `{config}` is written into a pattern: the path stands in each as `[^:]+`, text with no colon, so a path
+  that holds a character a pattern reads as an operator changes no read, and a path that holds a colon
+  matches none. Count the lines first, `wc -l < <the capture>`, which prints a number alone. The program
+  writes a refusal, and a failed clock, as one line (`fn report` in `crates/kestrike-reconciler/src/cli.rs`),
+  and a line is released only from a capture of exactly one line: a build older than the loader's rule
+  printed an unknown field's name with its line feeds, so a stream of several lines can hold lines that the
+  file chose, one in a released form among them. For a capture of one line, the first read tells a
   configuration refusal by its label and exits 0 for one:
-  `grep -q -E '^kestrike-reconciler: {config}: (configuration file: |configuration field |zone configuration refused: )' <the capture>`.
+  `grep -q -E '^kestrike-reconciler: [^:]+: (configuration file: |configuration field |zone configuration refused: )' <the capture>`.
   Until the loader's rule that label alone kept the line unshown; the rule makes that unnecessary for a line
   that stands whole in one of this loader's forms, and for no other. The second read is the test of a form:
-  it prints such a line and nothing else, and exits 1 where the stream holds none:
-  `grep -x -E -e 'kestrike-reconciler: {config}: configuration field "[a-z_]+": invalid value' -e 'kestrike-reconciler: {config}: zone configuration refused: [A-Za-z()]+' -e 'kestrike-reconciler: {config}: configuration file: (a format other than 1|a value of the wrong type, an unknown variant or an unknown field at line [0-9]+ column [0-9]+|(missing|duplicate) field .[a-z_]+. at line [0-9]+ column [0-9]+|[A-Za-z ]+ at line [0-9]+ column [0-9]+|[A-Za-z /-]+ \(os error [0-9]+\)|the path is not absolute|not a regular file|it belongs to a user other than root and this process.s user|its group or others may write it|larger than 65536 bytes)' <the capture>`.
-  A configuration refusal that the second read does not print stays under the rule with its label, and so
-  does whatever else its stream holds. A stream with another label is shown only where that label is one this
-  step reads whole:
-  `grep -E '^kestrike-reconciler: ({config}: (directory file|status key file): |the boot clock: )' <the capture>`
-  prints such a line, and a refused command line shows as a stream whose second line opens the usage
-  (`grep -q '^usage: kestrike-reconciler ' <the capture>`), which is then read whole. Behind an exit 1, a
-  stream that is not empty and of which no line opens with the program's name (`test -s <the capture>` exits
-  0 and `grep -q '^kestrike-reconciler: ' <the capture>` exits 1) is `sudo`'s own and is read whole, as the
-  Deviation has it for a `sudo` that started no run. A
-  stream that none of
-  these reads classifies is an unclassified diagnostic and is not printed. The command builds the volume
+  it prints such a line and nothing else, and exits 1 for every other line:
+  `grep -x -E -e 'kestrike-reconciler: [^:]+: configuration field "(region|table|state|writer|name)": invalid value' -e 'kestrike-reconciler: [^:]+: zone configuration refused: [A-Z][A-Za-z]+(\([A-Z][A-Za-z]+(\([A-Z][A-Za-z]+\))?\))?' -e 'kestrike-reconciler: [^:]+: configuration file: (a format other than 1|a value of the wrong type, an unknown variant or an unknown field at line [0-9]+ column [0-9]+|(missing|duplicate) field .[a-z_]+. at line [0-9]+ column [0-9]+|(EOF while parsing (a list|an object|a string|a value)|expected (ident|value)|invalid (escape|number|unicode code point)|number out of range|key must be a string|lone leading surrogate in hex escape|trailing (comma|characters)|unexpected end of hex escape|recursion limit exceeded) at line [0-9]+ column [0-9]+|([A-Za-z -]+|Input/output error) \(os error [0-9]+\)|the path is not absolute|not a regular file|it belongs to a user other than root and this process.s user|its group or others may write it|larger than 65536 bytes)' <the capture>`.
+  A configuration refusal that the second read does not print stays under the rule with its label. Where the
+  first read exits 1, the one line is shown only where its label is another one this step reads whole:
+  `grep -E '^kestrike-reconciler: ([^:]+: (directory file|status key file): |the boot clock: )' <the capture>`
+  prints such a line. Two kinds of stream are read whole. One is a refused command line, a capture of
+  several lines: the first read exits 1 over the whole capture, its first line is the program's
+  (`sed -n 1p <the capture> | grep -q '^kestrike-reconciler: '` exits 0), its second line opens the usage
+  (`sed -n 2p <the capture> | grep -q -x 'usage: kestrike-reconciler init --config <file>'` exits 0), and
+  every further line is a line
+  of the usage, so that
+  `sed 1d <the capture> | grep -c -v -x -E '(usage: |       )kestrike-reconciler (init|run|verdict) --config <file>'`
+  prints 0. The other is `sudo`'s own stream, of one line or several: behind an exit 1, a stream that is not
+  empty and of which no
+  line opens with the program's name (`test -s <the capture>` exits 0 and
+  `grep -q '^kestrike-reconciler: ' <the capture>` exits 1), as the Deviation has it for a `sudo` that
+  started no run. Every other capture of several lines stays under the rule whole, a line of it in a
+  released form included, and a stream that none of these reads classifies is an unclassified diagnostic and
+  is not printed. The command builds the volume
   listing with the service's constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
@@ -403,8 +418,8 @@
   at the run: its directory file is the file that `directory` of `{config}` names, and its status key file
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
   value that names the line's file from `{config}` ahead of the `stat`, under the Action's rule for a value
-  of `{config}`: the run's own line proves the parse, and the change times taken just ahead of the run are
-  read again behind this value's read and the `stat`. Read the owner, group, mode, type
+  of `{config}`: the run's own line proves the parse, and the reading taken just ahead of the run is
+  taken again behind this value's read and the `stat`. Read the owner, group, mode, type
   and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
   of the file. That `stat` reads the name: where the type reads `symbolic link`, the owner and mode are the
   link's own, while the program checks the file it opened behind the link (`fn read` in
@@ -412,7 +427,7 @@
   `sudo stat -L -c '%U %G %a %F %s' -- <the path>`, and judge by that reading alone whether a key file was
   readable; where it is not to be had, record the target as unverified, and report no key file as readable
   on a link's own mode. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
-  and attach no reading of `{directory_file}` to the run's line. Where the two readings of the change times
+  and attach no reading of `{directory_file}` to the run's line. Where the two readings of `{config}`
   differ, or a reading, the value or the `stat` is not to be had, record the value and the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. A file that its group
   or others could read was open to them: the report that step 3's last case under exit 2 owes goes to
@@ -513,23 +528,29 @@
       a parse error that ends in `at line L column C` and reads
       `a value of the wrong type, an unknown variant or an unknown field`, `missing field` or
       `duplicate field` with a field's name, or a fault of the JSON text. The test of a form is the second
-      read of step 2's Action, which prints a line of the unit's journal as it prints a captured one
-      (`journalctl -u kestrike-reconciler -o cat --since '{since}'` ahead of a pipe into it, with no file
-      named); of the faults of the JSON text it takes the ones the parser words in letters and blanks alone,
-      and every other one stays with the forms it does not print. A line on
+      read of step 2's Action, over the stream of one start and only where that stream is one line:
+      `journalctl -u kestrike-reconciler _SYSTEMD_INVOCATION_ID=<the start's InvocationID> -o cat`, piped
+      once into `wc -l` and once into that read, with no file named. Of the faults of the JSON text the read
+      takes the ones the parser words in letters and blanks alone, and every other one stays with the forms
+      it does not print. A refusal of
       `{config}` in any other form is not this loader's and can quote the file: a build older than this rule
       printed the parser's text whole, the file's `format` number (`format N, expected 1`) and a zone
-      refusal's numbers between braces. Such a line, in the journal of this start or of an earlier one, and
+      refusal's numbers between braces, and it printed an unknown field's name with its line feeds, so that
+      its refusal can run over several journal lines of which the first alone carries a label. Such a
+      refusal, in the journal of this start or of an earlier one, and
       the refused file itself are handled as step 2 handles a stream under its rule ahead of every run. Copy
-      no part of such a line beyond its opening phrase, and no part of a refused `{config}` as found, into
+      no part of such a refusal beyond its opening phrase, and no part of a refused `{config}` as found, into
       the ticket, a message, a stored journal excerpt or `{evidence_store}`; record the exit status, the
-      opening phrase as the line's fixed label, or "diagnostic withheld", and where each went; and send the
-      journal's excerpt that holds the line, and the file as found where a party asks for it, whole and unread
+      opening phrase as the refusal's fixed label, or "diagnostic withheld", and where each went; and send the
+      journal's excerpt that holds it, and the file as found where a party asks for it, whole and unread
       beyond this classification and the repair's own check, to `{escalation_security}` alone by a protected
-      channel, or withhold them where none is at hand. A journal excerpt that is stored or sent is read through
-      `journalctl -u kestrike-reconciler --since '{since}' | grep -v -E 'kestrike-reconciler: {config}: (configuration file: |configuration field |zone configuration refused: )'`,
-      which prints the journal less every line under the three labels; the lines of them that stand in this
-      loader's forms come from the test above. A line in such a form has no repair in this step: keep
+      channel, or withhold them where none is at hand. A journal excerpt is stored or sent only where it holds
+      no such refusal, which two counts show without printing a line. The first read of step 2's Action, with
+      `-c` in place of `-q`, counts the excerpt's lines under the three labels
+      (`journalctl -u kestrike-reconciler -o cat --since '{since}'` ahead of a pipe into it), and the second
+      read, with `-c`, counts the ones of them in this loader's forms. Where the two counts differ, the
+      excerpt holds a refusal in another form and is handled whole as above, or is taken again from behind
+      that start, where the counts are equal. A refusal in such a form has no repair in this step: keep
       the unit stopped and escalate to `{escalation_owner}` with the exit status and the label. For a line in
       this loader's forms:
       keep a copy of the file as found beside `{config}`, under its owner and mode, change only the field,
@@ -583,11 +604,19 @@
       was the one that `directory` of `{config}` named at that start (`fn load` in
       `crates/kestrike-reconciler/src/config.rs`). No reading taken behind that start shows that `{config}`
       still stands as the start parsed it: an old change time proves no such thing (step 2's Action). So
-      establish the target by a load that is observed: one run of `verdict`, by the command and with the
+      the repair rests on a load that is observed, and not on the failed start: one run of `verdict`, by the
+      command and with the
       capture of step 2's Action and with no baseline document, between that Action's two readings of
-      `{config}`. Go on only where the run exits 2 with
-      the failed start's line, word for word, the two readings are equal, and `directory` of `{config}`, read
-      under that Action's rule, is `{directory_file}`, character for character. Where the line is not at
+      `{config}`, with a reading of `{directory_file}` beside each
+      (`sudo stat -L -c '%d:%i %z' -- {directory_file}`). Go on only where the run exits 2 with
+      a `directory file: ...` line that is the failed start's line, byte for byte
+      (`journalctl -u kestrike-reconciler _SYSTEMD_INVOCATION_ID=<the failed start's InvocationID> -o cat | cmp - <the capture>`
+      exits 0 and prints nothing), the readings are equal, and `directory` of `{config}`, read
+      under that Action's rule, is `{directory_file}`, character for character. The observed run then shows
+      that a load of `{config}` as it stands refuses `{directory_file}` with that line. It does not show
+      which file the failed start read, and the repair answers the observed run's line: `{approver}` checks
+      the change against that line. Read `{directory_file}` once more ahead of the edit, under the lock, and
+      edit nothing where that reading differs. Where the line is not at
       hand, the path or the value is another than `{directory_file}`, the run cannot be made or prints
       another line, or a reading fails, differs or is not to be had, the failing run's file is not shown to
       be the file under the lock: edit nothing, leave the unit as it is and escalate to `{escalation_owner}`
@@ -804,11 +833,13 @@
 - **Evidence:** the start time and the first status line; for a repair, both persons and the error. For
   `{config}`, the repaired file, which the service loaded, and of the file as found what the repair changed,
   by the name the error gives, its owner, group, mode and size, and where its copy is kept. The copy itself,
-  and every journal line on `{config}` in a form this tree's loader does not print, stay out of
+  and every journal excerpt that holds a refusal of `{config}` in a form this tree's loader does not print,
+  stay out of
   `{evidence_store}`, with the label and the disposition of each recorded, as the Action has it. For the
   directory file, the failing run's line and the match of its file with `{directory_file}`: the path in a
-  running unit's line, or for a refused start the run of `verdict`, its line, the two readings of `{config}`
-  and the `directory` value read; or that the match was not made and nothing was edited. With it, the change
+  running unit's line, or for a refused start the run of `verdict`, its line, the readings of `{config}` and
+  of `{directory_file}` and the `directory` value read; or that the match was not made and nothing was
+  edited. With it, the change
   with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own
