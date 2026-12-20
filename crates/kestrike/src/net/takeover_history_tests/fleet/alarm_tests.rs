@@ -821,12 +821,13 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
 }
 
 /// The two figures of a loss run's silent span, from `log`'s sealed statuses in receive order. The first is the
-/// series the row `shard-silent` evaluates: over each writer and zone, the longest run of that writer's statuses on
-/// which the zone's count of silent shards is positive. The second is the longest run, in one writer's statuses, on
-/// which the exception row of the shard `lost` of zone `zone` reads `Silent`. A status whose zone part reads warm-up
-/// neither counts nor ends a run: the row's guard holds on it, and a held record leaves the row's series as it
-/// stands. A status of the writer that holds no part of the zone ends both runs, as the row reads a missing part
-/// quiet.
+/// series the row `shard-silent` evaluates: over each writer host and zone, the longest run of that host's statuses
+/// on which the zone's count of silent shards is positive. The second is the longest run, in one writer host's
+/// statuses, on which the exception row of the shard `lost` of zone `zone` reads `Silent`. A series is its writer
+/// host's and holds through that host's boots, as the row's is: a restarted loop's statuses go on with the run its
+/// earlier boot left. A status whose zone part reads warm-up neither counts nor ends a run: the row's guard holds on
+/// it, and a held record leaves the row's series as it stands. A status of the host that holds no part of the zone
+/// ends both runs, as the row reads a missing part quiet.
 fn silent_runs(
     log: &AlarmLog,
     (zone, lost): (
@@ -840,7 +841,7 @@ fn silent_runs(
     let mut reader = StatusReader::default();
     let mut series: Vec<(
         (
-            crate::failover::report::WriterId,
+            crate::failover::records::Host,
             crate::failover::standbys::Zone,
         ),
         (usize, usize),
@@ -849,15 +850,14 @@ fn silent_runs(
     for sealed in (log.sealed.iter()).filter(|sealed| sealed.source == Source::Status) {
         let accepted = reader.accept(&sealed.bytes, status::key_of);
         let accepted = accepted.expect("a sealed status the reader accepts");
+        let host = accepted.writer.host;
         for part in &accepted.zones {
-            let key = (accepted.writer, part.zone);
+            let key = (host, part.zone);
             if series.iter().all(|(of, _)| *of != key) {
                 series.push((key, (0, 0)));
             }
         }
-        let own = series
-            .iter_mut()
-            .filter(|(key, _)| key.0 == accepted.writer);
+        let own = series.iter_mut().filter(|(key, _)| key.0 == host);
         for ((_, of), run) in own {
             match accepted.zones.iter().find(|part| part.zone == *of) {
                 Some(part) if part.flags.warm_up => {}
@@ -976,10 +976,12 @@ fn each_loss_scenario_states_shard_silent_exactly_where_a_silent_run_reaches_the
     assert_eq!(ran, 13);
 }
 
-/// The counter of the silent-run check over built series ([`silent_runs`]): seven statuses of one writer, each with
-/// one part of one zone that counts one silent shard and holds that shard's row. With the sixth in warm-up the
+/// The counter of the silent-run check over built series ([`silent_runs`]): seven statuses of one writer host, each
+/// with one part of one zone that counts one silent shard and holds that shard's row. With the sixth in warm-up the
 /// zone's count and the shard's row each read six in a row, since a warm-up status neither counts nor ends a run.
-/// With the sixth quiet they read five.
+/// With the sixth quiet they read five. With the first three under one boot and the other four under the host's
+/// next, the fourth in warm-up as a restarted loop's first is, the reference evaluator fires `shard-silent` over the
+/// statuses, whose series is the host's through its boots, and the two figures read the row's window.
 #[test]
 fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends_it() {
     use crate::failover::report::status::{CLASSES, Class, ZonePart, tests as status};
@@ -993,26 +995,38 @@ fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends
         part
     };
     let (zone, shard) = (part().zone, part().rows[0].shard);
-    let runs = |sixth: &dyn Fn(&mut ZonePart)| {
+    let log_of = |second: Option<u64>, altered: u64, alter: &dyn Fn(&mut ZonePart)| {
         let mut writer = status::writer();
         let mut log = AlarmLog::default();
         for at in 0..7u64 {
+            if second == Some(at) {
+                writer = status::writer_at([0x3D; 16]);
+            }
             let mut part = part();
-            if at == 5 {
-                sixth(&mut part);
+            if at == altered {
+                alter(&mut part);
             }
             let (stamp, elapsed) = (1_750_000_000_000_000 + at, at * 1_000_000);
             let sealed = writer.seal(&[part], stamp, elapsed);
             log.receive(Source::Status, at, &sealed.expect("a sealed status"));
         }
-        silent_runs(&log, (zone, shard))
+        log
     };
-    assert_eq!(runs(&|part| part.flags.warm_up = true), (6, 6));
+    let runs = |log: &AlarmLog| silent_runs(log, (zone, shard));
+    let warm_up = |part: &mut ZonePart| part.flags.warm_up = true;
+    assert_eq!(runs(&log_of(None, 5, &warm_up)), (6, 6));
     let quiet = |part: &mut ZonePart| {
         part.classes[silent] = 0;
         part.rows.clear();
     };
-    assert_eq!(runs(&quiet), (5, 5));
+    assert_eq!(runs(&log_of(None, 5, &quiet)), (5, 5));
+    let restarted = log_of(Some(3), 3, &warm_up);
+    let (inputs, refused) = alarms::inputs(&restarted);
+    assert_eq!(refused, 0);
+    let fired = alarms::rows(&alarms::fired(&catalog(), &inputs));
+    assert!(fired.contains("shard-silent"), "{fired:?}");
+    let window = window_of("shard-silent");
+    assert_eq!(runs(&restarted), (window, window));
 }
 
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
