@@ -897,7 +897,7 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 
 /// Attempts the fill of `key(n)` at a step of a tenure whose unit bound charges the units its load's install
 /// handed its log, those of the entries the load omitted or found superseded, and
-/// judges that the bound refuses it `History`; `at` names the step. It then lets every write land and runs the
+/// judges that the fill is refused `History`; `at` names the step. It then lets suffix writes land and runs the
 /// pool's service, as an owner does between its operations, so the refused fill's slot and units return ahead of
 /// the tenure's later fills.
 fn probed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u8, at: &str) {
@@ -954,8 +954,8 @@ struct Warm {
     /// The tenure removes this key by `Storage::remove`, which tells no client and adds no coverage, after `remove`.
     evict: Option<u8>,
     /// The removal of `evict` runs as an eviction does, by `Storage::remove_exact` under the fill-table check that
-    /// refuses a replacing key and by the eviction's retirement, which marks the slot as evicted for the pool's
-    /// service to return, so its record names the cause `Evict` where `Storage::remove` names `Expire`. The
+    /// refuses a replacing key and by the eviction's retirement, which here marks the slot as evicted. The pool's
+    /// service can free it; the cause is `Evict` with `refuse_replacing` set, `Expire` with `Storage::remove`. The
     /// fixture's pool runs without watermarks and reports no domain, so a history reads the return by the claims
     /// its pool holds behind the service ([`claims`]).
     as_eviction: bool,
@@ -5529,7 +5529,7 @@ fn a_fill_ahead_of_the_later_removal_of_a_fill_that_superseded_a_wider_suffix_en
 }
 
 /// An entry superseded by a later fill of its own key is charged as one superseded by a fill in its unit. The
-/// history holds no premise on where the later fill stands and does not tell the key's rule from the unit's or
+/// history holds a premise on where the later fill stands and does not tell the key's rule from the unit's or
 /// the slot's: the refill of key 1 fits the one-unit hole that the omitted entry left, so its insert shares the
 /// entry's unit as well as its key, and the cases of `storage::recovery::delta_replay_tests` hold an entry that a
 /// later insert of its key supersedes from other units and another slot. The first tenure publishes key 1 under

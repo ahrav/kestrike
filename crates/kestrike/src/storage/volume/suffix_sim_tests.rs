@@ -4122,7 +4122,7 @@ struct Flags {
     inherited: bool,
     at_cap: bool,
     past_cap: bool,
-    /// Whether the log charges omitted units, those of the entries its tenure's warm load omitted or found
+    /// Whether the log charges a seeded unit, standing for units of entries a warm load omitted or found
     /// superseded: its unit bound is past a capacity of zero.
     charged: bool,
     capacity: u64,
@@ -4503,7 +4503,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_a_malformed_held
     }
 }
 
-/// A store step returns the log's omitted units, those of the entries its tenure's warm load omitted or found
+/// Here a store step returns the log's seeded unit, standing for units of entries a warm load omitted or found
 /// superseded, to zero only over a held read that names a
 /// checkpoint and suffixes of the tenure alone, under a set whose starting slot left it (REFUSE-BEFORE-ACK of
 /// `storage::recovery::suffix`). The log of each arm is open under the set's tenure and charges one omitted unit,

@@ -888,10 +888,10 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
             .collect();
         let mut report = batch.report.clone();
         // The units of the checkpoint entries the batch replay superseded: the slot's sum holds them, and the
-        // suffix's report, which the batch replay's sum includes them in, leaves them out. The search that takes a
+        // suffix's report, unlike the batch replay's sum, leaves them out. The search that takes a
         // checkpoint identity out of the report's list finds the entry whose units leave the sum. They leave it
         // only where the guard accepted the base, whose identities are each one entry's: a refused base can hold
-        // two entries of one identity, and its cases compare the refusal alone.
+        // two entries of one identity, and its cases compare the refusal alone for the load verdict.
         let spanned = |entry: &crate::storage::recovery::CaptureEntry| {
             let lens = entry
                 .extents

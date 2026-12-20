@@ -4347,7 +4347,7 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
         let superseded = batch.report.superseded.len() - report.superseded.len();
         let withheld = batch.report.withheld.len() - report.withheld.len();
         // The units of each entry the batch replay names superseded, by the extents the entry holds. One set of the
-        // named identities, built once a case, answers each entry's probe.
+        // named identities, built once per batch replay, answers each entry's probe.
         let quad = |id: &crate::storage::recovery::delta::Identity| {
             (id.key, id.allocation, id.session, id.version)
         };
