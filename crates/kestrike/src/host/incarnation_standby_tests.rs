@@ -430,6 +430,77 @@ fn an_unnamed_role_s_begin_returns_that_it_waits_with_no_view_period_and_no_conn
     assert_eq!(starting, Some(Phase::Starting));
 }
 
+/// An attached host that the records name in no role is enrolled by no incarnation through `begin`, and the
+/// reconciler names it no standby. The reconciler reserves D's census slot, with every other host read lost,
+/// and records D's attach beside an owner whose page 0 is fenced, so D's two records pass the enrollment's
+/// precondition. Each of three incarnations of D returns that it waits behind the role read's two requests,
+/// with no view period and no call of the step that persists the local record, so the volume record enrolls
+/// no pair for D's live attach. The designation of D that follows each incarnation refuses `Conflict`, and the
+/// shard record keeps the standby it named. The unnamed arm of `host::stand_by` enrolls such a host at its
+/// first role read, and `begin` leaves that wait to its caller.
+#[test]
+fn an_attached_unnamed_host_s_begin_enrolls_no_pair_and_no_designation_names_it() {
+    use crate::failover::reconcile::{ReconcileError, Reconciler, records_admit_standby};
+    use crate::failover::standbys::{Population, Zone, tests::roomy};
+    let records = store(shard_record(), with_c());
+    fence_page_zero(&records);
+    let gate = StandbyGate::qualified();
+    let mut reconciler = Reconciler::new(crate::storage::store_tests::client(&records));
+    let slot = reconciler
+        .reserve(
+            &gate,
+            &Population { cap: 1 },
+            &bounds_of(limits()),
+            Zone(1),
+            shard(),
+            Target::of(&shard_now(&records)),
+            &roomy(d_host()),
+            |_| None,
+            |host| host != d_host(),
+        )
+        .expect("D's census slot");
+    record_d(&records);
+    let named = shard_now(&records).standby;
+    assert!(
+        records_admit_standby(&shard_now(&records), &volume_now(&records), d_host()),
+        "D's records pass the enrollment's precondition"
+    );
+    let registry = own_holds();
+    for incarnation in 1..=3 {
+        let (link, now) = (Link::default(), Cell::new(0));
+        let left = begun(
+            (d_host(), d_record()),
+            (&records, &registry),
+            &link,
+            &now,
+            &mut |period, _, stop| stop.store(period == 3, Ordering::Release),
+        );
+        assert_eq!(
+            (left.role, left.waits, left.periods.len()),
+            (Some(Role::Unnamed), true, 0),
+            "incarnation {incarnation}"
+        );
+        assert_eq!(left.calls, two_reads(), "incarnation {incarnation}");
+        assert!(left.persists.is_empty(), "incarnation {incarnation}");
+        assert_eq!(
+            volume_now(&records).enrolled(d_host()),
+            None,
+            "incarnation {incarnation}"
+        );
+        assert_eq!(
+            reconciler.designate(&gate, &slot, volume_id()),
+            Err(ReconcileError::Conflict),
+            "incarnation {incarnation}"
+        );
+        assert_eq!(
+            shard_now(&records).standby,
+            named,
+            "incarnation {incarnation}"
+        );
+    }
+    assert!(commands(&registry).is_empty());
+}
+
 /// A stop request while a standby waits ends its incarnation `Exit::Stopped` at the next view period: one role
 /// read a period until then, no write, no attempt on the recovery status, no device connected and no role for a
 /// park to wait in.
