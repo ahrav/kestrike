@@ -20,10 +20,11 @@
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there.
 //!
-//! A case runs each launcher call through [`finish`], which kills the call's process group at a
-//! limit. Two cases start stand-ins of their own through [`finish_within`], the loop of [`finish`],
-//! under a short limit: one holds that the limit's group signal finds an ended leader unreaped, the
-//! other that a call that hangs still ends in the limit's kill and panic.
+//! A case runs each launcher call through [`finish`], which at a limit signals the call's process
+//! group, kills the leader it holds and panics. Three cases start stand-ins of their own through
+//! [`finish_within`], the loop of [`finish`]: one holds that the limit's group signal finds an ended
+//! leader unreaped, one that a call that hangs still ends in the limit's kill and panic, and one that
+//! a call whose leader ends ahead of a late writer returns the leader's status and every byte.
 //!
 //! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
 //! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
@@ -278,7 +279,14 @@ fn kill_group(group: u32) {
 /// guarantee needs a test process whose ended children stay waitable, and in which the helper alone
 /// waits for the leader. Where `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, the kernel reaps an
 /// ended leader itself, and a wait of another thread for any child or for the leader's group can
-/// take its status: in either case the number can name another group at the limit.
+/// take its status: in either case the leader's number can be free at the limit, and it can then
+/// name another group to the group signal and another process to the helper's kill. The test
+/// executable holds the cases of every module and holds none of them to that: a case that waits for
+/// a group by a number it saved takes an ended leader's status once the kernel has given that
+/// number to the leader's group.
+///
+/// The call is one that the test process does not trace: to the helper's poll a traced child's stop
+/// reads as its end, and `finish` would return that stop as the call's status.
 fn finish(command: Command, stdin: &[u8]) -> Output {
     finish_within(command, stdin, LIMIT, kill_group)
 }
@@ -345,8 +353,9 @@ fn finish_within(
     }
 }
 
-/// The limit the two cases of [`finish_within`] give it. Each row of a case waits for it once, and
-/// a stand-in's own steps, a shell's start and one write, end well inside it.
+/// The limit that the two cases of the limit's signal give [`finish_within`]. Each row of a case
+/// waits for it once, and a stand-in's own steps, a shell's start and one write, end well inside
+/// it.
 const SHORT: Duration = Duration::from_secs(3);
 
 /// The bound of [`waited`], under which [`settled`] reads a leader that is about to end: a
@@ -365,8 +374,9 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// control (`set -m`) makes the sleeper a job in a process group of its own. The job keeps the
 /// leader's standard input, and a row puts in the place of `@REST@` the redirections that take from
 /// the job each output stream it is not to hold. The leader writes the sleeper's id to the file `$1`
-/// names and ends with status 0. Under `set -C` that write makes the file and fails where an entry
-/// stands at the name, a link among them. A sleeper that no case ends runs for a minute.
+/// names and ends with status 0. Under `set -C` that write makes the file, and it fails where the
+/// name resolves to a regular file or is a link to no entry. A sleeper that no case ends runs for a
+/// minute.
 const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
 
 /// What one `waitid` call reads of a child that the calling thread started. The call neither blocks
@@ -537,6 +547,11 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
             !sleeper.ended(),
             "{runs}: the group signal leaves the sleeper running"
         );
+        assert_eq!(
+            leader(group),
+            Leader::Reaped,
+            "{runs}: the helper waits for the ended leader {group} ahead of its panic"
+        );
         killed(
             &sleeper,
             i64::from(stat.parent) == i64::from(std::process::id()),
@@ -662,11 +677,12 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
 
 /// A call whose leader ends while a process of its group still writes returns the leader's status
 /// and every byte of both streams, and the limit sends no signal: the helper polls the child once the
-/// late writer has closed the streams. The second row's limit is the longest `Duration`, which no
-/// instant can be moved ahead by.
+/// late writer has closed the streams. The call returns, so no row waits for its limit: the first
+/// row's is [`LIMIT`], and the second row's is the longest `Duration`, which no instant can be moved
+/// ahead by.
 #[test]
 fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
-    for limit in [SHORT, Duration::MAX] {
+    for limit in [LIMIT, Duration::MAX] {
         let mut command = Command::new(bash());
         command
             .args([
@@ -714,11 +730,15 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
 
 /// A child that the test process traces stops at its exec, and `waitid` reports that stop with the
 /// code `CLD_TRAPPED`. [`leader`] reads such a child as running, and as ended once `SIGKILL` has
-/// ended it.
+/// ended it. The child starts in a process group of its own: a signal that a terminal sends to the
+/// test's group would stop a traced child ahead of its exec, where the spawn still waits for it.
 #[test]
 fn a_leader_stopped_under_a_tracer_reads_as_running() {
     let mut command = Command::new(bash());
-    command.args(["-c", ":"]).stdin(Stdio::null());
+    command
+        .args(["-c", ":"])
+        .stdin(Stdio::null())
+        .process_group(0);
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe {
