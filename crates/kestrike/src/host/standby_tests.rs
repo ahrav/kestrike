@@ -451,9 +451,43 @@ fn a_takeover_refused_unfenced_retries_at_the_role_read_that_finds_the_mark_with
 }
 
 #[test]
+fn a_retry_at_the_mark_whose_step_one_read_fails_retries_at_the_next_role_read() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let fenced = store.clone();
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            3 => {
+                fence_owner(&fenced);
+                for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+                    fenced.schedule(arm);
+                }
+                None
+            }
+            10 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(
+        stood.exit, None,
+        "the second retry at the mark ends the wait in a tenure"
+    );
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
 fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     let store = store(shard_record(), with_c());
-    fence_owner(&store);
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -471,6 +505,7 @@ fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
         &mut |period, _| match period {
             2 => Some(stale),
             3 => {
+                fence_owner(&armed);
                 armed.schedule(Arm::Unavailable);
                 Some(witness)
             }
@@ -852,7 +887,6 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
         (Some(d_host()), false),
     ] {
         let store = store(shard_record(), with_c());
-        fence_owner(&store);
         fence_page_zero(&store);
         let registry = own_holds();
         let witness = witness_of(&store);
@@ -868,7 +902,10 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
                 match period {
                     2 if bound => record_d(&attached),
                     2 => record_d_unbound(&attached),
-                    3 => return Some(witness),
+                    3 => {
+                        fence_owner(&attached);
+                        return Some(witness);
+                    }
                     4 => stop.store(true, Ordering::Release),
                     _ => {}
                 }
@@ -1569,12 +1606,11 @@ fn c_window_over(
 /// the target once. Returns the run, the nominations delivered and the detector's nomination count.
 fn retried_takeover(registry: &Control) -> (Stood, usize, u64, Option<u32>) {
     let store = store(shard_record(), with_c());
-    fence_owner(&store);
     let mut agent = c_agent(&store);
     let link = super::Link::default();
     let now = Cell::new(0);
     let armed = store.clone();
-    let (mut delivered, mut refused) = (0, None);
+    let (mut delivered, mut refused, mut fenced) = (0, None, false);
     let stood = stood(
         &store,
         &standby(c_host(), c_record(), registry, &now),
@@ -1583,6 +1619,10 @@ fn retried_takeover(registry: &Control) -> (Stood, usize, u64, Option<u32>) {
             now.set(t);
             let sent = c_window(&mut agent, &link, t);
             delivered += sent;
+            if sent > 0 && refused.is_some() && !fenced {
+                fence_owner(&armed);
+                fenced = true;
+            }
             if sent > 0 && refused.is_none() {
                 refused = Some(period);
                 // The period's role read passes; the takeover's step-1 shard read, its first, finds the store
@@ -1828,7 +1868,7 @@ fn a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volu
 #[test]
 fn a_silent_owners_standby_is_nominated_through_the_status_its_wait_publishes() {
     let store = store(shard_record(), with_c());
-    fence_owner(&store);
+    let (fencing, mut fenced) = (store.clone(), false);
     let registry = own_holds();
     let mut agent = c_agent(&store);
     let link = super::Link::default();
@@ -1845,6 +1885,10 @@ fn a_silent_owners_standby_is_nominated_through_the_status_its_wait_publishes() 
             now.set(t);
             let statuses: Vec<_> = link.status.take().into_iter().collect();
             delivered += c_window_over(&mut agent, &link, t, &statuses);
+            if delivered > 0 && !fenced {
+                fence_owner(&fencing);
+                fenced = true;
+            }
             if period == 12 {
                 stop.store(true, Ordering::Release);
             }
@@ -2524,7 +2568,7 @@ fn takeover_part(
 fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
     use crate::failover::report::RecoveryOutcome;
     let store = store(shard_record(), with_c());
-    fence_owner(&store);
+    let fencing = store.clone();
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -2542,6 +2586,7 @@ fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
             2 => Some(stale),
             3 => {
                 now.set(996);
+                fence_owner(&fencing);
                 Some(witness)
             }
             _ => None,
@@ -2628,7 +2673,6 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         ..takeover_part(RecoveryOutcome::Refused, 1)
     };
     let store = store(shard_record(), with_c());
-    fence_owner(&store);
     let registry = own_holds();
     let witness = witness_of(&store);
     let stale = Revalidated {
@@ -2658,6 +2702,7 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         refused(RecoveryCheck::Stale, RecoveryNext::Stop, None)
     );
 
+    fence_owner(&store);
     let armed = store.clone();
     let ended = stood(
         &store,

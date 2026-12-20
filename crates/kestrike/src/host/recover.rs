@@ -58,9 +58,8 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
-    VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
+    RecoveryNext, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -854,22 +853,17 @@ where
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, shard)) => {
-                let kept = recovery.takeover(now()).filter(|(part, target)| {
-                    (part.outcome, part.check)
-                        == (
-                            Some(RecoveryOutcome::Refused),
-                            Some(RecoveryCheck::Unfenced),
-                        )
-                        && *target == Target::of(&shard)
-                });
-                let marked = kept
-                    .filter(|(_, target)| volume.deposed(target.owner).is_some())
-                    .map(|(_, target)| Revalidated {
-                        shard: inputs.shard(),
-                        target,
-                        until_us: 0,
+                let target = Target::of(&shard);
+                let marked =
+                    (target.attempts > 0 && volume.deposed(target.owner).is_some()).then(|| {
+                        Revalidated {
+                            shard: inputs.shard(),
+                            target,
+                            until_us: 0,
+                        }
                     });
-                let fresh = witness();
+                let fresh = witness()
+                    .filter(|fresh| marked.is_none_or(|marked| fresh.target == marked.target));
                 if fresh.is_none() && marked.is_none() {
                     return None;
                 }

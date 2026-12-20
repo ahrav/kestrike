@@ -1461,26 +1461,16 @@ impl Fleet<'_> {
         at: usize,
         member: usize,
     ) -> Option<crate::failover::detect::host::Revalidated> {
-        use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
         let record = self.record_now(at);
         let host = self.topology.members[member].host;
-        if record.standby != Some(host) {
+        if record.standby != Some(host) || record.attempts == 0 {
             return None;
         }
-        let status = self.cells[at].marked(host);
-        let (part, target) = status.takeover(self.round * ROUND_US)?;
-
-        let unfenced = (part.outcome, part.check)
-            == (
-                Some(RecoveryOutcome::Refused),
-                Some(RecoveryCheck::Unfenced),
-            );
-        if !unfenced || target != Target::of(&record) {
-            return None;
-        }
+        let target = Target::of(&record);
         let store = self.store.0.borrow();
         let volume = store.current(&crate::storage::store::Key::Volume(record.active));
         let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
+        volume.enrolled(host)?;
         volume.deposed(target.owner)?;
         Some(crate::failover::detect::host::Revalidated {
             shard: record.shard,
