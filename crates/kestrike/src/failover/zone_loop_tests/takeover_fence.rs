@@ -819,3 +819,59 @@ fn an_instance_that_lists_behind_a_standing_mark_is_detached_again_under_the_fen
     assert!(marked(&cell.volume(1), owner), "the mark stands");
     cell.clean();
 }
+
+#[test]
+fn fenced_takeover_cycles_on_one_volume_end_at_a_named_refusal_and_no_silent_block() {
+    use crate::failover::records::MAX_EVENTS;
+    let (mut cell, _) = fenced_cell();
+    let (mut cycles, mut refused) = (0, None);
+    while cycles <= MAX_EVENTS && refused.is_none() {
+        let owner = cell.shard(1).owner;
+        let Some(standby) = cell.shard(1).standby else {
+            cell.run_until(TICKS, enrolled);
+            assert!(enrolled(&cell), "cycle {cycles}: no standby enrolled");
+            continue;
+        };
+        if !enrolled(&cell) {
+            cell.run_until(TICKS, enrolled);
+            continue;
+        }
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let named = |outcome: &Outcome| {
+            owner_step(owner)(outcome)
+                && matches!(
+                    outcome.verdict,
+                    Verdict::Alarm(Reason::EntryCap | Reason::Fence)
+                )
+        };
+        let alarm = seen
+            .iter()
+            .flat_map(|(_, outcomes)| outcomes)
+            .find(|o| named(o));
+        match marked(&cell.volume(1), owner) {
+            true => {
+                take_over(&cell, 1);
+                cycles += 1;
+            }
+            false => refused = alarm.map(|outcome| outcome.verdict),
+        }
+        assert!(
+            marked(&cell.volume(1), owner) || refused.is_some(),
+            "cycle {cycles}: the fence of {owner:?} stopped with no mark and no named refusal"
+        );
+    }
+    assert_eq!(
+        refused,
+        Some(Verdict::Alarm(Reason::EntryCap)),
+        "{cycles} cycles"
+    );
+    assert!(cycles > 1, "{cycles}");
+    let owner = cell.shard(1).owner;
+    assert!(
+        cell.volume(1).live(owner).is_some(),
+        "the refused End ends nothing"
+    );
+    cell.clean();
+}
