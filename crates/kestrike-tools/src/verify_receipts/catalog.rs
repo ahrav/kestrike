@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -189,8 +190,9 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration and each runner's
-/// cases once, and its reader keeps the `fn` it selects for each control's test, since the
-/// checkout's sources stay unchanged for the call.
+/// cases once, builds the known tests of each job and module once, and its reader keeps the `fn`
+/// it selects for each control's test, since the checkout's sources and the declared inventory
+/// stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -200,8 +202,13 @@ pub(super) struct Catalog<'a> {
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
     tests: HashMap<(String, String), bool>,
+    known: HashMap<(Text, Option<Text>), Rc<Known>>,
     reader: Reader<'a>,
 }
+
+/// The names a record of one job and module may cite, then the names the inventory or registry
+/// ignores.
+pub(super) type Known = (HashSet<Text>, HashSet<Text>);
 
 impl<'a> Catalog<'a> {
     /// `new` constructs a `Catalog` for the declared `inventory`; `quint` lists the Quint
@@ -223,6 +230,7 @@ impl<'a> Catalog<'a> {
             declarations: HashMap::new(),
             runners: HashMap::new(),
             tests: HashMap::new(),
+            known: HashMap::new(),
             reader: Reader::new(top),
         }
     }
@@ -286,7 +294,8 @@ impl<'a> Catalog<'a> {
 
     /// `known_tests` returns two sets for `job` and `module`: the names a record may cite and the
     /// names the inventory or registry ignores. Miri lanes pair the selected tests with the `miri`
-    /// ignored set.
+    /// ignored set. The sets of one job and module are built at the first call that names them
+    /// and shared by every later one.
     ///
     /// # Errors
     ///
@@ -296,7 +305,17 @@ impl<'a> Catalog<'a> {
         &mut self,
         job: &Text,
         module: Option<&Text>,
-    ) -> Result<(HashSet<Text>, HashSet<Text>), Fault> {
+    ) -> Result<Rc<Known>, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.read_known_tests(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
+    }
+
+    fn read_known_tests(&mut self, job: &Text, module: Option<&Text>) -> Result<Known, Fault> {
         let inventory = self.inventory;
         let none = HashSet::new;
         let word = job.to_str().unwrap_or_default();
@@ -690,7 +709,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known_tests(job, module)?;
+        let (declared, ignored) = &*known;
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
             .iter()

@@ -279,6 +279,60 @@ fn a_credited_job_that_no_record_names_is_an_uncovered_lane() {
     );
 }
 
+/// Each record of a job with modules is held to the tests and the ignores of its own module,
+/// also behind an earlier record of the same job and another module: `c` and `d` cite a name
+/// the other module declares or ignores, and `e` a name its own module ignores.
+#[test]
+fn records_of_two_modules_of_one_job_are_each_held_to_their_own_module_s_tests() {
+    let inventory = r#"{"baseline": "b1", "qualified": {}, "ordinary": {},
+      "loom": {"one": {"tests": ["one::a"], "ignored": []},
+               "two": {"tests": ["two::b"], "ignored": ["two::skip"]}}}"#;
+    let cites = |id: &str, module: &str, test: &str| {
+        format!(
+            r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i",
+                "job": "loom", "module": "{module}", "tests": ["{test}"], "controls": [],
+                "reference": "r"}}"#
+        )
+    };
+    let records = [
+        cites("a", "one", "one::a"),
+        cites("b", "two", "two::b"),
+        cites("c", "two", "one::a"),
+        cites("d", "one", "two::skip"),
+        cites("e", "two", "two::skip"),
+    ];
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        records.join(", ")
+    );
+    let refused = judged_under(inventory, SOURCE, &catalog);
+    let cited: Vec<(&str, &str, &str)> = refused
+        .iter()
+        .filter(|(code, ..)| code == "nonexistent-test" || code == "ignored-required-test")
+        .map(|(code, record, reason)| (code.as_str(), record.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        cited,
+        [
+            (
+                "nonexistent-test",
+                "c",
+                "one::a is not in the inventory for job loom"
+            ),
+            (
+                "nonexistent-test",
+                "d",
+                "two::skip is not in the inventory for job loom"
+            ),
+            (
+                "ignored-required-test",
+                "e",
+                "two::skip is a declared ignore"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
     let control = r#"[{"test": "m::t", "violation": "\ud800x"}]"#;
