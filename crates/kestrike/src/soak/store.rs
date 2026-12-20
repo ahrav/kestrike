@@ -813,6 +813,13 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// The error that this thread's next read of the watermark at a reset's look ends with, in the place of
+    /// what the read gave.
+    static LOOKED: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
 type Headed = (u64, Box<dyn FnOnce()>);
 
 #[cfg(test)]
@@ -1507,14 +1514,19 @@ fn reset_order(
 ///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
 ///   refuses.
 ///
-/// The look reads and writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
-/// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
-/// through `store`; `watermark` is the device and inode the watermark's name resolved to.
+/// The watermark's own file keeps a refusal where the next open meets it as well: a second link, a file the
+/// load does not take, or one that its mode or its owner closes to the read. A read of the watermark that
+/// fails for another cause tells nothing of what the next open reads, and the reset is refused on it.
+///
+/// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps no
+/// record. The page is judged as the session's create takes it, through `store`: the store's open of it
+/// for writing, which writes nothing, its load, and the client's check of a page it finds.
+/// `watermark` is the device and inode the watermark's name resolved to.
 ///
 /// # Errors
 ///
 /// As a line for the operator, with nothing removed: the entry the open refuses the store for, and the
-/// step that lets a reset run.
+/// step that lets a reset run; or the read of the watermark that failed.
 #[cfg(any(test, kestrike_lab))]
 fn unguarded(
     store: &LocalStore,
@@ -1541,23 +1553,37 @@ fn unguarded(
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
-    // plan removes, a file that does not load, or the absent shard's mark.
-    let kept = watermark.is_some_and(|_| {
-        let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
-        linked.is_ok_and(|watermark| watermark.nlink() > 1)
-            || match loaded {
+    // plan removes, a file whose read the next open is refused as well, or the absent shard's mark.
+    let kept = match watermark {
+        None => false,
+        Some(_) => {
+            let linked = std::fs::symlink_metadata(store.dir.at("watermark"))
+                .is_ok_and(|watermark| watermark.nlink() > 1);
+            let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
+            #[cfg(test)]
+            let loaded = LOOKED.take().map_or(loaded, Err);
+            match loaded.map_err(|error| (error.kind(), error)) {
+                _ if linked => true,
                 Ok(mark) => mark.shard_mark(shard).is_some(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
+                Err((io::ErrorKind::NotFound, _)) => false,
+                Err((io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied, _)) => true,
+                Err((_, error)) => {
+                    return Err(format!(
+                        "soak store: with no shard record a reset reads the watermark ahead of its first removal, and that read failed for a cause that is no refusal of the watermark's file, so nothing is removed; a further reset reads it again: {error}"
+                    ));
+                }
             }
-    });
+        }
+    };
     if kept {
         return Ok(());
     }
     let path = store.path(&Key::Page(shard, 0));
-    let refused = match store.load(&path) {
+    // The page as the session's create takes it: opened for writing, which writes nothing, and loaded.
+    let held = (store.open(&path, true)).and_then(|page| page.as_ref().map(current).transpose());
+    let refused = match held {
         Ok(None) => return Ok(()),
-        Ok(Some(Item { version, value })) => {
+        Ok(Some((_, Item { version, value }))) => {
             let empty =
                 CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
@@ -1565,7 +1591,7 @@ fn unguarded(
             }
             "it is no empty page at its first version".to_owned()
         }
-        Err(error) => format!("the store does not load it: {error}"),
+        Err(error) => format!("the store does not open it for writing and load it: {error}"),
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Err(format!(
