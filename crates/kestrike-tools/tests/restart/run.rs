@@ -3,14 +3,12 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::paths::single;
 use kestrike_tools::shell;
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
 use super::bounded::bounded;
@@ -137,14 +135,14 @@ pub(crate) fn role_needs_its_token(case: &str, variables: &[&str], token: &str, 
 pub(super) struct Removed(pub(super) PathBuf);
 
 impl Removed {
-    /// `new` makes the directory and then sets its mode to 0700, which restores the owner bits a
-    /// umask took from the mode of its making.
+    /// `new` takes the path of a directory that the checked helper makes under the scratch root
+    /// and gives up to this value, whose drop is the directory's one removal. The helper sets
+    /// mode 0700 behind the making with no link followed, which restores the owner bits a umask
+    /// took, reads the entry back, and removes the directory it made where that step fails.
     pub(super) fn new(label: &str) -> Self {
         let parent = crate::scratch_support::scratch_root();
-        let prefix = format!("kestrike-tools-restart-{label}-");
-        let made = make_temp_dir(&prefix, parent).expect("the directory is made");
-        fs::set_permissions(&made, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-        Self(made)
+        let made = crate::paths::tests::Scratch::within(parent, &format!("restart-{label}"));
+        Self(made.released())
     }
 
     fn entries(&self) -> Vec<String> {
