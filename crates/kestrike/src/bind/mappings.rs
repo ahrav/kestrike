@@ -985,7 +985,24 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes, false)?;
+        Self::written_in(directory, name, bytes, false)
+    }
+
+    pub(crate) fn write_private_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        Self::written_in(directory, name, bytes, true)
+    }
+
+    fn written_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<()> {
+        let file = Self::installed_in(directory, name, bytes, private)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }

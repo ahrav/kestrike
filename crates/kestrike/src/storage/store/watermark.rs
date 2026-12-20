@@ -740,7 +740,7 @@ impl WatermarkLog for FileLog {
         if bytes.len() as u64 > LOAD_LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let file = crate::bind::Mappings::write_kept(&self.path, &bytes)?;
+        let file = crate::bind::Mappings::write_private(&self.path, &bytes)?;
         let slots = mark
             .marks
             .keys()

@@ -335,7 +335,7 @@ impl OwnerLock {
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_bytes_in(self.directory(), OsStr::new(name), &bytes)
+        Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
             .map_err(|_| AdmissionError::DurableWrite)
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.

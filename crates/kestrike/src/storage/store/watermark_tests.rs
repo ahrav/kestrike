@@ -671,6 +671,48 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
 }
 
 #[test]
+fn a_record_under_a_umask_that_clears_the_owner_s_write_bit_leaves_a_log_its_load_takes() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    crate::bind::fixture::in_own_working_directory(|| {
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-umask", 0o700);
+        let path = directory.join("watermark");
+        let key = Key::Page(Shard::new(1).unwrap(), 0);
+        let mark = marked(key, 3);
+        let raised = marked(key, 4);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        // SAFETY: `umask` takes the mask by value and always returns the previous mask.
+        let before = unsafe { libc::umask(0o277) };
+        let plain = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join("plain"))
+            .and_then(|file| file.metadata())
+            .map(|meta| meta.mode() & 0o777);
+        let recorded = log.record(&mark).map_err(|error| error.kind());
+        // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(0o277)`.
+        unsafe { libc::umask(before) };
+        let mode = std::fs::metadata(&path).map(|meta| meta.mode() & 0o777);
+        let loaded = log.load().map_err(|error| error.kind());
+        let in_place = log.raise(&raised, &[key]).map_err(|error| error.kind());
+        let reloaded = FileLog::new(path).unwrap().reload();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            plain.ok(),
+            Some(0o400),
+            "premise: a plain create of mode 0600 under the umask 0277 takes its mode from the umask"
+        );
+        assert_eq!(
+            (recorded, mode.ok(), loaded, in_place),
+            (Ok(()), Some(0o600), Ok(mark), Ok(())),
+            "(the record, the log's mode, the load, an in-place raise)"
+        );
+        assert_eq!(reloaded.map_err(|error| error.kind()), Ok(raised));
+    });
+}
+
+#[test]
 fn a_reload_refuses_a_log_that_shrinks_between_its_length_and_its_read_as_a_load_does() {
     use super::watermark::ADMITTED;
 
