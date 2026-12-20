@@ -141,7 +141,7 @@ fn no_span_of_a_phase_holds_the_time_the_samples_file_takes_to_write() {
             ahead: Rc::clone(&client.ahead),
             write_us,
         };
-        let ended = drive(&mut client, &tape, &mut out);
+        let ended = drive(&mut client, &tape, false, &mut out);
         assert!(ended.is_ok(), "{ended:?}");
         String::from_utf8(out.out).expect("the samples file is UTF-8")
     };
@@ -156,7 +156,7 @@ fn a_steady_phase_whose_last_intended_send_is_past_the_clock_stops_ahead_of_its_
     // The clock jumps to one second below its top in the turn that decides the last fill.
     let mut client = Ahead::new(0, Some((LOADED, u64::MAX - 1_000_000)));
     let mut out = Vec::new();
-    let ended = drive(&mut client, &tape(), &mut out);
+    let ended = drive(&mut client, &tape(), false, &mut out);
     assert!(matches!(ended, Err(Stop::Client(_))), "{ended:?}");
     assert_eq!(client.handed, LOADED, "no steady request was admitted");
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
@@ -169,7 +169,7 @@ fn a_saturation_whose_span_ends_past_the_clock_stops_ahead_of_its_first_request(
     // clock's range, and the saturation's span of 1 second behind it does not.
     let mut client = Ahead::new(u64::MAX - 2_500_000, None);
     let mut out = Vec::new();
-    let ended = drive(&mut client, &tape(), &mut out);
+    let ended = drive(&mut client, &tape(), false, &mut out);
     assert!(matches!(ended, Err(Stop::Client(_))), "{ended:?}");
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
     stopped_at_the_opening_of(&text, "saturation", "steady");

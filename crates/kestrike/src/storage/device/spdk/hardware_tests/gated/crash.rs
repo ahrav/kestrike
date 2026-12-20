@@ -2325,8 +2325,8 @@ thread_local! {
 /// is not refused by it: the rename replaces it where a regular file can replace it, a FIFO or a link among
 /// them, and fails on a directory.
 /// One that fails is told, exits 1 with no `RESULT`,
-/// and is followed by no second publication under that name, which would begin by unlinking an entry at the
-/// staging name that can be another writer's; the report's bytes can stand at the name then, since
+/// and is followed by no second publication under that name, which would meet the entry at the
+/// staging name, which can be another writer's; the report's bytes can stand at the name then, since
 /// [`state::publish`] can fail behind its rename.
 ///
 /// It exits 2 for a state directory it cannot hold, for an

@@ -330,13 +330,30 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 2 minutes. The step `tool`'s 1 minute holds the
+   ahead of that step's 1 minute. The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
-   to judge that deadline by. The census tool's check ahead of `clippy`
+   to judge that deadline by. The step `measure`, behind `check`, runs
+   `cargo check --locked -p kestrike --features measure --bin kestrike-measure`
+   and then `cargo clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings`,
+   in one shell under the step's one deadline. The shell runs in posix mode
+   and clears an inherited function `cargo` first, so an exported `cargo`
+   takes the place of neither command, and an exported function under the
+   name of a special builtin, such as `unset`, ends the step with a failure:
+   the binary's target requires the feature `measure`, so `check --workspace`
+   builds neither the binary nor the library under that feature outside
+   `cfg(test)`, the build the cell recipe's later block makes. The clippy
+   run denies warnings, so an `expect` of that build left unfulfilled fails
+   the step as an error of that build does. Behind the
+   lane's `check` in one target directory, at two Cargo jobs on four CPUs
+   of an aarch64 host of 32 CPUs (Neoverse V2), outside a runner service's
+   cgroup and beside other work, the check took 19 seconds and the clippy
+   behind it 17; the step's 2 minutes hold above three times their sum. The
+   suite's watchdog and `fmt` gave the step its 2 minutes, 134 to 133 and 2 to 1, so the lane's
+   deadlines still sum to 298 minutes. The census tool's check ahead of `clippy`
    has 3 minutes for the same check and the start of
    `classify-atomics --help`.
-   The suite runs under a watchdog of 140 minutes. In a run on
+   The suite runs under a watchdog of 133 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
    four test threads and from built test binaries, the suite took
@@ -406,8 +423,8 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 140-minute watchdog, and `judge` writes the suite's line
-   behind it, as `suite took 3990 s of its 140m watchdog`, in this lane
+   under its 133-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 133m watchdog`, in this lane
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
@@ -1261,8 +1278,8 @@ when the step's test selection or the nightly pin changes.
   that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
   account of the runner's jobs must not write is made read-only for that account by the
   operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
-  `build` configures under the prefix as spelled, and the record's header digest was
-  taken from an install configured with that prefix, so the command names
+  `build` configures under the prefix as spelled, and the `asan` job reads the install through its
+  `SPDK_PKG_CONFIG_PATH`, which names that prefix's `lib/pkgconfig`, so the command names
   `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
@@ -3962,7 +3979,7 @@ require:
   descriptor that closes on exec. Each selected Cargo row inherits the lock:
   its child clears close-on-exec for that descriptor before exec. Other
   children of the tool close the descriptor on exec. The lock belongs to the
-  open file description. An explicit unlock through any copy releases it for
+  open file description. A holder that unlocks through any copy releases it for
   all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
   Before `main`, each process of the package's library test executable asks
@@ -4424,17 +4441,22 @@ the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
 helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs` and
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root from
+`crates/kestrike-tools/tests/chaos_receipt_replay/`, the checked scratch
+helper from `crates/kestrike-tools/tests/paths/` and their scratch root from
 `crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
 command by hand for changes to these helpers. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
-those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
+those files. The checked scratch helper selects no row for the links cases:
+they take it from `crates/kestrike-tools/tests/paths/`. Run the links row's
+command by hand for changes to that helper. A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs`
 scans the case files of both rows for `crate::` paths, the paths of a braced
 group included, and takes the file that the first two names of each path
-spell under `crates/kestrike-tools/tests/`. It fails where such a file of
-another case module neither selects the row nor belongs to the manual inputs
-above, and where a braced group has no end. It reads text, so a path in a comment or a
+spell under `crates/kestrike-tools/tests/`. For each row it compares the
+files of other case modules that select no row, a `mod.rs` as its directory,
+with the paths that the row's sentence above names. It fails where the two
+differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
@@ -5891,7 +5913,8 @@ describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
 `crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
 [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
-build into a PREFIX that user owns, at the path the record's install was configured with; root's
+build into a PREFIX that user owns, at the path whose `lib/pkgconfig` the lanes' `SPDK_PKG_CONFIG_PATH`
+names; root's
 one act is to make that empty directory and give it to the user
 (`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
 stands); and each process of that user is inside the trust

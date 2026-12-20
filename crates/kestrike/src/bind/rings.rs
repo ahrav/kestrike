@@ -7,18 +7,52 @@
 //! descriptor table, so the descriptor walk does not report it. The ring
 //! itself is a descriptor whose link reads [`RING`], and its `fdinfo` lists
 //! the table under `UserFiles`: a count, then one line per slot, or per
-//! filled slot on later kernels. The kernel prints each name raw, so
-//! [`Scan`] reads the listing without trusting any line to end it. A reader
-//! takes a record in pieces of [`CHUNK`] bytes and keeps no line of it, so
-//! what it holds for one record stays under [`SCRATCH`] bytes whatever the
-//! table another process registered.
+//! filled slot on later kernels. Through Linux 6.13 the kernel prints each
+//! name raw, so [`Scan`] reads the listing without trusting any line to end
+//! it. A reader takes a record in pieces of [`CHUNK`] bytes and keeps no
+//! line of it, so what it holds for one record stays under [`SCRATCH`]
+//! bytes whatever the table another process registered.
 //!
-//! procfs names a registered file by the last component of the path it was
-//! opened through, and through Linux 6.13 by nothing else; later kernels
-//! print the whole path. The pass matches that last component on every
-//! kernel, so it reports names, not nodes: a device registered through a
-//! node under another name is not reported, and a file elsewhere whose name
-//! is a device's is.
+//! Through Linux 6.13 procfs prints for a registered file the inline name
+//! buffer of the file's own directory entry: the file's name where the
+//! name fits the buffer, and not its name where it is longer. From Linux
+//! 6.14, by the kernel's source, it prints the text of the kernel's path
+//! printer for the file, each space, tab, line break and backslash of it
+//! as an octal escape: the file's path as the reader's root shows it, or
+//! the label of a file that has none, such as `anon_inode:[pidfd]`. The
+//! pass matches the last component of that text on every kernel, so it
+//! reports names, not nodes: a device registered through a node under
+//! another name is not reported, and a file elsewhere whose name is a
+//! device's is. A device's node bound over a file of another name and
+//! opened there prints the node's name through Linux 6.13, where that
+//! name fits the buffer, and is reported.
+//! A kernel that prints paths prints that file's path while the mount
+//! stays attached, and the pass does not report the node where the last
+//! component it reads of that path is not the device's name. Beside the
+//! pass, the count of the namespace's open files
+//! ([`recount`](super::count::recount)) stands behind its block node, and
+//! no count stands behind its two character nodes.
+//!
+//! A slot whose text is `/` and no more shows no last component, and
+//! neither does `/\040(deleted)`, as a kernel that prints paths prints a
+//! root whose opened name is gone and a file named ` (deleted)` under a
+//! root. Through Linux 6.13 the kernel prints `/` for the root directory
+//! of a file system, for a namespace's file and, from Linux 6.9, for a
+//! pidfd. An unnamed pipe prints an empty text there, which the pass reads
+//! as an empty name and does not refuse. By the kernel's source a file
+//! opened by handle prints `/` there too while no path connects it, and
+//! that file can be a device's node; and a kernel that prints
+//! paths prints `/` for the reader's own root directory and for what
+//! stands at the root of a mount with no parent, as a device's node bound
+//! over a file and opened there does once that mount is detached, whatever
+//! the file's name. The pass reads no name from such a slot and cannot
+//! tell a device's node from another file there, so it refuses the slot's
+//! table as unread: it neither reports the slot's file nor answers without
+//! it, whichever device it reads for. The refusal goes by the bytes a slot
+//! prints, not by the state of a mount: a node whose mount stays attached
+//! is refused as well where its path prints as `/\040(deleted)`, and stays
+//! the limit stated above where its path prints otherwise and its last
+//! component reads as another name than the device's.
 //!
 //! The pass finds a ring through a descriptor open on it, so it reports
 //! the files of rings some task holds as a descriptor. A ring whose every
@@ -214,9 +248,10 @@ impl Host {
     /// placeholder included where the kernel prints one. The list can hold
     /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`]; an unreadable or unparsable release, and a release
-    /// candidate of Linux 6.15, reads as one that prints the `UserFiles`
-    /// count outside the ring's lock.
+    /// [`Scan`]; an unreadable or unparsable release, and a release of
+    /// Linux 6.15 whose patch level does not read as above 0 or that names
+    /// a release candidate, reads as one that prints the `UserFiles` count
+    /// outside the ring's lock, as [`counts_under_lock`] states.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -779,8 +814,8 @@ struct Pass {
 pub(super) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
-    /// Whether the release `sys/kernel/osrelease` names prints a ring's
-    /// `UserFiles` count only under the ring's lock, as
+    /// Whether the release `sys/kernel/osrelease` names reads as one that
+    /// prints a ring's `UserFiles` count only under the ring's lock, as
     /// [`counts_under_lock`] states.
     counts_under_lock: bool,
 }
@@ -796,7 +831,7 @@ impl Kernel {
 }
 
 /// What a kernel that prints a registered file's path appends to the path
-/// of a file with no link left, its space escaped.
+/// of a file whose opened name is gone, its space escaped.
 const DELETED: &str = "\\040(deleted)";
 /// What the line of a ring's `fdinfo` that counts its registered-file
 /// table starts with.
@@ -876,8 +911,10 @@ pub(super) enum Table {
     Short,
     /// The record cannot be read as a table: its count does not parse or
     /// passes [`COUNTED`] bytes, the last path component of a slot's text
-    /// passes [`CARRY`] bytes, or the record ends inside a line behind the
-    /// count, where a slot's name may be cut. No later read is owed.
+    /// passes [`CARRY`] bytes, a slot's text is `/` or `/\040(deleted)` and
+    /// no more, which shows no last component, or the record ends inside a
+    /// line behind the count, where a slot's name may be cut. No later
+    /// read is owed.
     Unread,
 }
 
@@ -900,6 +937,12 @@ enum At {
     Slot,
     /// Behind the colon that follows those digits.
     Colon,
+    /// Behind the space that follows the colon, at the first byte of a
+    /// slot's text.
+    Text,
+    /// In a slot's text that began with `/` and holds no other: the carry
+    /// holds what follows that `/`.
+    Root,
     /// In a slot's text: the carry holds what follows its last `/` so far.
     Name,
     /// In a slot's text, in a path component that passed [`CARRY`] bytes:
@@ -920,6 +963,16 @@ enum At {
 /// bytes kept: behind its `/` the scan takes up the next component, and a
 /// line that ends in it reads the record as [`Table::Unread`], since the
 /// scan hands over a slot's last component whole or not at all.
+///
+/// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
+/// and no more, shows no last component, and its file can be any, a
+/// claimed device's node among them, as the module documentation states.
+/// The scan calls such a slot a root, though its text proves none. It
+/// tells a root by the bytes as the kernel printed them, ahead of the
+/// strips a name takes, so a name that is a carriage return alone is a
+/// name. It hands over the empty name it reads behind the `/` and keeps,
+/// to the end of the record, that it read a root: the record then reads as
+/// [`Table::Unread`], whatever else it lists.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -945,6 +998,9 @@ struct Scan<'c> {
     empty: Option<bool>,
     /// Whether a slot-shaped line followed the count.
     listed: bool,
+    /// Whether a slot's text was `/` and no more, or `/` and [`DELETED`]
+    /// and no more, which shows no name.
+    rooted: bool,
     carry: &'c mut Vec<u8>,
 }
 
@@ -958,13 +1014,15 @@ impl<'c> Scan<'c> {
             counted_under_lock,
             empty: None,
             listed: false,
+            rooted: false,
             carry,
         }
     }
 
     /// Reads the next `piece` of the record and hands `keep` the name of
     /// each slot-shaped line that ends in it. Breaks where the record reads
-    /// as [`Table::Unread`] whatever follows.
+    /// as [`Table::Unread`] whatever follows, a root's line aside: the scan
+    /// reads on behind it, and [`end`](Self::end) answers for it.
     fn feed(&mut self, piece: &[u8], mut keep: impl FnMut(&[u8])) -> ControlFlow<()> {
         for &byte in piece {
             let ends = byte == b'\n';
@@ -993,19 +1051,32 @@ impl<'c> Scan<'c> {
                 At::Start | At::Lead => self.lead(byte),
                 At::Slot if byte.is_ascii_digit() => At::Slot,
                 At::Slot if byte == b':' => At::Colon,
-                At::Colon if byte == b' ' => At::Name,
-                At::Name if ends => {
+                At::Colon if byte == b' ' => At::Text,
+                At::Text if byte == b'/' => At::Root,
+                At::Text | At::Root | At::Name if ends => {
+                    // A root is told by the bytes as printed, ahead of
+                    // the strips below: `/` and no more, or `/` and the
+                    // mark and no more. The name behind its `/` is empty
+                    // and names no file.
+                    if matches!(self.at, At::Root)
+                        && (self.carry.is_empty() || self.carry.as_slice() == DELETED.as_bytes())
+                    {
+                        self.rooted = true;
+                    }
                     let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
                     keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
                     self.carry.clear();
                     self.listed = true;
                     At::Start
                 }
-                At::Name if byte == b'/' => {
+                At::Root | At::Name if byte == b'/' => {
                     self.carry.clear();
                     At::Name
                 }
-                At::Name => match self.carried(byte, CARRY) {
+                At::Text | At::Root | At::Name => match self.carried(byte, CARRY) {
+                    // A text that begins with another byte than `/` is a
+                    // name's from that byte on.
+                    ControlFlow::Continue(At::Text) => At::Name,
                     ControlFlow::Continue(at) => at,
                     // The component passes the carry. Behind a `/` it is
                     // no slot's name, so the scan drops what it holds of
@@ -1066,6 +1137,9 @@ impl<'c> Scan<'c> {
     /// What the record showed, once its last piece is read.
     fn end(&self) -> Table {
         match (self.at, self.empty) {
+            // A root's file may be the one a reading asks for, so a record
+            // that holds a root reads as unread, whatever else it showed.
+            _ if self.rooted => Table::Unread,
             (At::Seek(_) | At::Passed, _) => Table::Short,
             (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
                 Table::Whole
@@ -1101,22 +1175,60 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
     Files((read.is_continue() && scan.end() == Table::Whole).then_some(files))
 }
 
-/// Whether kernel `release` prints a ring's `UserFiles` count only under
-/// the ring's lock: a release of Linux 6.15 or later that names no release
-/// candidate of 6.15. If either version number is unparseable, an empty
-/// table with a nonzero `UserFiles` count is treated as a short read.
+/// Whether kernel `release` reads as one that prints a ring's `UserFiles`
+/// count only under the ring's lock: a release of Linux 6.16 or later, or
+/// a release of 6.15 whose patch level is above 0 and whose text names no
+/// release candidate. The patch level of a release of 6.15 is the number
+/// directly behind the `6.15.` its text starts with, which the kernel
+/// calls the sublevel and prints with no leading zero: it reads as above
+/// 0 where a digit from 1 to 9 starts it and the run of digits there
+/// parses, as the first and second number do, to a number of at most
+/// `u32::MAX`, 4294967295. Every other release answers `false`: one
+/// before 6.15, one whose first or second number does not parse, and a
+/// release of 6.15 whose text does not start with `6.15.` and a digit
+/// from 1 to 9, whose run of digits there does not parse, or that names
+/// a release candidate. On `false` a `UserFiles` count above zero with
+/// no slot line behind it reads as a table listed short.
+///
+/// The first number of a release is the part of its text ahead of the
+/// first dot, and it parses only where that part is ASCII digits and
+/// nothing else. The second is the run of ASCII digits that starts the
+/// part behind that dot, as the `16` of `6.16-rc1`. A text that holds
+/// more ahead of its first dot, as a builder's `6-15-rc6.42-generic` for
+/// a candidate of 6.15, therefore shows no first number and answers
+/// `false`, where the digits that start it and the number behind the dot
+/// would read as a release after 6.15.
 ///
 /// A release candidate of a version can precede a change that the version
 /// holds, and the reading holds no list of the candidates of 6.15 that
-/// print the count under the lock. A release of 6.15 that names a release
-/// candidate therefore answers `false`, whatever the candidate's number: a
-/// count above zero with no slot line then reads as short, where reading
-/// it as a whole, empty table would pass a table the kernel listed short.
-/// A release names a candidate where `rc` stands directly ahead of a digit
-/// anywhere in its text, as in `6.15.0-rc6` and in a distribution's
-/// `6.15.0-0.rc6`. A local version of 6.15 that holds those letters ahead
-/// of a digit reads as a candidate too: a table of empty slots then
-/// refuses the reading, and the answer admits nothing.
+/// print the count under the lock. The sources of each candidate of 6.15
+/// state patch level 0 (`SUBLEVEL = 0` in the kernel's Makefile), and a
+/// build that keeps the kernel's own start of the release prints `6.15.0`
+/// and behind it what its builder sets: the candidate's name, as in
+/// `6.15.0-rc6` and in a distribution's `6.15.0-0.rc6`, or a text without
+/// it, as in a distribution's `6.15.0-1-generic`, which a build of 6.15
+/// itself can print as well. Every release that starts `6.15.0` therefore
+/// answers `false`, whatever follows, a further digit included, and with
+/// it 6.15 itself and a distribution's build of it that keeps patch level
+/// 0: a count above zero with no slot line then reads as short, where
+/// reading it as a whole, empty table would pass a table the kernel
+/// listed short. Where such a kernel does print the count under the lock,
+/// a ring whose record holds a count above zero and no slot line, as one
+/// whose registered files are empty slots alone and whose table of
+/// registered buffers holds no slot, refuses the reading while its record
+/// stays so.
+///
+/// The gate judges the release text and nothing else; a builder who sets
+/// the whole release is read by the text it prints.
+///
+/// A release of 6.15 of a patch level above 0 answers `false` as well
+/// where its text names a candidate, at the same cost. A release names a
+/// candidate where `rc` stands directly ahead of an ASCII digit anywhere
+/// in its text, as in `6.15.3-rc1`, so a local version that holds those
+/// letters ahead of such a digit reads as a candidate too. The sources of
+/// 6.15.1 and of each later patch level hold what 6.15 holds, and the
+/// text alone does not show that a build which names a candidate has such
+/// sources, so the gate reads it as a candidate's at every patch level.
 fn counts_under_lock(release: &str) -> bool {
     let number = |part: Option<&str>| -> Option<u32> {
         let part = part?;
@@ -1124,11 +1236,19 @@ fn counts_under_lock(release: &str) -> bool {
         part[..digits].parse().ok()
     };
     let mut parts = release.split('.');
-    let (major, minor) = (number(parts.next()), number(parts.next()));
+    let all_digits = |part: &&str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let major = number(parts.next().filter(all_digits));
+    let minor = number(parts.next());
     let candidate = (release.as_bytes().windows(3))
         .any(|text| text.starts_with(b"rc") && text[2].is_ascii_digit());
     match major.zip(minor) {
-        Some((6, 15)) => !candidate,
+        Some((6, 15)) => {
+            let patched = (release.strip_prefix("6.15.")).is_some_and(|level| {
+                matches!(level.as_bytes().first(), Some(b'1'..=b'9'))
+                    && number(Some(level)).is_some()
+            });
+            !candidate && patched
+        }
         Some(version) => version > (6, 15),
         None => false,
     }
