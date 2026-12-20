@@ -222,15 +222,16 @@ default build opens the gate, and step 13 decides it.
 - **Timeout:** none.
 - **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
   no alarm row and no named monitor, or the stall row names no window: the gate stays closed. A row reads an
-  entry that neither the change's build nor the build an earlier change shipped publishes: no report of that
-  build carries the entry, the row fires on none, its state has no alarm there, and the gate stays closed until
-  a build publishes the entry or a named monitor reads the state.
+  entry that neither the change's build nor the build an earlier change shipped publishes and seals: no report
+  of that build carries the entry, the row fires on none, its state has no alarm there, and the gate stays
+  closed until a build publishes and seals the entry or a named monitor reads the state.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the revised runbooks; for each state named above, the id of its alarm row with the function that
   publishes the entry in the row's state and the one that seals it, or the name and definition of its monitor;
-  and the stall row's window with its basis as the Action states it: six reports, an assumed number ruled in the
-  owner's place, with no measured span.
+  the publishers read for an entry of `unsupported` in phase `starting`, `standby` or `closing`, with what each
+  can publish; and the stall row's window with its basis as the Action states it: six reports, an assumed number
+  ruled in the owner's place, with no measured span.
 
 ### Step 6: Registrant room
 

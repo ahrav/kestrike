@@ -439,14 +439,18 @@ fn validate_row(
         );
     }
     let op = row["condition"]["op"].as_str();
+    // The `flat` arm keeps a report counter's high-water within one reset identity. A status count restarts
+    // from zero where it falls or its tick does, which that arm does not read, so `flat` reads a report counter
+    // alone.
+    let flat_reads = row["source"] == "report";
     match (op, contract.counters.contains_key(signal)) {
         (Some(op @ ("delta" | "flat")), false) => {
             refuse(out, id, format!("{op} on {signal}, which is no counter"))
         }
         (Some("positive" | "above" | "in"), true) => {
-            let readers = match row["source"].as_str() {
-                Some("report") => "delta and flat read",
-                _ => "delta reads",
+            let readers = match flat_reads {
+                true => "delta and flat read",
+                false => "delta reads",
             };
             refuse(
                 out,
@@ -456,9 +460,7 @@ fn validate_row(
         }
         _ => {}
     }
-    // The `flat` arm keeps a report counter's high-water within one reset identity. A status count restarts
-    // from zero where it falls or its tick does, which that arm does not read.
-    if op == Some("flat") && row["source"] != "report" {
+    if op == Some("flat") && !flat_reads {
         refuse(
             out,
             id,
@@ -1394,8 +1396,8 @@ fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, 
     (rows.iter())
         .filter(|row| row["source"] == "report")
         .map(|row| {
-            let fired = evaluate(row, &inputs, Deltas::ResetAware);
-            (row["id"].as_str().unwrap().to_owned(), fired.len())
+            let count = evaluate(row, &inputs, Deltas::ResetAware).len();
+            (row["id"].as_str().unwrap().to_owned(), count)
         })
         .filter(|(_, count)| *count > 0)
         .collect()
