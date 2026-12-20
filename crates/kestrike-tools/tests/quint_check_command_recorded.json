@@ -49,7 +49,7 @@
    "quint/joins.qnt": "33a49f389b9b47c02d69d0727ec39ffdd4bf167a",
    "quint/keyops.qnt": "357dd8fbdf12144ec37c371a614e2a9457f9c901",
    "quint/lookup.qnt": "c2bfac0aeef7cef9e9d7c0befbde3f0191c0584b",
-   "quint/loss.qnt": "e053180de18c8f7d23685331719eb6c6ba670652",
+   "quint/loss.qnt": "5f3e877efa59bdb0665177218468ee5906710bfe",
    "quint/marklog.qnt": "d7691d3d81658c86533527ec351011a680210c26",
    "quint/mempool.qnt": "59d2ebe5763c10d679076c7adfb1414d71548b34",
    "quint/mint.qnt": "272b14f2dda1f67fdb0e3c6a473132143c644cbe",
@@ -75,7 +75,8 @@
    "quint/watchdog.qnt": "cc5e360327630543c17f7eea53adeabf4a8eb60b",
    "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
    "quint/window.qnt": "3c0ed3e76c7c788db5d8e61f54493f69d9b61e3e"
-  }
+  },
+  "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. Every other row, and every other blob of models, is the record of this commit."
  },
  "rows": [
   {
@@ -1834,8 +1835,8 @@
      "text": "module lossCase {\n  import loss(BOUND = 9).* from \"./loss\"\n}\n"
     },
     "out/loss-typecheck/loss.qnt": {
-     "sha256": "17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a",
-     "bytes": 46185
+     "sha256": "afa85d76220221784774de3818b78fd7b69b1313ac8acfc3f7520b405952198f",
+     "bytes": 46723
     },
     "out/loss-typecheck/quint.log": {
      "text": ""
@@ -1844,7 +1845,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"loss-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"loss.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"loss.qnt\": \"17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a\",\n        \"case.qnt\": \"64e69aaf98758e81bd52a967e6ed21a08dc1f70e64994843c9e4cd583c063782\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"loss-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"loss.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"loss.qnt\": \"afa85d76220221784774de3818b78fd7b69b1313ac8acfc3f7520b405952198f\",\n        \"case.qnt\": \"64e69aaf98758e81bd52a967e6ed21a08dc1f70e64994843c9e4cd583c063782\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },

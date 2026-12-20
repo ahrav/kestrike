@@ -573,7 +573,7 @@ fn publish<'s, P: Platform>(
     };
     let pool = storage.pool();
     let gate_error = |error| PublishError::from(Refusal::from(error));
-    let mut capture = pool.capture_membership_lock().map_err(gate_error)?;
+    let mut capture = pool.capture_membership_guard().map_err(gate_error)?;
     if pool.insert_step.load(Ordering::Relaxed) == u64::MAX {
         return Err(PublishError::Closed);
     }

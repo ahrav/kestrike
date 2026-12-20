@@ -1,0 +1,1245 @@
+use std::ffi::OsString;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::compiled::{executable, one_unit};
+use super::environment::children;
+use super::executor::{Run, built};
+use super::kind::{IO2, Kind, named};
+use super::overlay::checked;
+use super::published::published;
+use crate::environ::{Environ, set};
+use crate::paths::tests::{Scratch, names_in};
+use crate::python::hexdigest;
+use crate::stand_in::executable as installed;
+
+const PROBE: &str = "cell::measure::built_at_the_shipped_tick";
+const MEASURE: &str = "kind::measure::measure";
+const VERSION: &str = "rustc 1.0.0 (0123456789 2026-01-01)";
+const COMPILED: &str = "     Running `/opt/rustc --crate-name pkg --edition=2024 src/lib.rs --test -C codegen-units=1 -C opt-level=3`";
+const PASSED: &str =
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s";
+const TESTS: &str = "mod first;\nmod gated;\nmod last;\n";
+const MODULE: [(&str, &str); 5] = [
+    (
+        "src/kind/deep/part.rs",
+        "a file below a directory of the module\n",
+    ),
+    ("src/kind/form.rs", "the form for this tree's cell\n"),
+    (
+        "src/kind/form.start.rs",
+        "the form for the start commit's cell\n",
+    ),
+    ("src/kind/measure.rs", "the measure case\n"),
+    ("src/kind/mod.rs", "mod form;\nmod measure;\n"),
+];
+
+/// What the stand-in for Cargo does in one case: the lines it writes on its standard error, its exit,
+/// and what the executable it leaves answers. The default is a build that the tool passes.
+struct Stand {
+    /// The compiler lines of the build's output.
+    compiled: Vec<String>,
+    /// How many lines name the executable.
+    named: usize,
+    exit: u8,
+    /// The shell text the executable runs for `--list --ignored`.
+    listing: String,
+    /// The shell text the executable runs for the probe.
+    probe: String,
+}
+
+impl Default for Stand {
+    fn default() -> Self {
+        Self {
+            compiled: vec![COMPILED.to_owned()],
+            named: 1,
+            exit: 0,
+            listing: format!("printf '%s\\n' '{PROBE}: test' '{MEASURE}: test'"),
+            probe: format!("printf '%s\\n' 'running 1 test' '{PASSED}'"),
+        }
+    }
+}
+
+/// A scratch checkout of two commits with what a run of the tool is given. The first commit is the
+/// start commit, which holds the file of test modules and no module of the kind. The second, `head`,
+/// holds the kind's module with both forms, the module's line in the file of test modules, and a
+/// change of a file outside the module, which the start tree does not take.
+struct Fixture {
+    _scratch: Scratch,
+    /// The scratch directory with its links resolved, which holds every path below.
+    root: PathBuf,
+    top: PathBuf,
+    tree: PathBuf,
+    into: PathBuf,
+    /// The caller's environment: the stand-ins' directory ahead of Git's on `PATH`, a `HOME` and a
+    /// `TMPDIR` inside the scratch directory, and one variable that no child may see.
+    caller: Environ,
+    start: String,
+    head: String,
+}
+
+fn host_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|git| {
+            fs::metadata(git)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
+        .expect("the host's PATH holds git")
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let scratch = Scratch::new("baseline-executor");
+        let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+        let [top, bin, home, tmp, into] = ["top", "bin", "home", "tmp", "into"].map(|name| {
+            let made = root.join(name);
+            fs::create_dir(&made).expect("a directory of the fixture is made");
+            made
+        });
+        let mut path = OsString::from(&bin);
+        path.push(":");
+        path.push(host_git().parent().expect("git has a directory"));
+        path.push(":/usr/bin:/bin");
+        let caller: Environ = vec![
+            ("UNKEPT".into(), "a variable of the caller's".into()),
+            ("PATH".into(), path),
+            ("HOME".into(), home.into()),
+            ("TMPDIR".into(), tmp.into()),
+        ];
+        let mut fixture = Self {
+            _scratch: scratch,
+            tree: root.join("tree"),
+            root,
+            top,
+            into,
+            caller,
+            start: String::new(),
+            head: String::new(),
+        };
+        fixture.git(&["init", "--quiet", "--template=", "--initial-branch=main"]);
+        fixture.write("src/tests.rs", TESTS);
+        fixture.write("src/cell.rs", "the start commit's cell\n");
+        fixture.start = fixture.committed();
+        fixture.write(
+            "src/tests.rs",
+            &TESTS.replace("mod gated;\n", "mod gated;\nmod kind;\n"),
+        );
+        fixture.write("src/cell.rs", "this tree's cell\n");
+        for (path, text) in MODULE {
+            fixture.write(path, text);
+        }
+        fixture.head = fixture.committed();
+        fixture.stand(&Stand::default());
+        let rustc = format!("#!/bin/sh\necho '{VERSION}'\n");
+        installed(&fixture.root.join("bin/rustc"), &rustc);
+        fixture
+    }
+
+    /// `stand` installs the stand-in for Cargo: a script that records its arguments, its environment
+    /// and its working directory beside itself, leaves the executable of `stand` in the start tree,
+    /// writes the lines of `stand` on its standard error and exits as `stand` says.
+    fn stand(&self, stand: &Stand) {
+        let built = self.built();
+        let built = built.display();
+        let mut lines = stand.compiled.clone();
+        lines.extend((0..stand.named).map(|_| format!("  Executable `{built}`")));
+        let (lines, exit) = (lines.join("\n"), stand.exit);
+        let (listing, probe) = (&stand.listing, &stand.probe);
+        let text = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" > \"$0.args\"\n\
+             env > \"$0.env\"\n\
+             pwd > \"$0.cwd\"\n\
+             mkdir -p target/release/deps\n\
+             cat > '{built}' <<'EXECUTABLE'\n\
+             #!/bin/sh\n\
+             case \"$*\" in\n\
+             '--list --ignored') {listing} ;;\n\
+             '--ignored --exact {PROBE}') {probe} ;;\n\
+             *) exit 2 ;;\n\
+             esac\n\
+             EXECUTABLE\n\
+             chmod 0755 '{built}'\n\
+             cat >&2 <<'LINES'\n\
+             {lines}\n\
+             LINES\n\
+             exit {exit}\n"
+        );
+        installed(&self.root.join("bin/cargo"), &text);
+    }
+
+    /// `run` runs the tool's core on the fixture and returns its result with what it wrote for the
+    /// caller's standard error.
+    fn run(&self) -> (Result<String, String>, String) {
+        self.run_in(&self.caller)
+    }
+
+    fn run_in(&self, caller: &Environ) -> (Result<String, String>, String) {
+        let kind = self.kind();
+        let run = Run {
+            kind: &kind,
+            top: &self.top,
+            tree: self.tree.as_os_str(),
+            into: self.into.as_os_str(),
+            caller,
+        };
+        let mut said = Vec::new();
+        let result = built(&run, &mut said);
+        (
+            result,
+            String::from_utf8(said).expect("the tool writes text"),
+        )
+    }
+
+    /// `unwritten` holds a refusal ahead of any write: no start tree, and nothing in the receiving
+    /// directory.
+    #[track_caller]
+    fn unwritten(&self, refusal: &str) {
+        let (result, said) = self.run();
+        assert_eq!((result, said.as_str()), (Err(refusal.to_owned()), ""));
+        assert!(
+            fs::symlink_metadata(&self.tree).is_err(),
+            "{refusal}: no start tree"
+        );
+        assert_eq!(
+            names_in(&self.into),
+            [""; 0],
+            "{refusal}: nothing is received"
+        );
+    }
+
+    /// `git` runs Git in the checkout, in the environment the tool gives its children.
+    fn git(&self, args: &[&str]) -> String {
+        let ran = Command::new(host_git())
+            .arg("-C")
+            .arg(&self.top)
+            .args([
+                "-c",
+                "user.name=case",
+                "-c",
+                "user.email=case@example.invalid",
+            ])
+            .args(args)
+            .env_clear()
+            .envs(children(&self.caller))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git starts");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "git {args:?}: {said}");
+        String::from_utf8(ran.stdout).expect("git prints text")
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.top.join(path);
+        fs::create_dir_all(path.parent().expect("a file has a directory")).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// `committed` commits every change of the checkout and returns the commit's id.
+    fn committed(&self) -> String {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--message", "a commit of the fixture"]);
+        self.git(&["rev-parse", "HEAD"]).trim_end().to_owned()
+    }
+
+    fn kind(&self) -> Kind<'_> {
+        Kind {
+            start: &self.start,
+            module: "src/kind",
+            form: ["form.rs", "form.start.rs"],
+            tests: "src/tests.rs",
+            behind: "mod gated;",
+            added: "mod kind;",
+            package: "pkg",
+            probe: PROBE,
+            measure: MEASURE,
+            copy: "measure-kind-",
+            staged: ".measure-kind.",
+        }
+    }
+
+    /// The executable the stand-in for Cargo leaves in the start tree.
+    fn built(&self) -> PathBuf {
+        self.tree.join("target/release/deps/pkg-0123456789abcdef")
+    }
+
+    fn copy(&self) -> PathBuf {
+        let name = format!("measure-kind-{}-{}", self.start, self.head);
+        self.into.join(name)
+    }
+
+    /// What the stand-in for Cargo recorded of its start under `ending`: `args`, `env` or `cwd`.
+    fn recorded(&self, ending: &str) -> String {
+        let path = self.root.join(format!("bin/cargo.{ending}"));
+        fs::read_to_string(path).expect("the stand-in for Cargo recorded its start")
+    }
+}
+
+#[test]
+fn a_pass_publishes_the_built_executable_and_prints_its_path_digest_unit_count_and_compiler() {
+    let fixture = Fixture::new();
+    let (result, said) = fixture.run();
+    let copy = fixture.copy();
+    let bytes = fs::read(fixture.built()).expect("the stand-in left an executable");
+    let line = format!(
+        "{} sha256 {} codegen-units=1 {VERSION}",
+        copy.display(),
+        hexdigest(&bytes)
+    );
+    assert_eq!((result, said.as_str()), (Ok(line), ""));
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        bytes,
+        "the copy is the executable"
+    );
+    let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o755, "the copy's mode");
+    let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(names_in(&fixture.into), [name], "no staged file stays");
+
+    let tree = |path: &str| fs::read_to_string(fixture.tree.join(path)).unwrap();
+    let declared = TESTS.replace("mod gated;\n", "mod gated;\nmod kind;\n");
+    assert_eq!(tree("src/tests.rs"), declared, "the one added line");
+    assert_eq!(tree("src/cell.rs"), "the start commit's cell\n");
+    for (path, text) in MODULE {
+        let laid = match path {
+            "src/kind/form.rs" => "the form for the start commit's cell\n",
+            _ => text,
+        };
+        assert_eq!(tree(path), laid, "{path}");
+    }
+    let probed = tree("target/measure-probe.log");
+    assert_eq!(probed, format!("running 1 test\n{PASSED}\n"));
+    assert!(tree("target/measure-build.log").contains(COMPILED));
+}
+
+#[test]
+fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variables_of_the_caller() {
+    let fixture = Fixture::new();
+    let mut caller = fixture.caller.clone();
+    for name in [
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CC",
+        "LC_ALL",
+        "LANG",
+        "GIT_CEILING_DIRECTORIES",
+    ] {
+        set(&mut caller, name, "the caller's".into());
+    }
+    let (result, _) = fixture.run_in(&caller);
+    assert!(result.is_ok(), "{result:?}");
+    let words = "test --locked --release -p pkg --lib --no-run -v\n";
+    assert_eq!(fixture.recorded("args"), words);
+    assert_eq!(
+        fixture.recorded("cwd"),
+        format!("{}\n", fixture.tree.display())
+    );
+    let recorded = fixture.recorded("env");
+    let mut held: Vec<&str> = recorded
+        .lines()
+        .filter(|line| {
+            !["PWD=", "OLDPWD=", "SHLVL=", "_="]
+                .iter()
+                .any(|own| line.starts_with(own))
+        })
+        .collect();
+    held.sort_unstable();
+    let kept = |name: &str| {
+        let value = crate::environ::get(&caller, name).expect("the caller holds the variable");
+        format!("{name}={}", value.to_str().unwrap())
+    };
+    let mut expected = vec![
+        "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
+        kept("HOME"),
+        "KESTRIKE_MEASURE_INSTALL_RUN=shipped".to_owned(),
+        "LANG=C.UTF-8".to_owned(),
+        kept("PATH"),
+        kept("TMPDIR"),
+    ];
+    expected.sort_unstable();
+    assert_eq!(held, expected, "the shell's own variables apart");
+}
+
+#[test]
+fn a_caller_with_no_scratch_directory_gives_its_children_the_shared_one() {
+    let mut caller: Environ = vec![("PATH".into(), "/usr/bin".into())];
+    let named = |environ: &Environ| -> Vec<String> {
+        let pair = |(name, value): &(OsString, OsString)| {
+            format!("{}={}", name.to_string_lossy(), value.to_string_lossy())
+        };
+        environ.iter().map(pair).collect()
+    };
+    let with = |scratch: &'static str| {
+        vec![
+            "PATH=/usr/bin",
+            scratch,
+            "LANG=C.UTF-8",
+            "GIT_NO_REPLACE_OBJECTS=1",
+        ]
+    };
+    assert_eq!(named(&children(&caller)), with("TMPDIR=/tmp"));
+    set(&mut caller, "TMPDIR", "".into());
+    assert_eq!(named(&children(&caller)), with("TMPDIR=/tmp"));
+    set(&mut caller, "TMPDIR", "/var/tmp".into());
+    assert_eq!(named(&children(&caller)), with("TMPDIR=/var/tmp"));
+}
+
+/// Each refusal the tool makes ahead of its first write: of its two paths, of the copy's name and of
+/// the checkout. None leaves a start tree or an entry in the receiving directory.
+#[test]
+fn a_tree_or_an_into_the_tool_cannot_take_is_refused_ahead_of_any_write() {
+    let mut fixture = Fixture::new();
+    let (tree, into) = (fixture.tree.clone(), fixture.into.clone());
+
+    for (tree, into) in [("", into.to_str().unwrap()), (tree.to_str().unwrap(), "")] {
+        (fixture.tree, fixture.into) = (tree.into(), into.into());
+        let (result, said) = fixture.run();
+        let refusal = "tree and into are not both set".to_owned();
+        assert_eq!((result, said.as_str()), (Err(refusal), ""));
+    }
+    for (tree, into) in [
+        ("tree", into.to_str().unwrap()),
+        (tree.to_str().unwrap(), "into"),
+    ] {
+        (fixture.tree, fixture.into) = (tree.into(), into.into());
+        let (result, said) = fixture.run();
+        let refusal = "tree and into are not both absolute paths".to_owned();
+        assert_eq!((result, said.as_str()), (Err(refusal), ""));
+    }
+    (fixture.tree, fixture.into) = (tree.clone(), into.clone());
+
+    let standing = fixture.root.join("standing");
+    fixture.tree = standing.clone();
+    fs::write(&standing, "a file at the start tree's name\n").unwrap();
+    let (result, _) = fixture.run();
+    assert_eq!(result, Err(format!("{} stands", standing.display())));
+    fs::remove_file(&standing).unwrap();
+    symlink("nowhere", &standing).unwrap();
+    let (result, _) = fixture.run();
+    assert_eq!(
+        result,
+        Err(format!("{} stands", standing.display())),
+        "a link that leads nowhere"
+    );
+    assert!(
+        fs::symlink_metadata(&standing)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(names_in(&into), [""; 0]);
+    fixture.tree = tree;
+
+    for absent in [
+        fixture.root.join("absent"),
+        fixture.top.join("src/tests.rs"),
+    ] {
+        fixture.into = absent.clone();
+        let (result, _) = fixture.run();
+        assert_eq!(result, Err(format!("{} is no directory", absent.display())));
+        assert!(
+            fs::symlink_metadata(&fixture.tree).is_err(),
+            "no start tree"
+        );
+    }
+    for name in ["with space", "quoted'", "new\nline", "tilde~", "déjà"] {
+        fixture.into = fixture.root.join(name);
+        fs::create_dir(&fixture.into).unwrap();
+        let outside = "holds a character outside A-Z a-z 0-9 / . _ -";
+        fixture.unwritten(&format!("{} {outside}", fixture.into.display()));
+    }
+}
+
+#[test]
+fn a_standing_copy_or_a_checkout_that_is_not_clean_or_no_root_is_refused_ahead_of_any_write() {
+    let mut fixture = Fixture::new();
+    let copy = fixture.copy();
+    let stands = format!("{} stands", copy.display());
+    fs::write(&copy, "an earlier build's copy\n").unwrap();
+    let (result, said) = fixture.run();
+    assert_eq!((result, said.as_str()), (Err(stands.clone()), ""));
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        "an earlier build's copy\n"
+    );
+    fs::remove_file(&copy).unwrap();
+    symlink("nowhere", &copy).unwrap();
+    let (result, _) = fixture.run();
+    assert_eq!(result, Err(stands), "a link that leads nowhere");
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+    fs::remove_file(&copy).unwrap();
+
+    let unclean = format!("the checkout of {} is not clean", fixture.head);
+    fixture.write("untracked.rs", "a file Git does not track\n");
+    fixture.unwritten(&unclean);
+    fs::remove_file(fixture.top.join("untracked.rs")).unwrap();
+    fixture.write("src/cell.rs", "a change outside a commit\n");
+    fixture.unwritten(&unclean);
+    fixture.git(&["checkout", "--quiet", "--", "src/cell.rs"]);
+
+    let top = fixture.top.clone();
+    for below in [top.join("src"), fixture.root.join("home")] {
+        fixture.top = below.clone();
+        fixture.unwritten(&format!("{} is no checkout's root", below.display()));
+    }
+}
+
+#[test]
+fn a_build_variable_or_a_variable_git_lists_as_local_is_refused_ahead_of_any_write() {
+    let fixture = Fixture::new();
+    let refused = [
+        "KESTRIKE_MEASURE_INSTALL_RUN",
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_INCREMENTAL",
+        "CARGO_BUILD_INCREMENTAL",
+        "CARGO_BUILD_TARGET",
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_PROFILE_",
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+        "CARGO_TARGET__RUSTFLAGS",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG_COUNT",
+    ];
+    for name in refused {
+        let mut caller = fixture.caller.clone();
+        set(&mut caller, name, "".into());
+        let (result, said) = fixture.run_in(&caller);
+        let refusal = format!("the environment holds {name}");
+        assert_eq!((result, said.as_str()), (Err(refusal), ""));
+        assert!(
+            fs::symlink_metadata(&fixture.tree).is_err(),
+            "{name}: no start tree"
+        );
+        assert_eq!(names_in(&fixture.into), [""; 0], "{name}");
+    }
+    let mut caller = fixture.caller.clone();
+    for name in [
+        "CARGO_TARGET_RUSTFLAGS",
+        "CARGO_HOME",
+        "CARGO_BUILD_JOBS",
+        "RUSTDOC",
+        "GIT_EDITOR",
+    ] {
+        set(
+            &mut caller,
+            name,
+            "a variable the tool does not refuse".into(),
+        );
+    }
+    let (result, _) = fixture.run_in(&caller);
+    assert!(result.is_ok(), "{result:?}");
+
+    let mut caller = fixture.caller.clone();
+    set(&mut caller, "PATH", fixture.root.join("bin").into());
+    let fixture = Fixture::new();
+    let (result, _) = fixture.run_in(&caller);
+    let unlisted = "git's local variables cannot be listed".to_owned();
+    assert_eq!(result, Err(unlisted), "a PATH that holds no Git");
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+}
+
+/// The four checks of the overlay, each over a start tree that the tool laid and the case then
+/// changed by hand.
+#[test]
+fn a_start_tree_that_is_not_the_start_commit_with_the_overlay_is_refused_by_its_check() {
+    let fixture = Fixture::new();
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+    let environ = children(&fixture.caller);
+    let checked_as =
+        |kind: &Kind<'_>| checked(kind, &fixture.top, &fixture.head, &fixture.tree, &environ);
+    let refused = |refusal: &str| Err(refusal.to_owned());
+    let in_tree = |path: &str| fixture.tree.join(path);
+    fs::remove_dir_all(in_tree("target")).unwrap();
+    assert_eq!(
+        checked_as(&fixture.kind()),
+        Ok(()),
+        "the tree as the tool laid it"
+    );
+
+    let short = Kind {
+        start: &fixture.start[..12],
+        ..fixture.kind()
+    };
+    assert_eq!(
+        checked_as(&short),
+        refused("the start tree is at another commit")
+    );
+    let head = Kind {
+        start: &fixture.head,
+        ..fixture.kind()
+    };
+    assert_eq!(
+        checked_as(&head),
+        refused("the start tree is at another commit")
+    );
+
+    let one_line = "the tests' file gained another change than the one line";
+    let declared = TESTS.replace("mod gated;\n", "mod gated;\nmod kind;\n");
+    for changed in [
+        TESTS.to_owned(),
+        format!("{declared}mod kind;\n"),
+        declared.replace("mod first;\n", ""),
+        declared.replace("mod last;\n", "mod final;\n"),
+    ] {
+        fs::write(in_tree("src/tests.rs"), changed).unwrap();
+        assert_eq!(checked_as(&fixture.kind()), refused(one_line));
+    }
+    fs::write(in_tree("src/tests.rs"), &declared).unwrap();
+    fs::write(in_tree("src/cell.rs"), "a second changed file\n").unwrap();
+    assert_eq!(checked_as(&fixture.kind()), refused(one_line));
+    fs::write(in_tree("src/cell.rs"), "the start commit's cell\n").unwrap();
+
+    let other = declared.replace("mod kind;\n", "mod other;\n");
+    fs::write(in_tree("src/tests.rs"), other).unwrap();
+    let not_the_module_s = refused("the added line is not the module's");
+    assert_eq!(checked_as(&fixture.kind()), not_the_module_s);
+    fs::write(in_tree("src/tests.rs"), &declared).unwrap();
+
+    let status = refused("the start tree's status is not the overlay's");
+    fs::write(in_tree("src/kind/more.rs"), "a file head does not hold\n").unwrap();
+    assert_eq!(checked_as(&fixture.kind()), status, "a file more");
+    fs::remove_file(in_tree("src/kind/more.rs")).unwrap();
+    fs::write(in_tree("beside.rs"), "a file outside the module\n").unwrap();
+    assert_eq!(
+        checked_as(&fixture.kind()),
+        status,
+        "a file outside the module"
+    );
+    fs::remove_file(in_tree("beside.rs")).unwrap();
+    fs::remove_file(in_tree("src/kind/deep/part.rs")).unwrap();
+    assert_eq!(checked_as(&fixture.kind()), status, "a file less");
+    fs::write(in_tree("src/kind/deep/part.rs"), MODULE[0].1).unwrap();
+    assert_eq!(checked_as(&fixture.kind()), Ok(()), "the tree put back");
+
+    fs::write(in_tree("src/kind/measure.rs"), "another measure case\n").unwrap();
+    let blob = "src/kind/measure.rs is not head's blob of src/kind/measure.rs";
+    assert_eq!(checked_as(&fixture.kind()), refused(blob));
+    fs::write(in_tree("src/kind/measure.rs"), "the measure case\n").unwrap();
+    fs::write(
+        in_tree("src/kind/form.rs"),
+        "the form for this tree's cell\n",
+    )
+    .unwrap();
+    let form = "src/kind/form.rs is not head's blob of src/kind/form.start.rs";
+    assert_eq!(
+        checked_as(&fixture.kind()),
+        refused(form),
+        "head's own form"
+    );
+}
+
+/// A start commit whose file of test modules holds the line to add behind twice, or not at all,
+/// gives a start tree that the overlay's check of the one changed line refuses, and a module that
+/// holds a link is refused by the link's path. Each refusal leaves the start tree and no copy.
+#[test]
+fn an_overlay_the_start_commit_or_the_module_cannot_take_is_refused_behind_the_start_tree() {
+    let one_line = "the tests' file gained another change than the one line";
+    for tests in [
+        "mod gated;\nmod gated;\n",
+        "mod first;\nmod last;\n",
+        " mod gated;\n",
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.git(&["checkout", "--quiet", "--detach", &fixture.start]);
+        fixture.write("src/tests.rs", tests);
+        fixture.start = fixture.committed();
+        fixture.git(&["checkout", "--quiet", "main"]);
+        let (result, said) = fixture.run();
+        assert_eq!(
+            (result, said.as_str()),
+            (Err(one_line.to_owned()), ""),
+            "{tests:?}"
+        );
+        assert!(
+            fixture.tree.join("src/kind/mod.rs").is_file(),
+            "the start tree stays"
+        );
+        assert_eq!(names_in(&fixture.into), [""; 0]);
+    }
+
+    let mut fixture = Fixture::new();
+    symlink("measure.rs", fixture.top.join("src/kind/linked.rs")).unwrap();
+    fixture.head = fixture.committed();
+    let (result, _) = fixture.run();
+    let link = "src/kind/linked.rs is no regular file of head's module".to_owned();
+    assert_eq!(result, Err(link));
+    assert_eq!(names_in(&fixture.into), [""; 0]);
+
+    let mut fixture = Fixture::new();
+    fixture.start = "0".repeat(40);
+    let (result, said) = fixture.run();
+    let refusal = result.expect_err("a start commit the checkout does not hold");
+    assert!(refusal.contains("worktree add --detach"), "{refusal}");
+    assert_eq!(said, "");
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+}
+
+/// The compiler line of the library's test target in the forms the reader meets: `settings` stands
+/// behind the line's ` --test`.
+fn compiled_with(settings: &str) -> String {
+    format!(
+        "     Running `/opt/rustc --crate-name pkg --edition=2024 src/lib.rs --test{settings} -C opt-level=3`"
+    )
+}
+
+fn refused_units(lines: usize, settings: &str) -> Result<(), String> {
+    Err(format!(
+        "the library's test target was not compiled once at one codegen unit: {lines} line(s),{settings}"
+    ))
+}
+
+#[test]
+fn one_compiler_line_of_the_test_target_at_one_codegen_unit_passes_the_reader() {
+    let one = compiled_with(" -C codegen-units=1");
+    assert_eq!(one, COMPILED, "premise: the line of the passing build");
+    let log = format!(
+        "   Compiling pkg v0.1.0 (/tree)\n{one}\n    Finished `release` profile [optimized] target(s)\n"
+    );
+    assert_eq!(one_unit("pkg", &log), Ok(()));
+
+    let other = one.replace("--crate-name pkg ", "--crate-name other ");
+    let library = one.replace(" --test", " --crate-type lib");
+    let units = " -C codegen-units=16";
+    for beside in [
+        other.replace("-units=1", "-units=16"),
+        library.replace("-units=1", "-units=16"),
+    ] {
+        let log = format!("{beside}\n{one}\n{beside}\n");
+        assert_eq!(
+            one_unit("pkg", &log),
+            Ok(()),
+            "{beside}: a line of another target"
+        );
+        assert_eq!(
+            one_unit("pkg", &beside),
+            refused_units(0, ""),
+            "{beside}{units}"
+        );
+    }
+
+    let ahead = one.replace("`/opt/rustc", "`/opt/has -C codegen-units=9/rustc");
+    assert_eq!(
+        one_unit("pkg", &ahead),
+        Ok(()),
+        "the program's path is not read"
+    );
+    for inside in [
+        " --out-dir /tree/a-Ccodegen-units=3/deps",
+        " -L dependency=/tree/x--codegen=codegen-units=3",
+        " --cfg feature=\"-C_codegen-units=3\"",
+        " --remap-path-prefix=-Ccodegen-units=3",
+    ] {
+        let line = compiled_with(&format!(" -C codegen-units=1{inside}"));
+        assert_eq!(
+            one_unit("pkg", &line),
+            Ok(()),
+            "{inside}: behind another character"
+        );
+    }
+}
+
+#[test]
+fn no_line_two_lines_another_unit_count_and_a_count_stated_twice_are_refused_by_the_reader() {
+    assert_eq!(one_unit("pkg", ""), refused_units(0, ""));
+    let finished = "    Finished `release` profile [optimized] target(s) in 0.01s\n";
+    assert_eq!(one_unit("pkg", finished), refused_units(0, ""));
+    assert_eq!(
+        one_unit("pkg", &compiled_with("")),
+        refused_units(1, ""),
+        "no setting"
+    );
+
+    let one = " -C codegen-units=1";
+    let twice = format!("{COMPILED}\n{COMPILED}\n");
+    assert_eq!(
+        one_unit("pkg", &twice),
+        refused_units(2, &format!("{one},{one}"))
+    );
+    let unset = compiled_with("");
+    for two in [
+        format!("{COMPILED}\n{unset}\n"),
+        format!("{unset}\n{COMPILED}\n"),
+    ] {
+        let refused = refused_units(2, one);
+        assert_eq!(one_unit("pkg", &two), refused, "two lines with one setting");
+    }
+
+    let spellings = [
+        " -C codegen-units=",
+        " -Ccodegen-units=",
+        " --C codegen-units=",
+        " --C=codegen-units=",
+        " -C=codegen-units=",
+        " --codegen codegen-units=",
+        " --codegen=codegen-units=",
+        " -vC codegen-units=",
+        " -vCcodegen-units=",
+        " -C codegen_units=",
+        " -Ccodegen_units=",
+        " --C=codegen_units=",
+        " --codegen codegen_units=",
+        " --codegen=codegen_units=",
+    ];
+    for spelling in spellings {
+        for count in ["16", "0", "01", "1x", ""] {
+            let setting = format!("{spelling}{count}");
+            if setting == one {
+                continue;
+            }
+            let other = one_unit("pkg", &compiled_with(&setting));
+            assert_eq!(
+                other,
+                refused_units(1, &setting),
+                "{setting}: another count or spelling"
+            );
+        }
+        let again = format!("{spelling}1");
+        let stated_twice = one_unit("pkg", &compiled_with(&format!("{one}{again}")));
+        assert_eq!(
+            stated_twice,
+            refused_units(1, &format!("{one},{again}")),
+            "{again}"
+        );
+    }
+    let other_spelling = one_unit("pkg", &compiled_with(" -Ccodegen-units=1"));
+    assert_eq!(other_spelling, refused_units(1, " -Ccodegen-units=1"));
+
+    let in_a_path = compiled_with(&format!(
+        "{one} --out-dir /tree/has -C codegen-units=1/deps"
+    ));
+    let counted = format!("{one}, -C codegen-units=1/deps");
+    assert_eq!(
+        one_unit("pkg", &in_a_path),
+        refused_units(1, &counted),
+        "behind a space"
+    );
+}
+
+#[test]
+fn the_build_s_one_executable_line_names_a_regular_file_with_an_execute_bit() {
+    let scratch = Scratch::new("baseline-executor-named");
+    let tree = fs::canonicalize(&scratch.0).unwrap();
+    let runs = tree.join("runs");
+    installed(&runs, "#!/bin/sh\n");
+    fs::write(tree.join("plain"), "a file with no execute bit\n").unwrap();
+    let finished = "    Finished `release` profile [optimized] target(s) in 0.01s";
+    let named = |paths: &[&str]| {
+        let lines: Vec<String> = paths
+            .iter()
+            .map(|path| format!("  Executable `{path}`"))
+            .collect();
+        format!("{COMPILED}\n{finished}\n{}\n", lines.join("\n"))
+    };
+    let whole = runs.to_str().unwrap();
+    assert_eq!(executable(&named(&[whole]), &tree), Ok(runs.clone()));
+    assert_eq!(
+        executable(&named(&["runs"]), &tree),
+        Ok(runs.clone()),
+        "read against the tree"
+    );
+    let unpadded = format!("Executable `{whole}`");
+    assert_eq!(
+        executable(&unpadded, &tree),
+        Ok(runs.clone()),
+        "no space ahead"
+    );
+
+    let refused = Err("the build named no one executable".to_owned());
+    let plain = tree.join("plain");
+    let absent = tree.join("absent");
+    for log in [
+        String::new(),
+        format!("{COMPILED}\n{finished}\n"),
+        named(&[whole, whole]),
+        named(&[whole, "plain"]),
+        named(&[plain.to_str().unwrap()]),
+        named(&[absent.to_str().unwrap()]),
+        named(&[tree.to_str().unwrap()]),
+        named(&[""]),
+        format!("  Executable `{whole}` (bin)\n"),
+        format!("  Executable unittests src/lib.rs ({whole})\n"),
+        format!("  executable `{whole}`\n"),
+        format!("  Fresh Executable `{whole}`\n"),
+    ] {
+        assert_eq!(executable(&log, &tree), refused, "{log:?}");
+    }
+}
+
+/// Each refusal of the build and of the staged file's reads, through a stand-in for Cargo that
+/// leaves another build or another executable. Each leaves the start tree where it stands and no
+/// entry in the receiving directory, so no staged file and no copy.
+#[test]
+fn a_build_or_a_staged_file_that_fails_a_read_is_refused_and_leaves_no_staged_file() {
+    let numbered: Vec<String> = (1..=50).map(|line| format!("error: line {line}")).collect();
+    let failed_lines = numbered[11..].join("\n") + "\n  Executable `";
+    let probe_failed = format!("printf '%s\\n' 'test {PROBE} ... FAILED'; exit 101");
+    let no_case = "printf '%s\\n' 'test result: ok. 0 passed; 0 failed; 0 ignored'";
+    let other_measure = format!("printf '%s\\n' '{PROBE}: test' '{MEASURE}_more: test'");
+    let a_benchmark = format!("printf '%s\\n' '{PROBE}: test' '{MEASURE}: benchmark'");
+    let units = " -C codegen-units=16";
+    let unit_count = refused_units(1, units).unwrap_err();
+    let rows = [
+        (
+            Stand {
+                compiled: numbered.clone(),
+                exit: 101,
+                ..Stand::default()
+            },
+            "the measure build failed",
+            failed_lines.as_str(),
+        ),
+        (
+            Stand {
+                compiled: vec![compiled_with(units)],
+                ..Stand::default()
+            },
+            unit_count.as_str(),
+            "",
+        ),
+        (
+            Stand {
+                named: 0,
+                ..Stand::default()
+            },
+            "the build named no one executable",
+            "",
+        ),
+        (
+            Stand {
+                named: 2,
+                ..Stand::default()
+            },
+            "the build named no one executable",
+            "",
+        ),
+        (
+            Stand {
+                listing: "exit 1".to_owned(),
+                ..Stand::default()
+            },
+            "the executable lists no cases",
+            "",
+        ),
+        (
+            Stand {
+                listing: format!("printf '%s\\n' '{PROBE}: test'"),
+                ..Stand::default()
+            },
+            "the executable holds no measure case of the kind",
+            "",
+        ),
+        (
+            Stand {
+                listing: other_measure,
+                ..Stand::default()
+            },
+            "the executable holds no measure case of the kind",
+            "",
+        ),
+        (
+            Stand {
+                listing: a_benchmark,
+                ..Stand::default()
+            },
+            "the executable holds no measure case of the kind",
+            "",
+        ),
+        (
+            Stand {
+                probe: probe_failed,
+                ..Stand::default()
+            },
+            "the probe failed",
+            "test cell::measure::built_at_the_shipped_tick ... FAILED\n",
+        ),
+        (
+            Stand {
+                probe: no_case.to_owned(),
+                ..Stand::default()
+            },
+            "the probe ran no one case",
+            "",
+        ),
+    ];
+    for (stand, refusal, shown) in rows {
+        let fixture = Fixture::new();
+        fixture.stand(&stand);
+        let (result, said) = fixture.run();
+        assert_eq!(result, Err(refusal.to_owned()));
+        assert!(
+            said.starts_with(shown) && (said.is_empty() == shown.is_empty()),
+            "{refusal}: {said}"
+        );
+        assert!(
+            fixture.tree.join("src/kind/mod.rs").is_file(),
+            "{refusal}: the start tree stays"
+        );
+        assert_eq!(names_in(&fixture.into), [""; 0], "{refusal}");
+    }
+
+    let fixture = Fixture::new();
+    let changed = format!("echo changed >> '{}'; ", fixture.built().display());
+    fixture.stand(&Stand {
+        probe: changed + &Stand::default().probe,
+        ..Stand::default()
+    });
+    let (result, said) = fixture.run();
+    let other_bytes = "the copy holds other bytes than the executable".to_owned();
+    assert_eq!((result, said.as_str()), (Err(other_bytes), ""));
+    assert_eq!(names_in(&fixture.into), [""; 0]);
+
+    for version in ["exit 1", "true", "echo one; echo two"] {
+        let fixture = Fixture::new();
+        installed(
+            &fixture.root.join("bin/rustc"),
+            &format!("#!/bin/sh\n{version}\n"),
+        );
+        let (result, _) = fixture.run();
+        let unstated = "the compiler states no version".to_owned();
+        assert_eq!(result, Err(unstated), "{version}");
+        assert_eq!(names_in(&fixture.into), [""; 0], "{version}");
+    }
+}
+
+/// The publication is a hard link that replaces nothing: an entry that stands at the copy's name
+/// when the tool publishes, a link included, keeps its bytes and its mode, and no staged file stays.
+#[test]
+fn a_name_or_a_link_that_stands_at_the_publication_is_refused_with_nothing_written() {
+    let fixture = Fixture::new();
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+    let (kind, environ) = (fixture.kind(), children(&fixture.caller));
+    let into = fixture.into.to_str().unwrap();
+    let publish = |copy: &Path| {
+        let mut said = Vec::new();
+        let names = [into, copy.to_str().unwrap()];
+        let sum = published(
+            &kind,
+            &fixture.built(),
+            names,
+            &fixture.tree,
+            &environ,
+            &mut said,
+        );
+        assert_eq!(said, b"");
+        sum
+    };
+    let mut entries = names_in(&fixture.into);
+    let refused = |copy: &Path| {
+        Err(format!(
+            "{} cannot be published: the name stands, or {into} takes no hard link",
+            copy.display()
+        ))
+    };
+    let listed = |entries: &[String]| {
+        let mut found = names_in(&fixture.into);
+        found.sort_unstable();
+        let mut expected = entries.to_vec();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "no staged file stays");
+    };
+
+    let standing = fixture.into.join("standing");
+    fs::write(&standing, "an entry at the copy's name\n").unwrap();
+    fs::set_permissions(&standing, Permissions::from_mode(0o600)).unwrap();
+    entries.push("standing".to_owned());
+    assert_eq!(publish(&standing), refused(&standing));
+    assert_eq!(
+        fs::read_to_string(&standing).unwrap(),
+        "an entry at the copy's name\n"
+    );
+    let mode = fs::metadata(&standing).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o600, "the entry's mode");
+    listed(&entries);
+
+    let nowhere = fixture.into.join("nowhere");
+    symlink("absent", &nowhere).unwrap();
+    entries.push("nowhere".to_owned());
+    assert_eq!(
+        publish(&nowhere),
+        refused(&nowhere),
+        "a link that leads nowhere"
+    );
+    assert_eq!(fs::read_link(&nowhere).unwrap(), Path::new("absent"));
+    assert!(
+        fs::symlink_metadata(fixture.into.join("absent")).is_err(),
+        "nothing at the target"
+    );
+    listed(&entries);
+
+    let linked = fixture.into.join("linked");
+    symlink("standing", &linked).unwrap();
+    entries.push("linked".to_owned());
+    assert_eq!(publish(&linked), refused(&linked), "a link to a file");
+    assert_eq!(
+        fs::read_to_string(&standing).unwrap(),
+        "an entry at the copy's name\n"
+    );
+    listed(&entries);
+
+    let directory = fixture.into.join("directory");
+    fs::create_dir(&directory).unwrap();
+    entries.push("directory".to_owned());
+    assert_eq!(publish(&directory), refused(&directory), "a directory");
+    assert_eq!(names_in(&directory), [""; 0]);
+    listed(&entries);
+
+    let fresh = fixture.into.join("fresh");
+    let bytes = fs::read(fixture.built()).unwrap();
+    assert_eq!(publish(&fresh), Ok(hexdigest(&bytes)));
+    assert_eq!(fs::read(&fresh).unwrap(), bytes);
+    entries.push("fresh".to_owned());
+    listed(&entries);
+}
+
+/// The kind's constants stand once, in the tool. This case holds them to the files that state the
+/// same names: the file of test modules, the module's two forms, the two cases' ids as their files
+/// declare them, and the recipe and the rule file of the kind, which name each constant in prose.
+#[test]
+fn the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| {
+        fs::read_to_string(top.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+    };
+    let io2 = named("io2".as_ref()).expect("the kind the tool holds");
+    assert_eq!(
+        (io2.start, io2.module, io2.measure),
+        (IO2.start, IO2.module, IO2.measure)
+    );
+    for other in ["", "ebs", "hdd", "IO2", "io2 ", "io"] {
+        assert!(named(other.as_ref()).is_none(), "{other:?} names no kind");
+    }
+    assert!(
+        IO2.start.len() == 40 && crate::git::is_object_id(IO2.start),
+        "a full commit id"
+    );
+
+    let tests = read(IO2.tests);
+    let lines: Vec<&str> = tests.lines().collect();
+    let behind: Vec<usize> = (0..lines.len())
+        .filter(|at| lines[*at] == IO2.behind)
+        .collect();
+    let [behind] = behind[..] else {
+        panic!(
+            "{} holds the line {:?} {} times",
+            IO2.tests,
+            IO2.behind,
+            behind.len()
+        );
+    };
+    // The checkout's file may gate the module by an attribute line of its own: the lines between the two, if any, are one `#[cfg(test)]` and nothing else.
+    let between: Vec<&str> = (lines[behind + 1..].iter().copied())
+        .take_while(|line| line.trim_start().starts_with("#["))
+        .collect();
+    assert!(
+        matches!(between[..], [] | ["#[cfg(test)]"]),
+        "the lines between the two are one `#[cfg(test)]` at most: {between:?}"
+    );
+    assert_eq!(
+        lines.get(behind + 1 + between.len()),
+        Some(&IO2.added),
+        "the module's line stands directly behind"
+    );
+    assert_eq!(lines.iter().filter(|line| **line == IO2.added).count(), 1);
+    let below = IO2.tests.strip_suffix(".rs").expect("a Rust file");
+    let module = IO2
+        .added
+        .strip_prefix("mod ")
+        .and_then(|name| name.strip_suffix(';'));
+    assert_eq!(
+        Some(IO2.module),
+        module.map(|name| format!("{below}/{name}")).as_deref()
+    );
+    for form in IO2.form {
+        assert!(top.join(IO2.module).join(form).is_file(), "{form}");
+    }
+
+    let id = |file: &str, case: &str| {
+        let path = file
+            .strip_prefix("crates/kestrike/src/")
+            .expect("a file of the package");
+        let path = path.strip_suffix(".rs").expect("a Rust file");
+        format!("{}::{case}", path.replace('/', "::"))
+    };
+    let declared_once = |file: &str, line: &str| {
+        let text = read(file);
+        let found = text.lines().filter(|found| *found == line).count();
+        assert_eq!(found, 1, "{file} holds the line {line:?} once");
+    };
+    let measure = format!("{}/measure.rs", IO2.module);
+    assert_eq!(IO2.measure, id(&measure, "measure"));
+    declared_once(&measure, "fn measure() {");
+    let cell = format!("{below}/cell/measure.rs");
+    assert_eq!(IO2.probe, id(&cell, "built_at_the_shipped_tick"));
+    declared_once(&cell, "pub(crate) fn built_at_the_shipped_tick() {");
+    let manifest = read("crates/kestrike/Cargo.toml");
+    let package = format!("name = \"{}\"", IO2.package);
+    assert_eq!(
+        manifest.lines().nth(1),
+        Some(package.as_str()),
+        "the package's name"
+    );
+
+    let recipe = read(&format!("{below}/cell/start-commit-recipe-io2.md"));
+    let stated = [
+        IO2.start,
+        IO2.module,
+        IO2.form[0],
+        IO2.form[1],
+        IO2.tests,
+        IO2.behind,
+        IO2.added,
+        IO2.probe,
+        IO2.measure,
+        IO2.copy,
+        IO2.staged,
+    ];
+    for constant in stated {
+        assert!(recipe.contains(constant), "the recipe names {constant}");
+    }
+    let command = format!("bash scripts/tool.sh {} io2 ", super::NAME);
+    assert_eq!(
+        recipe.matches(&command).count(),
+        1,
+        "the recipe's one command line"
+    );
+    let rules = read("verification/measurement/targets/value-rules-io2.md");
+    assert!(
+        rules.contains(IO2.start),
+        "the rule file names the start commit"
+    );
+}

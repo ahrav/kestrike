@@ -191,6 +191,7 @@ fn reports_through_a_table(payloads: &[Vec<u8>]) -> (Vec<Seen>, bool) {
         payloads: payloads.iter().cloned().collect(),
         done: Vec::new(),
     };
+    super::loss_pairing::unlatched::<Reporting>(&disk);
     let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .expect("a table over a reserving driver");

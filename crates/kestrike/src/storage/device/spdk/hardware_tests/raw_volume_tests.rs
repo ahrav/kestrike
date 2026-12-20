@@ -11,6 +11,7 @@ use super::{
     concluded, created, durable, hexadecimal, identity, length, loaded, named, part, part_rows,
     placed, placed_below, queue, read_start, reserved, run, timed, vacant, write_start,
 };
+use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
@@ -2103,6 +2104,12 @@ fn a_driver_that_captured_no_facts_of_the_volume_is_refused() {
         durable(&Factless).unwrap_err(),
         "the driver captured no facts of the volume"
     );
+}
+
+/// `Factless` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
+#[test]
+fn the_factless_double_keeps_the_default_loss_answers() {
+    unlatched::<Factless>(&Factless);
 }
 
 /// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,

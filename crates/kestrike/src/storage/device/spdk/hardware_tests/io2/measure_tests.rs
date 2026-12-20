@@ -24,13 +24,14 @@ use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
-    AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
-    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
-    finished_sealed, gate, identified, probing, published_as, published_capture, published_sealed,
-    relayed, reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed,
-    shed_capture, stale, standing_of, stepped, targets_read,
+    Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
+    IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
+    colliding_input, counted, entered, finished_sealed, gate, identified, phased, probing,
+    published_as, published_capture, published_sealed, relayed, reread, resealed, resealed_by,
+    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
+    stepped, targets_read,
 };
-use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
+use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
 use super::tenure_tests::{
     Dir, Entry, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
@@ -54,7 +55,7 @@ const NONE_LINES: [&str; 2] = [
     r#"MEASURE {"target": "made.origin-load", "value": 1, "low": 1, "high": 1}"#,
 ];
 
-const CAPTURE_LINES: [&str; 6] = [
+pub(super) const CAPTURE_LINES: [&str; 6] = [
     r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.347, "low": 0.340, "high": 0.351}"#,
     r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.420, "low": 0.410, "high": 0.430}"#,
     r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.250, "low": 1.100, "high": 1.400}"#,
@@ -67,7 +68,56 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
-fn inputs(state: &Path, targets: bool) -> Inputs {
+/// The premise of each case that goes through `aliased_input` or `probing`. Those read the listing of the cell's device directory on the host that runs the case, and where that directory stands and cannot be listed they refuse by the state's variable, whatever the case put in its own directories. So where the directory stands and this case's user cannot list it, as the driver lists it, through one descriptor opened with no link followed, the case fails here, with the directory's name and the kind of the listing's error. A directory that does not stand has no entry to compare and holds the premise.
+fn device_dir_listed() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = super::super::cell::device::DEVICE_DIR;
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir);
+    let listed = opened.and_then(|held| {
+        let through = Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string());
+        for entry in std::fs::read_dir(through)? {
+            let read = entry?.metadata();
+            if read.as_ref().is_err_and(|error| !absent(error)) {
+                return read.map(drop);
+            }
+        }
+        Ok(())
+    });
+    let unlisted = listed.err().filter(|error| !absent(error));
+    assert_eq!(
+        unlisted.map(|error| error.kind()),
+        None,
+        "premise: the cell's device directory {dir} stands on this host and this case's user cannot list it"
+    );
+}
+
+/// The five ids the arm "none" of a run of the kind `made` owes, in the order of that arm's measures, which is the order of their rows in [`TARGETS`].
+pub(super) const OWED_NONE: [&str; 5] = [
+    "made.hit-latency-p50",
+    "made.hit-latency-p99",
+    "made.hit-throughput",
+    "made.fill-latency-p99",
+    "made.fill-throughput",
+];
+
+/// The three ids the capture arm of a run of the kind `made` owes, which are the ids its lines are relayed under.
+pub(super) const OWED_CAPTURE: [&str; 3] = [
+    "made.hit-latency-p50-capture",
+    "made.hit-latency-p99-capture",
+    "made.hit-throughput-capture",
+];
+
+/// One arm's member of a record's `arms`: printed where `withheld` is `None`, with the ids it relayed and the ids it owes, null where `owed` is `None`.
+pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<&[&str]>) -> Value {
+    json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
+}
+
+pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
     Inputs {
         run: "made-run-1".to_owned(),
         cycle: 1,
@@ -89,12 +139,12 @@ fn inputs(state: &Path, targets: bool) -> Inputs {
     }
 }
 
-fn quoted(path: &Path) -> String {
+pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
-/// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, the targets file it was handed to `seen`, and the digest of the samples file it was handed to `judged`. It picks its branch by that digest and not by the file's name, which a sealed copy does not carry: for the bytes of the capture samples as they stand published when this is called it prints `capture` and exits `status`, and for any other bytes it prints the arm "none"'s lines.
-fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
+/// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
+pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
     let named = |name: &str| quoted(&state.join(name));
     let (words, seen, judged) = (named("words"), named("seen"), named("judged"));
@@ -103,6 +153,7 @@ fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     std::fs::write(state.join("none.out"), lines(&NONE_LINES)).unwrap();
     std::fs::write(state.join("capture.out"), lines(capture)).unwrap();
     let (none, captured) = (named("none.out"), named("capture.out"));
+    let (stood, capture_file) = (named("stood"), named(CAPTURE_SAMPLES));
     let published = std::fs::read(state.join(CAPTURE_SAMPLES));
     let digest = published.map_or("unpublished".to_owned(), |bytes| sha256_of(&bytes));
     let script = format!(
@@ -110,7 +161,8 @@ fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
          while [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; --targets) targets=\"$2\";; esac\n  shift\ndone\n\
          if [ -n \"$targets\" ]; then cat \"$targets\" >> {seen}; echo >> {seen}; fi\n\
          digest=$(sha256sum < \"$samples\" | cut -d' ' -f1)\necho \"$digest\" >> {judged}\n\
-         case \"$digest\" in\n  {digest}) cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
+         stood=absent\nif [ -f {capture_file} ]; then stood=$(sha256sum < {capture_file} | cut -d' ' -f1); fi\necho \"$stood\" >> {stood}\n\
+         case \"$digest\" in\n  {digest}|\"$stood\") cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
 }
@@ -160,22 +212,22 @@ fn five(dir: &Dir) -> Ran {
 }
 
 /// A run's two arms over the simulated rig, with both samples files published in `state` under one owner lock as a run publishes them: each with a sealed copy of its bytes, which its judge reads.
-struct Run {
-    state: Dir,
-    none: Ran,
-    capture: Captured,
+pub(super) struct Run {
+    pub(super) state: Dir,
+    pub(super) none: Ran,
+    pub(super) capture: Captured,
     sealing: OwnerLock,
     /// The sealed copies of the arm "none"'s samples and of the capture samples.
-    copies: (Option<Pinned>, Option<Pinned>),
+    copies: (Option<Pinned>, std::cell::OnceCell<Option<Pinned>>),
     tools: Result<Tools, String>,
 }
 
 impl Run {
     /// `abandon_us` abandons the capture tenure's pass at that reading.
-    fn new(abandon_us: Option<u64>) -> Self {
+    pub(super) fn new(abandon_us: Option<u64>) -> Self {
         let (state, device) = (Dir::new(), Dir::new());
         let hook = |storage: &crate::storage::Storage<TestPlatform>| {
-            storage.pool().capture_membership_lock().unwrap().abandon();
+            super::cell_form::membership(storage).unwrap().abandon();
         };
         let (capture, _) = match abandon_us {
             Some(at_us) => hooked(&plan(), &device, at_us, hook),
@@ -186,19 +238,29 @@ impl Run {
             OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
         let samples = super::super::cell::record::SAMPLES;
         let stored = published_sealed(Some(&sealing), samples, none.samples.text(), &Pinned::of);
-        let captured = published_capture(Some(&sealing), capture.samples.text(), &Pinned::of);
         Self {
             state,
             none,
             capture,
             sealing,
-            copies: (stored, captured),
+            copies: (stored, std::cell::OnceCell::new()),
             tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
         }
     }
 
     /// The run's end over `inputs`, with the capture arm where `capture` is set.
-    fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
+    pub(super) fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
+        self.ended_shaped(inputs, ran, capture, None)
+    }
+
+    /// [`ended`](Self::ended) for a run whose input check laid `shape` as the shape record it was given.
+    fn ended_shaped(
+        &self,
+        inputs: &Inputs,
+        ran: Result<&Ran, String>,
+        capture: bool,
+        shape: Option<Value>,
+    ) -> Ended {
         let end = End {
             inputs,
             kind: "made",
@@ -207,12 +269,28 @@ impl Run {
             samples: self.copies.0.as_ref(),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            restart_span_s: 120,
             saturation: None,
+            spans: &[],
             seal: &Pinned::of,
         };
-        let arm = capture.then_some((&self.capture, self.copies.1.as_ref()));
         let released = Ok("ok".to_owned());
-        end.judged(ran, arm, released, provenance())
+        // The record states a targets digest for a run that was given a targets file, and null for one that was given none.
+        let provenance = Provenance {
+            targets_sha256: inputs.targets.as_ref().map(|_| "b".repeat(64)),
+            shape,
+            ..provenance()
+        };
+        let (ended, judging, install_run) = end.none_judged(ran, released, provenance);
+        let arm = capture.then(|| (&self.capture, self.captured()));
+        end.capture_amended(ended, judging.as_ref(), arm, install_run)
+    }
+
+    /// The fixture publishes `CAPTURE_SAMPLES` after the `none` verdict and before the `capture` judge runs.
+    fn captured(&self) -> Option<&Pinned> {
+        let text = self.capture.samples.text();
+        let published = || published_capture(Some(&self.sealing), text, &Pinned::of);
+        self.copies.1.get_or_init(published).as_ref()
     }
 
     fn words(&self) -> Vec<String> {
@@ -232,18 +310,35 @@ impl Run {
 
     /// The digests of the two sealed copies, the arm "none"'s first.
     fn digests(&self) -> (Option<&str>, Option<&str>) {
-        fn digest(copy: &Option<Pinned>) -> Option<&str> {
-            copy.as_ref().map(Pinned::sha256)
-        }
-        (digest(&self.copies.0), digest(&self.copies.1))
+        let capture = self.copies.1.get().and_then(Option::as_ref);
+        let none = self.copies.0.as_ref();
+        (none.map(Pinned::sha256), capture.map(Pinned::sha256))
     }
 
     /// The judge's words ahead of its targets for the samples copy `copy`.
-    fn handed(&self, inputs: &Inputs, copy: &Option<Pinned>) -> String {
-        let samples = copy.as_ref().expect("a sealed copy").path();
+    fn handed(&self, inputs: &Inputs, copy: Option<&Pinned>) -> String {
+        let samples = copy.expect("a sealed copy").path();
         let (workload, samples) = (inputs.workload.display(), samples.display());
         format!("measure-judge samples --workload {workload} --samples {samples}")
     }
+}
+
+/// The fixture publishes `CAPTURE_SAMPLES` between the `none` and `capture` judge runs. The `capture` judge observes the sealed copy's SHA-256 digest.
+#[test]
+fn the_fixture_publishes_the_capture_samples_behind_the_arm_none_s_verdict() {
+    let run = Run::new(None);
+    let named = run.state.path().join(CAPTURE_SAMPLES);
+    assert!(!named.exists(), "premise: no capture samples at the start");
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!(ended.exit, 0, "{}", ended.record);
+    let stood = std::fs::read_to_string(run.state.path().join("stood")).unwrap();
+    let stood: Vec<&str> = stood.lines().collect();
+    let copy = run.digests().1.expect("the capture samples' copy");
+    assert_eq!(stood, ["absent", copy], "at the two judge runs");
+    let published = std::fs::read(&named).expect("the published capture samples");
+    assert_eq!(sha256_of(&published), copy);
 }
 
 fn membered(lines: &[&str]) -> Vec<String> {
@@ -262,7 +357,7 @@ const RENAMED: [&str; 3] = [
 #[test]
 fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targets_copy() {
     let run = Run::new(None);
-    assert!(run.capture.stands() && run.digests().1.is_some());
+    assert!(run.capture.stands() && run.digests().1.is_none());
     let header = |text: &str| text.lines().next().unwrap().to_owned();
     let (none, capture) = (run.none.samples.text(), run.capture.samples.text());
     assert_eq!(header(none), header(capture), "one tape, one seed, one run");
@@ -309,23 +404,29 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert!(encode_us.is_some(), "the poll that encoded the cut");
     let pass = json!({
         "units": run.capture.units, "pace_us": run.capture.pace_us,
-        "encode_us": encode_us, "intact": true,
+        "encode_us": encode_us, "intact": true, "ended": null,
     });
     assert_eq!(arm["pass"], pass);
     let working =
         json!({"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 3});
     assert_eq!(arm["working"], working);
-    let printed = json!({"printed": true, "withheld": null});
-    assert_eq!(record["arms"], json!({"none": printed, "capture": printed}));
+    // With a targets file each arm owes the ids of the rows in its sealed copy, as the file spells them, and the arm "none" relayed its judge's two lines.
+    let none = arm_stated(
+        None,
+        &["made.hit-throughput", "made.origin-load"],
+        Some(&OWED_NONE),
+    );
+    let capture = arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    assert_eq!(record["arms"], json!({"none": none, "capture": capture}));
 
     let words = run.words();
     let [first, second] = words.as_slice() else {
         panic!("{words:?}");
     };
-    let handed = |copy: &Option<Pinned>| format!("{} --targets ", run.handed(&inputs, copy));
+    let handed = |copy: Option<&Pinned>| format!("{} --targets ", run.handed(&inputs, copy));
     let (first, second) = (
-        first.strip_prefix(&handed(&run.copies.0)),
-        second.strip_prefix(&handed(&run.copies.1)),
+        first.strip_prefix(&handed(run.copies.0.as_ref())),
+        second.strip_prefix(&handed(run.captured())),
     );
     let (first, second) = first.zip(second).unwrap_or_else(|| panic!("{words:?}"));
     assert!(
@@ -344,12 +445,47 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert_eq!(String::from_utf8(seen), String::from_utf8(read));
 }
 
+/// The judge of the arm "none" prints no line of a row that the capture arm owes. The stand-in here prints one line for each row of the targets copy it is handed, as a judge that prints a line a row does, and the run's targets file holds the five rows of the arm "none" and the three of the capture arm. The arm "none"'s judge is handed that arm's copy alone, so the run relays its five ids and none that the capture arm owes; the capture arm's three lines follow under the suffix, printed past that arm's own gates; and the record states for each arm the ids it relayed as the ids it owes.
+#[test]
+fn the_arm_none_s_judge_prints_no_line_of_a_row_that_the_capture_arm_owes() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    let script = concat!(
+        "#!/bin/sh\ntargets=\n",
+        "while [ $# -gt 1 ]; do\n  case \"$1\" in --targets) targets=\"$2\";; esac\n  shift\ndone\n",
+        "grep -o '\"id\": *\"[^\"]*\"' \"$targets\" | sed 's/^\"id\": *\"//; s/\"$//' | while read -r id; do\n",
+        "  printf 'MEASURE {\"target\": \"%s\", \"value\": 1, \"low\": 1, \"high\": 1}\\n' \"$id\"\n",
+        "done\n",
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!(ended.exit, 0, "{}", ended.record);
+    let target = |line: &String| {
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        rest.split_once('"').map(|(id, _)| id.to_owned())
+    };
+    let printed: Vec<String> = ended.measures.iter().filter_map(target).collect();
+    let owed: Vec<&str> = OWED_NONE.into_iter().chain(OWED_CAPTURE).collect();
+    assert_eq!(
+        printed, owed,
+        "the arm none's five lines, then the capture's"
+    );
+    let capture_s = |id: &String| OWED_CAPTURE.contains(&id.as_str());
+    assert!(!printed[..5].iter().any(capture_s), "{printed:?}");
+    let none = arm_stated(None, &OWED_NONE, Some(&OWED_NONE));
+    let capture = arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE));
+    let arms = json!({"none": none, "capture": capture});
+    assert_eq!(ended.record["arms"], arms);
+}
+
 /// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line. A suffix with a byte that no target's name holds is refused ahead of the judge's run.
 #[test]
 fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffix() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    assert!(run.captured().is_some(), "premise: the capture samples");
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let judging = Judging::of(&inputs).unwrap();
     let sealed = judging.capture_by(&Pinned::of).unwrap();
@@ -412,6 +548,7 @@ fn rows_of_another_case_in_the_targets_file_change_neither_copy_nor_line() {
 fn each_judge_reads_the_sealed_bytes_whose_digest_the_record_states() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
+    assert!(run.captured().is_some(), "premise: the capture samples");
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let digests = (
         sha256_of(run.none.samples.text().as_bytes()),
@@ -458,8 +595,11 @@ fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
     let ended = run.ended(&inputs, Ok(&run.none), true);
     assert_eq!((ended.exit, ended.measures.len()), (0, 5));
     assert_eq!(ended.measures[2..], membered(&RENAMED)[..]);
-    let handed = |copy: &Option<Pinned>| run.handed(&inputs, copy);
-    assert_eq!(run.words(), [handed(&run.copies.0), handed(&run.copies.1)]);
+    let handed = |copy: Option<&Pinned>| run.handed(&inputs, copy);
+    assert_eq!(
+        run.words(),
+        [handed(run.copies.0.as_ref()), handed(run.captured())]
+    );
     assert!(!run.state.path().join("seen").exists());
 }
 
@@ -600,10 +740,12 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
             samples: run.copies.0.as_ref(),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            restart_span_s: 120,
             saturation: None,
+            spans: &[],
             seal: &seal,
         };
-        let arm = capture.then_some((&run.capture, run.copies.1.as_ref()));
+        let arm = capture.then(|| (&run.capture, run.captured()));
         let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
         assert_eq!(ended.exit, 0, "{}", ended.record);
         seals.borrow().clone()
@@ -617,7 +759,7 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
         "a capture arm that does not stand"
     );
     let mut unpublished = Run::new(None);
-    unpublished.copies.1 = None;
+    unpublished.copies.1 = std::cell::OnceCell::from(None);
     assert!(unpublished.capture.stands());
     assert_eq!(
         ended(&unpublished, true),
@@ -649,16 +791,18 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
 #[test]
 fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     let run = Run::new(Some(FIRST_US + 600_000));
-    assert!(!run.capture.stands() && run.digests().1.is_some());
+    assert!(!run.capture.stands() && run.digests().1.is_none());
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert!(run.digests().1.is_some(), "premise: the samples' copy");
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     let arm = &ended.record["capture"];
     assert_eq!(arm["cut"], "capture-unit 0: Abandoned");
-    let withheld = json!({"printed": false, "withheld": "cut"});
+    // The capture arm does not stand, so the run sealed no copy of its rows and states no id it owes.
+    let withheld = arm_stated(Some("cut"), &[], None);
     assert_eq!(ended.record["arms"]["capture"], withheld);
     assert_eq!(ended.record["arms"]["none"]["printed"], true);
     assert_eq!(
@@ -704,7 +848,7 @@ fn a_span_under_its_share_or_released_prints_the_arm_none_alone_with_no_cut() {
         );
         let arm = &ended.record["capture"];
         assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
-        let withheld = json!({"printed": false, "withheld": "share"});
+        let withheld = arm_stated(Some("share"), &[], Some(&OWED_CAPTURE));
         assert_eq!(ended.record["arms"]["capture"], withheld, "{why}");
         let stated = &arm["spans"];
         let figures = (
@@ -755,6 +899,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
         capture,
         none: behind,
         saturation: None,
+        spans: Vec::new(),
     };
     assert_eq!(arms.last_session(), last);
     arms.none.opens.clear();
@@ -991,11 +1136,96 @@ fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
     );
 }
 
-/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
+/// The hold of the inputs by their paths names the state's variable where the state directory cannot be resolved and the input's own where the input's lookup fails, since it holds what it cannot read as taken. A state path with no directory at it refuses by the state's variable, whatever the inputs are. An input whose path leads through a link to itself cannot be looked up: each of the six inputs given so is refused by its own variable, with the state directory resolved and every other input clear of it.
+#[test]
+fn the_hold_by_path_names_the_state_it_cannot_resolve_and_the_input_it_cannot_look_up() {
+    let (state, outside) = (Dir::new(), Dir::new());
+    let own = |name: &str| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("the operator's {name}\n")).unwrap();
+        path
+    };
+    let given = Inputs {
+        state: state.path().to_owned(),
+        wc_manifest: own("wc-manifest"),
+        workload: own("workload.json"),
+        tools: own("tools"),
+        top: own("top"),
+        shape: Some(own("shape")),
+        ..inputs(state.path(), false)
+    };
+    let targets = own("targets.json");
+    let stated = |targets: &Path| {
+        let targets = targets.to_owned().into_os_string();
+        move |name: &str| (name == "KESTRIKE_CELL_TARGETS").then(|| targets.clone())
+    };
+    assert_eq!(colliding_input(&stated(&targets), &given), None, "premise");
+
+    let unresolved = Inputs {
+        state: outside.path().join("no-directory"),
+        ..given.clone()
+    };
+    let refused = colliding_input(&stated(&targets), &unresolved);
+    assert_eq!(refused, Some("KESTRIKE_CELL_STATE"), "no state directory");
+
+    let looped = outside.path().join("looped");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let unread = looped.join("below");
+    let rows: [(&str, Inputs, &Path); 6] = [
+        (
+            "KESTRIKE_CELL_WC_MANIFEST",
+            Inputs {
+                wc_manifest: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_WORKLOAD",
+            Inputs {
+                workload: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_TOOLS",
+            Inputs {
+                tools: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        (
+            "KESTRIKE_CELL_TOP",
+            Inputs {
+                top: unread.clone(),
+                ..given.clone()
+            },
+            &targets,
+        ),
+        ("KESTRIKE_CELL_TARGETS", given.clone(), &unread),
+        (
+            "KESTRIKE_CELL_SHAPE",
+            Inputs {
+                shape: Some(unread.clone()),
+                ..given.clone()
+            },
+            &targets,
+        ),
+    ];
+    for (variable, inputs, targets) in rows {
+        let refused = colliding_input(&stated(targets), &inputs);
+        assert_eq!(refused, Some(variable), "a lookup that fails");
+    }
+}
+
+/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. The two reads of an input's level are told apart by a link: an input that is a link to the entry at such a name is refused by the read that follows it, and an input whose own entry, a link, also stands at the name by the read that does not. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
 #[test]
 fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
     use super::super::cell::record::{RECORD, SAMPLES};
     use super::measure::aliased_input;
+    device_dir_listed();
     let (state, outside) = (Dir::new(), Dir::new());
     let own = |name: &str| {
         let path = outside.path().join(name);
@@ -1056,6 +1286,30 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     }
     assert_eq!(refusals, 6, "each name, and each variable by its own");
 
+    // A hard link has the entry's numbers by either read of its level. A link tells the two apart: an input that is a link to the record has the record's numbers only where the link is followed, and an input whose own entry, a link, also stands at the record's name has them only where it is not.
+    let record = held.join(RECORD);
+    std::fs::write(&record, "an earlier run's\n").unwrap();
+    let followed = outside.path().join("followed");
+    std::os::unix::fs::symlink(&record, &followed).unwrap();
+    let through = Inputs {
+        workload: followed,
+        ..given.clone()
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(aliased_input(&var, &through, held), refused, "followed");
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(aliased_input(&var, &through, held), None, "to nothing");
+    let link = outside.path().join("link");
+    std::os::unix::fs::symlink(&given.wc_manifest, &link).unwrap();
+    std::fs::hard_link(&link, &record).unwrap();
+    let itself = Inputs {
+        workload: link,
+        ..given.clone()
+    };
+    assert_eq!(aliased_input(&var, &itself, held), refused, "not followed");
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(aliased_input(&var, &itself, held), None, "the link alone");
+
     let missing = Inputs {
         workload: outside.path().join("no-file"),
         ..given.clone()
@@ -1072,6 +1326,858 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
         Some("KESTRIKE_CELL_STATE"),
         "a name that cannot be read"
     );
+}
+
+/// `asked_within` calls `ask` at least once. It sleeps for 1 ms before each retry and returns the latest answer when `transient` is false or elapsed time reaches `bound`.
+pub(super) fn asked_within<T>(
+    bound: std::time::Duration,
+    ask: impl FnMut() -> T,
+    transient: impl Fn(&T) -> bool,
+) -> T {
+    let asked = std::time::Instant::now();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
+    asked_within_by(bound, ask, transient, || asked.elapsed(), pause)
+}
+
+/// `asked_within_by` calls `ask` at least once and returns the answer at once when `transient` is false. For each transient answer it calls `elapsed` once and returns that answer if the reading reaches `bound`; otherwise it calls `pause` once before it asks again.
+fn asked_within_by<T>(
+    bound: std::time::Duration,
+    mut ask: impl FnMut() -> T,
+    transient: impl Fn(&T) -> bool,
+    mut elapsed: impl FnMut() -> std::time::Duration,
+    mut pause: impl FnMut(),
+) -> T {
+    loop {
+        let answer = ask();
+        if !transient(&answer) || elapsed() >= bound {
+            return answer;
+        }
+        pause();
+    }
+}
+
+/// [`asked_within`] under a bound of ten seconds: the bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec` ([`LOCK_BUSY`]).
+pub(super) fn once_free<T>(ask: impl FnMut() -> T, transient: impl Fn(&T) -> bool) -> T {
+    asked_within(std::time::Duration::from_secs(10), ask, transient)
+}
+
+fn would_block<T>(taken: &std::io::Result<T>) -> bool {
+    taken
+        .as_ref()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// The 10 ms clock steps make call counts independent of scheduling. With the real clock, each retry requires at least 1 ms of sleep, so `asked_within` calls `ask` at most four times for a 3 ms bound. A scheduling delay can exhaust the bound before the first retry.
+#[test]
+fn a_transient_answer_is_asked_again_behind_a_pause_until_another_answer_or_the_bound() {
+    use std::time::{Duration, Instant};
+    let (asks, pauses, readings) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
+    let nth = || {
+        asks.set(asks.get() + 1);
+        asks.get()
+    };
+    let pause = || pauses.set(pauses.get() + 1);
+    let stepped = || {
+        readings.set(readings.get() + 1);
+        Duration::from_millis(10) * readings.get()
+    };
+    let counted = || (asks.take(), pauses.take(), readings.take());
+    let far = Duration::from_secs(10);
+
+    let third = asked_within_by(far, nth, |ask| *ask < 3, stepped, pause);
+    assert_eq!((third, counted()), (3, (3, 2, 2)), "the first other answer");
+    let first = asked_within_by(far, nth, |_| false, stepped, pause);
+    assert_eq!((first, counted()), (1, (1, 0, 0)), "not transient");
+    let last = asked_within_by(Duration::from_millis(35), nth, |_| true, stepped, pause);
+    assert_eq!(
+        (last, counted()),
+        (4, (4, 3, 4)),
+        "a reading past the bound"
+    );
+    let last = asked_within_by(Duration::from_millis(30), nth, |_| true, stepped, pause);
+    assert_eq!((last, counted()), (3, (3, 2, 3)), "a reading at the bound");
+    let last = asked_within_by(Duration::ZERO, nth, |_| true, || Duration::ZERO, pause);
+    assert_eq!((last, counted()), (1, (1, 0, 0)), "the bound has passed");
+
+    assert_eq!(asked_within(far, nth, |_| false), 1);
+    assert_eq!(asks.take(), 1, "an answer that is not transient");
+    assert_eq!(asked_within(Duration::ZERO, nth, |_| true), 1);
+    assert_eq!(asks.take(), 1, "one ask where the bound has passed");
+    let bound = Duration::from_millis(3);
+    let began = Instant::now();
+    let last = asked_within(bound, nth, |_| true);
+    let took = began.elapsed();
+    assert_eq!(last, asks.take(), "the answer of the last ask");
+    assert!(took >= bound, "{took:?}");
+    assert!((1..=4).contains(&last), "{last} asks in {took:?}");
+}
+
+/// `acquired_once_free` retries only `WouldBlock`. A lock attempt beneath a regular file produces a different error, which `acquired_once_free` returns on the first attempt.
+#[test]
+fn an_owner_lock_s_error_of_another_kind_than_would_block_is_not_asked_again() {
+    let dir = Dir::new();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let attempts = Cell::new(0u32);
+    let refused = acquired_attempting(&file, || attempts.set(attempts.get() + 1)).map(drop);
+    let kind = refused.map_err(|error| error.kind());
+    assert!(kind.is_err(), "premise: no lock below a regular file");
+    assert_ne!(kind, Err(std::io::ErrorKind::WouldBlock));
+    assert_eq!(attempts.get(), 1, "the first attempt's error is returned");
+}
+
+/// `once_free` with `lock_busy` retries an admission while another descriptor holds the owner lock, and asks once when the refusal is `GUARDED_ELSEWHERE`.
+#[test]
+fn an_admission_is_asked_again_for_a_held_owner_lock_and_once_for_a_final_refusal() {
+    use super::measure::GUARDED_ELSEWHERE;
+    let (state, other, apart) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let (base, user) = (given.base(), owner(state.path()));
+    let probe = |_: &OwnerLock| Ok(probed(&given));
+    let asks = Cell::new(0u32);
+    let holder = OwnerLock::acquire(state.path()).expect("another holder's owner lock");
+    let holder = Cell::new(Some(holder));
+    let admission = || {
+        asks.set(asks.get() + 1);
+        let entry = admitted_held(&base, user, probe).map(drop);
+        drop(holder.take());
+        entry
+    };
+    let entry = once_free(admission, lock_busy);
+    assert_eq!(entry, Ok(()), "admitted once the holder has ended");
+    assert!(asks.take() >= 2, "asked again behind the held lock");
+
+    let free = inputs(apart.path(), false).base();
+    let elsewhere = || {
+        asks.set(asks.get() + 1);
+        let guard = AdmittedDir::at(other.path()).expect("a guard on another directory");
+        guard.admitting(&free, user, probe).map(drop)
+    };
+    let refused = once_free(elsewhere, lock_busy);
+    assert_eq!(refused, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(asks.take(), 1, "a final refusal is asked once");
+}
+
+/// The cell returns `LOCK_BUSY` when another descriptor holds the state directory's owner lock. Tests retry admission because a child process can retain an inherited lock descriptor until `exec` after the parent closes its copy.
+pub(super) const LOCK_BUSY: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
+
+/// Whether `entry` is a refusal with the exact words of [`LOCK_BUSY`]: it holds for those words alone, and for no other refusal and no admission.
+pub(super) fn lock_busy<T>(entry: &Result<T, String>) -> bool {
+    entry.as_ref().is_err_and(|held| held == LOCK_BUSY)
+}
+
+/// The admission retry contract depends on the cell's exact `LOCK_BUSY` diagnostic: other errors that mention the owner lock end the retry loop.
+#[test]
+fn the_owner_lock_s_refusal_is_asked_again_only_where_another_descriptor_holds_the_lock() {
+    use super::measure::{CLAIM_UNREAD, GUARDED_ELSEWHERE};
+    let (state, other, apart) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let (base, user) = (given.base(), owner(state.path()));
+    let probes = Cell::new(0u32);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&given))
+    };
+    let holder = OwnerLock::acquire(state.path()).expect("another holder's owner lock");
+    let held = admitted_held(&base, user, probe).map(drop);
+    drop(holder);
+    assert_eq!(held, Err(LOCK_BUSY.to_owned()), "the cell's words");
+    assert!(lock_busy(&held));
+    let free = inputs(apart.path(), false).base();
+    let elsewhere = AdmittedDir::at(other.path()).expect("a guard on another directory");
+    let guarded = elsewhere.admitting(&free, user, probe).map(drop);
+    assert_eq!(guarded, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert!(!lock_busy(&guarded), "{GUARDED_ELSEWHERE}");
+    assert_eq!(probes.get(), 0, "premise: no probe was reached");
+    let finals = [
+        IDENTITY_ELSEWHERE.to_owned(),
+        format!("{CLAIM_UNREAD}: NotADirectory"),
+        LOCK_BUSY.replace("WouldBlock", "PermissionDenied"),
+        format!("{LOCK_BUSY}; {IDENTITY_ELSEWHERE}"),
+    ];
+    for last in finals {
+        assert!(last.contains("the owner lock"), "premise: {last}");
+        assert!(!lock_busy(&Err::<(), _>(last.clone())), "{last}");
+    }
+    assert!(!lock_busy(&Ok::<_, String>(())));
+}
+
+/// The input checks retry admission on `LOCK_BUSY` for up to ten seconds because a child process can retain an inherited owner-lock descriptor until `exec`.
+fn probing_once_free(
+    given: &Inputs,
+    refused: &Cell<Option<&'static str>>,
+    device: impl Fn(&OwnerLock) -> Result<Device, String> + Copy,
+) -> Result<Admission, String> {
+    device_dir_listed();
+    let admission = || {
+        let probe = probing(&unset, given, refused, device);
+        admitted_held(&given.base(), owner(&given.state), probe)
+    };
+    once_free(admission, lock_busy)
+}
+
+/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record or another entry that `aliased_input` compares, each also at its `.tmp` name. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, with a hard link at the claim mark's name as with one at the owner file's, preserving the entry and the input's bytes.
+#[test]
+fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside_the_probe() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::record::IDENTITY;
+    use super::super::cell::state::{OWNER, SCOPE};
+    use super::measure::aliased_input;
+    device_dir_listed();
+    let (state, clear, outside) = (Dir::new(), Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let free = inputs(state.path(), false);
+    let given = Inputs {
+        workload: input.clone(),
+        ..free.clone()
+    };
+    let by_path = || reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    let held = state.path();
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+
+    let unreserved = Inputs {
+        state: clear.path().to_owned(),
+        ..given.clone()
+    };
+    let refused = Cell::new(None);
+    let probe = probing(&unset, &unreserved, &refused, device);
+    let entry = admitted_held(&unreserved.base(), owner(clear.path()), probe);
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!(
+        (refused.get(), read.get()),
+        (None, 1),
+        "an unreserved input"
+    );
+    drop(entry);
+
+    let mark = format!("{IDENTITY}.tmp");
+    let mappings = crate::bind::MAPPINGS_NAME;
+    let staged = format!("{mappings}.tmp");
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added_staging = added.map(|name| format!("{name}.tmp"));
+    let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
+    let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
+    let mut refusals = 0;
+    for name in rows {
+        let entry = held.join(name);
+        std::fs::write(&entry, "a cut claim's\n").unwrap();
+        assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::hard_link(&input, &entry).unwrap();
+        assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
+        assert_eq!(
+            aliased_input(&unset, &given, held),
+            Some("KESTRIKE_CELL_WORKLOAD"),
+            "{name}"
+        );
+        std::fs::remove_file(&entry).unwrap();
+        refusals += 1;
+    }
+    assert_eq!(refusals, 12, "each name and its staging name");
+
+    let names = |all: &[Entry]| -> Vec<PathBuf> {
+        all.iter()
+            .map(|(name, ..)| name.clone())
+            .filter(|name| !name.to_string_lossy().contains("lock"))
+            .collect()
+    };
+    for name in [mark.as_str(), OWNER] {
+        let marked = held.join(name);
+        std::fs::hard_link(&input, &marked).unwrap();
+        let before = entries(held);
+        let refused = Cell::new(None);
+        let entry = probing_once_free(&given, &refused, device);
+        assert!(entry.is_err(), "refused at the probe: {name}");
+        assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"), "{name}");
+        assert_eq!(read.get(), 1, "the device is not read again: {name}");
+        for kept in [&marked, &input] {
+            let bytes = std::fs::read_to_string(kept).unwrap();
+            assert_eq!(bytes, "an operator's input\n", "{}", kept.display());
+        }
+        let after = entries(held);
+        assert_eq!(names(&after), names(&before), "no entry changed: {name}");
+        std::fs::remove_file(&marked).unwrap();
+    }
+
+    let source = include_str!("measure.rs");
+    let wrapped = source.split("\npub(super) fn probing<").nth(1);
+    let wrapped = wrapped.expect("the probe").split("\n}\n").next().unwrap();
+    let steps = [
+        "let by_numbers = || aliased_input(var, inputs, &binding::held_state(lock));",
+        "match held_input(var, inputs, lock).or_else(by_numbers) {",
+        "None => probe(lock),",
+    ];
+    for step in steps {
+        assert_eq!(wrapped.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| wrapped.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(wrapped.matches("probe(lock)").count(), 1, "one read");
+}
+
+/// The cell's release clears a handoff directory that an earlier run left by unlinking its three entries. An input that shares a device and inode with one of them is refused by its variable, also where the checks by path pass it; another file at each name and a regular file at the directory's name refuse nothing. The three names are held to the cell's own list by the cell's source.
+#[test]
+fn an_input_that_is_an_entry_of_the_handoff_directory_by_device_and_inode_is_refused() {
+    use super::super::cell::binding::HANDOFF;
+    use super::measure::aliased_input;
+    device_dir_listed();
+    let source = include_str!("../cell/binding.rs");
+    let listed =
+        "const HANDOFF_ENTRIES: [&CStr; 3] = [c\"mappings\", c\"mappings.tmp\", c\"bind.lock\"];";
+    assert_eq!(
+        source.matches(listed).count(),
+        1,
+        "the cell's three entries"
+    );
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: input.clone(),
+        ..inputs(state.path(), false)
+    };
+    let by_path = || reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    let held = state.path();
+    let handed = held.join(HANDOFF);
+    std::fs::create_dir(&handed).unwrap();
+    assert_eq!(aliased_input(&unset, &given, held), None, "no entry");
+    for name in ["mappings", "mappings.tmp", "bind.lock"] {
+        let entry = handed.join(name);
+        std::fs::write(&entry, "an earlier release's\n").unwrap();
+        assert_eq!(aliased_input(&unset, &given, held), None, "a file: {name}");
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::hard_link(&input, &entry).unwrap();
+        assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
+        assert_eq!(
+            aliased_input(&unset, &given, held),
+            Some("KESTRIKE_CELL_WORKLOAD"),
+            "{name}"
+        );
+        let kept = std::fs::read_to_string(&input).unwrap();
+        assert_eq!(kept, "an operator's input\n", "the input stays: {name}");
+        std::fs::remove_file(&entry).unwrap();
+    }
+    std::fs::remove_dir(&handed).unwrap();
+    std::fs::write(&handed, "no directory\n").unwrap();
+    assert_eq!(
+        aliased_input(&unset, &given, held),
+        None,
+        "a regular file at the directory's name"
+    );
+}
+
+/// An input below a reserved directory is refused by that directory's numbers. The store's cleanup unlinks the records of the soak store and of its kept and removed forms, and the release clears a handoff directory, so a workload file inside one of them, at its first level or deeper, is refused by its variable: by the directory's name, and through a link to the state directory, which is another spelling of the same levels. The comparison holds from both sides: below a directory beside the store, whose name the cell does not reserve, and below any other directory of the state directory, the same file is admitted. Inside the admission's probe the input in the store is refused with the device unread and every entry of the store as it stood, and the input below the other directory is admitted with one read of the device.
+#[test]
+fn an_input_below_a_reserved_directory_is_refused_by_the_directory_s_numbers_ahead_of_the_probe() {
+    use super::super::cell::binding::HANDOFF;
+    use super::measure::aliased_input;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    device_dir_listed();
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let store = crate::soak::STORE_DIR;
+    let private = |dir: &Path| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let record = |dir: &Path, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, "a workload\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let free = inputs(held, false);
+    let at = |workload: PathBuf| Inputs {
+        workload,
+        ..free.clone()
+    };
+    let alias = outside.path().join("alias");
+    symlink(held, &alias).unwrap();
+    let forms = ["", ".kept", ".removed", ".tmp"].map(|form| format!("{store}{form}"));
+    let reserved = forms.iter().map(String::as_str).chain([HANDOFF]);
+    let mut refusals = 0;
+    for name in reserved {
+        let dir = held.join(name);
+        private(&dir);
+        private(&dir.join("shard-1"));
+        record(&dir, "watermark");
+        record(&dir.join("shard-1"), "record");
+        for below in ["watermark", "shard-1/record"] {
+            for spelled in [held, alias.as_path()] {
+                let given = at(spelled.join(name).join(below));
+                let refused = aliased_input(&unset, &given, held);
+                assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "{name}/{below}");
+                refusals += 1;
+            }
+        }
+    }
+    assert_eq!(refusals, 20, "each directory, both levels, both spellings");
+    for name in [format!("{store}-notes"), "plain".to_owned()] {
+        let dir = held.join(&name);
+        private(&dir);
+        let beside = at(record(&dir, "watermark"));
+        assert_eq!(aliased_input(&unset, &beside, held), None, "{name}");
+    }
+
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let stored = entries(&held.join(store));
+    let given = at(alias.join(store).join("watermark"));
+    let refused = Cell::new(None);
+    let entry = probing_once_free(&given, &refused, device);
+    assert!(entry.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    assert!(entries(&held.join(store)) == stored, "the store's entries");
+    drop(entry);
+    let given = at(held.join("plain").join("watermark"));
+    let refused = Cell::new(None);
+    let entry = probing_once_free(&given, &refused, device);
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!((refused.get(), read.get()), (None, 1), "not reserved");
+}
+
+/// An input reached through a link at a staging name is refused by the link's numbers. The retirement and the publication unlink and rename over the entry at a staging name, so an input whose path leads through a link there is refused by its variable, though the input's own numbers are no reserved entry's: the same file by a path that leads through no reserved entry is admitted. A link outside the state directory that leads through the staging link is refused as well.
+#[test]
+fn an_input_reached_through_a_link_at_a_staging_name_is_refused_by_the_link_s_numbers() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::aliased_input;
+    use std::os::unix::fs::symlink;
+    device_dir_listed();
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let real = outside.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("workload.json"), "an operator's input\n").unwrap();
+    let free = inputs(held, false);
+    let at = |workload: PathBuf| Inputs {
+        workload,
+        ..free.clone()
+    };
+    let direct = at(real.join("workload.json"));
+    let way = outside.path().join("way");
+    let mut refusals = 0;
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let staging = held.join(format!("{name}.tmp"));
+        symlink(&real, &staging).unwrap();
+        let through = staging.join("workload.json");
+        symlink(&through, &way).unwrap();
+        for path in [through, way.clone()] {
+            let refused = aliased_input(&unset, &at(path), held);
+            assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "{name}");
+            refusals += 1;
+        }
+        assert_eq!(aliased_input(&unset, &direct, held), None, "{name}");
+        std::fs::remove_file(&staging).unwrap();
+        std::fs::remove_file(&way).unwrap();
+    }
+    assert_eq!(refusals, 6, "each staging name, by both paths");
+    let kept = std::fs::read_to_string(real.join("workload.json")).unwrap();
+    assert_eq!(kept, "an operator's input\n");
+}
+
+/// An input given through a second name of a link that is a reserved entry is refused inside the probe. A link at the capture samples' staging name leads to a directory that holds the workload file, and the publication of the capture samples unlinks the entry at that name as its staging file. A hard link of the link itself, outside the state directory, is a second name of that entry, as a name that the directory folds onto the staging name is. Both checks by path pass an input given through it, since no level of its path is spelled in the state directory, and the level of the link has the numbers of the reserved entry: the run is refused by the input's variable with the device unread, and the link stands at both names. An input through a link that is no reserved entry is admitted with one read of the device.
+#[test]
+fn an_input_through_a_second_name_of_a_link_at_a_staging_name_is_refused_inside_the_probe() {
+    use super::measure::aliased_input;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    device_dir_listed();
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let real = outside.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("workload.json"), "an operator's input\n").unwrap();
+    let staging = held.join(format!("{CAPTURE_SAMPLES}.tmp"));
+    symlink(&real, &staging).unwrap();
+    let (second, plain) = (outside.path().join("second"), outside.path().join("plain"));
+    std::fs::hard_link(&staging, &second).unwrap();
+    symlink(&real, &plain).unwrap();
+    let entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).unwrap();
+        (entry.dev(), entry.ino(), entry.is_symlink())
+    };
+    assert_eq!(entry(&second), entry(&staging), "premise: one entry");
+    assert!(entry(&second).2, "premise: the entry is the link itself");
+    assert!(entry(&plain) != entry(&staging), "premise: another link");
+    let free = inputs(held, false);
+    let through = |link: &Path| Inputs {
+        workload: link.join("workload.json"),
+        ..free.clone()
+    };
+    let given = through(&second);
+    let by_path = reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    assert_eq!(by_path, None, "premise: both checks by path pass");
+    let refused = aliased_input(&unset, &given, held);
+    assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "the link's level");
+
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let refused = Cell::new(None);
+    let admission = probing_once_free(&given, &refused, device);
+    assert!(admission.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    assert_eq!(entry(&staging), entry(&second), "the link stands");
+    assert_eq!(std::fs::read_link(&staging).unwrap(), real);
+    drop(admission);
+    let given = through(&plain);
+    let refused = Cell::new(None);
+    let admission = probing_once_free(&given, &refused, device);
+    assert!(admission.is_ok(), "{:?}", admission.err());
+    assert_eq!((refused.get(), read.get()), (None, 1), "another link");
+}
+
+/// An input that is an entry of the cell's device directory is refused by its variable. That directory holds the authorization of each device's warm open, which the zeroing retires for the run's device, so every entry of its listing is reserved: the authorization file given as an input, and a hard link of it outside the directory. An input that is another file is admitted, and so is every input where no device directory stands. A device directory that cannot be listed refuses the run by the state's variable. The run's own check names the cell's device directory.
+#[test]
+fn an_input_that_is_an_entry_of_the_device_directory_is_refused() {
+    use super::super::cell::owner::entry;
+    use super::measure::aliased_beside;
+    let (state, device, outside) = (Dir::new(), Dir::new(), Dir::new());
+    let held = state.path();
+    let authorization = device.path().join(entry("vol0abc"));
+    std::fs::write(&authorization, "an authorization\n").unwrap();
+    let linked = outside.path().join("linked.json");
+    std::fs::hard_link(&authorization, &linked).unwrap();
+    let other = outside.path().join("other.json");
+    std::fs::write(&other, "an operator's input\n").unwrap();
+    let free = inputs(held, false);
+    let beside = |workload: &Path, device: &Path| {
+        let given = Inputs {
+            workload: workload.to_owned(),
+            ..free.clone()
+        };
+        aliased_beside(&unset, &given, held, device)
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(beside(&authorization, device.path()), refused, "the file");
+    assert_eq!(beside(&linked, device.path()), refused, "a hard link of it");
+    assert_eq!(beside(&other, device.path()), None, "another file");
+    let absent = outside.path().join("no-directory");
+    assert_eq!(beside(&linked, &absent), None, "no device directory");
+    assert_eq!(
+        beside(&other, &other),
+        Some("KESTRIKE_CELL_STATE"),
+        "a device directory that cannot be listed"
+    );
+    let kept = std::fs::read_to_string(&authorization).unwrap();
+    assert_eq!(kept, "an authorization\n", "the file stays");
+    let source = include_str!("measure.rs");
+    let own = source.split("\npub(super) fn aliased_input(").nth(1);
+    let own = own.expect("the run's check").split("\n}\n").next().unwrap();
+    for step in [
+        "let device = Path::new(super::super::cell::device::DEVICE_DIR);",
+        "aliased_beside(var, inputs, held, device)",
+    ] {
+        assert_eq!(own.matches(step).count(), 1, "{step}");
+    }
+}
+
+/// Canonicalization follows the text of a removed directory's descriptor link outside the state directory, but kernel lookup of `/proc/self/fd/<fd>/..` reaches the state directory. `aliased_beside` uses kernel lookup to check the workload path and its ancestors and treats the staging symlink itself as reserved.
+#[test]
+fn an_input_below_a_link_whose_text_leads_elsewhere_is_held_by_the_entry_the_lookup_reaches() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::record::RECORD;
+    use super::measure::aliased_beside;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    std::fs::write(held.join(RECORD), "an earlier run's\n").unwrap();
+    let deeper = Path::new(HANDOFF).join("deeper");
+    std::fs::create_dir_all(held.join(&deeper)).unwrap();
+    std::fs::write(held.join(&deeper).join("workload.json"), "a workload\n").unwrap();
+    std::fs::write(held.join("plain"), "an operator's input\n").unwrap();
+    let staging = format!("{RECORD}.tmp");
+    symlink(held.join("plain"), held.join(&staging)).unwrap();
+
+    let gone = held.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let opened = std::fs::File::open(&gone).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    let link = Path::new("/proc/self/fd").join(opened.as_raw_fd().to_string());
+    let text = std::fs::read_link(&link).unwrap();
+    let decoy = outside.path().join("decoy");
+    std::fs::create_dir(&decoy).unwrap();
+    symlink(&decoy, &text).unwrap();
+    let above = link.join("..");
+    let numbers = |path: &Path| {
+        let entry = std::fs::metadata(path).unwrap();
+        (entry.dev(), entry.ino())
+    };
+    assert_eq!(
+        std::fs::canonicalize(&above).unwrap(),
+        std::fs::canonicalize(outside.path()).unwrap(),
+        "premise: the text of the link {} leads outside the state directory",
+        text.display()
+    );
+    assert_eq!(
+        numbers(&above),
+        numbers(held),
+        "premise: the kernel's lookup reaches the state directory"
+    );
+
+    let free = inputs(held, false);
+    let absent = outside.path().join("no-directory");
+    let beside = |below: &Path| {
+        let given = Inputs {
+            workload: above.join(below),
+            ..free.clone()
+        };
+        aliased_beside(&unset, &given, held, &absent)
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(beside(Path::new(RECORD)), refused, "the record");
+    let below = deeper.join("workload.json");
+    assert_eq!(beside(&below), refused, "below the handoff directory");
+    assert_eq!(beside(Path::new(&staging)), refused, "a staging link");
+    assert_eq!(beside(Path::new("plain")), None, "a file beside them");
+}
+
+/// `reserved_numbers_by` reserves each soak-store marker and its `.tmp` form by device and inode even when the state directory listing is empty. On a case-folding filesystem, `aliased_beside` returns `Some("KESTRIKE_CELL_WORKLOAD")` when the workload path resolves to a staging entry under different capitalization.
+#[test]
+fn the_store_s_markers_and_their_staging_names_are_looked_up_by_name() {
+    use super::measure::{aliased_beside, reserved_numbers_by};
+    use std::os::unix::fs::MetadataExt;
+    let markers = ["soak-store.retiring", "soak-store.keeping"];
+    let source = include_str!("../cell/owner.rs");
+    for (constant, name) in ["RETIRING", "KEEPING"].into_iter().zip(markers) {
+        let spelled = format!("pub(super) const {constant}: &str = \"{name}\";");
+        assert_eq!(source.matches(&spelled).count(), 1, "{spelled}");
+    }
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let absent = outside.path().join("no-directory");
+    let unlisted = |dir: &Path| std::fs::read_dir(if dir == held { outside.path() } else { dir });
+    let staged = markers.map(|name| format!("{name}.tmp"));
+    for name in markers.into_iter().chain(staged.iter().map(String::as_str)) {
+        let entry = held.join(name);
+        std::fs::write(&entry, "7 11\n").unwrap();
+        let found = std::fs::symlink_metadata(&entry).unwrap();
+        let numbers = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+        assert_eq!(
+            Vec::from_iter(numbers),
+            [(found.dev(), found.ino())],
+            "{name}"
+        );
+        std::fs::remove_file(&entry).unwrap();
+    }
+    let numbers = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+    assert!(numbers.is_empty(), "no entry gives no numbers");
+
+    std::fs::write(held.join("a"), "").unwrap();
+    let folds = std::fs::symlink_metadata(held.join("A")).is_ok();
+    std::fs::remove_file(held.join("a")).unwrap();
+    if folds {
+        let input = held.join("SOAK-STORE.retiring.tmp");
+        std::fs::write(&input, "an operator's input\n").unwrap();
+        let given = Inputs {
+            workload: input,
+            ..inputs(held, false)
+        };
+        let refused = aliased_beside(&unset, &given, held, &absent);
+        assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "another case");
+    }
+}
+
+/// A workload path can pass both `reserved_input` and `colliding_input` while naming the same file as a store record. Before probing the device, admission rejects a workload whose (device, inode) pair matches a record in the soak store's live, `.kept`, or `.removed` directory. Each store name contributes records only when the entry itself is a directory.
+#[test]
+fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the_probe() {
+    use super::measure::aliased_beside;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let store = crate::soak::STORE_DIR;
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let other = held.parent().unwrap().join("other.json");
+    std::fs::write(&other, "another input\n").unwrap();
+    let free = inputs(held, false);
+    let at = |workload: &Path| Inputs {
+        workload: workload.to_owned(),
+        ..free.clone()
+    };
+    let absent = outside.path().join("no-directory");
+    let beside = |workload: &Path| aliased_beside(&unset, &at(workload), held, &absent);
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    let private = |dir: &Path| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    assert_eq!(beside(&input), None, "no store");
+    let forms = ["", ".kept", ".removed"].map(|form| held.join(format!("{store}{form}")));
+    for dir in &forms {
+        private(dir);
+        std::fs::write(dir.join("watermark"), "a record\n").unwrap();
+        assert_eq!(beside(&input), None, "another record: {}", dir.display());
+        let record = dir.join("shard-1");
+        std::fs::hard_link(&input, &record).unwrap();
+        let given = at(&input);
+        let by_path = reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+        assert_eq!(by_path, None, "premise: both checks by path pass");
+        assert_eq!(beside(&input), refused, "a record: {}", dir.display());
+        assert_eq!(beside(&other), None, "other numbers: {}", dir.display());
+        std::fs::remove_file(&record).unwrap();
+    }
+
+    let [live, kept, removed] = &forms;
+    let elsewhere = outside.path().join("elsewhere");
+    private(&elsewhere);
+    std::fs::hard_link(&input, elsewhere.join("shard-1")).unwrap();
+    for dir in [kept, removed] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    std::fs::write(kept, "no directory\n").unwrap();
+    symlink(&elsewhere, removed).unwrap();
+    assert_eq!(beside(&input), None, "a file and a link at a store's name");
+    for entry in [kept, removed] {
+        std::fs::remove_file(entry).unwrap();
+    }
+
+    std::fs::hard_link(&input, live.join("shard-1")).unwrap();
+    let stored = entries(live);
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let named = Cell::new(None);
+    let entry = probing_once_free(&at(&input), &named, device);
+    assert!(entry.is_err(), "the admission is refused at its probe");
+    assert_eq!((named.get(), read.get()), (refused, 0), "the device unread");
+    assert!(entries(live) == stored, "the store keeps its records");
+    drop(entry);
+    let named = Cell::new(None);
+    let entry = probing_once_free(&at(&other), &named, device);
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
+}
+
+/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
+#[test]
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
+    use super::super::cell::state::{OWNER, SCOPE};
+    use super::super::cell::tools::{MEASURES, TAPE as TOOL_TAPE};
+    use super::measure::aliased_input;
+    device_dir_listed();
+    let source = include_str!("../cell/measure.rs");
+    let mut owned = source.split("fn owned(state: &Path, entry: &Path) -> bool {\n");
+    let owned = owned.nth(1).expect("the cell's reserved names");
+    let listed = owned.split("let own = [").nth(1).expect("the list");
+    let listed = listed.split("];").next().unwrap();
+    let mark = source.split("const UNSTOPPED: &str = \"").nth(1);
+    let mark = mark.expect("the mark's name").split('"').next().unwrap();
+    let spelled = [
+        ("super::record::RECORD", RECORD),
+        ("super::record::SAMPLES", SAMPLES),
+        ("super::record::IDENTITY", IDENTITY),
+        ("MEASURES", MEASURES),
+        ("TAPE", TOOL_TAPE),
+        ("UNSTOPPED", mark),
+        ("state::OWNER", OWNER),
+        ("state::SCOPE", SCOPE),
+        ("binding::HANDOFF", HANDOFF),
+    ];
+    let named = |item: &'static str| match item.strip_prefix('"') {
+        Some(quoted) => quoted.strip_suffix('"').expect(item),
+        None => match spelled.iter().find(|(spelling, _)| *spelling == item) {
+            Some((_, name)) => *name,
+            None => panic!("the cell reserves a name this case cannot spell: {item}"),
+        },
+    };
+    let items = listed.split(',').map(str::trim);
+    let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
+    for name in [RECORD, "mappings"].into_iter().chain(left_out) {
+        assert!(reserved.contains(&name), "{name}: {reserved:?}");
+    }
+
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: input.clone(),
+        ..inputs(state.path(), false)
+    };
+    let held = state.path();
+    assert_eq!(aliased_input(&unset, &given, held), None, "no entry");
+    let linked = |name: &str| {
+        let entry = held.join(name);
+        std::fs::hard_link(&input, &entry).unwrap();
+        let refused = aliased_input(&unset, &given, held);
+        std::fs::remove_file(&entry).unwrap();
+        refused
+    };
+    for name in reserved {
+        let refused = match left_out.contains(&name) {
+            true => None,
+            false => Some("KESTRIKE_CELL_WORKLOAD"),
+        };
+        assert_eq!(linked(name), refused, "{name}");
+        assert_eq!(linked(&format!("{name}.tmp")), refused, "{name}.tmp");
+    }
+}
+
+/// For `Unsynced::Elsewhere`, `retired_input` returns `None` even on a path or device-and-inode match, so the `identity-unsynced` cut ends the run.
+#[test]
+fn the_input_checks_behind_the_admission_leave_a_run_cut_as_identity_unsynced_to_its_cut() {
+    use super::super::cell::record::SAMPLES;
+    use super::measure::{held_input, retired_input};
+    device_dir_listed();
+    let (state, outside) = (Dir::new(), Dir::new());
+    let input = outside.path().join("workload.json");
+    std::fs::write(&input, "an operator's input\n").unwrap();
+    let free = inputs(state.path(), false);
+    let at_name = Inputs {
+        workload: state.path().join(CAPTURE_SAMPLES),
+        ..free.clone()
+    };
+    let linked = Inputs {
+        workload: input.clone(),
+        ..free.clone()
+    };
+    let entry = state.path().join(SAMPLES);
+    std::fs::hard_link(&input, &entry).unwrap();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let before = entries(state.path());
+    assert_eq!(
+        held_input(&unset, &linked, &lock),
+        None,
+        "premise: the link passes the check by path"
+    );
+    let lefts = || {
+        [
+            Unsynced::Nothing,
+            Unsynced::Own("the directory's sync".to_owned()),
+            Unsynced::Elsewhere("the cell's reason".to_owned()),
+        ]
+    };
+    for (given, how) in [(&at_name, "by path"), (&linked, "by device and inode")] {
+        let refused = Some("KESTRIKE_CELL_WORKLOAD");
+        let [nothing, own, elsewhere] =
+            lefts().map(|left| retired_input(&unset, given, &lock, &left));
+        assert_eq!((nothing, own), (refused, refused), "{how}");
+        assert_eq!(elsewhere, None, "{how}: the cut stays the run's end");
+    }
+    for left in lefts() {
+        let free = retired_input(&unset, &free, &lock, &left);
+        assert_eq!(free, None, "{left:?}");
+    }
+    assert_eq!(entries(state.path()), before, "every entry as it stood");
+    let kept = std::fs::read_to_string(&entry).unwrap();
+    assert_eq!(kept, "an operator's input\n", "the link");
 }
 
 /// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
@@ -1108,7 +2214,7 @@ fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
         }
     };
     let retired = |state: &Dir, unsynced: Option<&str>| {
-        let unsynced = unsynced.map(str::to_owned);
+        let unsynced = unsynced.map_or(Unsynced::Nothing, |why| Unsynced::Own(why.to_owned()));
         retired_earlier(state.path(), BOOT, unsynced, Standing::Stale).1
     };
     let refused = |why: String| Err((why, Standing::Stale));
@@ -1181,7 +2287,8 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
             "a link" => std::os::unix::fs::symlink(&target, &named).unwrap(),
             _ => std::fs::create_dir(&named).unwrap(),
         }
-        let (whole, refused) = retired_earlier(state.path(), BOOT, None, Standing::None);
+        let (whole, refused) =
+            retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::None);
         let no_file = format!("{RECORD}: no regular file");
         assert_eq!(refused, Err((no_file, Standing::None)), "{kind}");
         assert!(!whole, "{kind}: a sweep that was refused");
@@ -1197,7 +2304,10 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
     let named = state.path().join(RECORD);
     std::fs::write(&named, "an earlier run's\n").unwrap();
     let (exit, printed, kept) = sealed(&state);
-    let line = format!("{}\n", failed.record);
+    // The run's end states the member of a delivered output beside what it was handed.
+    let mut sealed_record = failed.record.clone();
+    sealed_record["undelivered"] = Value::Null;
+    let line = format!("{sealed_record}\n");
     assert_eq!(std::fs::read_to_string(&named).unwrap(), line);
     assert!(
         !kept && exit == 1 && !printed.contains("unsynced"),
@@ -1303,7 +2413,7 @@ fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_prefligh
     let steps = [
         at(preflight),
         at("let binder = match gate("),
-        at("= entered("),
+        at("= entered_with("),
         at("= retired_earlier("),
         at("bind(&device, "),
     ];
@@ -1311,24 +2421,78 @@ fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_prefligh
 }
 
 /// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
-fn resealed_once_free(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+fn resealed_once_free(state: &Path, admitted: &AdmittedDir) -> Option<OwnerLock> {
     resealed_free(state, admitted, true)
 }
 
-/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`.
-fn resealed_free(state: &Path, admitted: Option<(u64, u64)>, retired: bool) -> Option<OwnerLock> {
-    let asked = std::time::Instant::now();
-    loop {
-        match resealed(state, admitted, retired) {
-            None if asked.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => return taken,
-        }
-    }
+/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`. The three names are pinned at this call, and not at an admission as the driver pins them: a case that holds the pin against a later write calls [`resealed_pinned`] with a pin of its own.
+fn resealed_free(state: &Path, admitted: &AdmittedDir, retired: bool) -> Option<OwnerLock> {
+    let outputs = pinned_now(admitted);
+    resealed_pinned(state, admitted, (retired, outputs.as_ref()))
 }
 
-/// Behind a tenure that released its lock, the run takes the owner lock again by the state directory's name only where that name still leads to the directory it was admitted in, which the run holds open: another private directory at the name, which a plain lock would take, is refused with no lock taken and no entry made in it. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
+fn resealed_pinned(
+    state: &Path,
+    admitted: &AdmittedDir,
+    (retired, outputs): (bool, Option<&super::measure::Outputs>),
+) -> Option<OwnerLock> {
+    once_free(
+        || resealed(state, admitted, (retired, outputs)),
+        Option::is_none,
+    )
+}
+
+fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
+    acquired_attempting(held, || ())
+}
+
+fn acquired_attempting(held: &Path, mut attempt: impl FnMut()) -> std::io::Result<OwnerLock> {
+    let acquire = || {
+        attempt();
+        OwnerLock::acquire(held)
+    };
+    once_free(acquire, would_block)
+}
+
+/// The first tuple element distinguishes skipped acquisition (`None`) from acquisition failure (`Some(Err(kind))`); the second holds the lock [`resealed_by`] returns. The helper retries `WouldBlock` while less than ten seconds have elapsed since the first attempt.
+fn resealed_behind(
+    state: &Path,
+    admitted: &AdmittedDir,
+    pinned: (bool, Option<&super::measure::Outputs>),
+) -> (Option<Result<(), std::io::ErrorKind>>, Option<OwnerLock>) {
+    let ended = Cell::new(None);
+    let acquire = |held: &Path| {
+        let lock = acquired_once_free(held);
+        let ended_as = lock.as_ref().map(|_| ()).map_err(std::io::Error::kind);
+        ended.set(Some(ended_as));
+        lock
+    };
+    let handed = resealed_by(state, admitted, pinned, acquire);
+    (ended.take(), handed)
+}
+
+/// A `None` result means the reseal checks refused the reseal under the owner lock. Skipped or failed acquisition triggers the assertion.
+fn resealed_taken(
+    state: &Path,
+    admitted: &AdmittedDir,
+    pinned: (bool, Option<&super::measure::Outputs>),
+) -> Option<OwnerLock> {
+    let (ended, handed) = resealed_behind(state, admitted, pinned);
+    assert_eq!(ended, Some(Ok(())), "premise: the owner lock was taken");
+    handed
+}
+
+fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
+    let lock = acquired_once_free(&admitted.held()).ok()?;
+    super::measure::Outputs::under(&lock).ok()
+}
+
+fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
+    use super::super::cell::commands::lifecycle;
+    once_free(|| lifecycle(dir), would_block)
+}
+
+/// Behind a tenure that released its lock, the run takes the owner lock again through the open descriptor of the directory it was admitted in, and keeps it only where the state directory's name still leads to that directory: another private directory at the name, which a lock by the name would take, gets no lock taken and no entry made in it, and the run is handed no lock. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
 #[test]
 fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1339,21 +2503,24 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     };
     let admitted = AdmittedDir::at(state.path()).unwrap();
     assert!(admitted.identity().is_some());
-    let again = resealed_once_free(state.path(), admitted.identity());
+    let again = resealed_once_free(state.path(), &admitted);
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
     drop(again);
+    let absent = pinned_now(&admitted);
+    let pinned = (true, absent.as_ref());
+    assert!(absent.is_some(), "premise: the pin of a clean directory");
 
     // The admitted directory is parked at a name of a directory this case made, which no other entry can hold, with another private directory put at its name. The pair's drop takes both moves back, on an unwind as on a return.
     let (park, second) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
     let pair = Restored::of(state.path(), second.path(), &moved);
     pair.swap();
-    let refused = resealed(state.path(), admitted.identity(), true).is_none();
+    let refused = resealed_taken(state.path(), &admitted, pinned).is_none();
     let made = std::fs::read_dir(state.path()).unwrap().count();
     let plain = OwnerLock::acquire(state.path()).ok();
     let other = plain.as_ref().and_then(identity);
     drop(plain);
-    let refused_locked = resealed(state.path(), admitted.identity(), true).is_none();
+    let refused_locked = resealed_taken(state.path(), &admitted, pinned).is_none();
     drop(pair);
     assert!(
         other.is_some() && other != admitted.identity(),
@@ -1365,7 +2532,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     );
     assert_eq!(made, 0, "no lock file is made in the other directory");
     assert!(
-        resealed_once_free(state.path(), admitted.identity()).is_some(),
+        resealed_once_free(state.path(), &admitted).is_some(),
         "the admitted directory, back at its name"
     );
 
@@ -1377,11 +2544,610 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
         admitted.identity().is_some() && numbers != admitted.identity(),
         "the admitted directory keeps its numbers while it is held open"
     );
-    assert!(resealed(state.path(), admitted.identity(), true).is_none());
+    let (ended, handed) = resealed_behind(state.path(), &admitted, pinned);
+    assert!(handed.is_none(), "a directory made again at the name");
+    assert_eq!(
+        ended,
+        Some(Err(std::io::ErrorKind::NotFound)),
+        "the removed directory takes no lock file, and no holder refused the lock"
+    );
     assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
 }
 
-/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a run whose retirement was refused, which is not held to the names' absence, takes it at once. The clean directory seals as before.
+/// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the admitted directory, the replacement directory stays empty, and `resealed_by` returns `None`.
+#[test]
+fn a_directory_put_at_the_state_s_name_inside_the_seal_gets_no_lock_and_no_lock_file() {
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    assert!(admitted.identity().is_some(), "premise: the numbers");
+    let absent = pinned_now(&admitted);
+    assert!(absent.is_some(), "premise: the pin of a clean directory");
+    let (park, second) = (Dir::new(), Dir::new());
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    let taken = Cell::new(None);
+    let swapped = |held: &Path| {
+        pair.swap();
+        let lock = acquired_once_free(held);
+        taken.set(lock.as_ref().ok().map(identity));
+        lock
+    };
+    let sealed = resealed_by(state.path(), &admitted, (true, absent.as_ref()), swapped);
+    let refused = sealed.is_none();
+    drop(sealed);
+    let other = entries(state.path());
+    let parked: Vec<PathBuf> = (entries(&moved).into_iter().map(|entry| entry.0)).collect();
+    drop(pair);
+    assert_eq!(other, Vec::new(), "no lock file in the other directory");
+    assert_eq!(
+        taken.take(),
+        Some(admitted.identity()),
+        "the lock is taken, and in the admitted directory"
+    );
+    assert!(refused, "the name leads to another directory");
+    assert_eq!(parked, [PathBuf::from("bind.lock")], "the lock file");
+    assert!(
+        resealed_once_free(state.path(), &admitted).is_some(),
+        "the admitted directory, back at its name"
+    );
+}
+
+/// `Swept` holds the state the driver needs to finish the run after releasing the admission lock.
+struct Swept {
+    guard: AdmittedDir,
+    line: String,
+    claim: super::measure::Claim,
+    outputs: Option<super::measure::Outputs>,
+    retired: bool,
+    cut: String,
+}
+
+/// A directory at `CAPTURE_SAMPLES` causes retirement to fail before any removal. `swept_refused` snapshots the resulting outputs while it still holds the admission lock.
+fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
+    use super::super::cell::binding::held_state;
+    use super::super::cell::record::{RECORD, SAMPLES, identity as stated};
+    for name in [RECORD, SAMPLES] {
+        std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.join(CAPTURE_SAMPLES)).unwrap();
+    let (base, user) = (inputs.base(), owner(state));
+    let entry = entered(&base, user, |_| Ok(probed(inputs)));
+    let (guard, Admission { device, lock, left }) = entry.expect("the admission");
+    let line = stated(&base, &device.serial, &device.namespace);
+    let claim = left.claim(&lock).expect("the claim is read");
+    let standing = standing_of(device.step);
+    let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
+    let outputs = super::measure::Outputs::under(&lock).ok();
+    drop(lock);
+    let (cut, _) = earlier.expect_err("the directory refuses the sweep");
+    Swept {
+        guard,
+        line,
+        claim,
+        outputs,
+        retired,
+        cut,
+    }
+}
+
+fn sealed_behind(inputs: &Inputs, swept: &Swept, custody: Option<&OwnerLock>) -> (bool, i32) {
+    use super::measure::{publishing_as, untouched};
+    let pinned = untouched(custody, swept.outputs.as_ref());
+    let publishing = publishing_as(pinned, swept.retired, &swept.line, &swept.claim);
+    let ended = Ended {
+        exit: 1,
+        measures: Vec::new(),
+        record: json!({"cut": swept.cut, "exit": 1}),
+    };
+    let sealed_in = sealing_inputs(inputs, custody);
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    (publishing.is_some(), exit)
+}
+
+/// A sweep refused at a directory under the capture samples' name leaves the earlier record in place. The run retains its directory guard while a writer publishes another record under the owner lock. The run's reseal returns no lock, and its final seal leaves the writer's record with its inode and bytes.
+#[test]
+fn a_record_published_in_the_lock_gap_behind_a_refused_sweep_keeps_its_inode_and_bytes() {
+    use super::super::cell::record::RECORD;
+    use super::measure::{publishing_as, untouched};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let swept = swept_refused(state.path(), &inputs);
+    assert!(!swept.retired, "premise: the sweep was refused");
+    assert_eq!(swept.cut, format!("{CAPTURE_SAMPLES}: no regular file"));
+    let earlier = entries(state.path());
+    let writer = acquired_once_free(state.path()).expect("the writer's owner lock");
+    let written = published_as(Some(&writer), RECORD, "another writer's record\n");
+    drop(writer);
+    assert!(written.is_some(), "premise: the writer's record");
+    let before = entries(state.path());
+    assert!(before != earlier, "premise: another entry at the name");
+
+    let pinned = (swept.retired, swept.outputs.as_ref());
+    let (taken, custody) = resealed_behind(state.path(), &swept.guard, pinned);
+    let (published, exit) = sealed_behind(&inputs, &swept, custody.as_ref());
+    let sealed = custody.is_some();
+    drop(custody);
+    assert_eq!(
+        entries(state.path()),
+        before,
+        "the writer's record keeps its inode and bytes"
+    );
+    assert_eq!(taken, Some(Ok(())), "premise: the owner lock was taken");
+    assert!(!sealed && !published, "no lock to seal or publish under");
+    assert_eq!(exit, 1);
+
+    let lock = resealed_free(state.path(), &swept.guard, false).expect("a lock in custody");
+    let passes = publishing_as(Some(&lock), swept.retired, &swept.line, &swept.claim);
+    assert!(passes.is_some(), "premise: the claim and the line pass");
+    assert!(untouched(Some(&lock), swept.outputs.as_ref()).is_none());
+    let (published, exit) = sealed_behind(&inputs, &swept, Some(&lock));
+    drop(lock);
+    assert_eq!((published, exit), (false, 1), "in custody");
+    assert_eq!(entries(state.path()), before, "in custody: every entry");
+}
+
+#[test]
+fn an_earlier_record_that_stood_unchanged_behind_a_refused_sweep_is_replaced_by_the_run_s_record() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let swept = swept_refused(state.path(), &inputs);
+    assert!(!swept.retired, "premise: the sweep was refused");
+    let named = state.path().join(RECORD);
+    let earlier = std::fs::read(&named).ok();
+    assert_eq!(earlier.as_deref(), Some(b"an earlier run's\n".as_slice()));
+    // The intervening lock holder leaves all three output entries unchanged.
+    drop(acquired_once_free(state.path()).expect("the other command's owner lock"));
+
+    let pinned = (swept.retired, swept.outputs.as_ref());
+    let custody = resealed_pinned(state.path(), &swept.guard, pinned);
+    let (published, exit) = sealed_behind(&inputs, &swept, custody.as_ref());
+    let sealed = custody.is_some();
+    drop(custody);
+    assert!(sealed && published, "the lock to seal and publish under");
+    assert_eq!(exit, 1);
+    let record = std::fs::read_to_string(&named).unwrap();
+    let record: Value = serde_json::from_str(&record).expect("the run's record");
+    assert_eq!(record["cut"], json!(swept.cut), "the run's record");
+    let samples = std::fs::read(state.path().join(SAMPLES)).unwrap();
+    assert_eq!(samples, b"an earlier run's\n", "the earlier samples stay");
+}
+
+#[test]
+fn an_entry_that_changed_at_a_pinned_name_and_an_unread_pin_give_no_lock() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::{Outputs, untouched};
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let sealed =
+        |outputs: Option<&Outputs>| resealed_taken(state.path(), &admitted, (false, outputs));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let named = state.path().join(name);
+        let absent = pinned_now(&admitted);
+        let lock = sealed(absent.as_ref()).expect("premise: the name still absent");
+        assert!(untouched(Some(&lock), absent.as_ref()).is_some(), "{name}");
+        assert!(untouched(Some(&lock), None).is_none(), "{name}: unread");
+        drop(lock);
+        std::fs::write(&named, "another writer's\n").unwrap();
+        let before = entries(state.path());
+        assert!(sealed(absent.as_ref()).is_none(), "{name}: an entry since");
+        assert!(sealed(None).is_none(), "{name}: an unread pin");
+        assert_eq!(entries(state.path()), before, "{name}");
+
+        let stood = pinned_now(&admitted);
+        drop(sealed(stood.as_ref()).expect("premise: the entry still pinned"));
+        let other = state.path().join("another");
+        std::fs::write(&other, "another writer's\n").unwrap();
+        std::fs::rename(&other, &named).unwrap();
+        assert!(sealed(stood.as_ref()).is_none(), "{name}: another entry");
+        let lock = resealed_free(state.path(), &admitted, false).expect("a lock in custody");
+        for (what, pin) in [("another entry", &stood), ("an entry since", &absent)] {
+            let refused = untouched(Some(&lock), pin.as_ref()).is_none();
+            assert!(refused, "{name}: in custody: {what}");
+        }
+        drop(lock);
+        std::fs::remove_file(&named).unwrap();
+    }
+
+    let file = state.path().join("a-file");
+    std::fs::write(&file, "no directory\n").unwrap();
+    assert!(Outputs::read(&file).is_err(), "names below a file");
+    assert!(Outputs::read(state.path()).is_ok(), "premise: a directory");
+}
+
+/// A link or open descriptor keeps `entry` bound to the same file. `open_on` skips failed metadata lookups but counts a matching descriptor even if the descriptor closes after lookup.
+fn open_on(entry: (u64, u64)) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+    open.filter_map(|open| std::fs::metadata(open.ok()?.path()).ok())
+        .filter(|open| (open.dev(), open.ino()) == entry)
+        .count()
+}
+
+/// `Outputs` holds one descriptor per pinned entry. The descriptor keeps the inode allocated after unlink, so a replacement at the same path has a different device/inode pair and fails the seal check.
+#[test]
+fn a_pin_keeps_its_entry_open_and_a_file_made_at_the_removed_name_gives_no_lock() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::Outputs;
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let sealed =
+        |outputs: Option<&Outputs>| resealed_taken(state.path(), &admitted, (false, outputs));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let named = state.path().join(name);
+        let made = || {
+            std::fs::write(&named, "an earlier run's\n").unwrap();
+            let entry = std::fs::symlink_metadata(&named).unwrap();
+            (entry.dev(), entry.ino())
+        };
+        let first = made();
+        assert_eq!(open_on(first), 0, "{name}: premise: none ahead of the pin");
+        let stood = pinned_now(&admitted);
+        assert_eq!(open_on(first), 1, "{name}: the pin's descriptor");
+        drop(sealed(stood.as_ref()).expect("premise: the entry still pinned"));
+        std::fs::remove_file(&named).unwrap();
+        assert_eq!(open_on(first), 1, "{name}: behind the entry's removal");
+        let second = made();
+        assert_ne!(second, first, "{name}: the numbers stay the pinned entry's");
+        let refused = sealed(stood.as_ref()).is_none();
+        assert!(refused, "{name}: a file made at the removed name");
+        drop(stood);
+        std::fs::remove_file(&named).unwrap();
+    }
+}
+
+#[test]
+fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lock_to_them() {
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let pin = "let outputs = Outputs::under(&lock);";
+    let consumed = ".and_then(|()| timely(&mut now, limit_us, &device, lock))";
+    let reseal = "resealed(&inputs.state, &admitted, (retired, outputs.as_ref()))";
+    let held = "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, &claim);";
+    for text in [pin, consumed, reseal, held] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    for call in [
+        "Outputs::under(",
+        "resealed(",
+        "untouched(",
+        "publishing_as(",
+    ] {
+        assert_eq!(driver.matches(call).count(), 1, "{call}");
+    }
+    let at = |text: &str| driver.find(text).expect("counted above");
+    let steps = [
+        at("= retired_earlier(&held, "),
+        at(pin),
+        at(consumed),
+        at(reseal),
+        at(held),
+        at("published_sealed("),
+        at("shed_capture("),
+        at("finished_sealed("),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
+
+    let seal = source.split("\npub(super) fn resealed_by(").nth(1);
+    let seal = seal
+        .expect("the seal's lock")
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    let given = "let unchanged = outputs.is_some_and(|outputs| outputs.stands(&lock));\n    (here && unchanged && (!retired || unwritten(&lock))).then_some(lock)";
+    assert_eq!(seal.matches(given).count(), 1, "the seal's lock");
+    assert_eq!(seal.matches(".then_some(lock)").count(), 1);
+}
+
+#[test]
+fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
+    use super::super::cell::commands::lifecycle;
+    use super::measure::{released_in, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let entry = entered(&base, user, |_| Ok(probed(&inputs)));
+    let (guard, Admission { device, lock, .. }) = entry.expect("the run's entry");
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let (own, _) = Record::sample()
+        .swapped("vol0fedcba9876543210", "0000:00:1e.0")
+        .standing(Check::Current)
+        .unwrap();
+    let reused = Device {
+        serial: "vol0own".to_owned(),
+        step: Binding::Reuse,
+        bound: Some(own.clone()),
+        ..probed(&inputs)
+    };
+    // At tenure close, the guard still holds the lifecycle lock through release and hand-back.
+    drop(lock);
+    let adopted = Cell::new(0u32);
+    let start = |cycle: fn(&Path) -> std::io::Result<std::fs::File>| {
+        let cycle = cycle(state.path()).map_err(|error| error.kind())?;
+        let lock = acquired_once_free(state.path()).map_err(|error| error.kind())?;
+        adopted.set(adopted.get() + 1);
+        Ok::<_, std::io::ErrorKind>((cycle, lock))
+    };
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    };
+    let held = (&binder as &dyn Steps, &guard);
+    let asked = Err("the binder's release was asked".to_owned());
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+
+    let ahead = start(lifecycle).map(drop);
+    let released = released_in(&device.serial, Some(&binding), held, u64::MAX);
+    let between = start(lifecycle).map(drop);
+    let handed = unwound(&reused, Standing::Unrestored, held, u64::MAX);
+    let under = (adopted.get(), binder.asked.get());
+    guard.cycle_freed();
+    let behind = start(lifecycle_once_free).map(drop);
+    assert_eq!(ahead, busy, "between the tenure's close and the release");
+    assert_eq!(between, busy, "ahead of the hand-back");
+    assert_eq!(under, (0, 2), "both ran with no binding adopted");
+    let release = (device.serial.clone(), Some(binding));
+    let hand_back = ("vol0own".to_owned(), Some(own));
+    assert!(release.0 != hand_back.0 && release.1 != hand_back.1);
+    let asks = binder.asks.borrow();
+    assert_eq!(*asks, [release, hand_back], "each with its own binding");
+    assert_eq!((released, handed), (asked.clone(), asked));
+    assert_eq!(behind, Ok(()), "behind the release and the hand-back");
+    assert_eq!(adopted.get(), 1);
+}
+
+#[test]
+fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first() {
+    use super::super::cell::commands::lifecycle;
+    use super::measure::BUSY;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let taken = || {
+        lifecycle(state.path())
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+    let refusal = format!("KESTRIKE_CELL_STATE: {BUSY}");
+
+    let other = lifecycle(state.path()).expect("another command's lifecycle lock");
+    let before = entries(state.path());
+    let refused = entered(&base, user, probe).map(|_| ());
+    assert_eq!(refused, Err(refusal.clone()));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no owner lock file is made");
+    drop(other);
+
+    // A parallel case that forks while the refused entry's descriptors are open can keep a copy of the guard or of the lifecycle lock until its child's `exec`: the entry is asked again for either refusal, inside ten seconds.
+    let held = |entry: &Result<(AdmittedDir, Admission), String>| {
+        entry
+            .as_ref()
+            .is_err_and(|held| *held == refusal || held.as_str() == HELD_BY_A_RUN)
+    };
+    let entry = once_free(|| entered(&base, user, probe), held);
+    let (guard, Admission { lock, .. }) = entry.expect("behind the other command's end");
+    assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
+    assert_eq!(taken(), busy, "under the admission's owner lock");
+    drop(lock);
+    assert_eq!(taken(), busy, "with no owner lock held");
+    guard.cycle_freed();
+    let freed = lifecycle_once_free(state.path()).map(drop);
+    assert!(freed.is_ok(), "freed with the guard still held");
+}
+
+/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it.
+#[test]
+fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_lock_and_gains_no_entry()
+ {
+    use super::super::cell::measure::state_rule;
+    use std::os::unix::fs::PermissionsExt;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let mode = |mode| {
+        let open = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(state.path(), open).unwrap();
+    };
+    let lifecycle = state.path().join("cell-lifecycle.lock");
+
+    mode(0o755);
+    let rule = state_rule(state.path(), user).expect_err("premise: the rule refuses mode 0755");
+    let before = entries(state.path());
+    let refused = entered(&base, user, probe).map(|_| ());
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+    assert!(!lifecycle.exists(), "no lifecycle lock file");
+
+    mode(0o700);
+    let other = user.wrapping_add(1);
+    let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
+    let refused = entered(&base, other, probe).map(|_| ());
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+
+    // A parallel case that forks while the refused entries' guard is open can keep a copy of it until its child's `exec`: the entry is asked again for that refusal, inside ten seconds.
+    let held = |entry: &Result<(AdmittedDir, Admission), String>| {
+        (entry.as_ref()).is_err_and(|held| held.as_str() == HELD_BY_A_RUN)
+    };
+    let entry = once_free(|| entered(&base, user, probe), held);
+    let (_guard, Admission { lock, .. }) = entry.expect("a directory the rule admits");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    assert!(
+        lifecycle.exists(),
+        "the lifecycle lock file of an admitted run"
+    );
+    drop(lock);
+}
+
+/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
+#[test]
+fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_the_lifecycle_lock() {
+    use super::super::cell::owner::{Overlap, overlap};
+    use super::measure::entered_beside;
+    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let probes = Cell::new(0);
+
+    let state = Dir::new();
+    let own = inputs(state.path(), false);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&own))
+    };
+    let before = entries(state.path());
+    let user = owner(state.path());
+    let refused = entered_beside(&own.base(), user, state.path(), |_| None, probe).map(|_| ());
+    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+
+    let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
+    let via = links.path().join("via");
+    let led = |to: &Dir| {
+        let _ = std::fs::remove_file(&via);
+        std::os::unix::fs::symlink(to.path().parent().unwrap(), &via).unwrap();
+    };
+    led(&first);
+    let (given, device) = (inputs(&via.join("state"), false), second.path());
+    let apart = overlap(&given.state, device);
+    assert_eq!(apart, Overlap::Apart, "premise: the path as given");
+    led(&second);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&given))
+    };
+    let before = entries(device);
+    let user = owner(&given.state);
+    let refused = entered_beside(&given.base(), user, device, |_| None, probe).map(|_| ());
+    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(entries(device), before, "no lock file is made");
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+}
+
+#[test]
+fn a_guarded_directory_beside_the_device_directory_is_admitted() {
+    use super::measure::entered_beside;
+    use std::os::unix::fs::DirBuilderExt;
+    let state = Dir::new();
+    let device = state.path().with_file_name("device");
+    let private = std::fs::DirBuilder::new().mode(0o700).create(&device);
+    private.expect("a directory beside the state directory");
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let entry = entered_beside(&base, user, &device, |_| None, probe);
+    let (_guard, Admission { lock, .. }) = entry.expect("a directory beside the device's");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    let lifecycle = state.path().join("cell-lifecycle.lock");
+    assert!(lifecycle.exists(), "the lifecycle lock file");
+    drop(lock);
+}
+
+/// Under its guard and ahead of every lock, a run compares its inputs with the entry at the owner lock's name in the guarded directory (`locked_input`). An input that is a second name of a lock file that stands is refused by its variable with no probe called and every entry of the directory as it stood: no lifecycle lock file is made, and the lock file keeps its mode, which the owner lock's acquisition would set. Inputs beside the entry are admitted, and so are all where no entry stands at the name.
+#[test]
+fn an_input_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahead_of_every_lock() {
+    use super::measure::{entered_beside, locked_input};
+    use std::os::unix::fs::PermissionsExt;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let user = owner(state.path());
+    let device = outside.path().join("no-device-directory");
+    let held = state.path();
+    assert_eq!(locked_input(&unset, &given, held), None, "no lock file");
+    let lock_file = held.join("bind.lock");
+    std::fs::write(&lock_file, "").unwrap();
+    std::fs::set_permissions(&lock_file, PermissionsExt::from_mode(0o644)).unwrap();
+    assert_eq!(locked_input(&unset, &given, held), None, "beside it");
+    let second = outside.path().join("workload.json");
+    std::fs::hard_link(&lock_file, &second).expect("premise: one file system");
+    let linked = Inputs {
+        workload: second,
+        ..given.clone()
+    };
+    let by_its_variable = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(locked_input(&unset, &linked, held), by_its_variable);
+
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&linked))
+    };
+    let before = entries(held);
+    let unlocked = |held: &Path| locked_input(&unset, &linked, held);
+    let entry = entered_beside(&linked.base(), user, &device, unlocked, probe);
+    let refused = entry.map(|_| ());
+    assert_eq!(refused, Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+    assert_eq!(
+        entries(held),
+        before,
+        "each entry as it stood, its mode too"
+    );
+
+    // A lock file of one name beside the inputs is no input's entry, and the run is admitted.
+    let other = Dir::new();
+    let beside = inputs(other.path(), false);
+    let user = owner(other.path());
+    std::fs::write(other.path().join("bind.lock"), "").unwrap();
+    let unlocked = |held: &Path| locked_input(&unset, &beside, held);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&beside))
+    };
+    let entry = entered_beside(&beside.base(), user, &device, unlocked, probe);
+    let (_guard, Admission { lock, .. }) = entry.expect("inputs beside the lock file");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    drop(lock);
+}
+
+#[test]
+fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_release_or_hand_back() {
+    let source = include_str!("measure.rs");
+    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    if let Some(name) = unlocked(&guard.held()) {\n        return Err(name.to_owned());\n    }\n    guard.alone()?.admitting(base, owner, probe)\n}";
+    assert_eq!(source.matches(entry).count(), 1, "ahead of the admission");
+    let through = "let cycle = lifecycle(&self.held()).map_err(";
+    assert_eq!(source.matches(through).count(), 1, "the guarded directory");
+    assert_eq!(source.matches(".alone()").count(), 1);
+
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let freed =
+        "Err((why, standing)) => unbound(why, standing),\n    };\n    admitted.cycle_freed();";
+    assert_eq!(driver.matches(freed).count(), 1, "behind both arms");
+    assert_eq!(driver.matches("cycle_freed(").count(), 1);
+    let at = |text: &str| driver.find(text).expect("a step of the driver");
+    let steps = [
+        at("= entered_with("),
+        at("bind(&device, "),
+        at("tenured("),
+        at("released_in(&device.serial, "),
+        at("=> unbound(why, standing),"),
+        at("admitted.cycle_freed();"),
+        at("resealed(&inputs.state, "),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
+}
+
+/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a reseal of a run whose retirement was refused, with the three names pinned behind the other's write as the case's helper pins them at its call, is held to the entries as pinned and not to the names' absence, and takes the lock at once. In the driver such a run's pin is the one of its admission, so an entry written since refuses its seal as well, which the cases of the pin hold. The clean directory seals as before.
 #[test]
 fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_again() {
     use super::super::cell::binding::mappings_path;
@@ -1389,18 +3155,20 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     let state = Dir::new();
     let admitted = AdmittedDir::at(state.path()).unwrap();
     let numbers = admitted.identity();
-    let clean = resealed_once_free(state.path(), numbers);
+    let clean = resealed_once_free(state.path(), &admitted);
     assert_eq!(clean.as_ref().and_then(identity), numbers, "clean");
     assert!(numbers.is_some(), "premise: the directory's numbers");
     drop(clean);
+    let absent = pinned_now(&admitted);
+    assert!(absent.is_some(), "premise: the pin of a clean directory");
     let named = [RECORD, SAMPLES, CAPTURE_SAMPLES].map(|name| state.path().join(name));
     let written = named.into_iter().chain([mappings_path(state.path())]);
     let mut refusals = 0;
     for entry in written {
         std::fs::write(&entry, "another run's\n").unwrap();
         let before = entries(state.path());
-        let refused = resealed(state.path(), numbers, true).is_none();
-        let unretired = resealed_free(state.path(), numbers, false);
+        let refused = resealed_taken(state.path(), &admitted, (true, absent.as_ref())).is_none();
+        let unretired = resealed_free(state.path(), &admitted, false);
         assert!(refused, "{}", entry.display());
         assert!(unretired.is_some(), "unretired: {}", entry.display());
         drop(unretired);
@@ -1409,7 +3177,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
         refusals += 1;
     }
     assert_eq!(refusals, 4, "each of the four entries");
-    let again = resealed_once_free(state.path(), numbers);
+    let again = resealed_once_free(state.path(), &admitted);
     assert!(again.is_some(), "the directory, clean again");
 }
 
@@ -1425,30 +3193,62 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
         Ok(probed(&inputs))
     };
     // An attempt that another case's child process holds off for a moment, by its copy of a descriptor this case released, is made again.
-    let free = |entry: &Result<(AdmittedDir, Admitted), String>| match entry {
-        Err(held) => held != HELD_BY_A_RUN && !held.contains("the owner lock"),
+    let free = |entry: &Result<(AdmittedDir, Admission), String>| match entry {
+        Err(held) => {
+            held != HELD_BY_A_RUN && held != LOCK_BUSY && !held.ends_with(super::measure::BUSY)
+        }
         Ok(_) => true,
     };
     let first = entered(&base, user, probe);
-    let (guard, Admitted { lock, .. }) = first.expect("the first run");
+    let (guard, Admission { lock, .. }) = first.expect("the first run");
     assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
     drop(lock);
     let second = entered(&base, user, probe).map(|_| ());
     assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
     assert_eq!(probes.get(), 1, "the second run never held the owner lock");
-    let asked = std::time::Instant::now();
-    let within = || asked.elapsed() < std::time::Duration::from_secs(10);
-    let mut next = OwnerLock::acquire(state.path());
-    while next.is_err() && within() {
-        next = OwnerLock::acquire(state.path());
-    }
+    let next = acquired_once_free(state.path());
     assert!(next.is_ok(), "the first run's next attempt at the lock");
     drop((next, guard));
-    let mut again = entered(&base, user, probe);
-    while !free(&again) && within() {
-        again = entered(&base, user, probe);
-    }
+    let again = once_free(|| entered(&base, user, probe), |entry| !free(entry));
     assert!(again.is_ok(), "behind the first run's end");
+}
+
+/// The guard rejects a competing run before owner-lock acquisition. The guard holder's successful admission confirms that acquisition creates `bind.lock`.
+#[test]
+fn a_run_the_guard_refuses_on_a_fresh_directory_makes_no_owner_lock_file() {
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let lock_file = state.path().join("bind.lock");
+    let made = || lock_file.symlink_metadata().is_ok();
+    let guard = AdmittedDir::at(state.path()).expect("the run's guard alone");
+    let empty = entries(state.path()).is_empty();
+    assert!(empty, "premise: the guard makes no entry");
+
+    let second = entered(&base, user, probe).map(|_| ());
+    let taken = (made(), probes.get());
+    assert_eq!(taken, (false, 0), "no owner lock file is made: {second:?}");
+    assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
+    let empty = entries(state.path()).is_empty();
+    assert!(empty, "the refused run made no entry");
+
+    let admitted = guard.admitting(&base, user, probe);
+    let refusal = admitted.as_ref().err();
+    assert!(
+        refusal.is_none(),
+        "premise: the guard's own run: {refusal:?}"
+    );
+    let taken = (made(), probes.get());
+    assert_eq!(
+        taken,
+        (true, 1),
+        "premise: an admission makes the lock file"
+    );
 }
 
 /// The admission's lock is held to the directory the run's guard was taken on, inside the admission's probe. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused with its probe never called: the device is not read, the guard's directory stays empty, and the lock's directory holds no identity record and no entry but the lock file that the acquisition by name made. So a run of another cycle, which a claim of the refused run would keep out, is admitted there under the guard of the state directory itself, with the guard and the lock on one directory by their numbers.
@@ -1477,30 +3277,14 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
     let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
     assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
 
-    // The refused admission released its owner lock, and each try of the admission below takes the run's guard anew. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the released lock's and an earlier try's guard's among them, and each reads as held until then. So the guard is asked again while its refusal reads that another run holds the directory, and the admission while its refusal names the owner lock, both inside ten seconds; a refusal of the guard with other words fails the case at once.
+    // The refused admission released its owner lock, and each try of the admission below takes the run's guard anew. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the released lock's and an earlier try's guard's among them, and each reads as held until then. So the guard is asked again while its refusal reads that another run holds the directory, and the admission while its refusal is `LOCK_BUSY`, both inside ten seconds; a refusal of the guard with other words fails the case at once.
     let later = Inputs {
         cycle: inputs.cycle + 1,
         ..inputs.clone()
     };
     let later = later.base();
-    let asked = std::time::Instant::now();
-    let within = || asked.elapsed() < std::time::Duration::from_secs(10);
-    let guarded = || loop {
-        match AdmittedDir::at(state.path()) {
-            Err(held) if held == HELD_BY_A_RUN && within() => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            taken => break taken.expect("the guard"),
-        }
-    };
-    let mut entry = guarded().admitting(&later, user, probe);
-    while entry
-        .as_ref()
-        .is_err_and(|held| held.contains("the owner lock"))
-        && within()
-    {
-        entry = guarded().admitting(&later, user, probe);
-    }
+    let guarded = || guarded_once_free(state.path()).admitting(&later, user, probe);
+    let entry = once_free(guarded, lock_busy);
     let (guard, admitted) =
         entry.expect("a run of another cycle enters under its directory's guard");
     assert_eq!(probes.get(), 1, "the admitted run's probe");
@@ -1513,6 +3297,7 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
 fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_the_entry_it_was() {
     use super::super::cell::record::IDENTITY;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    device_dir_listed();
     let root = Dir::new();
     let private = |path: &Path| {
         std::fs::create_dir_all(path).unwrap();
@@ -1541,6 +3326,7 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
 
     std::fs::remove_file(&above).unwrap();
     symlink(&second, &above).unwrap();
+    assert_eq!(owner(&given.state), user, "the directory the path leads to");
     let (refused, read) = (Cell::new(None), Cell::new(0u32));
     let device = |_: &OwnerLock| {
         read.set(read.get() + 1);
@@ -1573,10 +3359,15 @@ fn probed(inputs: &Inputs) -> Device {
     }
 }
 
-/// The user that owns `dir`, which the cell's admission holds a state directory to.
+/// `owner` checks the fixture's `dir` against `state_rule` with the calling process's UID so a refusal reports the rule's diagnostic before the test exercises admission.
 fn owner(dir: &Path) -> u32 {
+    use super::super::cell::measure::state_rule;
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(dir).unwrap().uid()
+    let own = std::fs::metadata("/proc/self").unwrap().uid();
+    let admitted = state_rule(dir, own);
+    let dir = dir.display();
+    assert_eq!(admitted, Ok(()), "premise: the cell's rule admits {dir}");
+    own
 }
 
 /// Makes `dir` state another run than the one of `inputs` and hold an earlier run's record, samples and capture samples, and returns that run's identity line.
@@ -1671,6 +3462,246 @@ fn a_state_directory_replaced_inside_the_admission_is_refused_with_the_locked_on
     }
 }
 
+/// An admission that the cell returns with the identity left unsynced, where the directory its lock holds states no identity record of the run, ends the run with exit 1 and a `RECORD` whose cut opens `identity-unsynced` with the admission's own reason, followed by the refusal of the directory's record. The run retires nothing, so an earlier run's record, samples and capture samples stand as they stood; it binds nothing, asks no release, and publishes nothing under its final lock, since that directory does not state the run. A directory at the claim mark's name makes the cell's claim fail here. The start commit's cell reads no claim mark and claims the identity, so over it the case ends behind that premise.
+#[test]
+fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and_retires_nothing() {
+    use super::super::cell::binding::held_state;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
+    use super::measure::{publishing_as, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.path().join("cell-identity.tmp")).unwrap();
+    let before = entries(state.path());
+    let kept = || {
+        let mut kept = entries(state.path());
+        kept.retain(|(name, ..)| {
+            name != Path::new("bind.lock") && name != Path::new("cell-lifecycle.lock")
+        });
+        kept
+    };
+
+    let entry = entered(&base, user, |_| Ok(probed(&inputs)));
+    let (guard, Admission { device, lock, left }) =
+        entry.expect("an unsynced admission reaches the run's end");
+    let line = stated(&base, &device.serial, &device.namespace);
+    let marks = include_str!("../cell/measure.rs")
+        .matches("const CLAIM_MARK: &str = ")
+        .count();
+    if marks == 0 {
+        assert_eq!(
+            left,
+            Unsynced::Nothing,
+            "a cell that reads no claim mark leaves nothing unsynced"
+        );
+        let claimed = std::fs::read(state.path().join(IDENTITY)).ok();
+        assert_eq!(
+            claimed.as_deref(),
+            Some(line.as_bytes()),
+            "a cell that reads no claim mark claims the identity, and the case ends here"
+        );
+        return;
+    }
+    let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
+    assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
+
+    let claim = left.claim(&lock).expect("the claim is read");
+    let standing = standing_of(device.step);
+    let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
+    let cut = format!("identity-unsynced: {reason}");
+    assert_eq!(earlier, Err((cut.clone(), Standing::None)));
+    assert!(!retired, "no sweep ran");
+    assert_eq!(kept(), before, "the retirement removes nothing");
+    drop(lock);
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    };
+    let held = (&binder as &dyn Steps, &guard);
+    let released = unwound(&device, Standing::None, held, u64::MAX);
+    assert_eq!(released, Err("no bind stood".to_owned()));
+    assert_eq!(binder.asked.get(), 0, "no release is asked");
+
+    let custody = resealed_free(state.path(), &guard, retired);
+    assert!(custody.is_some(), "premise: the lock is taken again");
+    let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
+    assert!(publishing.is_none(), "no lock to publish under");
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: custody.as_ref(),
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(cut.clone()), None, released, provenance());
+    let sealed_in = sealing_inputs(&inputs, custody.as_ref());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    drop(custody);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(cut)));
+    assert_eq!(kept(), before, "every entry as it stood");
+}
+
+/// A failed identity read under the admission lock fixes the `identity-unsynced` cut even if later reads match the run's identity. The driver retains the reused binding and preserves the earlier run's `RECORD`, `SAMPLES`, and `CAPTURE_SAMPLES`.
+#[test]
+fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_releasing_to_its_end()
+{
+    use super::super::cell::binding::held_state;
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
+    use super::measure::{Claim, admitted_held_by, publishing_as, unwound};
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let reused = Device {
+        step: Binding::Reuse,
+        bound: Some(binding),
+        ..probed(&inputs)
+    };
+    let line = stated(&base, &reused.serial, &reused.namespace);
+    let named = state.path().join(IDENTITY);
+    std::fs::write(&named, &line).unwrap();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.path().join("cell-identity.tmp")).unwrap();
+    let before = entries(state.path());
+    let kept = || {
+        let mut kept = entries(state.path());
+        kept.retain(|(name, ..)| name != Path::new("bind.lock"));
+        kept
+    };
+    let inode = || std::fs::symlink_metadata(&named).unwrap().ino();
+    let stood = inode();
+
+    let guard = AdmittedDir::at(state.path()).expect("the run's guard");
+    let reads = Cell::new(0u32);
+    let failed = |_: &OwnerLock, _: &str| {
+        reads.set(reads.get() + 1);
+        Err(IDENTITY_ELSEWHERE.to_owned())
+    };
+    let marks = include_str!("../cell/measure.rs")
+        .matches("const CLAIM_MARK: &str = ")
+        .count();
+    let admission = admitted_held_by(&base, user, |_| Ok(reused), failed);
+    if marks == 0 {
+        assert_eq!(
+            admission.err(),
+            Some(IDENTITY_ELSEWHERE.to_owned()),
+            "a cell that reads no claim mark leaves nothing unsynced, and the case ends here"
+        );
+        return;
+    }
+    let Admission { device, lock, left } =
+        admission.expect("a cell that reads the claim mark returns the admission");
+    let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
+    assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
+    assert_eq!(reads.get(), 1, "one read of the record at the admission");
+    assert_eq!(identified(&lock, &line), Ok(()), "premise: a later read");
+    assert_eq!(inode(), stood, "premise: the entry that stood");
+
+    let pinned = Claim::under(&lock).expect("premise: the claim is read");
+    let claim = left.claim(&lock).expect("the claim is read");
+    let standing = standing_of(device.step);
+    assert_eq!(standing, Standing::Unrestored, "premise: the step's own");
+    let (retired, earlier) = retired_earlier(&held_state(&lock), &device.boot, left, standing);
+    let (why, standing) = earlier.expect_err("the run is refused");
+    let cut = format!("identity-unsynced: {reason}");
+    assert!(!retired, "no sweep ran");
+    assert_eq!(kept(), before, "the retirement removes nothing");
+    drop(lock);
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    };
+    let held = (&binder as &dyn Steps, &guard);
+    let released = unwound(&device, standing.clone(), held, u64::MAX);
+    let asked = binder.asked.get();
+
+    let custody = resealed_free(state.path(), &guard, retired);
+    assert!(custody.is_some(), "premise: the lock is taken again");
+    assert!(
+        publishing_as(custody.as_ref(), retired, &line, &pinned).is_some(),
+        "premise: the final reads pass for the claim pinned at the admission"
+    );
+    let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
+    let locked = publishing.is_some();
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: custody.as_ref(),
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(why.clone()), None, released.clone(), provenance());
+    let sealed_in = sealing_inputs(&inputs, custody.as_ref());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, locked, &mut out, || ());
+    drop(custody);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(cut)));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let bytes = std::fs::read(state.path().join(name)).unwrap();
+        assert_eq!(bytes, b"an earlier run's\n", "{name} keeps its bytes");
+    }
+    assert_eq!(asked, 0, "no release is asked");
+    assert_eq!(kept(), before, "every entry as it stood");
+    assert!(
+        matches!(claim, Claim::Elsewhere) && !locked,
+        "no claim and no lock"
+    );
+    assert_eq!((why, standing), (cut, Standing::Published));
+    let stands = "a mappings file of this boot stands".to_owned();
+    assert_eq!(released, Err(stands), "the mapping stays");
+
+    let handed = unwound(&device, Standing::Unrestored, held, u64::MAX);
+    let release = "the binder's release was asked".to_owned();
+    assert_eq!((handed, binder.asked.get()), (Err(release), 1), "premise");
+    let own = (device.serial.clone(), device.bound.clone());
+    let asks = binder.asks.borrow();
+    assert_eq!(*asks, [own], "premise: the device's own binding");
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    for text in [
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "Err((why, standing)) => unbound(why, standing),",
+        "released: unwound(&device, standing, (&binder, &admitted), limit_us),",
+    ] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(driver.matches("Claim::under(").count(), 0);
+}
+
 /// The driver reaches the cell's admission through the guard and the two holds alone, by its source: the cell's admission is called in `admitted_held`, `admitted_held` under the guard in `AdmittedDir::admitting`, `admitting` in `entered`, and the driver enters by `entered`. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone() {
@@ -1685,41 +3716,141 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     );
     assert_eq!(calls(".admitting("), 1);
     assert_eq!(
-        calls("AdmittedDir::at(&base.state)?.admitting(base, owner, probe)\n}"),
+        calls(
+            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    if let Some(name) = unlocked(&guard.held()) {\n        return Err(name.to_owned());\n    }\n    guard.alone()?.admitting(base, owner, probe)\n}"
+        ),
         1
+    );
+    assert_eq!(
+        calls(
+            "let device = Path::new(super::super::cell::device::DEVICE_DIR);\n    entered_beside(base, owner, device, |_| None, probe)\n}"
+        ),
+        1,
+        "the entry hands in the cell's device directory"
     );
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    assert_eq!(driver.matches("= entered(&inputs.base(), 0, ").count(), 1);
+    assert_eq!(
+        driver.matches("= entered_with(var, &inputs, 0, ").count(),
+        1
+    );
     assert_eq!(
         driver.matches("admit").count(),
         driver.matches("admitted").count()
     );
 }
 
-/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the check of the inputs through the admission's lock stands once behind the admission, with the comparison of the inputs' numbers behind it, each ahead of the one call of the retirement. No device-free case can run the driver, so its text is held.
+/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the one call of `retired_input` with the admission's `left` stands between the admission and the one call of the retirement. By its source `retired_input` decides on `Unsynced::Elsewhere` first and then checks by path ahead of the comparison by device and inode. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retirement() {
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let probe = probing(var, &inputs, &held_refused, |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
-    let check =
-        "if let Some(name) = held_input(var, &inputs, &lock) {\n        return usage(name);\n    }";
-    let numbers = "if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
+    let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
-    for text in [probed, check, numbers, retirement] {
+    for text in [probed, admission, check, retirement] {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
     }
+    for direct in ["held_input(", "aliased_input("] {
+        assert_eq!(driver.matches(direct).count(), 0, "{direct}");
+    }
     assert_eq!(driver.matches("retired_earlier(").count(), 1);
-    assert_eq!(driver.matches("entered(").count(), 1, "one admission");
+    assert_eq!(driver.matches("entered_with(").count(), 1, "one admission");
     let at = |text: &str| driver.find(text).expect("counted above");
-    assert!(at(probed) < at(check) && at(check) < at(numbers) && at(numbers) < at(retirement));
+    assert!(at(probed) < at(admission) && at(admission) < at(check) && at(check) < at(retirement));
+    let checks = source.split("\npub(super) fn retired_input(").nth(1);
+    let checks = checks.expect("the checks").split("\n}\n").next().unwrap();
+    let steps = [
+        "Unsynced::Elsewhere(_) => None,",
+        "Unsynced::Nothing | Unsynced::Own(_) => held_input(var, inputs, lock)",
+        ".or_else(|| aliased_input(var, inputs, &binding::held_state(lock))),",
+    ];
+    let places = steps.map(|step| checks.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+/// The stop mark is read through the owner lock's descriptor ahead of the device's read, whatever stands at the state directory's name. With no mark in the locked directory the device is read. With a stop mark of this boot there the run is refused by the cell's words for that mark and the device is not read, and so it is with another directory at the locked one's name, which holds no mark: a read of the mark by the name would find none there and go on to the device. The other way round, with the mark in the directory at the name and none in the locked one, the device is read: the mark of another directory is not the run's. The read's own order is held by its source: the mark's read through the lock's descriptor, then the device's.
+#[test]
+fn a_stop_mark_in_the_locked_directory_refuses_the_run_with_the_device_unread() {
+    use super::super::cell::measure::{mark_written, marked};
+    use super::measure::unmarked;
+    let (root, state, second, park) = (Dir::new(), Dir::new(), Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let own = host.instance_and_boot().map(|(_, boot)| boot);
+    assert_eq!(own.as_deref(), Some(BOOT), "premise: the host's boot");
+    let inputs = inputs(state.path(), false);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let reads = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let read = |lock: &OwnerLock| unmarked(&host, device)(lock).map(|_| ());
+    assert_eq!(read(&lock), Ok(()), "no mark");
+    assert_eq!(reads.get(), 1, "the device is read");
+
+    let unwritten = || panic!("premise: the mark is written");
+    let mark = |dir: &Path| mark_written(dir, || Some(BOOT.to_owned()), unwritten);
+    mark(state.path());
+    let stated = marked(state.path(), BOOT);
+    assert!(stated.is_err(), "premise: the cell refuses the mark");
+    assert_eq!(read(&lock), stated, "a mark of this boot");
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    pair.swap();
+    assert_eq!(marked(state.path(), BOOT), Ok(()), "premise: the name");
+    assert_eq!(read(&lock), stated, "another directory at the name");
+    drop(pair);
+    assert_eq!(reads.get(), 1, "the device is not read");
+
+    let (third, fourth) = (Dir::new(), Dir::new());
+    mark(fourth.path());
+    let free = OwnerLock::acquire(third.path()).unwrap();
+    let pair = Restored::of(third.path(), fourth.path(), &moved);
+    pair.swap();
+    assert!(marked(third.path(), BOOT).is_err(), "premise: the name");
+    assert_eq!(read(&free), Ok(()), "a mark of another directory");
+    drop(pair);
+    assert_eq!(reads.get(), 2, "the device is read");
+
+    let source = include_str!("measure.rs");
+    let wrapped = source.split("\npub(super) fn unmarked<").nth(1);
+    let wrapped = wrapped.expect("the read").split("\n}\n").next().unwrap();
+    let steps = ["marked(&binding::held_state(lock), &boot)?;", "probe(lock)"];
+    for step in steps {
+        assert_eq!(wrapped.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| wrapped.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+#[test]
+fn a_host_that_gives_no_identity_is_refused_by_the_cell_s_words_with_no_probe_called() {
+    use super::measure::unmarked;
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), "i-0", BOOT);
+    assert_eq!(host.instance_and_boot(), None, "premise: no identity");
+    let inputs = inputs(state.path(), false);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let probes = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let refused = unmarked(&host, device)(&lock).map(|_| ());
+    assert_eq!(refused, Err("the host's identity".to_owned()));
+    assert_eq!(probes.get(), 0, "no probe is called");
+    let cell = include_str!("../cell/measure.rs");
+    let words = "host.instance_and_boot().ok_or(\"the host's identity\")?;";
+    assert_eq!(cell.matches(words).count(), 1, "the cell probe's words");
 }
 
 /// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.
 #[test]
 fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admission_s_probe() {
+    device_dir_listed();
     let state = Dir::new();
     let free = inputs(state.path(), false);
     let user = owner(state.path());
@@ -1758,22 +3889,13 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
     assert_eq!(names(&after), names(&before), "no entry made or removed");
 
     std::fs::remove_file(&mark).unwrap();
-    // The refused admission released its owner lock. A child process that another case of this test process starts holds a copy of that lock's descriptor until its `exec`, and the lock reads as held until then, so the second admission is asked again while its refusal names the owner lock, for up to ten seconds. A try that the lock refuses never reaches its probe.
+    // The refused admission released its owner lock. A child process that another case of this test process starts holds a copy of that lock's descriptor until its `exec`, and the lock reads as held until then, so the second admission is asked again while its refusal is `LOCK_BUSY`, for up to ten seconds. A try that the lock refuses never reaches its probe.
     let refused = Cell::new(None);
     let admission = || {
         let probe = probing(&unset, &free, &refused, device);
         admitted_held(&free.base(), user, probe)
     };
-    let asked = std::time::Instant::now();
-    let mut entry = admission();
-    while entry
-        .as_ref()
-        .is_err_and(|held| held.contains("the owner lock"))
-        && asked.elapsed() < std::time::Duration::from_secs(10)
-    {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        entry = admission();
-    }
+    let entry = once_free(admission, lock_busy);
     assert!(entry.is_ok(), "{:?}", entry.err());
     assert_eq!(
         (refused.get(), read.get()),
@@ -1828,17 +3950,19 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
     let state = Dir::new();
     let admitted = AdmittedDir::at(state.path()).unwrap();
     earlier(&state);
-    let unsynced = Some("the directory's sync".to_owned());
+    let unsynced = Unsynced::Own("the directory's sync".to_owned());
     let (whole, ended) = retired_earlier(state.path(), BOOT, unsynced, Standing::Stale);
     assert!(ended.is_err(), "the unsynced identity refuses the run");
     assert!(whole, "the sweep ran whole");
     assert_eq!(left(&state), [false; 3]);
+    let absent = pinned_now(&admitted);
+    assert!(absent.is_some(), "premise: the pin behind the sweep");
     let named = state.path().join(RECORD);
     std::fs::write(&named, "another command's, published since\n").unwrap();
-    drop(resealed_free(state.path(), admitted.identity(), false).expect("the lock"));
+    drop(resealed_free(state.path(), &admitted, false).expect("the lock"));
     let before = entries(state.path());
-    assert!(resealed(state.path(), admitted.identity(), whole).is_none());
-    let lock = resealed_free(state.path(), admitted.identity(), false).expect("the lock");
+    assert!(resealed_taken(state.path(), &admitted, (whole, absent.as_ref())).is_none());
+    let lock = resealed_free(state.path(), &admitted, false).expect("the lock");
     assert!(
         publishing(Some(&lock), whole).is_none(),
         "no lock to publish under"
@@ -1849,15 +3973,582 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
 
     earlier(&state);
     assert_eq!(
-        retired_earlier(state.path(), BOOT, None, Standing::Stale),
+        retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::Stale),
         (true, Ok(()))
     );
     earlier(&state);
     std::fs::remove_file(state.path().join(CAPTURE_SAMPLES)).unwrap();
     std::fs::create_dir(state.path().join(CAPTURE_SAMPLES)).unwrap();
-    let (whole, ended) = retired_earlier(state.path(), BOOT, None, Standing::Stale);
+    let (whole, ended) = retired_earlier(state.path(), BOOT, Unsynced::Nothing, Standing::Stale);
     assert!(!whole && ended.is_err(), "refused ahead of every removal");
     assert_eq!(left(&state), [true; 3]);
+}
+
+/// A standard output that takes a run's lines up to the line of the number `refused`, counted from 0, and refuses that one with a broken pipe, behind a call of `at_refusal`. The run's end writes each line and `RECORD` in one write.
+struct RefusingFrom<F: FnMut()> {
+    lines: usize,
+    refused: usize,
+    at_refusal: F,
+}
+
+impl<F: FnMut()> std::io::Write for RefusingFrom<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.lines >= self.refused {
+            (self.at_refusal)();
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.lines += 1;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A run publishes its record ahead of its lines' delivery, so a run whose standard output refuses a line, or `RECORD` alone behind every line, publishes the record once more: the command's status is 1, and the record at the name states exit 1, no measure counted, no verdict and, under `undelivered`, the kind of the error, with every other member as the run's end stated it. The second publication stands ahead of the hold of the run's end. A run whose output was delivered publishes its record once, with `undelivered` as null.
+#[test]
+fn a_run_whose_output_is_refused_publishes_its_record_again_with_exit_1_and_undelivered() {
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 5), "both arms");
+    let name = run.state.path().join(RECORD);
+    let published = || -> Value {
+        let text = std::fs::read_to_string(&name).expect("a record at the name");
+        serde_json::from_str(&text).unwrap()
+    };
+
+    let mut out = Vec::new();
+    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+    let mut delivered = ended.record.clone();
+    delivered["undelivered"] = Value::Null;
+    assert_eq!((exit, published()), (0, delivered.clone()), "the control");
+    assert_eq!(delivered["exit"], 0);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.ends_with(&format!("\nRECORD {delivered}\n")));
+
+    let mut amended = delivered;
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    for (what, refused) in [("the first line", 0), ("RECORD alone", 5)] {
+        std::fs::remove_file(&name).unwrap();
+        let at_refusal = Cell::new(None);
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused,
+            at_refusal: || at_refusal.set(Some(published()["exit"].clone())),
+        };
+        let at_hold = Cell::new(None);
+        let hold = || at_hold.set(Some(published()["exit"].clone()));
+        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, hold);
+        assert_eq!((exit, out.lines), (1, refused), "{what}");
+        assert_eq!(
+            at_refusal.take(),
+            Some(json!(0)),
+            "{what}: the record is published ahead of the lines"
+        );
+        assert_eq!(
+            at_hold.take(),
+            Some(json!(1)),
+            "{what}: amended ahead of the hold"
+        );
+        assert_eq!(published(), amended, "{what}");
+    }
+}
+
+/// If the install of the amended record fails after the removal of the published record, the record's name is vacant and the command exits with status 1. The install's link fails here with `EIO`.
+#[test]
+fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::REFUSED;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let stood = Cell::new(false);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            stood.set(name.is_file());
+            REFUSED.set(Some(libc::EIO));
+        },
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(
+        stood.get(),
+        "premise: the first publication stood at the refusal"
+    );
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
+    assert_eq!(exit, 1);
+    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
+}
+
+/// If another writer puts a file at the record's name between the removal's check and its rename, or between the install's file sync and its link, the command exits with status 1 and that file keeps its inode and bytes.
+#[test]
+fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s_name() {
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::{PLACING, TAKING};
+    const OTHER: &str = "another writer's record\n";
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let other = run.state.path().join(format!("{RECORD}.another"));
+    let entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind())?;
+        let bytes = std::fs::read_to_string(path).map_err(|error| error.kind())?;
+        Ok::<_, std::io::ErrorKind>((entry.dev(), entry.ino(), bytes))
+    };
+
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (what, hook, stands) in [
+        ("ahead of the removal's rename", &TAKING, true),
+        ("ahead of the install's link", &PLACING, false),
+    ] {
+        let _ = std::fs::remove_file(&name);
+        std::fs::write(&other, OTHER).unwrap();
+        let written = entry(&other).expect("the other writer's file");
+        let stood = Rc::new(Cell::new(None));
+        let put: Box<dyn FnOnce()> = {
+            let (name, other, stood) = (name.clone(), other.clone(), stood.clone());
+            Box::new(move || {
+                stood.set(Some(name.is_file()));
+                std::fs::rename(&other, &name).unwrap();
+            })
+        };
+        let armed = Cell::new(Some(put));
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused: 0,
+            at_refusal: || hook.set(armed.take()),
+        };
+        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+        let ran = hook.take().is_none();
+        found.push((what, ran, stood.take(), exit, entry(&name)));
+        expected.push((what, true, Some(stands), 1, Ok(written)));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An undisturbed repair reaches `RecordStep::Unlink` and leaves the amended record with `exit` set to 1 at the record's name. Every step it reaches is an unlink, a directory open or a directory sync.
+#[test]
+fn an_undisturbed_repair_leaves_the_amended_record_and_renames_no_file_over_the_name() {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut amended = ended.record.clone();
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    let script = Cell::new(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || SCRIPT.set(script.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    let script = SCRIPT.take().expect("premise: the output was refused");
+    let name = run.state.path().join(RECORD);
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let stands: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, stands), (1, amended));
+    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
+    assert!(steps.contains(&RecordStep::Unlink), "premise: {steps:?}");
+    let own = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert!(steps.iter().all(|step| own.contains(step)), "{steps:?}");
+}
+
+#[test]
+fn an_entry_of_other_bytes_and_a_link_at_the_record_s_name_stay() {
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let refused = |at_refusal: &dyn Fn()| {
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused: 0,
+            at_refusal,
+        };
+        finished_sealed(&inputs, ended.clone(), true, &mut out, || ())
+    };
+
+    let changed = Cell::new(Vec::new());
+    let exit = refused(&|| {
+        let mut bytes = std::fs::read(&name).expect("premise: the published record");
+        bytes.push(0xff);
+        std::fs::write(&name, &bytes).unwrap();
+        changed.set(bytes);
+    });
+    let kept = std::fs::read(&name).ok();
+    let other = Some(changed.take());
+    assert_eq!((exit, kept), (1, other), "other bytes stay");
+
+    let exit = refused(&|| {
+        std::fs::remove_file(&name).unwrap();
+        std::os::unix::fs::symlink("another-writer-s", &name).unwrap();
+    });
+    let kept = std::fs::read_link(&name).ok();
+    let link = Some(Path::new("another-writer-s"));
+    assert_eq!((exit, kept.as_deref()), (1, link), "a link stays");
+}
+
+/// An in-place rewrite after the first read preserves the record's inode. After moving the entry aside, `cell_form::removed_as_read` rereads it through the open descriptor. The changed bytes trigger restoration of the rewritten record, and the command exits with status 1.
+#[test]
+fn a_record_rewritten_in_place_ahead_of_its_move_aside_stays_with_its_new_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::TAKING;
+    fn numbers(path: &Path) -> Option<(u64, u64)> {
+        let entry = std::fs::symlink_metadata(path).ok()?;
+        Some((entry.dev(), entry.ino()))
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let rewritten = Rc::new(Cell::new(None));
+    let rewrite: Box<dyn FnOnce()> = {
+        let (name, rewritten) = (name.clone(), rewritten.clone());
+        Box::new(move || {
+            let published = numbers(&name);
+            let mut bytes = std::fs::read(&name).expect("premise: the published record");
+            bytes.push(0xff);
+            std::fs::write(&name, &bytes).unwrap();
+            rewritten.set(Some((published, bytes)));
+        })
+    };
+    let armed = Cell::new(Some(rewrite));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || TAKING.set(armed.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(TAKING.take().is_none(), "premise: the removal ran");
+    let (published, bytes) = rewritten.take().expect("premise: the rewrite ran");
+    assert!(published.is_some(), "premise: the record stood");
+    let left = (numbers(&name), std::fs::read(&name).ok());
+    assert_eq!((exit, left), (1, (published, Some(bytes))));
+    let aside = (run.state.path()).join(format!("{RECORD}.{}.aside", std::process::id()));
+    assert_eq!(numbers(&aside), None, "no entry stays at the aside name");
+}
+
+/// When standard output refuses the first line, `unrepaired` creates a directory at the record's aside name, which fails the removal's rename. It returns the command's status.
+pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
+    use super::super::cell::record::RECORD;
+    let aside = (inputs.state).join(format!("{RECORD}.{}.aside", std::process::id()));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || std::fs::create_dir(&aside).unwrap(),
+    };
+    finished_sealed(inputs, ended, true, &mut out, || ())
+}
+
+/// If the second publication and the removal both fail, the exit-0 record remains at `cell-record`. The command exits with status 1 and writes one line to its error stream that says `cell-record` can still state exit 0. The case uses a child process to capture that line.
+#[test]
+fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
+    use super::super::cell::record::RECORD;
+    use crate::exact_child;
+    let id = concat!(
+        module_path!(),
+        "::a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut published = ended.record.clone();
+    published["undelivered"] = Value::Null;
+    assert_eq!(published["exit"], 0, "premise");
+    let exit = unrepaired(&inputs, ended);
+    let name = run.state.path().join(RECORD);
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let left: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
+    if child {
+        return;
+    }
+    let said = said_by_a_child(id);
+    let line = format!(
+        "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, AlreadyExists: a record of exit 0 can stand at that name"
+    );
+    let told = said.iter().filter(|said| **said == line).count();
+    assert_eq!(told, 1, "{said:?}");
+}
+
+/// Callers count diagnostic lines from the child run. `said_by_a_child` returns those lines only if `exact_child::credited` accepts the child's end for `id`.
+fn said_by_a_child(id: &str) -> Vec<String> {
+    use std::time::{Duration, Instant};
+
+    use crate::exact_child::{self, ExactChild};
+    let child = ExactChild::spawn(id, &[]).expect("the case's own child");
+    let (ended, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+    assert!(exact_child::credited(id, &ended), "{ended:?}");
+    said
+}
+
+/// If the removal's unlink succeeds, its directory sync returns `EIO` and the install's link returns `ENOSPC`, the record's name stays vacant. The command exits with status 1 and reports the removal and the failed install exactly once on its error stream.
+#[test]
+fn a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so() {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::REFUSED;
+    use crate::exact_child;
+    let id = concat!(
+        module_path!(),
+        "::a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let script = Cell::new(Some(Script {
+        outcomes: vec![unsynced],
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let stood = Cell::new(false);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            stood.set(name.is_file());
+            SCRIPT.set(script.take());
+            REFUSED.set(Some(libc::ENOSPC));
+        },
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    let script = SCRIPT.take().expect("premise: the output was refused");
+    assert!(
+        stood.get(),
+        "premise: the first publication stood at the refusal"
+    );
+    let removal = [
+        (RecordStep::Unlink, None),
+        (RecordStep::DirectoryOpen, None),
+        (unsynced.0, Some(unsynced.1)),
+    ];
+    assert_eq!(script.reached, removal, "premise: the removal's steps");
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
+    assert_eq!(exit, 1);
+    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
+    if child {
+        return;
+    }
+    let said = said_by_a_child(id);
+    let line = format!(
+        "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, StorageFull"
+    );
+    let told = said.iter().filter(|said| **said == line).count();
+    assert_eq!(told, 1, "{said:?}");
+}
+
+/// If the removal succeeds and the install's link returns `ENOSPC`, the record's name stays vacant. If another writer puts a file at the name between the removal and the install's link, that file keeps its bytes. In both runs the command exits with status 1 and reports the removal and the failed install exactly once on its error stream, with the link's error kind or with the entry at the name.
+#[test]
+fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
+    use std::rc::Rc;
+
+    use super::super::cell::record::RECORD;
+    use super::super::cell::state::{PLACING, REFUSED};
+    use crate::exact_child;
+    const OTHER: &str = "another writer's record\n";
+    let id = concat!(
+        module_path!(),
+        "::a_removed_record_whose_amended_record_is_not_installed_says_why",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let left = || std::fs::read_to_string(&name).map_err(|error| error.kind());
+
+    let stood = Cell::new(false);
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            stood.set(name.is_file());
+            REFUSED.set(Some(libc::ENOSPC));
+        },
+    };
+    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
+    assert!(
+        stood.get(),
+        "premise: the first publication stood at the refusal"
+    );
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
+    let vacant = Err(std::io::ErrorKind::NotFound);
+    assert_eq!((exit, left()), (1, vacant), "a refused link");
+
+    let removed = Rc::new(Cell::new(None));
+    let put: Box<dyn FnOnce()> = {
+        let (name, removed) = (name.clone(), removed.clone());
+        Box::new(move || {
+            let entry = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+            removed.set(Some(entry.err() == Some(std::io::ErrorKind::NotFound)));
+            std::fs::write(&name, OTHER).unwrap();
+        })
+    };
+    let armed = Cell::new(Some(put));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || PLACING.set(armed.take()),
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+    assert!(PLACING.take().is_none(), "premise: the install ran");
+    assert_eq!(removed.take(), Some(true), "premise: the removal ran");
+    let other = Ok(OTHER.to_owned());
+    assert_eq!((exit, left()), (1, other), "another writer's entry");
+    if child {
+        return;
+    }
+    let said = said_by_a_child(id);
+    for why in ["StorageFull", "an entry stands at that name"] {
+        let line = format!(
+            "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {why}"
+        );
+        let told = said.iter().filter(|said| **said == line).count();
+        assert_eq!(told, 1, "{why}: {said:?}");
+    }
+}
+
+/// The test runs in a child process because lowering the process-wide `RLIMIT_NOFILE` soft limit to 0 would affect other tests in the same process.
+#[test]
+fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
+    use super::super::cell::record::RECORD;
+    use crate::exact_child;
+    /// `PutBack` restores the soft descriptor limit on drop, including during a panic's unwind.
+    struct PutBack(libc::rlimit);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `self.0` lives until the call returns.
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const self.0) };
+        }
+    }
+    let id = concat!(
+        module_path!(),
+        "::a_regular_record_whose_open_fails_stays_and_the_command_says_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let limit = || {
+        let mut open = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `open` is a live `rlimit` of this frame.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut open) };
+        assert_eq!(read, 0, "premise: the descriptor limit is read");
+        open
+    };
+    if !exact_child::is_child(id) {
+        let before = limit().rlim_cur;
+        let said = said_by_a_child(id);
+        let kind = std::io::Error::from_raw_os_error(libc::EMFILE).kind();
+        let line = format!(
+            "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name"
+        );
+        let told = said.iter().filter(|said| **said == line).count();
+        assert_eq!(told, 1, "{said:?}");
+        let behind = limit().rlim_cur;
+        assert!(before > 0, "premise: the parent may open descriptors");
+        assert_eq!(behind, before, "the parent's soft limit stays");
+        return;
+    }
+    exact_child::report(&exact_child::entered(id));
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut published = ended.record.clone();
+    published["undelivered"] = Value::Null;
+    assert_eq!(published["exit"], 0, "premise");
+    let name = run.state.path().join(RECORD);
+    let open = limit();
+    let limited = |to: libc::rlimit| {
+        // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `to` lives until the call returns.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const to) };
+        assert_eq!(set, 0, "premise: the descriptor limit is set");
+    };
+    let closed = libc::rlimit {
+        rlim_cur: 0,
+        ..open
+    };
+    let (unopened, lowered) = (Cell::new(None), Cell::new(None));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            let put_back = lowered.take().unwrap_or_else(|| PutBack(open));
+            limited(closed);
+            lowered.set(Some(put_back));
+        },
+    };
+    let hold = || {
+        let regular = name.symlink_metadata().is_ok_and(|entry| entry.is_file());
+        let refused = std::fs::File::open(&name).map_err(|error| error.raw_os_error());
+        unopened.set(Some((regular, refused.err())));
+        drop(lowered.take());
+    };
+    let exit = finished_sealed(&inputs, ended, true, &mut out, hold);
+    let restored = limit().rlim_cur;
+    assert_eq!(restored, open.rlim_cur, "premise: the limit is put back");
+    let unopened = unopened.take();
+    let regular_and_refused = Some((true, Some(Some(libc::EMFILE))));
+    assert_eq!(unopened, regular_and_refused, "premise: the open failed");
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let left: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
 }
 
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
@@ -1941,8 +4632,8 @@ fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
     let once = [
-        "let claim = Claim::under(&lock);",
-        "let publishing = publishing_as(sealing.as_ref(), retired, &line, claim.as_ref());",
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
+        "let pinned = untouched(sealing.as_ref(), outputs.as_ref());\n    let publishing = publishing_as(pinned, retired, &line, &claim);",
         "let copy = match (&ran, publishing) {\n        (Ok(ran), Some(lock)) => {\n            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)\n        }\n        _ => None,\n    };",
         "shed_capture(publishing, captured, &Pinned::of)",
         "let locked = publishing.is_some();",
@@ -1971,8 +4662,10 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
     let admitted = AdmittedDir::at(state.path()).unwrap();
     let numbers = admitted.identity();
     assert!(numbers.is_some(), "premise: the directory's numbers");
+    let absent = pinned_now(&admitted);
+    assert!(absent.is_some(), "premise: the pin behind the retirement");
     // The gap: the run holds its guard and no owner lock. The writer takes the owner lock by the name, publishes under it and ends.
-    let writer = resealed_free(state.path(), numbers, false).expect("the writer's owner lock");
+    let writer = resealed_free(state.path(), &admitted, false).expect("the writer's owner lock");
     let samples = "the writer's samples\n";
     let digest = published_as(Some(&writer), SAMPLES, samples).expect("the writer's samples");
     let record = format!("{{\"samples_sha256\":\"{digest}\"}}\n");
@@ -1981,7 +4674,7 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
     let before = entries(state.path());
 
     // The run's end, by the driver's steps: the lock taken again, the lock to publish under, both publications and the final seal.
-    let custody = resealed(state.path(), numbers, true);
+    let custody = resealed_taken(state.path(), &admitted, (true, absent.as_ref()));
     let publishing = publishing(custody.as_ref(), true);
     let stored = published_sealed(publishing, SAMPLES, "the run's samples\n", &Pinned::of);
     let (mut whole, _) = played(&plan(), &device);
@@ -2025,13 +4718,13 @@ fn a_run_publishes_only_where_the_locked_directory_still_states_the_run() {
     let named = state.path().join(IDENTITY);
     let unclaimed = claimed();
     assert!(
-        publishing_as(Some(&lock), true, &line, Some(&unclaimed)).is_none(),
+        publishing_as(Some(&lock), true, &line, &unclaimed).is_none(),
         "no record"
     );
     // The claim is read with the run's own record in place, as behind an admission; the record's bytes are then changed in place, so the entry stays the one the claim holds and the line alone refuses.
     std::fs::write(&named, &line).unwrap();
     let claim = claimed();
-    let claim = Some(&claim);
+    let claim = &claim;
     assert!(
         publishing_as(Some(&lock), true, &line, claim).is_some(),
         "the run's own"
@@ -2050,7 +4743,7 @@ fn a_run_publishes_only_where_the_locked_directory_still_states_the_run() {
     assert!(refused, "no file");
 }
 
-/// A run publishes and seals only where the identity claim stands as the run's admission left it: the entry at the identity record's name and what stands at the name of the cell's claim mark. Under the admission's lock the run reads both, and under the lock it ends with the same must stand at each, beside the run's own identity line. With the record the admission left and the mark's name free at both reads, the lock is the one to publish under. A record that was removed and claimed again since, with this run's own line and no mark left, is another entry than the one the admission held: the run publishes under no lock, retired or not, and every entry stays. A mark that stands at the end where none stood at the admission is another command's claim as well; a directory or a link at the name counts as a file does. With a mark left by the run's own admission, as a claim whose end the cell could not prove leaves one, the run publishes while that entry stands; another file at the name with the same bytes, and a mark that went, give it no lock. A claim that was not read at the admission gives none either.
+/// A run publishes and seals only where the identity claim stands as the run's admission left it: the entry at the identity record's name and what stands at the name of the cell's claim mark. Under the admission's lock the run reads both, and under the lock it ends with the same must stand at each, beside the run's own identity line. With the record the admission left and the mark's name free at both reads, the lock is the one to publish under. A record that was removed and claimed again since, with this run's own line and no mark left, is another entry than the one the admission held: the run publishes under no lock, retired or not, and every entry stays. A mark that stands at the end where none stood at the admission is another command's claim as well; a directory or a link at the name counts as a file does. With a mark left by the run's own admission, as a claim whose end the cell could not prove leaves one, the run publishes while that entry stands; another file at the name with the same bytes, and a mark that went, give it no lock. The claim of an admission that left the identity unsynced in a directory that states no record of the run gives none either.
 #[test]
 fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     use super::super::cell::record::{IDENTITY, identity as stated};
@@ -2063,59 +4756,299 @@ fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     let record = state.path().join(IDENTITY);
     std::fs::write(&record, &line).unwrap();
     let named = state.path().join("cell-identity.tmp");
-    let publishes = |claim: Option<&Claim>, retired| {
-        publishing_as(Some(&lock), retired, &line, claim).is_some()
-    };
+    let publishes =
+        |claim: &Claim, retired| publishing_as(Some(&lock), retired, &line, claim).is_some();
     let claimed = || Claim::under(&lock).expect("the claim's names are read");
 
     let free = claimed();
-    assert!(publishes(Some(&free), true), "as the admission left it");
+    assert!(publishes(&free, true), "as the admission left it");
     std::fs::write(&named, &line).unwrap();
     let before = entries(state.path());
     for retired in [true, false] {
-        assert!(!publishes(Some(&free), retired), "a claim since: {retired}");
+        assert!(!publishes(&free, retired), "a claim since: {retired}");
     }
     assert_eq!(entries(state.path()), before, "every entry stays");
     std::fs::remove_file(&named).unwrap();
     std::fs::create_dir(&named).unwrap();
-    assert!(!publishes(Some(&free), true), "a directory at the name");
+    assert!(!publishes(&free, true), "a directory at the name");
     std::fs::remove_dir(&named).unwrap();
     std::os::unix::fs::symlink("nowhere", &named).unwrap();
-    assert!(!publishes(Some(&free), true), "a link at the name");
+    assert!(!publishes(&free, true), "a link at the name");
     std::fs::remove_file(&named).unwrap();
-    assert!(publishes(Some(&free), true), "free again");
+    assert!(publishes(&free, true), "free again");
 
     std::fs::write(&named, &line).unwrap();
     let left = claimed();
     for retired in [true, false] {
-        assert!(
-            publishes(Some(&left), retired),
-            "the entry it left: {retired}"
-        );
+        assert!(publishes(&left, retired), "the entry it left: {retired}");
     }
     std::fs::remove_file(&named).unwrap();
-    assert!(!publishes(Some(&left), true), "a mark that went");
+    assert!(!publishes(&left, true), "a mark that went");
     std::fs::write(&named, &line).unwrap();
-    assert!(!publishes(Some(&left), true), "another file of its bytes");
+    assert!(!publishes(&left, true), "another file of its bytes");
     std::fs::remove_file(&named).unwrap();
-    assert!(!publishes(None, true), "a claim that was not read");
+    assert!(!publishes(&Claim::Elsewhere, true), "a claim of no record");
 
     // The record is removed and claimed again with the run's own line, and the claim's mark is gone again: the directory reads as it did, by its names and its bytes.
-    assert!(
-        publishes(Some(&free), true),
-        "premise: the first claim stands"
-    );
+    assert!(publishes(&free, true), "premise: the first claim stands");
     std::fs::remove_file(&record).unwrap();
     std::fs::write(&record, &line).unwrap();
     let before = entries(state.path());
     for retired in [true, false] {
         assert!(
-            !publishes(Some(&free), retired),
+            !publishes(&free, retired),
             "a record claimed again: {retired}"
         );
     }
     assert_eq!(entries(state.path()), before, "every entry stays");
-    assert!(publishes(Some(&claimed()), true), "a claim read since");
+    assert!(publishes(&claimed(), true), "a claim read since");
+}
+
+/// The driver's name of the claim mark is the cell's. The cell keeps its constant private, so the driver spells the mark as the identity record's name with the staging suffix and reads the claim's second entry there. Where the cell's source states a claim mark, as this tree's does, the name it states is that spelling, and the cell's admission removes an entry of one link at the spelling as a cut claim's mark; the start commit's cell states no mark and leaves the entry. An entry at the spelling is the claim's mark to the driver in both: a claim read ahead of it does not stand behind it.
+#[test]
+fn the_driver_s_name_of_the_claim_mark_is_the_cell_s() {
+    use super::super::cell::record::IDENTITY;
+    use super::measure::Claim;
+    let spelled = format!("{IDENTITY}.tmp");
+    let cell = include_str!("../cell/measure.rs");
+    let marks = cell.matches("const CLAIM_MARK: &str = ").count();
+    assert!(marks <= 1, "one claim mark at the most");
+    let stated = format!("const CLAIM_MARK: &str = \"{spelled}\";");
+    assert_eq!(cell.matches(stated.as_str()).count(), marks, "{stated}");
+    let driver = include_str!("measure.rs");
+    let read = "mark: entry_at(held, &format!(\"{}.tmp\", record::IDENTITY))?,";
+    assert_eq!(driver.matches(read).count(), 1, "the claim's second entry");
+
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let mark = state.path().join(&spelled);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let free = Claim::under(&lock).expect("the claim is read");
+    std::fs::write(&mark, "a cut claim's\n").unwrap();
+    assert!(!free.stands(&lock), "an entry at the spelling is the mark");
+    drop((free, lock));
+    let refused = Cell::new(None);
+    let admitted = probing_once_free(&inputs, &refused, |_| Ok(probed(&inputs)));
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+    assert_eq!(
+        mark.exists(),
+        marks == 0,
+        "the cell's admission and its mark"
+    );
+}
+
+/// A claim's descriptors pin the record and mark inodes after unlinking, so replacements at the same paths have distinct (dev, ino) pairs and `claim.stands(&lock)` returns false. At each `open_on` call, a directory entry or a claim descriptor pins the inode being counted.
+#[test]
+fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
+    use super::super::cell::record::IDENTITY;
+    use super::measure::Claim;
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let names = [IDENTITY.to_owned(), format!("{IDENTITY}.tmp")];
+    let [record, mark] = names.map(|name| state.path().join(name));
+    let made = || {
+        let numbers = |entry: &PathBuf| {
+            std::fs::write(entry, "a run's line\n").unwrap();
+            let entry = std::fs::symlink_metadata(entry).unwrap();
+            (entry.dev(), entry.ino())
+        };
+        [numbers(&record), numbers(&mark)]
+    };
+    let first = made();
+    assert_eq!(
+        first.map(open_on),
+        [0, 0],
+        "premise: none ahead of the read"
+    );
+    let claim = Claim::under(&lock).expect("the claim is read");
+    assert_eq!(first.map(open_on), [1, 1], "one descriptor on each entry");
+    drop(claim);
+    assert_eq!(first.map(open_on), [0, 0], "none behind the claim's drop");
+    let claim = Claim::under(&lock).expect("the claim is read again");
+    assert!(claim.stands(&lock), "premise: the claim as it was read");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    assert_eq!(first.map(open_on), [1, 1], "behind the entries' removal");
+    let second = made();
+    assert!(second[0] != first[0] && second[1] != first[1], "{second:?}");
+    assert!(!claim.stands(&lock), "a record and a mark made since");
+}
+
+/// A run whose pin of its three output names was not read is cut ahead of the bind. Every seal of a run is held to that pin, so a run with none could publish nothing behind its arms. A pin that was not read, as below a level that is no directory, cuts the run by the state's variable with the standing that its step leaves ahead of the bind, for each step a mappings file asks of the bind. The run's end over that cut prints the `RECORD` alone, with exit 1 and the cut's words, and for a run with no bind on record the hand-back asks no release. No device-free case can run the driver, so its order is held by its source: the retirement, the pin, this hold, then the limit's check and the bind in one chain, whose refusal goes to the hand-back, so no bind is made and no arm runs.
+#[test]
+fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
+    use super::super::cell::record::RECORD;
+    use super::measure::{OUTPUTS_UNREAD, Outputs, pin_read, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    std::fs::write(state.path().join(RECORD), "an earlier run's\n").unwrap();
+    let unread = Outputs::read(&state.path().join(RECORD).join("below-a-file"));
+    assert!(unread.is_err(), "premise: a pin that is not read");
+    let steps = [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ];
+    for step in steps {
+        let cut = format!("{OUTPUTS_UNREAD}: NotADirectory");
+        let cut = (cut, standing_of(step));
+        assert_eq!(pin_read(unread.as_ref(), step), Err(cut), "{step:?}");
+    }
+    assert!(OUTPUTS_UNREAD.starts_with("KESTRIKE_CELL_STATE: "));
+
+    let device = probed(&inputs);
+    let cut = pin_read(unread.as_ref(), device.step).expect_err("the cut");
+    let (why, standing) = cut;
+    let guard = AdmittedDir::at(state.path()).unwrap();
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    };
+    let held = (&binder as &dyn Steps, &guard);
+    let released = unwound(&device, standing, held, u64::MAX);
+    assert_eq!(binder.asked.get(), 0, "no release is asked");
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: None,
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(why.clone()), None, released, provenance());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&inputs, ended, false, &mut out, || ());
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(why)));
+    assert_eq!(record["measures"], json!(0), "no line of either arm");
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let order = [
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "let outputs = Outputs::under(&lock);",
+        "} = match earlier\n        .and_then(|()| pin_read(outputs.as_ref(), device.step))\n        .and_then(|()| timely(&mut now, limit_us, &device, lock))\n        .and_then(|lock| {",
+        "let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;",
+        "Err((why, standing)) => unbound(why, standing),",
+    ];
+    for step in order {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = order.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+/// `pin_read` reports an `Outputs::read` error as `OUTPUTS_UNREAD: {kind:?}`. Missing output entries form a valid pin.
+#[test]
+fn the_cut_of_an_unread_pin_names_the_kind_of_the_read_s_error() {
+    use super::measure::{OUTPUTS_UNREAD, Outputs, pin_read};
+    let state = Dir::new();
+    let file = state.path().join("a-file");
+    std::fs::write(&file, "no directory\n").unwrap();
+    let link = state.path().join("a-loop");
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP).kind();
+    let unread = [(&file, std::io::ErrorKind::NotADirectory), (&link, looped)];
+    for (held, kind) in unread {
+        let read = Outputs::read(held);
+        let found = read.as_ref().err().map(std::io::Error::kind);
+        assert_eq!(found, Some(kind), "the read returns its error");
+        let cut = pin_read(read.as_ref(), Binding::Bind).expect_err("the cut");
+        let words = format!("{OUTPUTS_UNREAD}: {kind:?}");
+        assert_eq!(cut, (words, standing_of(Binding::Bind)));
+    }
+    let absent = Outputs::read(state.path());
+    assert_eq!(pin_read(absent.as_ref(), Binding::Bind), Ok(()));
+}
+
+/// A pin of the three output names that was read lets the run go on to its bind. A directory with no entry at any of the three names reads as a pin of three absent names, and so does one with an earlier run's file at each: the hold returns no cut for either, for each step a mappings file asks of the bind. A missing entry is no unread pin.
+#[test]
+fn a_pin_of_the_output_names_that_was_read_lets_the_run_go_on_to_its_bind() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::{Outputs, pin_read};
+    let state = Dir::new();
+    let steps = [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ];
+    let absent = Outputs::read(state.path());
+    assert!(absent.is_ok(), "no entry at any name");
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    let standing = Outputs::read(state.path());
+    assert!(standing.is_ok(), "a file at each name");
+    for step in steps {
+        assert_eq!(pin_read(absent.as_ref(), step), Ok(()), "{step:?}");
+        assert_eq!(pin_read(standing.as_ref(), step), Ok(()), "{step:?}");
+    }
+}
+
+/// A claim that cannot be read refuses the run by the state's variable, ahead of the retirement of an earlier run's files and of the bind. The read of the claim's two entries returns every error of an open but a missing entry: a level that is no directory is such an error, and a directory with no entry at either name reads as a claim of nothing at both. The run's step turns an error of that read into the refusal by the state's variable, with the error's kind, for an admission that left nothing unsynced as for one that left its own record unsynced, and with the entries read it goes on. An admission that left the identity unsynced in a directory that states no record of the run reads nothing. An earlier run's record, samples and capture samples stand as they stood behind the refusal. No device-free case can run the driver, so its order is held by its source: the input checks behind the admission, the claim's read with its refusal through `usage`, whose status is 2 as for every refused input, then the retirement, then the bind.
+#[test]
+fn a_claim_that_cannot_be_read_refuses_the_run_ahead_of_the_retirement_and_the_bind() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::{CLAIM_UNREAD, Claim};
+    let state = Dir::new();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let before = entries(state.path());
+    let below = state.path().join(RECORD).join("below-a-file");
+    let unread = Claim::read(&below).err().map(|error| error.kind());
+    assert_eq!(unread, Some(std::io::ErrorKind::NotADirectory));
+    assert!(Claim::read(state.path()).is_ok(), "no entry at either name");
+
+    let unread = |_: &OwnerLock| Claim::read(&below);
+    for left in [Unsynced::Nothing, Unsynced::Own("unsynced".to_owned())] {
+        let refused = left.claim_by(&lock, unread).err();
+        let stated = format!("{CLAIM_UNREAD}: NotADirectory");
+        assert_eq!(refused, Some(stated), "{left:?}");
+        assert!(left.claim(&lock).is_ok(), "a missing entry: {left:?}");
+    }
+    assert!(CLAIM_UNREAD.starts_with("KESTRIKE_CELL_STATE: "));
+    let reads = Cell::new(0u32);
+    let counted = |lock: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Claim::under(lock)
+    };
+    let elsewhere = Unsynced::Elsewhere("left".to_owned()).claim_by(&lock, counted);
+    assert!(matches!(elsewhere, Ok(Claim::Elsewhere)), "no claim");
+    assert_eq!(reads.get(), 0, "nothing is read for it");
+    assert_eq!(entries(state.path()), before, "no earlier file is retired");
+
+    let source = include_str!("measure.rs");
+    let usage = "fn usage(why: &str) -> i32 {\n    said::said(format_args!(\"measure: {why}\\n{USAGE}\\n{NOTE}\"));\n    2\n}";
+    assert_eq!(source.matches(usage).count(), 1, "the refusal's status");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let steps = [
+        "if let Some(name) = retired_input(var, &inputs, &lock, &left) {",
+        "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;",
+    ];
+    for step in steps {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = steps.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
 }
 
 /// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples' or the capture samples' name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.
@@ -2278,7 +5211,8 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
         cpu_us: 31,
         window_us: 47,
     };
-    let span = saturated(&none.samples, |begin, end| {
+    let spans = phased(&none.samples);
+    let span = saturated(&none.samples, &spans, |begin, end| {
         handed.set((begin, end));
         Some(window)
     });
@@ -2290,7 +5224,7 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     };
     assert_eq!(span, Some(stated));
     assert_eq!(handed.get(), (begin_us, end_us));
-    let unread = saturated(&none.samples, |_, _| None);
+    let unread = saturated(&none.samples, &spans, |_, _| None);
     let null = Saturated {
         cpu: None,
         ..stated
@@ -2307,16 +5241,23 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     };
     let (cut, _) = played(&limited, &Dir::new());
     assert!(cut.cut.is_some(), "premise: a tenure cut inside its steady");
-    assert_eq!(saturated(&cut.samples, |_, _| Some(window)), None);
+    let closed = phased(&cut.samples);
+    assert_eq!(saturated(&cut.samples, &closed, |_, _| Some(window)), None);
 }
 
 /// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them: a get under a key of its own, and a fill under the key of the row ahead of it, the get that missed and queued it.
-fn saturation_behind(
+fn saturation_behind(samples: Samples, span: (u64, u64), rows: &[(Op, Outcome)]) -> Samples {
+    span_behind(samples, "saturation", span, rows)
+}
+
+/// `samples` with one closed span of `phase` behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as [`saturation_behind`] writes a saturation span's.
+fn span_behind(
     mut samples: Samples,
+    phase: &'static str,
     (begin_us, end_us): (u64, u64),
     rows: &[(Op, Outcome)],
 ) -> Samples {
-    samples.begin("saturation", begin_us, None).unwrap();
+    samples.begin(phase, begin_us, None).unwrap();
     let mut key = 0;
     for (at, &(op, outcome)) in rows.iter().enumerate() {
         if op != Op::Fill {
@@ -2349,7 +5290,15 @@ fn recorded(span: Option<Saturated>) -> Value {
         measures: Vec::new(),
         record: json!({"kind": "made"}),
     };
-    amended(ended, None, None, (span, 3, 16)).record["saturation"].clone()
+    let driven = Driven {
+        saturation: span,
+        spans: Vec::new(),
+        owed: Owed::plain("made"),
+        rate: 3,
+        restart_span_s: 120,
+        install_run: 16,
+    };
+    amended(ended, None, None, driven).record["saturation"].clone()
 }
 
 /// The member `saturation` of a run whose five phases read their clock at each of `readings` and whose saturation span ran from `begin_us` to `end_us`. The serving thread's processor clock gains 4,000 microseconds between two reads of it.
@@ -2364,7 +5313,7 @@ fn metered_saturation(readings: &[u64], (begin_us, end_us): (u64, u64)) -> Value
         assert_eq!(metered.reading(), Some(at));
     }
     let samples = saturation(begin_us, end_us, &[]);
-    recorded(saturated(&samples, |begin, end| {
+    recorded(saturated(&samples, &phased(&samples), |begin, end| {
         metered.between(begin, end)
     }))
 }
@@ -2445,12 +5394,13 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
     let samples = saturation_behind(steady, (7_000, 9_000), &sampled);
     let rows = samples.text().lines().filter(|line| line.starts_with('['));
     assert_eq!(rows.count(), 8, "two rows of the steady and six behind");
-    let span = saturated(&samples, |_, _| None).unwrap();
+    let span = saturated(&samples, &phased(&samples), |_, _| None).unwrap();
     let counted = Counted {
         completed: 6,
         hits: 1,
         refused: 2,
         failed: 1,
+        ..Counted::default()
     };
     assert_eq!((span.rows, span.length_us), (counted, 2_000));
     let stated = recorded(Some(span));
@@ -2461,6 +5411,399 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
         &stated["failed"],
     );
     assert_eq!(counts, (&json!(6), &json!(1), &json!(2), &json!(1)));
+}
+
+/// The member `spans` of a run's record for the closed spans `spans` of its arm "none", with `saturation` as its saturation span.
+fn spans_recorded(spans: Vec<Phased>, saturation: Option<Saturated>) -> (Value, Value) {
+    let ended = Ended {
+        exit: 0,
+        measures: Vec::new(),
+        record: json!({"kind": "made"}),
+    };
+    let driven = Driven {
+        saturation,
+        spans,
+        owed: Owed::plain("made"),
+        rate: 3,
+        restart_span_s: 120,
+        install_run: 16,
+    };
+    let record = amended(ended, None, None, driven).record;
+    (record["spans"].clone(), record["saturation"].clone())
+}
+
+/// `RECORD` states under `spans` each closed span of the arm "none" with the refused and the failed gets and the refused and the failed fills of its own rows. The steady span here holds a hit, a refused get, a failed get and three gets that missed, whose fills were refused, failed and acknowledged; the saturation span behind it holds two hits. The steady's entry states one of each of the four counts and the saturation's none of them, so a rule that reads a span's refused and failed requests reads them of that span alone. Samples that closed no span state an empty list.
+#[test]
+fn the_record_s_spans_state_each_closed_span_s_refused_and_failed_gets_and_fills() {
+    let steady = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+    ];
+    let hits = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Hit)];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_000), &hits);
+    let spans = phased(&samples);
+    let counted = Counted {
+        completed: 9,
+        hits: 1,
+        refused: 1,
+        failed: 1,
+        fills_refused: 1,
+        fills_failed: 1,
+    };
+    let closed = [
+        Phased {
+            phase: "steady",
+            length_us: 3_000,
+            rows: counted,
+        },
+        Phased {
+            phase: "saturation",
+            length_us: 2_000,
+            rows: Counted {
+                completed: 2,
+                hits: 2,
+                ..Counted::default()
+            },
+        },
+    ];
+    assert_eq!(spans, closed);
+    let (stated, _) = spans_recorded(spans, None);
+    let expected = json!([
+        {
+            "phase": "steady", "length_us": 3_000, "completed": 9, "hits": 1, "refused": 1,
+            "failed": 1, "fills_refused": 1, "fills_failed": 1,
+        },
+        {
+            "phase": "saturation", "length_us": 2_000, "completed": 2, "hits": 2, "refused": 0,
+            "failed": 0, "fills_refused": 0, "fills_failed": 0,
+        },
+    ]);
+    assert_eq!(stated, expected);
+
+    let mut open = Samples::bounded(FILE_LIMIT);
+    assert_eq!(phased(&open), Vec::new(), "samples with no span");
+    open.begin("steady", 1_000, None).unwrap();
+    assert_eq!(phased(&open), Vec::new(), "a span that did not close");
+    let (stated, saturation) = spans_recorded(phased(&open), None);
+    assert_eq!((stated, saturation), (json!([]), Value::Null));
+}
+
+/// A get whose outcome the cell's form lists as a failed get is counted under its span's `failed`, read from the samples text by the cell's own word for that outcome: a get that ended in an error over both cells, and over this tree's cell a get that ended mismatched as well. The case names no outcome that the start commit's cell lacks, so it holds each form's list over that form's cell.
+#[test]
+fn each_get_the_cell_s_form_lists_as_failed_is_counted_failed_from_the_samples_text() {
+    let listed = super::cell_form::failed_gets();
+    assert!(listed.contains(&Outcome::Error), "{listed:?}");
+    for failed in listed {
+        let rows = [
+            (Op::Get, Outcome::Hit),
+            (Op::Get, *failed),
+            (Op::Get, Outcome::Refused),
+            (Op::Get, Outcome::Miss),
+        ];
+        let samples = Samples::bounded(FILE_LIMIT);
+        let samples = span_behind(samples, "steady", (1_000, 4_000), &rows);
+        let counted = Counted {
+            completed: 4,
+            hits: 1,
+            refused: 1,
+            failed: 1,
+            ..Counted::default()
+        };
+        let spans = phased(&samples);
+        assert_eq!(spans.len(), 1, "{}", failed.word());
+        assert_eq!(spans[0].rows, counted, "{}", failed.word());
+    }
+}
+
+/// A get row whose outcome is a word that the reader of a samples row does not name and the cell's form does not list counts under `completed` alone, as it did before the list: the list makes a get failed by the outcomes it holds and by no other word, so a later word of the cell is not counted as failed by the list's reach. The text here is a span's own text with the word of its failed get replaced.
+#[test]
+fn a_get_row_of_a_word_outside_the_reader_s_outcomes_and_the_list_counts_under_completed_alone() {
+    let rows = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Error)];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &rows);
+    let listed = Counted {
+        completed: 2,
+        hits: 1,
+        failed: 1,
+        ..Counted::default()
+    };
+    assert_eq!(counted(samples.text()), [("steady", listed)]);
+    let novel = samples.text().replace("\"error\"", "\"novel\"");
+    assert_eq!(novel.matches("\"novel\"").count(), 1, "premise: {novel}");
+    let unlisted = Counted {
+        completed: 2,
+        hits: 1,
+        ..Counted::default()
+    };
+    assert_eq!(counted(&novel), [("steady", unlisted)]);
+}
+
+/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
+#[test]
+fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
+    let none = five(&Dir::new());
+    let spans = phased(&none.samples);
+    let phases: Vec<&str> = spans.iter().map(|span| span.phase).collect();
+    assert_eq!(
+        phases,
+        ["load", "steady", "saturation", "restart", "refill"]
+    );
+    for span in &spans {
+        let read = none.samples.spanned(span.phase).expect("a closed span");
+        assert_eq!(
+            span.length_us,
+            read.end_us - read.begin_us,
+            "{}",
+            span.phase
+        );
+        let fills_alone = ["load", "refill"].contains(&span.phase);
+        assert!(span.rows.completed > 0, "{}", span.phase);
+        if span.phase != "restart" {
+            assert_eq!(span.rows.hits == 0, fills_alone, "{}", span.phase);
+        }
+    }
+    let saturation =
+        saturated(&none.samples, &spans, |_, _| None).expect("a closed saturation span");
+    assert_eq!(
+        (spans[2].rows, spans[2].length_us),
+        (saturation.rows, saturation.length_us)
+    );
+    let (stated, span) = spans_recorded(spans, Some(saturation));
+    for member in ["completed", "hits", "refused", "failed", "length_us"] {
+        assert_eq!(stated[2][member], span[member], "{member}");
+        assert!(span[member].is_u64(), "{member}: {span}");
+    }
+    assert_eq!(stated[2]["phase"], "saturation");
+    assert_eq!(stated.as_array().map(Vec::len), Some(5));
+}
+
+/// The differing values distinguish the two sources: `saturated` takes `rows` and `length_us` from the first saturation entry in `spans` and passes the saturation span's opening and closing readings from `samples` to `cpu_between`.
+#[test]
+fn the_saturation_span_states_the_list_s_entry_and_the_samples_two_readings() {
+    let steady = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Refused)];
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+    ];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_000), &sampled);
+    let mut spans = phased(&samples);
+    let of_text = Phased {
+        phase: "saturation",
+        length_us: 2_000,
+        rows: Counted {
+            completed: 3,
+            hits: 1,
+            ..Counted::default()
+        },
+    };
+    assert_eq!(spans.get(1), Some(&of_text), "premise: the text's count");
+    let listed = Counted {
+        completed: 70,
+        hits: 50,
+        refused: 11,
+        failed: 9,
+        fills_refused: 3,
+        fills_failed: 2,
+    };
+    spans[1] = Phased {
+        length_us: 123,
+        rows: listed,
+        ..of_text
+    };
+    let handed = Cell::new((0, 0));
+    let window = Windowed {
+        cpu_us: 31,
+        window_us: 47,
+    };
+    let span = saturated(&samples, &spans, |begin, end| {
+        handed.set((begin, end));
+        Some(window)
+    });
+    let stated = Saturated {
+        rows: listed,
+        length_us: 123,
+        cpu: Some(window),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    assert_eq!(span, Some(stated), "the list's counts and length");
+    assert_eq!(handed.get(), (7_000, 9_000), "the samples' two readings");
+    let steady_alone = &spans[..1];
+    assert_eq!(
+        saturated(&samples, steady_alone, |_, _| Some(window)),
+        None,
+        "a list with the steady's entry alone"
+    );
+}
+
+/// `phased` counts rows per closed span. `saturated` takes `rows` and `length_us` from the first saturation entry in `spans`. It returns `Some` with zero counts for a closed, rowless saturation span and `None` for empty samples or an open saturation span.
+#[test]
+fn mixed_outcomes_in_three_phases_count_apart_and_the_saturation_span_states_its_entry() {
+    let steady = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Error),
+    ];
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+    ];
+    let restart = [
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+    ];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_500), &sampled);
+    let samples = span_behind(samples, "restart", (10_000, 15_000), &restart);
+    let spans = phased(&samples);
+    let entry = |phase, length_us, counts: [u64; 6]| {
+        let [
+            completed,
+            hits,
+            refused,
+            failed,
+            fills_refused,
+            fills_failed,
+        ] = counts;
+        Phased {
+            phase,
+            length_us,
+            rows: Counted {
+                completed,
+                hits,
+                refused,
+                failed,
+                fills_refused,
+                fills_failed,
+            },
+        }
+    };
+    let closed = [
+        entry("steady", 3_000, [4, 1, 1, 0, 0, 1]),
+        entry("saturation", 2_500, [9, 2, 3, 2, 1, 0]),
+        entry("restart", 5_000, [7, 0, 0, 1, 2, 0]),
+    ];
+    assert_eq!(spans, closed);
+    let handed = Cell::new((0, 0));
+    let whole = saturated(&samples, &spans, |begin, end| {
+        handed.set((begin, end));
+        None
+    });
+    let whole = whole.expect("a closed saturation span");
+    assert_eq!(
+        (whole.rows, whole.length_us),
+        (closed[1].rows, closed[1].length_us)
+    );
+    assert_eq!(handed.get(), (7_000, 9_500));
+    let (stated, span) = spans_recorded(spans, Some(whole));
+    for member in ["completed", "hits", "refused", "failed", "length_us"] {
+        assert_eq!(stated[1][member], span[member], "{member}");
+    }
+    let counts = ["completed", "hits", "refused", "failed"].map(|member| &span[member]);
+    assert_eq!(counts, [&json!(9), &json!(2), &json!(3), &json!(2)]);
+    assert_eq!(stated[1]["fills_refused"], json!(1));
+
+    let window = Windowed {
+        cpu_us: 31,
+        window_us: 47,
+    };
+    let blank = Samples::bounded(FILE_LIMIT);
+    let listed = phased(&blank);
+    assert_eq!(listed, Vec::new(), "samples with an empty text");
+    assert_eq!(saturated(&blank, &listed, |_, _| Some(window)), None);
+
+    let mut open = span_behind(blank, "steady", (1_000, 4_000), &steady);
+    open.begin("saturation", 7_000, None).unwrap();
+    let hit = Sample {
+        intended_us: 7_000,
+        start_us: 7_000,
+        end_us: 8_000,
+        op: Op::Get,
+        key: 0,
+        bytes: 4096,
+        outcome: Outcome::Hit,
+    };
+    open.take(hit).unwrap();
+    open.rows().unwrap();
+    let last = open.text().lines().last().expect("a row");
+    assert!(last.starts_with("[7000,"), "premise: a row: {last}");
+    let listed = phased(&open);
+    assert_eq!(listed, closed[..1], "the steady's entry alone");
+    let unclosed = saturated(&open, &listed, |_, _| Some(window));
+    assert_eq!(unclosed, None, "an open saturation span");
+    let (stated, span) = spans_recorded(listed, unclosed);
+    assert_eq!(stated.as_array().map(Vec::len), Some(1));
+    assert_eq!(span, Value::Null);
+
+    let empty = saturation(7_000, 9_000, &[]);
+    let listed = phased(&empty);
+    assert_eq!(listed, [entry("saturation", 2_000, [0; 6])]);
+    let zero = Saturated {
+        rows: Counted::default(),
+        length_us: 2_000,
+        cpu: Some(window),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    let span = saturated(&empty, &listed, |_, _| Some(window));
+    assert_eq!(span, Some(zero), "a closed span of zero rows");
+    let (stated, span) = spans_recorded(listed, span);
+    for member in ["completed", "hits", "refused", "failed"] {
+        assert_eq!((&stated[0][member], &span[member]), (&json!(0), &json!(0)));
+    }
+}
+
+/// The driver's lines, read from the source: it lists the closed spans once, hands that list to the saturation span, and `counted` is called in one place, inside `phased`.
+#[test]
+fn the_driver_lists_the_spans_once_and_hands_the_list_to_the_saturation_span() {
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let listed = "let spans = phased(&none.samples);";
+    let handed = "let saturation = saturated(&none.samples, &spans, between);";
+    for text in [listed, handed] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    for call in ["phased(", "saturated("] {
+        assert_eq!(driver.matches(call).count(), 1, "{call}");
+    }
+    assert_eq!(driver.matches("counted(").count(), 0);
+    assert!(driver.find(listed) < driver.find(handed));
+    let code = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"));
+    let calls: Vec<&str> = code
+        .filter(|line| line.contains("counted(") && !line.starts_with("pub(super) fn counted("))
+        .collect();
+    assert_eq!(calls, ["let closed = counted(samples.text());"]);
+    let lister = source.split("\npub(super) fn phased(").nth(1);
+    let lister = lister.expect("the lister").split("\n}\n").next().unwrap();
+    assert_eq!(lister.matches("= counted(samples.text());").count(), 1);
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
@@ -2490,7 +5833,7 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!((ended.exit, &ended.measures), (0, &none));
     let arm = &ended.record["capture"];
     assert_eq!(arm["judge"], "measure-judge exited 3");
-    let withheld = json!({"printed": false, "withheld": "judge"});
+    let withheld = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
     assert_eq!(ended.record["arms"]["capture"], withheld);
     assert_eq!(ended.record["arms"]["none"]["printed"], true);
 
@@ -2512,7 +5855,7 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!(ended.record["capture"]["judge"], Value::Null);
 
     let unpublished = Run {
-        copies: (run.copies.0, None),
+        copies: (run.copies.0, std::cell::OnceCell::from(None)),
         ..run
     };
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -2558,11 +5901,7 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     let moved = park.path().join("held");
     let (here, there) = (quoted(state), quoted(&moved));
     // The stand-in tells the capture judge's run by the digest of the samples it is handed, as [`stand_in`] does.
-    let capture = run
-        .digests()
-        .1
-        .expect("the capture samples' copy")
-        .to_owned();
+    let capture = sha256_of(run.capture.samples.text().as_bytes());
     let script = format!(
         "#!/bin/sh\nsamples=\nwhile [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; esac\n  shift\ndone\n\
          case \"$(sha256sum < \"$samples\" | cut -d' ' -f1)\" in\n  {capture}) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
@@ -2596,12 +5935,19 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     );
 }
 
-/// The capture judge is started only where the state directory's name leads to the locked directory at its start. With another private directory at the name behind the arm "none"'s half of the end, the second half starts no judge run: no entry is made in the directory at the name, the arm "none"'s run stays the one run on record, the refusal is the capture judge's, and the arm "none" keeps its exit 0 and its lines.
+/// The capture judge is started only where the state directory's name leads to the locked directory at its start. With another private directory at the name behind the arm "none"'s half of the end, the second half starts no judge run: no entry is made in the directory at the name, the arm "none"'s run stays the one run on record, the refusal is the capture judge's, and the arm "none" keeps its exit 0 and its lines. The run has a targets file, and the end seals one copy of its rows, the arm "none"'s.
 #[test]
 fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_run() {
     let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
+    let seals = std::cell::RefCell::new(Vec::new());
+    let seal = |bytes: &[u8]| {
+        seals.borrow_mut().push(bytes.to_vec());
+        Pinned::of(bytes)
+    };
+    let split = copies(TARGETS.as_bytes()).unwrap();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -2610,13 +5956,16 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         samples: run.copies.0.as_ref(),
         limit_us: clock_us().unwrap() + 600_000_000,
         rate: 3,
+        restart_span_s: 120,
         saturation: None,
-        seal: &Pinned::of,
+        spans: &[],
+        seal: &seal,
     };
     let released = Ok("ok".to_owned());
     let (ended, judging, install_run) = end.none_judged(Ok(&run.none), released, provenance());
     assert_eq!(ended.exit, 0, "premise: {}", ended.record);
-    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    assert_eq!(seals.borrow().len(), 1, "premise: the arm none's seal");
+    let arm = Some((&run.capture, run.captured()));
     let (other, park) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
     let (ended, made) = {
@@ -2626,12 +5975,175 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         (ended, std::fs::read_dir(run.state.path()).unwrap().count())
     };
     assert_eq!(made, 0, "no entry in the directory at the name");
+    let sealed = seals.borrow();
+    assert_eq!(sealed.len(), 1, "the arm none's seal alone");
+    assert!(sealed[0] == split.none, "the arm none's copy");
+    assert!(split.capture != split.none, "premise: two copies");
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(
         ended.record["capture"]["judge"],
         "the state directory's path names another directory than the locked one"
     );
+}
+
+/// The cell's input check lays the shape a run was given into its provenance, and the run's end hands it to the record unchanged: a run given a shape record states that record, its digest and its six members, under `shape` in the published `RECORD`, and a run given none states null there. A row's counts are those of the default shape, so a reader that counts a run for a row holds it to this member.
+#[test]
+fn the_published_record_states_the_shape_record_a_run_was_given_or_null() {
+    use super::super::cell::record::RECORD;
+    use super::super::cell::shape::Record;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let published = |shape: Option<Value>| {
+        let ended = run.ended_shaped(&inputs, Ok(&run.none), true, shape);
+        let mut out = Vec::new();
+        let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+        let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
+        let record: Value = serde_json::from_str(&text).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        let line = format!("\nRECORD {}\n", text.trim_end());
+        assert!(
+            printed.ends_with(&line),
+            "the record printed is the one published"
+        );
+        (exit, record)
+    };
+    let text = br#"{"read_ops": 4, "read_commands": 4, "read_ahead": 0, "buffer_bytes": 16384, "table_depth": 64, "metadata_commands": 2}"#;
+    let given = Record::parse(text).unwrap().json();
+    let members = given.as_object().unwrap();
+    assert_eq!(members.len(), 7, "the digest and the six members: {given}");
+    assert_eq!(given["sha256"], sha256_of(text).as_str());
+
+    let (exit, record) = published(Some(given.clone()));
+    assert_eq!((exit, record.get("shape")), (0, Some(&given)));
+    let (exit, record) = published(None);
+    assert_eq!((exit, record.get("shape")), (0, Some(&Value::Null)));
+}
+
+/// When another directory takes the state directory's name ahead of the capture judge's run, the judge stages its output in the directory the sealing lock holds. Staging preserves the final directory entries, so the case uses modification times to identify which directory the judge touched. The subsequent path check rejects the capture arm and preserves the arm "none"'s verdict.
+#[test]
+fn a_tool_run_stages_its_output_in_the_held_directory_under_a_state_name_that_leads_elsewhere() {
+    let run = Run::new(None);
+    let (outside, other, park) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(run.state.path(), true);
+    std::fs::write(given.targets.as_ref().unwrap(), TARGETS).unwrap();
+    let lines = outside.path().join("lines");
+    std::fs::write(&lines, NONE_LINES.map(|line| format!("{line}\n")).concat()).unwrap();
+    let inputs = Inputs {
+        top: outside.path().join("top"),
+        ..given
+    };
+    std::fs::write(&inputs.top, format!("#!/bin/sh\ncat {}\n", quoted(&lines))).unwrap();
+
+    let moved = park.path().join("held");
+    let pair = Restored::of(run.state.path(), other.path(), &moved);
+    let locked = std::fs::File::open(run.state.path()).unwrap();
+    let named = std::fs::File::open(other.path()).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let modified = |dir: &std::fs::File| dir.metadata().unwrap().modified().unwrap();
+    let (seals, before) = (Cell::new(0u32), Cell::new(None));
+    let seal = |copy: &[u8]| {
+        seals.set(seals.get() + 1);
+        if seals.get() == 2 {
+            before.set(Some(entries(run.state.path())));
+            pair.swap();
+            locked.set_modified(old)?;
+            named.set_modified(old)?;
+        }
+        Pinned::of(copy)
+    };
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &run.tools,
+        sealing: Some(&run.sealing),
+        samples: run.copies.0.as_ref(),
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &seal,
+    };
+    let arm = Some((&run.capture, run.captured()));
+    let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
+    let swapped = moved.is_dir();
+    let (staged, kept) = (modified(&locked), modified(&named));
+    let made = std::fs::read_dir(run.state.path()).unwrap().count();
+    let after = swapped.then(|| entries(&moved));
+    drop(pair);
+    assert!(
+        swapped && seals.get() == 2,
+        "premise: the capture arm's seal swapped the directories"
+    );
+    assert_eq!(kept, old, "no entry made or removed at the name");
+    assert_eq!(made, 0, "no entry in the directory at the name");
+    assert!(
+        staged > old,
+        "the stage file was made in the locked directory"
+    );
+    assert_eq!(after, before.take(), "and removed there");
+    assert_eq!(
+        ended.record["capture"]["judge"],
+        "the state directory's path names another directory than the locked one"
+    );
+    assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
+
+    // The source assertions require `judged` and `relayed` to receive inputs from `sealing_inputs` and `taped` to receive `admitted.held()` as its input state.
+    let source = include_str!("measure.rs");
+    let once = [
+        "let held = sealing_inputs(&of.none, self.sealing);\n                let lines = judged((&held, tools), self.kind, &copy.path(), clock)?;",
+        "let inputs = sealing_inputs(&sealed.inputs, sealing);\n    let samples = copy.path();\n    Some(relayed(\n        (&inputs, tools),",
+        "let staging = Inputs {\n                state: admitted.held(),\n                ..inputs.clone()\n            };\n            let tape = taped(\n                (&staging, tools),",
+        "let judged = judged((inputs, tools), kind, samples, clock);",
+    ];
+    for text in once {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    for (call, count) in [(" judged((", 2), ("= taped(", 1), ("(relayed(", 1)] {
+        assert_eq!(source.matches(call).count(), count, "{call}");
+    }
+}
+
+/// A run with a targets file that is cut ahead of its judge step states `owed` as null for both arms, though its preflight sealed the arm "none"'s copy and read its ids: the record's `owed` follows the judge step's seal alone, and no judge ran. A run with no targets file that is cut there owes its kind's own rows. The usage note names both seals.
+#[test]
+fn a_run_with_a_targets_file_cut_between_its_two_seals_states_owed_null_for_both_arms() {
+    let run = Run::new(None);
+    let candidate = inputs(run.state.path(), true);
+    std::fs::write(candidate.targets.as_ref().unwrap(), TARGETS).unwrap();
+    stand_in(&candidate, &CAPTURE_LINES, 0);
+    let preflight = Judging::of(&candidate).and_then(|judging| judging.of_kind("made"));
+    let sealed = preflight.expect("the preflight's seal").owed("made");
+    let ids = |owed: &[&str]| -> Vec<String> { owed.iter().map(|id| (*id).to_owned()).collect() };
+    assert_eq!(
+        (sealed.none, sealed.capture),
+        (Some(ids(&OWED_NONE)), None),
+        "the preflight seals the arm none's copy alone"
+    );
+
+    let refused = || Err("the tape was refused".to_owned());
+    let cut = run.ended(&candidate, refused(), true);
+    assert_eq!((cut.exit, cut.measures.len()), (1, 0));
+    assert_eq!(cut.record["cut"], "the tape was refused");
+    assert!(run.words().is_empty(), "no judge ran and sealed a copy");
+    for arm in ["none", "capture"] {
+        assert_eq!(cut.record["arms"][arm]["owed"], Value::Null, "{arm}");
+    }
+
+    let plain = inputs(run.state.path(), false);
+    let cut = run.ended(&plain, refused(), true);
+    assert_eq!(cut.record["arms"]["none"]["owed"], json!(OWED_NONE));
+    assert_eq!(cut.record["arms"]["capture"]["owed"], json!(OWED_CAPTURE));
+
+    let source = include_str!("measure.rs");
+    for text in [
+        "and null where the run's end\nsealed no copy of the arm for its judge.",
+        "A run cut between the preflight's seal and the\njudge step's seal states owed as null for both arms, though its preflight sealed the arm none's copy.",
+    ] {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(source.matches("null where the run sealed no").count(), 0);
 }
 
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
@@ -2703,7 +6215,16 @@ fn kind_gate(
     reason = "the cell's own item answers on a tree whose cell holds one"
 )]
 fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u64) -> Released {
-    super::measure::unwound(device, standing, (binder, named(binder)), limit_us)
+    let admitted = guarded_once_free(binder.state_dir());
+    super::measure::unwound(device, standing, (binder, &admitted), limit_us)
+}
+
+/// The run's guard on the directory at `state`, asked again for up to ten seconds while its refusal reads that another run holds the directory: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of a guard this case released among them, and the guard reads as held until then.
+fn guarded_once_free(state: &Path) -> AdmittedDir {
+    let held = |taken: &Result<AdmittedDir, String>| {
+        taken.as_ref().is_err_and(|held| held == HELD_BY_A_RUN)
+    };
+    once_free(|| AdmittedDir::at(state), held).expect("the guard")
 }
 
 /// The device and inode numbers of the directory at `binder`'s state path, which a run admitted in that directory holds.
@@ -2794,8 +6315,10 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
     for (standing, refusal) in refusals {
         for step in steps {
             let device = device(step);
-            let admitted = (&binder as &dyn Steps, named(&binder));
+            let guard = guarded_once_free(state.path());
+            let admitted = (&binder as &dyn Steps, &guard);
             let own = super::measure::unwound(&device, standing.clone(), admitted, u64::MAX);
+            drop(guard);
             assert_eq!(own, Err(refusal.to_owned()), "{standing:?} {step:?}");
             let cell = cell_unwound()(&device, standing.clone(), &binder, u64::MAX);
             assert_eq!(own, cell, "{standing:?} {step:?}");
@@ -2808,10 +6331,11 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
     );
 }
 
-/// The steps of a kind whose release counts its calls and writes a file in the directory at its state path, as the binder's release acts through that path, and then fails.
+/// The steps of a kind whose release counts its calls and writes a file in the directory at its state path, as the binder's release acts through that path, and then fails. It keeps the serial and the whole record of each ask, in the order of the asks, and three cases read them: [`a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder`], [`a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy`] and [`a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_releasing_to_its_end`].
 struct Releasing {
     state: PathBuf,
     asked: Cell<u32>,
+    asks: std::cell::RefCell<Vec<(String, Option<Recorded>)>>,
 }
 
 impl Reads for Releasing {
@@ -2851,59 +6375,320 @@ impl Steps for Releasing {
         unreachable!("a release starts no tenure")
     }
 
-    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        _: Left<'_>,
+    ) -> Result<Recorded, String> {
         self.asked.set(self.asked.get() + 1);
+        let ask = (serial.to_owned(), whole.cloned());
+        self.asks.borrow_mut().push(ask);
         std::fs::write(self.state.join("released"), "through the state path\n").unwrap();
         Err("the binder's release was asked".to_owned())
     }
 }
 
-/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A run whose admitted directory was not read is refused the same way. With the admitted directory back at its name, each goes to the binder.
+/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. Both are lent the admitted directory itself and read its numbers from its open descriptor inside the call: by the form of the call a caller hands them no numbers, so none of a directory it has dropped, which another directory could have taken since. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A directory made at the path behind the removal of the admitted one is refused the same way, since the lent directory, still open, keeps its numbers from passing to the new one. With the admitted directory at its name, each goes to the binder: the release with the serial and the whole record it was given, and the hand-back with the serial and the record of the device's own binding.
 #[test]
 fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder() {
     use super::measure::{RELEASED_ELSEWHERE, released_in, unwound};
+    use std::os::unix::fs::PermissionsExt;
     let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
     std::fs::write(other.path().join("mappings"), "another cell's\n").unwrap();
-    let admitted = AdmittedDir::at(state.path()).unwrap().identity();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
+        asks: Default::default(),
     };
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let (own, _) = Record::sample()
+        .swapped("vol0fedcba9876543210", "0000:00:1e.0")
+        .standing(Check::Current)
+        .unwrap();
     let device = Device {
+        serial: "vol0own".to_owned(),
         step: Binding::Reuse,
-        bound: Some(binding.clone()),
+        bound: Some(own.clone()),
         ..probed(&inputs(state.path(), false))
     };
-    let released = |numbers| released_in("vol0abc", Some(&binding), (&binder, numbers), u64::MAX);
-    let handed = |numbers| unwound(&device, Standing::Unrestored, (&binder, numbers), u64::MAX);
+    let released = || released_in("vol0abc", Some(&binding), (&binder, &admitted), u64::MAX);
+    let handed = || {
+        unwound(
+            &device,
+            Standing::Unrestored,
+            (&binder, &admitted),
+            u64::MAX,
+        )
+    };
     let refused = Err(RELEASED_ELSEWHERE.to_owned());
 
     let moved = park.path().join("held");
     let pair = Restored::of(state.path(), other.path(), &moved);
     pair.swap();
     let before = entries(state.path());
-    let elsewhere = (released(admitted), handed(admitted));
+    let elsewhere = (released(), handed());
     let (asked, after) = (binder.asked.get(), entries(state.path()));
     drop(pair);
     assert!(
-        admitted.is_some(),
-        "premise: the admitted directory was read"
+        admitted.identity().is_some(),
+        "premise: the admitted directory is read"
     );
     assert_eq!(elsewhere, (refused.clone(), refused.clone()));
     assert_eq!(asked, 0, "the binder's release is not asked");
     assert_eq!(after, before, "the directory at the path");
 
-    assert_eq!((released(None), handed(None)), (refused.clone(), refused));
-    assert_eq!(binder.asked.get(), 0, "a run whose directory was not read");
-
     let asked = Err("the binder's release was asked".to_owned());
-    assert_eq!(
-        (released(admitted), handed(admitted)),
-        (asked.clone(), asked)
-    );
+    assert_eq!((released(), handed()), (asked.clone(), asked));
     assert_eq!(binder.asked.get(), 2, "the admitted directory at its name");
+    let release = ("vol0abc".to_owned(), Some(binding.clone()));
+    let hand_back = ("vol0own".to_owned(), Some(own));
+    assert!(release.0 != hand_back.0 && release.1 != hand_back.1);
+    let asks = binder.asks.borrow().clone();
+    assert_eq!(asks, [release, hand_back], "each with its own binding");
     assert!(state.path().join("released").exists());
+
+    std::fs::remove_dir_all(state.path()).unwrap();
+    std::fs::create_dir(state.path()).unwrap();
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((released(), handed()), (refused.clone(), refused));
+    assert_eq!(binder.asked.get(), 2, "a directory made at the path since");
+    assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+
+    let source = include_str!("measure.rs");
+    for call in ["\npub(super) fn released_in(", "\npub(crate) fn unwound("] {
+        let taken = source.split(call).nth(1).expect(call);
+        let taken = taken.split(") -> ").next().unwrap();
+        assert_eq!(
+            taken.matches("(&dyn Steps, &AdmittedDir)").count(),
+            1,
+            "{call}"
+        );
+        assert_eq!(taken.matches("u64, u64").count(), 0, "no numbers: {call}");
+    }
+}
+
+/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+#[test]
+fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
+    use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
+    let id = concat!(
+        module_path!(),
+        "::a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        let binder = Io2::over(Binder::new(host, state.path().to_owned()));
+        let admitted = AdmittedDir::at(state.path()).unwrap();
+        let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+        let unrecorded = Err("release: the mappings file: mappings".to_owned());
+        let asked = |held: Option<OwnerLock>, frees_at: u32| {
+            let (held, waits) = (std::cell::RefCell::new(held), Cell::new(0u32));
+            let pause = || {
+                waits.set(waits.get() + 1);
+                if waits.get() == frees_at {
+                    drop(held.borrow_mut().take());
+                }
+            };
+            let lent: (&dyn Steps, _) = (&binder, &admitted);
+            let released =
+                released_in_by("vol0abc", Some(&binding), lent, u64::MAX, clock_us, pause);
+            (released, waits.get())
+        };
+        let holder = || Some(OwnerLock::acquire(state.path()).expect("the holder's lock"));
+        assert_eq!(asked(None, 0), (unrecorded.clone(), 0), "no holder");
+        assert_eq!(asked(holder(), 3), (unrecorded, 3), "a holder that frees");
+        let kept = asked(holder(), u32::MAX);
+        let busy = Err(RELEASE_BUSY.to_owned());
+        assert_eq!(kept, (busy, RELEASE_ASKS - 1), "a holder that keeps");
+        let left = entries(state.path());
+        let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
+        assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
+    });
+}
+
+#[test]
+fn a_release_s_retry_ends_with_the_last_busy_answer_where_its_pause_outlasts_the_limit() {
+    use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
+    struct Busy(Releasing);
+    impl Reads for Busy {
+        fn host(&self) -> &Host {
+            self.0.host()
+        }
+
+        fn held(
+            &self,
+            lock: &OwnerLock,
+            host: (&str, &str),
+        ) -> Result<Option<(Recorded, bool)>, String> {
+            self.0.held(lock, host)
+        }
+
+        fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+            self.0.resolved(serial)
+        }
+    }
+    impl Steps for Busy {
+        fn attached(&self, kind: &str) -> Result<(), String> {
+            self.0.attached(kind)
+        }
+
+        fn state_dir(&self) -> &Path {
+            self.0.state_dir()
+        }
+
+        fn bind(
+            &self,
+            serial: &str,
+            manifest: &Manifest,
+            whole: bool,
+        ) -> Result<Option<Recorded>, Unbound> {
+            self.0.bind(serial, manifest, whole)
+        }
+
+        fn bound(
+            &self,
+            state: &Path,
+            whole: &Recorded,
+            serial: &str,
+            cpus: Option<Cpus>,
+        ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+            self.0.bound(state, whole, serial, cpus)
+        }
+
+        fn release(
+            &self,
+            serial: &str,
+            whole: Option<&Recorded>,
+            left: Left<'_>,
+        ) -> Result<Recorded, String> {
+            self.0
+                .release(serial, whole, left)
+                .map_err(|_| RELEASE_BUSY.to_owned())
+        }
+    }
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let binder = Busy(Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    });
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    const LIMIT_US: u64 = 1_000;
+    let (now, waits) = (Cell::new(0u64), Cell::new(0u32));
+    let asked = |step_us: u64| {
+        binder.0.asked.set(0);
+        now.set(0);
+        waits.set(0);
+        let pause = || {
+            waits.set(waits.get() + 1);
+            now.set(now.get() + step_us);
+        };
+        let (lent, clock): ((&dyn Steps, _), _) = ((&binder, &admitted), || Some(now.get()));
+        let released = released_in_by("vol0abc", Some(&binding), lent, LIMIT_US, clock, pause);
+        assert_eq!(released, Err(RELEASE_BUSY.to_owned()), "{step_us}");
+        (binder.0.asked.get(), waits.get())
+    };
+    assert_eq!(asked(LIMIT_US), (1, 1), "a pause that ends at the limit");
+    assert_eq!(asked(LIMIT_US + 1), (1, 1), "a pause that ends past it");
+    assert_eq!(asked(LIMIT_US / 2), (2, 2), "the second pause ends at it");
+    let bound = (RELEASE_ASKS, RELEASE_ASKS - 1);
+    assert_eq!(asked(0), bound, "an unmoved clock leaves the bound of asks");
+}
+
+/// Behind the admission the driver builds the steps of the bind, the tenure, the release and the hand-back over the path the admission's lock resolved (`steps_behind`), so a directory that takes the given state path behind the admission is neither bound nor released in. The given path here leads through a link, which is pointed at another private directory behind the admission: the bind, the release and the hand-back take their lock in the admitted directory, the bind writes no mapping, and the other directory keeps every entry, where the gate's own steps, built from the given path, are refused the release and take their lock in the other directory. The driver's source holds the order: the gate, the admission, the resolved path, the steps behind it, and each use of them.
+#[test]
+fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor_released_in() {
+    use super::super::cell::binding::mappings_path;
+    use super::measure::{RELEASED_ELSEWHERE, released_in, steps_behind, unwound};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (root, sys) = (Dir::new(), Dir::new());
+    let private = |path: &Path| {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let (state, other) = (first.join("state"), second.join("state"));
+    private(&state);
+    private(&other);
+    let above = root.path().join("above");
+    symlink(&first, &above).unwrap();
+    let given = inputs(&above.join("state"), false);
+    let host = Host::rooted(sys.path(), INSTANCE, BOOT);
+    let gated = gate(&unset, host, &given.state, "io2").expect("the kind's gate");
+    let entry = entered(&given.base(), owner(&state), |_| Ok(probed(&given)));
+    let (admitted, Admission { lock, .. }) = entry.expect("the admission");
+    let behind = steps_behind(&gated, lock.0.state_dir());
+    drop(lock);
+    let numbers = admitted.identity();
+
+    std::fs::remove_file(&above).unwrap();
+    symlink(&second, &above).unwrap();
+    std::fs::write(other.join("mappings"), "another cell's\n").unwrap();
+    let before = entries(&other);
+    assert!(
+        numbers.is_some(),
+        "premise: the admitted directory was read"
+    );
+    assert_ne!(named(&gated), numbers, "premise: the given path");
+
+    // Removing `bind.lock` before each step makes its reappearance evidence that the step acquired the admitted directory's lock.
+    let lock_file = state.join("bind.lock");
+    let made = |step: &dyn Fn() -> bool| {
+        let _ = std::fs::remove_file(&lock_file);
+        step() && lock_file.is_file()
+    };
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let device = Device {
+        step: Binding::Reuse,
+        bound: Some(binding.clone()),
+        ..probed(&given)
+    };
+    let manifest = Record::sample().manifest();
+    let unrecorded = Err("release: the mappings file: mappings".to_owned());
+    let bound = made(&|| Steps::bind(&behind, &device.serial, &manifest, false).is_err());
+    let released = made(&|| {
+        let held: (&dyn Steps, _) = (&behind, &admitted);
+        released_in(&device.serial, Some(&binding), held, u64::MAX) == unrecorded
+    });
+    let handed = made(&|| {
+        let held: (&dyn Steps, _) = (&behind, &admitted);
+        unwound(&device, Standing::Unrestored, held, u64::MAX) == unrecorded
+    });
+    assert_eq!(entries(&other), before, "the other directory");
+    assert_eq!(named(&behind), numbers, "the steps' path");
+    assert!(bound, "the bind takes its lock in the admitted directory");
+    assert!(released, "the release reads the admitted directory");
+    assert!(handed, "the hand-back reads the admitted directory");
+    assert!(!mappings_path(&state).exists(), "no record is written");
+
+    let gate_s: (&dyn Steps, _) = (&gated, &admitted);
+    let refused = released_in(&device.serial, Some(&binding), gate_s, u64::MAX);
+    assert_eq!(refused, Err(RELEASED_ELSEWHERE.to_owned()));
+    let elsewhere = Steps::bind(&gated, &device.serial, &manifest, false);
+    assert!(elsewhere.is_err() && other.join("bind.lock").is_file());
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let built = "let binder = steps_behind(&binder, &inputs.state);";
+    assert_eq!(driver.matches(built).count(), 1, "the steps behind");
+    let at = |text: &str| driver.find(text).expect(text);
+    let steps = [
+        at("let binder = match gate("),
+        at("= entered_with("),
+        at("state: lock.0.state_dir().to_owned(),"),
+        at(built),
+        at("unwound(&device, standing, (&binder, "),
+        at("bind(&device, manifest, &binder, "),
+        at("&binder,\n                );"),
+        at("let held: (&dyn Steps, _) = (&binder, &admitted);"),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
 }
 
 /// With a targets file each arm's judge inputs name a sealed copy of that arm's rows and are the run's inputs otherwise; with none both are the run's inputs. A targets file that cannot be read or split refuses both.
@@ -2971,11 +6756,13 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         samples: run.copies.0.as_ref(),
         limit_us,
         rate: 3,
+        restart_span_s: 120,
         saturation: None,
+        spans: &[],
         seal: &seal,
     };
     let far = clock_us().unwrap() + 600_000_000;
-    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    let arm = Some((&run.capture, run.captured()));
     let first = |fail: usize| {
         seals.set(0);
         fails.set(fail);
@@ -2983,7 +6770,9 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         let half = end(far).none_judged(Ok(&run.none), released, provenance());
         (half, seals.get())
     };
-    let withheld = json!({"printed": false, "withheld": "judge"});
+    // A capture arm whose copy's seal failed states no id it owes; one whose copy was sealed states that copy's ids.
+    let withheld = arm_stated(Some("judge"), &[], None);
+    let judged_late = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
     let reason = "the targets file: OutOfMemory";
 
     let ((ended, judging, _), sealed) = first(1);
@@ -3026,7 +6815,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     );
     let late = "cell-measures: the limit passed ahead of its start";
     assert_eq!(ended.record["capture"]["judge"], late);
-    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["capture"], judged_late);
 
     let ((ended, judging, install_run), _) = first(0);
     let ended = end(0).capture_amended(ended, judging.as_ref(), arm, install_run);
@@ -3037,9 +6826,36 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         ended.record
     );
     assert_eq!(ended.record["capture"]["judge"], late);
-    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["capture"], judged_late);
     let digest = sha256_of(run.capture.samples.text().as_bytes());
     assert_eq!(ended.record["capture"]["samples_sha256"], digest.as_str());
+}
+
+/// `published_refused` calls [`published_as`] with `EIO` scripted for `refused`. If publication reaches `refused`, `at_refusal` runs once, just before the failure. The returned flag is true exactly when `refused` takes that failure.
+fn published_refused(
+    lock: &OwnerLock,
+    (name, text): (&str, &str),
+    refused: super::super::cell::binding::RecordStep,
+    at_refusal: impl FnOnce() + 'static,
+) -> (Option<String>, bool) {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let outcome = (refused, Scripted::Errno(libc::EIO));
+    let mut armed = Some(at_refusal);
+    let observe = move |step: RecordStep| {
+        let act = (step == refused).then(|| armed.take()).flatten();
+        if let Some(act) = act {
+            act();
+        }
+    };
+    SCRIPT.set(Some(Script {
+        outcomes: vec![outcome],
+        reached: Vec::new(),
+        observe: Box::new(observe),
+    }));
+    let digest = published_as(Some(lock), name, text);
+    let script = SCRIPT.take().expect("the script of the publication");
+    let taken = (outcome.0, Some(outcome.1));
+    (digest, script.reached.contains(&taken))
 }
 
 /// The samples of each arm are published under the owner lock at their own name, with the digest of their text: the capture samples at theirs, the five phases' at the cell's. No lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link. A publication with a sealed copy seals nothing with no lock, publishes nothing where the seal fails, and returns a copy that holds the published bytes with their digest, also where the file at the name is replaced behind it.
@@ -3098,6 +6914,21 @@ fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
         unpublished.is_none() && capture.is_dir(),
         "no copy of a file that was not published"
     );
+    std::fs::remove_dir(&capture).unwrap();
+    // If directory sync fails after the rename, publication returns `None`, but the destination retains the new contents.
+    for earlier in [None, Some("an earlier run's\n")] {
+        let _ = std::fs::remove_file(&capture);
+        if let Some(earlier) = earlier {
+            std::fs::write(&capture, earlier).unwrap();
+        }
+        let unsynced = super::super::cell::binding::RecordStep::DirectorySync;
+        let written = (CAPTURE_SAMPLES, "text\n");
+        let (digest, refused) = published_refused(&lock, written, unsynced, || ());
+        assert!(refused, "premise: the sync was refused: {earlier:?}");
+        assert_eq!(digest, None, "no digest of a failed write: {earlier:?}");
+        let left = std::fs::read_to_string(&capture).ok();
+        assert_eq!(left.as_deref(), Some("text\n"), "{earlier:?}");
+    }
 }
 
 /// A write that fails ahead of its rename leaves the regular file that stood at the name: its inode and its bytes stay. The name here is as long as a name may be less three bytes, so the staging name is too long and the write fails before it stages a byte.
@@ -3121,6 +6952,32 @@ fn a_write_that_fails_ahead_of_its_rename_leaves_the_file_that_stood_at_the_name
     assert_eq!(
         std::fs::read_to_string(&named).ok().as_deref(),
         Some("an earlier writer's\n")
+    );
+
+    // If the rename is refused after another writer's file takes the name, that file keeps its inode and bytes.
+    let named = dir.path().join(CAPTURE_SAMPLES);
+    let other = dir.path().join("another");
+    std::fs::write(&named, "an earlier writer's\n").unwrap();
+    std::fs::write(&other, "another writer's\n").unwrap();
+    let put = std::fs::metadata(&other).unwrap().ino();
+    let moved = {
+        let (other, named) = (other.clone(), named.clone());
+        move || std::fs::rename(&other, &named).unwrap()
+    };
+    let unrenamed = super::super::cell::binding::RecordStep::Rename;
+    let written = (CAPTURE_SAMPLES, "text\n");
+    let (digest, refused) = published_refused(&lock, written, unrenamed, moved);
+    assert!(refused, "premise: the rename was refused");
+    assert_eq!(digest, None, "no digest of a failed write");
+    assert!(!other.exists(), "premise: the other file took the name");
+    assert_eq!(
+        std::fs::metadata(&named).ok().map(|file| file.ino()),
+        Some(put),
+        "another writer's file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&named).ok().as_deref(),
+        Some("another writer's\n")
     );
 }
 

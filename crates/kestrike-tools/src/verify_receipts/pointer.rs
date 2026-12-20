@@ -4,10 +4,11 @@
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
-//! to a `workspace` or a `quint` record and a property's link to a `quint` record, and refuses
-//! every other link until its reading is added: [`row_gap`] holds the jobs a row links,
-//! [`property_gap`] the lane whose target and evidence form a property is held to, and the items
-//! module the items that lane's credit is compared by.
+//! to a `workspace` or a `quint` record, a row's selection of exact tests for the `workspace`
+//! lane, a row's link to each record its `assumptions` name and a property's link to a `quint`
+//! record, and refuses every other link until its reading is added: [`row_gap`] holds the jobs
+//! a row links, [`property_gap`] the lane whose target and evidence form a property is held to,
+//! and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -15,17 +16,18 @@ use std::path::Path;
 use super::admit::CATALOG;
 use super::checker::QUINT;
 use super::fault::Fault;
-use super::pointer_frozen::frozen;
+use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, names_catalog,
-    reference, text, texts,
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check, judge,
+    linked, names_catalog, reference, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::Runner;
 use super::report::{Refusal, TOOL};
+use super::row::{reported, unexpected};
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -41,8 +43,11 @@ const HELD: &str = "ledger-held";
 const LEFT: &str = "ledger-left";
 /// A verification ledger's project file that is missing or gives no list to compare.
 const PROJECT_FILE: &str = "ledger-project";
-/// The job whose records a row links beside [`QUINT`].
-const WORKSPACE: &str = "workspace";
+/// The job whose records a row links beside [`QUINT`], and whose tests a row selects by id.
+pub(super) const WORKSPACE: &str = "workspace";
+/// The target by which a judge names a package's library. The library's own name is Cargo's
+/// to give, which the rule does not ask, so it holds no row of that target to the inventory.
+const LIBRARY: &str = "lib";
 /// The directory of the Quint case runner, a file of which a Quint target's paths hold.
 const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
 /// The family of the Quint cases that check a projection's module of the one model [`JOINS`].
@@ -66,12 +71,13 @@ pub(super) struct Pointed {
 }
 
 /// What the judgment of a ledger at the head reads beside the ledger: the working tree with its
-/// registries, the Quint runner's listing of its cases, and the side of each commit a `check`
+/// registries, the declared test inventory as the admission read it, the Quint runner's listing of its cases, and the side of each commit a `check`
 /// names, made once, so that a commit's catalog and expected-outcome file are read once for
 /// every property that names it.
 struct Head<'a> {
     tree: Tree<'a>,
     registered: &'a Registered<'a>,
+    inventory: &'a Value,
     quint: &'a Runner,
     sides: Vec<(&'a str, Option<Registered<'a>>)>,
 }
@@ -126,46 +132,133 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
     }))
 }
 
-/// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog,
-/// or why a row that reads `credited` stands over a Quint record with a case the lane withholds
-/// from credit, whether or not that case's block changed against a base, or with a case the
-/// Quint runner lists not once or whose expected outcome is not the entry the lane pins for it.
+/// `assumed_gap` says why a record that the `assumptions` of `row` name does not resolve in
+/// the working tree's catalog, for a row whose judge's own link resolves: the member is no list
+/// of texts, so the rule reads no record of it; it names a record by an id that is none of
+/// the form of [`valued`], which the command's detail would hold as other than one entry or
+/// as an absolute path; the
+/// catalog lacks a record it names, the first such in the member's order; or the row names a
+/// record and is not of strength `sampled`, the one strength under which a row may assume
+/// one. The command `row` gives no verdict on such a row, by the same two readings
+/// ([`valued`], [`sampled`]), so no credit stands over one.
+fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
+    let Some(assumed) = assumed(row) else {
+        let reason = "its assumptions are no list of texts, so the rule reads no record they name";
+        return Ok(Some(Gap::Refused(NO_LINK, reason.into())));
+    };
+    for id in &assumed {
+        if !valued(id) {
+            let id = shown(id);
+            let reason = format!(
+                "its assumptions name a record by the id {id}, which is no {VALUED}, so the rule reads no record of it"
+            );
+            return Ok(Some(Gap::Refused(NO_LINK, reason)));
+        }
+        if tree.record(id)?.is_none() {
+            let id = shown(id);
+            let reason = format!("its assumptions name the record {id}, which {CATALOG} lacks");
+            return Ok(Some(Gap::Refused(LINK, reason)));
+        }
+    }
+    if !assumed.is_empty() && !sampled(row) {
+        let reason = "its assumptions name a record, which a row of strength sampled alone may";
+        return Ok(Some(Gap::Refused(LINK, reason.into())));
+    }
+    Ok(None)
+}
+
+/// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
+/// its judge names another ledger or row than its own or a project file that is no file of the
+/// tree, its record is none of the catalog under the named job, or its exact tests are selected
+/// for another lane than `workspace` or of a target that the command `row` cannot map: the
+/// lane's run reports a target by its executable's name, the judge's word with `_` for each
+/// `-`, which the inventory lists for the judge's package and for no other, by the reading
+/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is not so held. A row whose
+/// `mutant.expect` is a text is held to the form by which the command takes a rejection,
+/// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
+/// a Quint record with a case the lane withholds from credit, whether or not that case's block
+/// changed against a base, or with a case the Quint runner lists not once or whose expected
+/// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
+/// held to the records its `assumptions` name, by [`assumed_gap`].
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
-        let reason = format!("its judge is not `{JUDGE_FORM}`");
+        let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
-    let (job, linked) = (named.job, named.record);
-    let record = match tree.record(linked)? {
-        Some(Value::Object(held)) => Some(held),
+    let job = named.job;
+    let record = match named.record().map(|linked| tree.record(linked)) {
+        Some(found) => match found? {
+            Some(Value::Object(held)) => Some(held),
+            _ => None,
+        },
+        None => None,
+    };
+    let unfiled = match named.project {
+        Some(project) if tree.side.file(project)?.is_none() => Some(project),
         _ => None,
     };
     let held = record.and_then(|record| text(record, "job"));
     let credited = job == QUINT && text(row, "status") == Some("credited");
+    let unexpected = match row.get("mutant") {
+        Some(Value::Object(mutant)) => text(mutant, "expect").and_then(unexpected),
+        _ => None,
+    };
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
         format!("its judge names the row {}, not itself", named.row)
-    } else if held != Some(job) {
-        format!("{CATALOG} holds no record {linked} of the job {job}, which its judge names")
-    } else if ![WORKSPACE, QUINT].contains(&job) {
-        format!("the rule reads no link of a row to a record of the job {job}")
+    } else if let Some(project) = unfiled {
+        format!("its judge names the project file {project}, which is no file of the tree")
+    } else if let Some(why) = unexpected {
+        format!("the command row takes no rejection by its mutant.expect: it holds a mutant {why}")
     } else {
-        let Some(record) = record.filter(|_| credited) else {
-            return Ok(None);
-        };
-        let withheld = withheld(tree, linked, record)?;
-        let gap = match withheld {
-            Some(reason) => Some(reason),
-            None => tree.unpinned(record, head.quint.cases()?)?,
-        };
-        let Some(reason) = gap else {
-            return Ok(None);
-        };
-        reason
+        match named.selection {
+            Selection::Record(linked) if held != Some(job) => format!(
+                "{CATALOG} holds no record {linked} of the job {job}, which its judge names"
+            ),
+            Selection::Record(_) if ![WORKSPACE, QUINT].contains(&job) => {
+                format!("the rule reads no link of a row to a record of the job {job}")
+            }
+            Selection::Record(linked) => {
+                let Some(record) = record.filter(|_| credited) else {
+                    return assumed_gap(tree, row);
+                };
+                let withheld = withheld(tree, linked, record)?;
+                let gap = match withheld {
+                    Some(reason) => Some(reason),
+                    None => tree.unpinned(record, head.quint.cases()?)?,
+                };
+                let Some(reason) = gap else {
+                    return assumed_gap(tree, row);
+                };
+                reason
+            }
+            Selection::Exact { .. } if job != WORKSPACE => format!(
+                "its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone"
+            ),
+            Selection::Exact {
+                package, target, ..
+            } => {
+                let own = target.replace('-', "_");
+                let mapped = reported(head.inventory, package, target, &own);
+                match mapped.err().filter(|_| target != LIBRARY) {
+                    Some(unmapped) => unmapped.reason().to_string(),
+                    None => return assumed_gap(tree, row),
+                }
+            }
+        }
     };
     Ok(Some(Gap::Refused(LINK, reason)))
+}
+
+/// `family_model` is the model file that the Quint cases of `family` name: the file of the
+/// family, `quint/<family>.qnt`, and the one file of the joined model for the family of its
+/// projections. A case's replacements are made in that file's text, a join case's in the text
+/// of its projection's module there.
+pub(super) fn family_model(family: &str) -> String {
+    let stem = if family == JOIN { JOINS } else { family };
+    format!("{MODELS}/{stem}.qnt")
 }
 
 /// What [`record_models`] reads of a record's cases.
@@ -215,12 +308,7 @@ fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a
             Err(reason) => return Ok(Err(reason)),
         };
         exhaustive |= at < count && found.exhaustive;
-        let stem = if found.family == JOIN {
-            JOINS
-        } else {
-            &found.family
-        };
-        let model = format!("{MODELS}/{stem}.qnt");
+        let model = family_model(&found.family);
         if !models.contains(&model) {
             models.push(model);
         }
@@ -494,7 +582,11 @@ fn property_gap<'a>(
 
 /// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
 /// refused where the project file beside it gives no `frozen_paths` that a later comparison
-/// against this head could read.
+/// against this head could read, and where a project file that the judge of a row names, by
+/// [`standing::named_projects`], gives none, whatever the row's status: the command `row` reads
+/// that list for every run and gives no verdict on a row whose project file gives none, so the
+/// rule passes no row that the command cannot judge and no credit stands over a list the rule
+/// cannot read. Each such file is one refusal, and the list is held to no earlier commit here.
 fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> Result<(), Fault> {
     let mut left = Vec::new();
     for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
@@ -510,13 +602,18 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
             None => (),
         }
     }
-    if ledger.kind == Kind::Verification
-        && let (project, Err(reason)) = frozen(&head.tree.side, ledger, "tree")?
-    {
-        let reason = format!("{project}: {reason}");
-        pointed
-            .refusals
-            .push(refused(PROJECT_FILE, &ledger.path, &reason));
+    let project = project_beside(ledger);
+    let named = standing::named_projects(ledger);
+    let named = named.iter().map(|(project, _)| *project);
+    for project in std::iter::once(project.as_str()).chain(named) {
+        if ledger.kind == Kind::Verification
+            && let Err(reason) = frozen(&head.tree.side, project, "tree")?
+        {
+            let reason = format!("{project}: {reason}");
+            pointed
+                .refusals
+                .push(refused(PROJECT_FILE, &ledger.path, &reason));
+        }
     }
     if !left.is_empty() {
         pointed.notices.push(format!(
@@ -529,7 +626,8 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
 }
 
 /// `judgment` reads the ledgers `named` gives or the list file holds and judges each at the
-/// head, with `catalog` as the working tree's catalog and `quint` as the Quint runner's listing,
+/// head, with `catalog` as the working tree's catalog, `inventory` as its declared test
+/// inventory and `quint` as the Quint runner's listing,
 /// and against `base`, the merge base of a comparison. `base` also tells a deleted ledger from a
 /// path that names none and holds the list to the base's.
 ///
@@ -543,6 +641,7 @@ pub(super) fn judgment(
     top: &Path,
     environ: &Environ,
     catalog: &Value,
+    inventory: &Value,
     quint: &Runner,
     named: &[OsString],
     base: Option<&str>,
@@ -558,6 +657,7 @@ pub(super) fn judgment(
     let mut judged = Head {
         tree,
         registered: &registered,
+        inventory,
         quint,
         sides: Vec::new(),
     };
