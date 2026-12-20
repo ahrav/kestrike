@@ -7993,6 +7993,33 @@
       "reference": "fifteen frozen REQUIRED name/category pairs and CASES in soak/monitor_tests.rs, observed monitor failures, exact named violation assertions, bounded worker outcomes and receipt category counts"
     },
     {
+      "id": "fence-premise-cases-end-at-a-proven-stop-and-count-only-a-trial-the-fence-covered-alone",
+      "property": "O5.107",
+      "transition": "device kind: io2, through stand-ins alone; no cell run is part of this record. The fence premise's hardware cases (storage::device::spdk::hardware_tests::fence_premise) and the standing stop's witness and stop, each run without a device: the start of the holder's, the issuer's and the restart's case in children with no mappings variable, alone on one test thread, under libtest's default thread count and with a second name; a holder's side over the simulated volume and the reservation double on a stepped clock, its output a duplicate of descriptor 1 that is a pipe at its capacity with its reading end open and unread; the outstanding-stop witness and the stop over the scripted SPDK driver with the schedule's eight commands dispatched, with a standard error that refuses every write, with one that is such a pipe, and with one the case reads whole; the holder's loop behind a scripted fence where its record's file refuses the trial's line, where the trial's word stops the run and where a write stays owed its terminal; and a meeting of three writes in flight of which a controller's event ends one",
+      "invariant": "a case ends at a proven stop or a park, never by a kill with the controller attached, and a trial reads counted only where the fence's abort met its writes and nothing else acted on them inside the issuer's window: a start that is not alone in its process on one test thread (--exact, one name, --test-threads=1 or RUST_TEST_THREADS at 1) is refused at the case's first statement, ahead of the binding step, with nothing attached; a side's line that its output neither takes nor refuses within two seconds, a working value, latches the output's refusal, and the side reaches its stop; the witness's and the stop's lines are dropped where standard error refuses them, the stop writes none behind the first line that standard error did not take within that bound, so such a standard error costs a stop one bound, and the stop is proven; with a standard error that takes every line the witness and the stop print their lines whole and in their order; a holder whose trial holds a meeting begins its stop no sooner than the window and five seconds behind it on every leave of its loop; and a meeting whose writes in flight hold one that a controller's event ended (generic status 0x07 or 0x08) reads apart and counts the event apart, also beside a write the fence aborted",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_start_that_is_not_alone_on_one_test_thread_is_refused_with_nothing_attached",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_side_whose_output_takes_no_line_latches_the_refusal_within_the_bound_and_reaches_its_stop",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::the_witness_returns_where_standard_error_refuses_its_line_and_the_stop_is_proven",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_takes_them",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_holder_that_leaves_its_loop_behind_a_meeting_begins_its_stop_no_sooner_than_its_wait",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_counted"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::hardware_tests::fence_premise::tests::custody::no_trial_the_issuer_counted_has_a_stop_of_the_holder_inside_its_window",
+          "violation": "inside the issuer's window"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_counted_trial",
+          "violation": "a controller's event beside the fence's aborts"
+        }
+      ],
+      "reference": "the process's arguments as each child's launcher wrote them; the kernel's answer of a pipe at its capacity, filled and read back through second, non-blocking openings of its ends; the soak's bounded line writer and its own cases (soak::output_tests), which the rig reaches through one entry beside complain; the scripted register words and the tokens the schedule submitted; the stepped clock's readings at the scripted fence and at the loop's return, read outside the holder's steps; and the status type's reading of a controller's event (ControllerEvent::of_status). Each planted history holds the issuer's word on its trial, which reads counted, and fails with its repair taken out: the first with the wait taken out of either leave of the holder's loop, the second with the event's count taken out of the reading. The cases on the bound volume (fence_premise::holder, issuer and restart) are evidence only once run on a cell"
+    },
+    {
       "id": "fetch-close-leaves-no-fragment-in-the-slot-window",
       "property": "fetch-close-leaves-no-fragment-in-the-slot-window",
       "transition": "FetchCore::close of a completed four-fragment GET with one fragment taken and three untaken, on a core of one request slot; then a GET of another key and allocation on the same wire slot that receives DATA 0 and 2, then DATA 1",
