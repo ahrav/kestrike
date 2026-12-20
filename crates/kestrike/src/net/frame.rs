@@ -57,7 +57,7 @@ const KEY_EPOCH_AT: usize = 20;
 const OWNER_NONCE_AT: usize = 24;
 const CLIENT_NONCE_AT: usize = 40;
 pub(crate) const REQUEST_AT: usize = 56;
-const SEQUENCE_AT: usize = 64;
+pub(super) const SEQUENCE_AT: usize = 64;
 const ALLOCATION_AT: usize = 72;
 const TOTAL_AT: usize = 80;
 const METADATA_AT: usize = 88;
@@ -73,7 +73,7 @@ const REMAINING_AT: usize = 124;
 pub(super) const KEY_AT: usize = 128;
 const HEADER_CRC_AT: usize = 160;
 const BODY_CRC_AT: usize = 164;
-const EPOCH_AT: usize = 168;
+pub(super) const EPOCH_AT: usize = 168;
 const TAG_AT: usize = 176;
 
 /// What a frame does; a kind byte outside this set rejects the frame.
