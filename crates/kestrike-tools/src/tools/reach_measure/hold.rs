@@ -76,17 +76,41 @@ static ADOPTED: AtomicBool = AtomicBool::new(false);
 
 /// The caller passes the arguments after `hold` and uses the return value as the exit code.
 pub fn hold(args: &[OsString]) -> u8 {
+    let (group, [stop, status], program, arguments) = match checked(args, &say) {
+        Ok(words) => words,
+        Err(code) => return code,
+    };
+    // SAFETY: The launcher must pass sole ownership of `status` to the tool. `checked` checks
+    // the invocation through `commanded`, `ADOPTED` limits adoption to one attempt per process,
+    // and `end` verified that `status` is open. The returned value takes that ownership.
+    let status = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(status) }));
+    let signal = chosen();
+    let code = match &signal {
+        Ok(signal) => held(group, (stop, &status), *signal, program, arguments),
+        Err(error) => refused(
+            &program.to_string_lossy(),
+            &format!("the dispositions cannot be read: {error}"),
+        ),
+    };
+    answered(stop, status, code, signal.unwrap_or(libc::SIGTERM))
+}
+
+/// The words of a command line that [`checked`] admits: the group mode, the descriptors `STOP`
+/// and `STATUS`, the program and its arguments.
+type Words<'a> = (bool, [RawFd; 2], &'a OsString, &'a [OsString]);
+
+pub(super) fn checked<'a>(args: &'a [OsString], say: &dyn Fn(&str)) -> Result<Words<'a>, u8> {
     let (group, rest) = match args.split_first() {
         Some((first, rest)) if first == "--group" => (true, rest),
         _ => (false, args),
     };
     let [stop, status, program, arguments @ ..] = rest else {
         say(USAGE);
-        return 2;
+        return Err(2);
     };
     let (Some(stop), Some(status)) = (number(stop), number(status)) else {
         say(USAGE);
-        return 2;
+        return Err(2);
     };
     let ends = end(stop, libc::O_RDONLY).and_then(|read| {
         let write = end(status, libc::O_WRONLY)?;
@@ -99,31 +123,19 @@ pub fn hold(args: &[OsString]) -> u8 {
     });
     if let Err(reason) = ends {
         say(&format!("reach-measure: {reason}"));
-        return 2;
+        return Err(2);
     }
     if !commanded(args) || ADOPTED.swap(true, Ordering::SeqCst) {
         say(&format!(
             "reach-measure: hold takes descriptors {stop} and {status} once, from the command line of its own process"
         ));
-        return 2;
+        return Err(2);
     }
     if let Err(reason) = closing(stop).and_then(|()| closing(status)) {
         say(&format!("reach-measure: {reason}"));
-        return 2;
+        return Err(2);
     }
-    // SAFETY: The launcher must pass sole ownership of `status` to the tool. `commanded` checks
-    // the invocation, `ADOPTED` limits adoption to one attempt per process, and `end` verified
-    // that `status` is open. The returned value takes that ownership.
-    let status = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(status) }));
-    let signal = chosen();
-    let code = match &signal {
-        Ok(signal) => held(group, (stop, &status), *signal, program, arguments),
-        Err(error) => refused(
-            &program.to_string_lossy(),
-            &format!("the dispositions cannot be read: {error}"),
-        ),
-    };
-    answered(stop, status, code, signal.unwrap_or(libc::SIGTERM))
+    Ok((group, [stop, status], program, arguments))
 }
 
 /// `number` reads a descriptor number of 3 or more, written as decimal digits with no leading

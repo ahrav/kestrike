@@ -19,8 +19,8 @@
 //! failed terminal, each from that geometry's own members.
 
 use super::{
-    Churn, Geometry, Member, SITUATIONS, Situation, Witnesses, lifecycle_faults, poisoned_gate,
-    run_on, turnovers,
+    Churn, Geometry, LARGER_FAULTS, LARGER_SITUATIONS, SITUATIONS, Situation, Witnesses,
+    lifecycle_faults, poisoned_gate, run_on, turnovers,
 };
 
 /// One scaled run: the action count of every member and the seeds
@@ -47,8 +47,9 @@ fn label(geometry: Geometry) -> String {
 }
 
 /// Runs every seed of `scaled` on `geometry`, each on its own engine, into
-/// `w` and `lines`; returns the checks after warmup at the fixture
-/// occupancy and all checks, summed over the seeds.
+/// `w` and `lines`; returns two counts summed over the seeds, both over
+/// the checks from action `WARMUP` on, through the recovery and ahead of
+/// the terminal faults: those at the fixture occupancy, and all of them.
 ///
 /// # Errors
 ///
@@ -133,7 +134,10 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// Checks the witnesses `w` of the geometry `name`'s own members.
+/// Checks the witnesses `w` of the geometry `name`'s own members: the
+/// reserve and fragmentation situations and faults of the ordinary
+/// larger-geometry test, and behind the situations the write custody
+/// across a failed terminal.
 ///
 /// # Errors
 ///
@@ -141,31 +145,26 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
 /// failed terminal that never fired, by its table name, or a reserve or
 /// fragmentation fault member that never affected an operation.
 fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
-    for situation in [
-        Situation::ReserveEquality,
-        Situation::ReserveOneShortRefusal,
-        Situation::FragmentedNoFitAboveReserve,
-        Situation::WriteCustodyAcrossFailedTerminal,
-    ] {
+    let situations = LARGER_SITUATIONS
+        .into_iter()
+        .chain([Situation::WriteCustodyAcrossFailedTerminal]);
+    for situation in situations {
         if w.situations[situation as usize] == 0 {
             let situation = SITUATIONS[situation as usize].1;
             return Err(format!("{name}: {situation} never fired"));
         }
     }
-    for member in [
-        Member::F1ExactBound,
-        Member::F1OneShortBound,
-        Member::F1Fragmentation,
-    ] {
-        if w.affected[member as usize] == 0 {
-            return Err(format!("{name}: {member:?} never affected an operation"));
+    for fault in LARGER_FAULTS {
+        if w.affected[fault as usize] == 0 {
+            return Err(format!("{name}: {fault:?} never affected an operation"));
         }
     }
     Ok(())
 }
 
-/// Runs the geometry run of `scaled` and returns its report lines: one
-/// per member, then one per geometry.
+/// Runs the geometry run of `scaled` and returns its report lines,
+/// geometry by geometry: one line for each member of a geometry, then
+/// that geometry's own line.
 ///
 /// # Errors
 ///
@@ -174,10 +173,27 @@ fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
 /// across a failed terminal that a geometry never fired, each named, a
 /// situation by its table name.
 pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
+    geometries_by(|geometry, w, lines| members(scaled, geometry, w, lines))
+}
+
+/// The geometry run over a member runner: `run` churns one geometry's
+/// seeds into the witnesses and lines it is handed and returns that
+/// geometry's two check counts, those at the fixture occupancy and all of
+/// them over the same checks, as [`members`] counts them for
+/// [`geometries`]. Every geometry starts from empty witnesses, so the
+/// checks behind `run` read what that geometry's own members fired and
+/// nothing an earlier geometry did.
+///
+/// # Errors
+///
+/// As for [`geometries`], with a refusal of `run` as it stands.
+fn geometries_by(
+    mut run: impl FnMut(Geometry, &mut Witnesses, &mut Vec<String>) -> Result<(usize, usize), String>,
+) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for geometry in Geometry::LARGER {
         let mut w = Witnesses::default();
-        let (occupied, checks) = members(scaled, geometry, &mut w, &mut lines)?;
+        let (occupied, checks) = run(geometry, &mut w, &mut lines)?;
         let name = label(geometry);
         sustained(&name, occupied, checks)?;
         geometry_witnesses(&name, &w)?;
@@ -209,26 +225,25 @@ fn a_short_run_fails_by_its_first_member() {
     );
 }
 
+/// Fires into `w` every witness the geometry run requires of a geometry
+/// but the write custody across a failed terminal: the shared reserve and
+/// fragmentation situations and faults.
+fn fire_all_but_the_failed_terminal(w: &mut Witnesses) {
+    for situation in LARGER_SITUATIONS {
+        w.saw(situation);
+    }
+    for fault in LARGER_FAULTS {
+        w.fault(fault);
+    }
+}
+
 /// A geometry whose members fired every required witness but the write
 /// custody across a failed terminal fails by that situation's table name,
 /// and passes once a member fired it.
 #[test]
 fn a_geometry_that_never_fired_the_failed_terminal_witness_fails_by_its_name() {
     let mut w = Witnesses::default();
-    for situation in [
-        Situation::ReserveEquality,
-        Situation::ReserveOneShortRefusal,
-        Situation::FragmentedNoFitAboveReserve,
-    ] {
-        w.saw(situation);
-    }
-    for member in [
-        Member::F1ExactBound,
-        Member::F1OneShortBound,
-        Member::F1Fragmentation,
-    ] {
-        w.fault(member);
-    }
+    fire_all_but_the_failed_terminal(&mut w);
     let name = label(Geometry::LARGER[1]);
     assert_eq!(
         geometry_witnesses(&name, &w).unwrap_err(),
@@ -236,4 +251,44 @@ fn a_geometry_that_never_fired_the_failed_terminal_witness_fails_by_its_name() {
     );
     w.saw(Situation::WriteCustodyAcrossFailedTerminal);
     assert_eq!(geometry_witnesses(&name, &w), Ok(()));
+}
+
+/// The geometry run requires each witness of each geometry's own members.
+/// Under a runner whose first geometry fires every required witness and
+/// whose second fires all but the write custody across a failed terminal,
+/// the run fails by the second geometry's label with that situation's
+/// table name: what the first geometry fired does not stand for the
+/// second. Under a runner whose first geometry leaves it out, the run
+/// fails by the first geometry's label and reaches no second geometry:
+/// the last geometry's witnesses do not stand for the first's. The run
+/// passes, with one line a geometry, once both fire it.
+#[test]
+fn a_geometry_run_requires_the_failed_terminal_witness_of_each_geometry_s_own_members() {
+    let [first, second] = Geometry::LARGER;
+    // The run's outcome and the geometries it reached, under a runner that
+    // leaves the witness out of `missing`.
+    let run_without = |missing: Option<Geometry>| {
+        let mut ran = Vec::new();
+        let outcome = geometries_by(|geometry, w, _| {
+            ran.push(geometry);
+            fire_all_but_the_failed_terminal(w);
+            if missing != Some(geometry) {
+                w.saw(Situation::WriteCustodyAcrossFailedTerminal);
+            }
+            Ok((1, 1))
+        });
+        (outcome.map(|lines| lines.len()), ran)
+    };
+    let refused = |geometry| {
+        Err(format!(
+            "{}: write custody across a failed terminal beside held writes never fired",
+            label(geometry)
+        ))
+    };
+    assert_eq!(
+        run_without(Some(second)),
+        (refused(second), vec![first, second])
+    );
+    assert_eq!(run_without(Some(first)), (refused(first), vec![first]));
+    assert_eq!(run_without(None), (Ok(2), vec![first, second]));
 }

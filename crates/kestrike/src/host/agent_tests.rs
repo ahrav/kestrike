@@ -4276,7 +4276,7 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
 }
 
 /// The row the agent keeps for `volume`: its run and phase.
-fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
+pub(crate) fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
     (agent.statuses.iter())
         .find(|kept| kept.status.volume == volume)
         .map(|kept| (kept.status.run(), kept.status.phase))

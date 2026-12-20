@@ -31,8 +31,12 @@ pub(crate) enum Plant {
     NoBeside,
     /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
     UnboundStep2,
-    /// The restart starts its device before step 1's record reads, and not again after them.
+    /// The restart starts its device before step 1's record reads, and again after steps 1 and 2 pass.
     StartBeforeRecords,
+    /// The lineage arm issues and judges a shard reread ahead of its volume reread; its two standing rereads follow.
+    ShardRereadBeforeVolume,
+    /// Step 1 accepts a shard record that names another owner or another active volume.
+    NoDeposition,
 }
 
 thread_local! {
@@ -49,10 +53,29 @@ pub(crate) fn armed() -> bool {
 }
 
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PLANTED.with(|cell| cell.set(None));
+        }
+    }
+    let _cleared = Cleared;
     PLANTED.with(|cell| cell.set(Some(plant)));
-    let out = f();
-    PLANTED.with(|cell| cell.set(None));
-    out
+    f()
+}
+
+#[test]
+fn a_plant_is_cleared_when_its_body_unwinds() {
+    let unwinding = || {
+        with_plant(Plant::NoDeposition, || -> () {
+            panic!("a body that unwinds")
+        })
+    };
+    assert!(!armed());
+    assert!(crate::sim::unwind::caught(unwinding).is_err());
+    assert!(!armed());
+    assert!(with_plant(Plant::NoDeposition, armed));
+    assert!(!armed());
 }
 
 pub(crate) fn volume_id() -> VolumeId {
@@ -4194,6 +4217,37 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
         matches!(reached.result, Ok((at, true, _)) if at == Target::of(&ShardRecord { attempts: 5, ..warm })),
         "{:?}",
         reached.result
+    );
+}
+
+/// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its
+/// device behind its volume read and its shard read, and the armed restart issues one start ahead of both reads
+/// and then every request and command of the unarmed restart in their order, its start behind the reads among
+/// them, with the unarmed restart's result, shard record and log writes.
+#[test]
+fn the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart() {
+    use crate::storage::store::sim::Request;
+    let run = || restart_over_a_tally(shard_record(4), &[], false, false);
+    let unarmed = run();
+    let armed = with_plant(Plant::StartBeforeRecords, run);
+    assert!(unarmed.result.is_ok(), "{:?}", unarmed.result);
+    let start = Request::Device("start");
+    assert_eq!(
+        unarmed.requests[..3],
+        [
+            Request::Read(Key::Volume(volume_id())),
+            Request::Read(Key::Shard(shard())),
+            start.clone(),
+        ],
+        "the unarmed restart starts its device behind its volume read and its shard read"
+    );
+    assert_eq!(unarmed.commands, FULL);
+    let mut expected = unarmed;
+    expected.requests.insert(0, start);
+    expected.commands.insert(0, "start");
+    assert_eq!(
+        armed, expected,
+        "the armed restart is one start and then the unarmed restart"
     );
 }
 

@@ -237,6 +237,13 @@ impl SuffixLog {
         self.layout
     }
 
+    /// A planted state no production path builds: the log keeps its blocks and loses its pair, so
+    /// [`tenure`](Self::tenure) reads `None` over a log that holds a record.
+    #[cfg(test)]
+    pub(crate) fn drop_pair(&mut self) {
+        self.identity = None;
+    }
+
     /// Sets the packer of an unused log to pack under `write`: a log that never opened, holds no sealed or outstanding
     /// block and whose packer holds no record. A used log keeps its packer and the encoding it packs under.
     pub fn seals(&mut self, write: BlockWrite) {
@@ -384,7 +391,7 @@ impl SuffixLog {
     }
 
     /// Whether admission is open: an append is recorded or refused, never left unrecorded.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
