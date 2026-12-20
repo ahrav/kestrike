@@ -543,7 +543,7 @@ fn roots() -> [(String, &'static str); 6] {
 /// The kernel releases the cases read a record under: the fixture's own,
 /// which prints a table's count outside the ring's lock, and one that
 /// prints it under the lock.
-const RELEASES: [&str; 2] = [RELEASE, "6.15.0"];
+const RELEASES: [&str; 2] = [RELEASE, "6.15.1"];
 
 /// What one read of a ring's record through [`Reader::table`] answers for
 /// a reader that accepts the name `nvme1n1` alone, with the names it kept,
@@ -695,7 +695,7 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
     }
     let empty = ring_info_listing(Slots::Filled, &["<none>"]);
     assert_eq!(
-        table(&empty, "6.15.0"),
+        table(&empty, "6.15.1"),
         (Table::Whole, Vec::new()),
         "a table of empty slots where the kernel counts under the ring's lock"
     );
