@@ -461,6 +461,130 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
     }
 }
 
+/// A timeout beside a word that arms the writes record, the one pair of a start's settings that no tenure is
+/// specified for. Under the event arm, each name that arms the record on this kind ends a start that was given
+/// the timeout with 2 ahead of its bind. The start reads the instant's variable, the timeout's, the count of
+/// bytes and the arm's word, and no other: it reads neither the state directory's path nor the device's, makes
+/// no units and no launch, and leaves the state directory as it stood. It tells one line, which names the
+/// timeout's variable, the word and the instant's variable, and the cell's usage text once. `root-slot-landed`
+/// keeps the kind's own refusal. Each row beside the pair differs from it in one setting and is told no such
+/// line: the word with no timeout, the timeout with no word, the pair under the control arm, where the word
+/// names no state, and the timeout beside a crash's instant. In the host's PID namespace the first three of
+/// those rows reach their launch.
+#[test]
+fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahead_of_its_bind() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahead_of_its_bind",
+        std::time::Duration::from_secs(120),
+        || {
+            let host = Host::system();
+            let namespaced = host.in_initial_pid_namespace().ok() == Some(true);
+            let timeout = super::late::TIMEOUT;
+            let entries = |dir: &std::path::Path| {
+                let listed = std::fs::read_dir(dir).unwrap();
+                let mut entries: Vec<_> = listed
+                    .map(|entry| {
+                        let path = entry.unwrap().path();
+                        let bytes = std::fs::read(&path).ok();
+                        (path, bytes)
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            // One start over a cycle that can launch: its exit, the units it made and the launches it ran, the
+            // variables it read, what it told, and whether the state directory stands as it stood.
+            let started = |arm: Option<&str>, word: Option<&str>, micros: Option<&str>| {
+                let mut cycle = Cycle::new();
+                cycle.manifested();
+                worded_as(&mut cycle, arm, word);
+                if let Some(micros) = micros {
+                    cycle.vars.insert(timeout.to_owned(), micros.to_owned());
+                }
+                let stood = entries(&cycle.state);
+                let (made, launched) = (Cell::new(0), Cell::new(0));
+                let read = std::cell::RefCell::new(Vec::new());
+                let var = cycle.var();
+                let looked = |name: &str| {
+                    read.borrow_mut().push(name.to_owned());
+                    var(name)
+                };
+                let start = || {
+                    start_under(
+                        &looked,
+                        (own_euid(), (0, &host)),
+                        |_| {
+                            made.set(made.get() + 1);
+                            lingering()
+                        },
+                        |_, _, _, _, _, _| {
+                            launched.set(launched.get() + 1);
+                            7
+                        },
+                    )
+                };
+                let (exit, told) = heard(start);
+                let kept = entries(&cycle.state) == stood;
+                let counts = (made.get(), launched.get());
+                (exit, counts, read.into_inner(), told, kept)
+            };
+            let pair = "a start takes no timeout beside the word";
+            let usage = super::super::cell::exercise::USAGE;
+            let observed = [
+                "KESTRIKE_CELL_INSTANT",
+                timeout,
+                "KESTRIKE_CELL_BYTES",
+                "KESTRIKE_CELL_ARM",
+            ];
+            for state in Instant::ALL {
+                let name = state.name();
+                for arm in [None, Some("event")] {
+                    let (exit, counts, read, told, kept) = started(arm, Some(name), Some("200000"));
+                    let row = format!("{name} {arm:?}");
+                    assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
+                    if state == Instant::RootSlotLanded {
+                        assert!(!told.contains(pair), "{row}: the kind's refusal: {told}");
+                        continue;
+                    }
+                    assert!(kept, "{row}: the state directory stands as it stood");
+                    assert_eq!(read, observed, "{row}: the start reads no other variable");
+                    let line = format!("{timeout}: {pair} {name} of KESTRIKE_CELL_INSTANT: ");
+                    let named = (told.matches(timeout).count(), told.matches(&line).count());
+                    assert_eq!(
+                        named,
+                        (1, 1),
+                        "{row}: one line that names the timeout's variable and the word: {told}"
+                    );
+                    assert_eq!(told.matches(usage).count(), 1, "{row}: {told}");
+                }
+            }
+            let beside = [
+                (Some("event"), Some("segment-write"), None, true),
+                (None, None, Some("200000"), true),
+                (Some("control"), Some("segment-write"), Some("200000"), true),
+                (
+                    None,
+                    Some("payload-write-outstanding"),
+                    Some("200000"),
+                    false,
+                ),
+            ];
+            for (arm, word, micros, launches) in beside {
+                let (exit, (_, launched), _, told, _) = started(arm, word, micros);
+                let row = format!("{arm:?} {word:?} {micros:?}");
+                assert!(
+                    !told.contains(pair),
+                    "{row}: no refusal of the pair: {told}"
+                );
+                if namespaced && launches {
+                    assert_eq!((exit, launched), (Some(7), 1), "{row}: {told}");
+                }
+            }
+        },
+    );
+}
+
 /// A header of the start 1, bound to a start record of this text: the cases that arm beside a record read no
 /// start record, and the cases that hold a record to its start state the digest of the record they lay.
 const START_RECORD: &[u8] = b"the record of the start 1";

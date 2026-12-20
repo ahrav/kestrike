@@ -1335,7 +1335,8 @@ fn start_command(var: Var<'_>) -> i32 {
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
 /// [`Given::launching`] refuses a variable, the timeout's among them, where the instant is `late` and no timeout
-/// is given, and where [`ahead_of_launch`] refuses the crash. The start observes the
+/// is given, where [`untimed_hold`] refuses the timeout beside a word that arms the writes record, and where
+/// [`ahead_of_launch`] refuses the crash. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1360,6 +1361,9 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    if let Err(why) = untimed_hold(var, &crash) {
+        return usage(&why);
+    }
     let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
@@ -1374,6 +1378,39 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
             behind_launch(exit, exercise, &crash)
         },
     )
+}
+
+/// `untimed_hold` holds a start to the one rule between the driver's I/O timeout and the writes record: a
+/// start that was given the timeout of [`late::TIMEOUT`] names no state of the write path. Under the event
+/// arm such a word arms the writes record, and the tenure that begins the record holds the first write the
+/// word names ([`holding`]); the read at the hold waits on the driver alone, under no bound. A tenure that
+/// was given a timeout runs under the late adapter, whose driver takes that timeout ([`under_timeout`]), so
+/// the pair would stand the hold's wrapper inside a driver that was started with the timeout, and no tenure
+/// is specified for that. The rule reads the two settings and no record of the state directory: it refuses
+/// the word in every start of the cycle, a start behind the record's first tenure among them, and stands
+/// ahead of the start's bind and of its first read of the state directory.
+///
+/// A start that was given no timeout passes, and so does one whose words name no state to [`named`]: an
+/// unset or empty word, a word of a crash's instant, and every word under the control arm. A word that
+/// [`named`] refuses passes here as well and is left to [`worded`], which refuses it with its own line.
+///
+/// # Errors
+///
+/// `untimed_hold` returns one line that names the timeout's variable, the instant's variable and the word.
+pub(super) fn untimed_hold(var: Var<'_>, crash: &Given) -> Result<(), String> {
+    if crash.timeout_us.is_none() {
+        return Ok(());
+    }
+    let Ok(Some(state)) = named(var) else {
+        return Ok(());
+    };
+    Err(format!(
+        "{}: a start takes no timeout beside the word {} of {}: the word arms the writes record, whose hold \
+         reads through the driver under no bound",
+        late::TIMEOUT,
+        state.name(),
+        Reader::name(instant::INSTANT),
+    ))
 }
 
 /// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.

@@ -146,7 +146,11 @@ the value with a word of the nine read as absent, so it names
 no crash; the reader of the nine reads an empty word and a word of the crash's list as no state. The two
 lists share no word, and a case walks both as they stand and holds each word to exactly one reader. So a
 command arms the writes record or a crash's hold, never both, hands its owner's unit the settings of that one
-reader alone, and ends at that first read for a word of neither list, with the one refusal the table states.
+reader alone, and ends at that first read for a word of neither list, with the one refusal the table states;
+a timeout given beside a word of the writes record is refused: a `start` that is given
+`KESTRIKE_FIS_TIMEOUT_US` and, under `event`, a word of the nine that this kind takes exits 2 ahead of its
+bind, with a line that names the timeout's variable and the word, since the read at a hold is specified with
+no bound.
 A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
 of the nine with that reader's line.
 
