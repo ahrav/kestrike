@@ -702,11 +702,13 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
 /// is adopted and nothing is written (row one). The same flag with no entry fences as a saturated page (row two),
 /// and the same interval with the flag clear fences as an interval (row three). Under the fence of a tenure later
 /// than the successor, the refused page answers as a newer fence, ahead of the form check (row four), and under the
-/// successor's own fence it refuses as row one does (row five). The two rows that refuse as malformed run last,
-/// row one first.
+/// successor's own fence it refuses as row one does (row five), as the flag beside two intervals does (row six).
+/// The three rows that refuse as malformed run last, row one first. Behind each refused row a fresh fencing of the
+/// successor fences every page in one call, which returns the row's refusal and writes no page.
 #[test]
 fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
     let held = entry(0, 5, 9);
+    let two = [held, entry(0, 11, 12)];
     let (lower, own, above) = (earlier().get(), later().get(), next().get());
     let malformed = Err(Withdraw::Malformed { page: 0 });
     let newer = Err(Withdraw::NewerFence {
@@ -722,6 +724,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
         ("row four", above, true, &[held][..], newer, &[][..]),
         ("row one", lower, true, &[held][..], malformed, &[][..]),
         ("row five", own, true, &[held][..], malformed, &[][..]),
+        ("row six", lower, true, &two[..], malformed, &[][..]),
     ] {
         let store = seeded();
         let mut client = process(&store, &MemLog::default());
@@ -771,6 +774,20 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
             answer,
             "{row}: the next page"
         );
+        if answer.is_err() {
+            let unwritten = [commits(&store, 0), commits(&store, 1)];
+            let mut batch = process(&store, &MemLog::default());
+            assert_eq!(
+                unfenced(&later()).fence_all(&mut batch),
+                answer,
+                "{row}: the fence of every page"
+            );
+            assert_eq!(
+                [commits(&store, 0), commits(&store, 1)],
+                unwritten,
+                "{row}: the fence of every page writes none"
+            );
+        }
     }
 }
 
