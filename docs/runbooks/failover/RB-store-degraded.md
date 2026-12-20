@@ -230,9 +230,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   recorded unit's state once more, `systemctl is-active kestrike-reconciler`, with its read time. A unit that
   this step left stopped and that reads `active`, `activating` or `reloading` at that read was started behind
   this step's record: stop it again, `sudo systemctl stop kestrike-reconciler`, and record that read and that
-  stop. The Rollback goes by the state recorded ahead of the first stop and not by this later read: a unit that
-  read `inactive`, `failed` or `deactivating` there stays stopped behind the rollback, also where the second
-  stop ended a run. The Rollback starts no unit that a record of another run of step R1 still holds. This later
+  stop. The Rollback goes by the state recorded ahead of the first stop and not by this later read. This later
   read is the last read of the Action in this run of step R1, and it shows a start only where the unit still
   runs at it: a start behind the record whose unit has stopped again ahead of this read, and a start that lands
   behind this read, are caught by no read of that Action and by no read of RB-control-plane step 3.
@@ -245,8 +243,13 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
   `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
-  pending (`Restart=always` leaves the unit `activating` between two runs). A unit that read `inactive`, `failed`
-  or `deactivating` stays as it was: it ran nothing for this step to stop. On a detected entry there is none: the
+  pending (`Restart=always` leaves the unit `activating` between two runs). The rollback starts such a unit only
+  where no record of another run of step R1 still holds it, read from step R1's evidence immediately ahead of
+  the start as [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read it; a unit that such a
+  record still holds stays stopped, the rollback's record names it among the units it left as they were, and
+  RB-control-plane step 3 applies to it once no record of step R1 holds it. A unit that read `inactive`, `failed`
+  or `deactivating` stays as it was: this step's first stop ended no run of it, and it stays stopped behind the
+  rollback also where the Action's second stop ended a run of it. On a detected entry there is none: the
   name points at the table after the event, and the unit stays stopped.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
