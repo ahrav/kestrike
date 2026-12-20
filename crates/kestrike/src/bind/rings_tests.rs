@@ -10,16 +10,21 @@ use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{
-    Fixture, RELEASE, Slots, TRACER, hold_ring, make_fifo, release, ring_info, ring_info_listing,
+    Fixture, RELEASE, Slots, TRACER, hold_ring, listened, make_fifo, release, ring_info,
+    ring_info_listing,
 };
-use super::identity::IdentityError;
+use super::host::CHUNK;
+use super::identity::{IdentityError, ring_label};
+use super::reading_label_tests::printed;
 use super::rings::{Kernel, registered_files};
+use super::walk::Unanswered;
 use crate::exact_child;
 
 /// Bounds the case's fresh child, which runs two threads and three ring
@@ -186,6 +191,51 @@ fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() 
     }
 }
 
+/// A release candidate of Linux 6.15 can precede the change that put the
+/// count under the ring's lock, so a count above zero with no slot line
+/// reads there as a table listed short, whatever the candidate's number
+/// and however a distribution spells it: the ring is read again up to its
+/// bound and the reading refuses under the rings' reads label, where
+/// reading the count as a whole, empty table would admit a table the
+/// kernel listed short. The same record is a whole, empty table on 6.15
+/// itself, on a build of it whose local version holds `rc` ahead of no
+/// digit, and on every later release, a candidate among them.
+#[test]
+fn a_count_alone_on_a_release_candidate_of_6_15_is_a_table_listed_short() {
+    const COUNT_ALONE: &str = "UserFiles:\t1\nUserBufs:\t0\nPollList:\n";
+    let registered = |osrelease: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.file("proc/sys/kernel/osrelease", &format!("{osrelease}\n"));
+        hold_ring(&fixture, "4242", 5, COUNT_ALONE);
+        fixture.host.registered_through(|_| true, false)
+    };
+    for candidate in [
+        "6.15.0-rc6",
+        "6.15.0-rc1",
+        "6.15.0-rc7",
+        "6.15.0-0.rc6.51.fc43.aarch64",
+        "6.15.0-061500rc6-generic",
+    ] {
+        let refused = registered(candidate);
+        assert_eq!(refused, Err(Unanswered::Reads), "{candidate}");
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned()),
+            "{candidate}"
+        );
+    }
+    for whole in [
+        "6.15.0",
+        "6.15.0-1-aws",
+        "6.15.2-arch1-1",
+        "6.16.1",
+        "6.18.0-rc2",
+        "7.0.0",
+    ] {
+        assert_eq!(registered(whole), Ok(Vec::new()), "{whole}");
+    }
+}
+
 /// The release that tells whether a count alone shows a table whole is read
 /// at `proc/sys/kernel/osrelease`. A mount the mount table lists at that
 /// path shows its own text there, here a release that counts under the
@@ -211,7 +261,7 @@ fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     );
     assert_eq!(
         checked("tmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n"),
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("processes-covered")),
         "a covered release admitted"
     );
 }
@@ -264,7 +314,7 @@ fn a_round_keeps_each_matching_name_once_and_no_other_name() {
         &mut BTreeSet::new(),
         &mut kept,
     );
-    assert_eq!(round, Some(()));
+    assert_eq!(round, Ok(()));
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     assert_eq!(kept, ["nvme1n1"]);
 }
@@ -447,8 +497,13 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
     );
     assert_eq!(
         checked,
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("rings-passes")),
         "a ring that moved during every pass, {moves} times"
+    );
+    assert_eq!(
+        checked.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=rings-passes".to_owned()),
+        "the line the tool prints for the check's refusal"
     );
 }
 
@@ -584,7 +639,7 @@ fn a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_
     );
     assert_eq!(
         checked,
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("rings-passes")),
         "a table whose rings changed numbers in each of {passes} passes"
     );
 }
@@ -605,7 +660,7 @@ fn a_ring_of_a_process_under_a_reused_id_is_read() {
     let first = fixture
         .host
         .ring_round(kernel, &namespace, &mut seen, &mut kept);
-    assert_eq!(first, Some(()));
+    assert_eq!(first, Ok(()));
     assert!(
         kept.is_empty(),
         "premise: the first process's ring is empty"
@@ -616,7 +671,7 @@ fn a_ring_of_a_process_under_a_reused_id_is_read() {
     let second = fixture
         .host
         .ring_round(kernel, &namespace, &mut seen, &mut kept);
-    assert_eq!(second, Some(()));
+    assert_eq!(second, Ok(()));
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     assert_eq!(kept, ["nvme1n1"]);
 }
@@ -646,11 +701,272 @@ fn a_process_without_a_start_tick_under_an_id_listed_without_one_fails_the_pass(
     );
     fs::remove_file(fixture.host.proc.join("4242/task/4242/stat")).unwrap();
     let mut seen = BTreeSet::new();
-    assert_eq!(round(&mut seen), registered, "one listing without a tick");
-    assert_eq!(round(&mut seen), None, "a second listing without a tick");
+    assert_eq!(
+        round(&mut seen).ok(),
+        registered,
+        "one listing without a tick"
+    );
+    assert_eq!(
+        round(&mut seen),
+        Err(Unanswered::Unread),
+        "a second listing without a tick"
+    );
     assert_eq!(fixture.host.registered(namespace), None);
     fixture.thread_started(4242, 4242, 9);
-    assert_eq!(round(&mut seen), registered, "a process with a tick");
-    assert_eq!(round(&mut seen), Some(Vec::new()), "the same process");
+    assert_eq!(round(&mut seen).ok(), registered, "a process with a tick");
+    assert_eq!(round(&mut seen), Ok(Vec::new()), "the same process");
     assert_eq!(seen.len(), 2);
+}
+
+/// A ring whose `fdinfo` shows a count and no slot at every read may hide
+/// the namespace, so the ring pass reads it again up to its bound on the
+/// reads of one ring and then has no answer. The check prints that cause
+/// under the rings' reads label.
+#[test]
+fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
+    let fixture = Fixture::new(4096);
+    let unlisted = ring_info(&["a", "b"]).replace("    0: a\n    1: b\n", "");
+    assert_eq!(
+        registered_files(&unlisted, false),
+        None,
+        "premise: the text lists the table short"
+    );
+    hold_ring(&fixture, "4242", 5, &unlisted);
+    for closing in [false, true] {
+        let refused = fixture.host.registered_through(|_| true, closing);
+        assert_eq!(refused, Err(Unanswered::Reads), "closing passes: {closing}");
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned())
+        );
+    }
+}
+
+/// A ring whose `fdinfo` is missing while its descriptor's link still
+/// reads as a ring's is a ring whose table no pass read, so every pass
+/// over its task's table counts as moved, and the reading refuses at its
+/// bound of passes under the rings' passes label, with closing passes and
+/// without. A reading that took the missing record for a ring that had
+/// vanished would answer without the ring's table, which here holds the
+/// namespace. Controls: with the link gone as well, the ring has left the
+/// table and the reading answers without it; and a record that is missing
+/// in one pass and stands in the next is read with its names. For the
+/// second control the table holds two rings: the predicate writes the
+/// record of the ring listed first as the pass reads the ring listed
+/// behind it, so that record is missing through the first pass alone.
+#[test]
+fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes_label() {
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+    assert_eq!(
+        fixture.host.registered_through(|_| true, false),
+        Ok(vec!["nvme1n1".to_owned()]),
+        "premise: the ring's table is read while its record stands"
+    );
+    fs::remove_file(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+    for closing in [false, true] {
+        let refused = fixture.host.registered_through(|_| true, closing);
+        assert_eq!(
+            refused,
+            Err(Unanswered::Passes),
+            "a ring's link with no record, closing passes: {closing}"
+        );
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-passes".to_owned())
+        );
+    }
+    fs::remove_file(fixture.host.proc.join("4242/fd/5")).unwrap();
+    for closing in [false, true] {
+        assert_eq!(
+            fixture.host.registered_through(|_| true, closing),
+            Ok(Vec::new()),
+            "control: a ring that left the table with its record, closing passes: {closing}"
+        );
+    }
+
+    let fixture = Fixture::new(4096);
+    for fd in [5, 9] {
+        hold_ring(&fixture, "4242", fd, &ring_info(&["listed-behind"]));
+    }
+    let listed: Vec<String> = fs::read_dir(fixture.host.proc.join("4242/fd"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        .collect();
+    let [first, _behind] = <[String; 2]>::try_from(listed).unwrap();
+    let record = fixture.host.proc.join("4242/fdinfo").join(first);
+    fs::remove_file(&record).unwrap();
+    let written = AtomicBool::new(false);
+    let appearing = |name: &str| {
+        if name == "listed-behind" && !written.swap(true, Ordering::SeqCst) {
+            assert!(
+                !record.exists(),
+                "premise: the record is missing as the pass reads the ring behind it"
+            );
+            fs::write(&record, ring_info(&["listed-first"])).unwrap();
+        }
+        true
+    };
+    assert_eq!(
+        fixture.host.registered_through(appearing, false),
+        Ok(vec!["listed-behind".to_owned(), "listed-first".to_owned()]),
+        "control: a record that is missing in one pass and stands in the next"
+    );
+    assert!(
+        written.load(Ordering::SeqCst),
+        "premise: a pass read the ring listed behind the missing record"
+    );
+}
+
+/// The call on a ring's open record that [`missing_behind_its_open`] fails.
+#[derive(Clone, Copy, Debug)]
+enum Missing {
+    /// The query of the open file's type.
+    Type,
+    /// A read of a piece of the record.
+    Read,
+    /// Neither call.
+    Nothing,
+}
+
+/// Runs `body` as [`listened`] does, with a listener that judges two kinds
+/// of call: a query of an open descriptor's own attributes, and a read of
+/// [`CHUNK`] bytes, the piece a ring's record is read through. The call
+/// `missing` names fails with `ENOENT` where its descriptor is open on
+/// `record`, a path as the kernel shows it; every other reported call
+/// runs. Returns `body`'s value and the count of calls failed so.
+fn missing_behind_its_open<T: Send>(
+    record: &Path,
+    missing: Missing,
+    body: impl FnOnce() -> T + Send,
+) -> (T, usize) {
+    let word = |value: i64| u32::try_from(value).expect("a word of the filter");
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
+    };
+    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    // The system call's number is the first word of `seccomp_data`. The
+    // third argument, the flags of `statx` and the count of `read`, starts
+    // at byte 32, and its low word stands there on a little-endian host.
+    let third = if cfg!(target_endian = "big") { 36 } else { 32 };
+    let piece = i64::try_from(CHUNK).expect("a piece's length");
+    let filter = [
+        load(0),
+        jump(libc::BPF_JEQ, word(libc::SYS_statx), 0, 2),
+        load(third),
+        jump(libc::BPF_JSET, word(libc::AT_EMPTY_PATH.into()), 4, 3),
+        jump(libc::BPF_JEQ, word(libc::SYS_read), 0, 2),
+        load(third),
+        jump(libc::BPF_JEQ, word(piece), 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let named = match missing {
+        Missing::Type => Some(libc::SYS_statx),
+        Missing::Read => Some(libc::SYS_read),
+        Missing::Nothing => None,
+    };
+    let mut failed = 0;
+    let value = listened(&filter, body, |call| {
+        // Either call names its descriptor as its first argument.
+        let on_record = Some(libc::c_long::from(call.nr)) == named
+            && i32::try_from(call.args[0]).is_ok_and(|fd| {
+                fs::read_link(format!("/proc/self/fd/{fd}")).is_ok_and(|open| open == record)
+            });
+        on_record.then(|| {
+            failed += 1;
+            libc::ENOENT
+        })
+    });
+    (value, failed)
+}
+
+/// A ring's record can be missing behind an open that succeeded: the query
+/// of the open file's type, or a read of it, answers `ENOENT`, as procfs
+/// can for a descriptor that closed behind the open. Either reaches the
+/// reading as a missing record, and while the ring's link stands no pass
+/// read the ring's table, so the reading refuses at its bound of sixteen
+/// passes under the rings' passes label. The record here stands and holds
+/// the namespace, and a listener fails the one call on it with `ENOENT`
+/// in the kernel's place, once in each pass. Control: under the same
+/// listener with neither call failed, the reading reads the record.
+#[test]
+fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let reading = || fixture.host.registered_through(|_| true, false);
+            let read = Ok(vec!["nvme1n1".to_owned()]);
+            assert_eq!(
+                missing_behind_its_open(&record, Missing::Nothing, reading),
+                (read, 0),
+                "control: the record under a listener that fails no call"
+            );
+            let rows = [Missing::Type, Missing::Read]
+                .map(|missing| missing_behind_its_open(&record, missing, reading));
+            assert_eq!(
+                rows,
+                [(Err(Unanswered::Passes), 16), (Err(Unanswered::Passes), 16)],
+                "the reading and the calls failed, where the type query is missing and where a \
+                 read is"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Passes)),
+                "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
+    );
+}
+
+/// A run of the ring pass whose every round lists a process no earlier
+/// round listed does not settle, so the pass fails once the run has made
+/// its sixteen listings, and the check prints that cause under the rings'
+/// listing label. The predicate here enters one more process, with a ring
+/// of its own, as the pass reads the ring of the newest one: the listing
+/// that named that process has ended by then, so the next round lists it.
+#[test]
+fn a_run_whose_every_round_lists_a_new_process_refuses_under_the_listing_label() {
+    let fixture = Fixture::new(4096);
+    let hold = |process: u32| {
+        let registered = format!("held-{process}");
+        hold_ring(
+            &fixture,
+            &(4242 + process).to_string(),
+            5,
+            &ring_info(&[&registered]),
+        );
+    };
+    hold(0);
+    let newest = AtomicU32::new(0);
+    let entering = |name: &str| {
+        let read: u32 = name.strip_prefix("held-").unwrap().parse().unwrap();
+        if (newest.compare_exchange(read, read + 1, Ordering::SeqCst, Ordering::SeqCst)).is_ok() {
+            hold(read + 1);
+        }
+        false
+    };
+    let refused = fixture.host.registered_through(entering, false);
+    assert_eq!(refused, Err(Unanswered::Listing));
+    assert_eq!(
+        newest.load(Ordering::SeqCst),
+        16,
+        "premise: each of the run's sixteen rounds read one new process"
+    );
+    assert_eq!(
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-listing".to_owned())
+    );
 }

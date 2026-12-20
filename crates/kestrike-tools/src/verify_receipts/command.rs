@@ -17,7 +17,7 @@ use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_rece
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
-use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
+use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
 use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
@@ -299,10 +299,15 @@ fn relative(top: &Path, path: &Path) -> Text {
     Text::from_os(path.strip_prefix(top).unwrap_or(path).as_os_str())
 }
 
-struct Judged {
-    records: Vec<Value>,
-    refusals: Vec<Refused>,
-    receipt: Value,
+pub(super) struct Judged {
+    pub records: Vec<Value>,
+    pub refusals: Vec<Refused>,
+    pub receipt: Value,
+    /// The names the lane's run passed, each list under the target that reported it, as the
+    /// receipt derived from the evidence beside an imported one reads them. The receipt
+    /// itself lists the names under no target. Empty where the judgment derived no such
+    /// receipt: with no receipt path, for a checker's lane and for the barrier scan.
+    pub passed: Passed,
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
@@ -318,7 +323,7 @@ struct Judged {
 /// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
 ///    an imported receipt that differs from the derived one faults with a class other than
 ///    `Refusal`, it credits the derived receipt in its place.
-fn judged(
+pub(super) fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
     admission: Vec<Refused>,
@@ -346,6 +351,7 @@ fn judged(
     let mut imported_refusals = Vec::new();
     let mut scanned = Vec::new();
     let mut fallback = None;
+    let mut passed = Passed::new();
     let receipt = match receipt_path {
         Some(path) => {
             let mut receipt = imported(path)?;
@@ -386,7 +392,11 @@ fn judged(
                         }
                         derived.into_receipt()
                     }
-                    None => build_receipt(&run, evidence)?,
+                    None => {
+                        let (receipt, by_target) = derived(&run, evidence)?;
+                        passed = by_target;
+                        receipt
+                    }
                 };
                 if !same_json(&without_ci(&receipt), &without_ci(&derived)) {
                     imported_refusals.push(unbound(
@@ -433,6 +443,7 @@ fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            passed,
         });
     }
     let (records, refusals) = if !admission.is_empty() || word == "barriers" {
@@ -460,6 +471,7 @@ fn judged(
         records,
         refusals: all,
         receipt,
+        passed,
     })
 }
 
@@ -589,7 +601,7 @@ fn lane_refusal(refusal: Refusal) -> Refused {
     }
 }
 
-fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
+pub(super) fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
     let (refusals, _) = checkout.admission()?;
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
