@@ -4651,7 +4651,7 @@ fn uncharged_removed_superseder(hidden: Hidden) {
     assert_eq!(
         (fourth.evicted, fourth.published, fourth.refusal),
         (true, true, None),
-        "with the bound's term dropped the fourth tenure's removal of key 50 is recorded, and the tenure \
+        "with the unit check skipped the fourth tenure's removal of key 50 is recorded, and the tenure \
          acknowledges the wide fill"
     );
     let wide =
@@ -5083,7 +5083,7 @@ fn a_fill_that_the_superseded_units_refuse_while_the_superseding_fill_stands_is_
     assert_eq!(
         (seen.third.published, seen.third.refusal),
         (true, None),
-        "with the bound's term dropped the third tenure acknowledges the wide fill"
+        "with the unit check skipped the third tenure acknowledges the wide fill"
     );
     judge_superseded_charge(&seen.third, 1, "third");
     assert_eq!(
