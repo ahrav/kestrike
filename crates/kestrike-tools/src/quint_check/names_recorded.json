@@ -13,7 +13,7 @@
 ["session", "reach-witnessConfirmRepeat"],
 ["session", "reach-witnessConfirmStale"],
 ["session", "reach-witnessReadyRepeat"],
-["session", "reach-witnessReadyStale"],
+["session", "reach-witnessReadyBehindRepeat"],
 ["session", "reach-witnessClientActivation"],
 ["session", "reach-witnessReadyMismatch"],
 ["session", "reach-witnessOwnerData"],

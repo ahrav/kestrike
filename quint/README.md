@@ -17,11 +17,24 @@ last issued, a bootstrap-sequence floor for the active session's client nonce
 and one for the most recent other nonce, and the nonce the last activation
 displaced. The client keeps its boot nonce, its last bootstrap sequence, its
 pending and active handshakes, the CONFIRM repeats it sent for the pending
-one and whether an opening is under way. These fields and their handler rules
+one, the bootstrap sequence of that handshake's first CONFIRM and whether an
+opening is under way. These fields and their handler rules
 follow the session table in `crates/kestrike/src/net/session.rs` and the
 client endpoint in `crates/kestrike/src/net/client.rs`; the session
 table's caps, send sequences and replay windows are the scope of that crate's
 tests.
+
+A client takes a CHALLENGE that echoes its last bootstrap sequence. A READY
+activates the pending handshake it names where it echoes a sequence from
+that handshake's first CONFIRM through the last one sent: any CONFIRM of the
+handshake, one the client has since repeated among them. The session table
+reads the first CONFIRM's sequence as its bootstrap count less the
+handshake's CONFIRM repeats. The model keeps that sequence as a value of its
+own, since relabelling by rank keeps the order of sequences and not their
+differences. Every READY that names a client's pending handshake answers one
+of that handshake's CONFIRMs, so at the lane's constants the model reaches no
+READY that the handler refuses as stale; `witnessReadyBehindRepeat` is the
+reach of a READY to a CONFIRM since repeated.
 
 The client's retry repeats the pending CONFIRM at most `REPEATS` times and
 then sends a fresh HELLO, which matches `CONFIRM_REPEATS` and the client
@@ -60,7 +73,10 @@ two.
   rank among the values in use, sequences per peer and client nonce and
   epochs per peer. The handlers compare these values only for equality and
   order and create new ones above every value in use, so the relabelled
-  system has the same behaviors and finitely many states.
+  system has the same behaviors and finitely many states. A client's first
+  CONFIRM sequence can leave the values in use while its handshake stands
+  pending; it is relabelled by the count of values in use below it, which
+  keeps its order against each of them and changes no other rank.
 - A re-key drops every frame in flight, since the new keys refuse frames
   sealed under the old ones.
 - Data frames are checked for the session they name.
@@ -120,12 +136,16 @@ reach each one.
 | `mutant-step-drops-reboot` | A `step` that never reboots a client completes the exhaustive check of `not(witnessReboot)` without a violation, the outcome that `reach-witnessReboot` refuses. |
 
 The runner stops a case at 1100 seconds. `safety` alone declares its own
-deadline, 5400 seconds: its search generates 184,286,174 states, 24,353,796
-of them distinct, and took 2,561 seconds with eight workers on a 128-core AMD
-EPYC 9R14 host. On the CI runner, with eight workers under a four-CPU quota,
-the search generated 3.7 and 3.8 million states a minute through its first 18
-minutes in two scheduled runs, against 4.6 million on that host, which puts a
-complete search there near 53 minutes.
+deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
+of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
+Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
+and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
+Node.js v24.22.3. An earlier search of this model, of 184,286,174 states,
+took 2,561 seconds with eight workers on a 128-core AMD EPYC 9R14 host. On
+the CI runner, with eight workers under a four-CPU quota, that search
+generated 3.7 and 3.8 million states a minute through its first 18 minutes in
+two scheduled runs, against 4.6 million on that host; at that rate the
+present count puts a complete search there near 56 minutes.
 
 Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:

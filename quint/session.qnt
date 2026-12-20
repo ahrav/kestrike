@@ -14,8 +14,15 @@
 // floor for the active session's client nonce and for the most recent other
 // nonce, and the nonce the last activation displaced. A client keeps its
 // boot nonce, its last bootstrap sequence, its pending and active
-// handshakes, the CONFIRM repeats it sent for the pending one and whether an
-// opening is under way.
+// handshakes, the CONFIRM repeats it sent for the pending one, the bootstrap
+// sequence of that handshake's first CONFIRM and whether an opening is under
+// way. A READY activates the pending handshake it names where it echoes a
+// sequence from that first CONFIRM's through the last one sent: any CONFIRM
+// of the handshake, one the client has since repeated among them. The
+// session table reads the first CONFIRM's sequence as its bootstrap count
+// less the handshake's CONFIRM repeats; the model keeps the sequence itself,
+// since relabelling by rank keeps the order of sequences and not their
+// differences.
 // Its retry repeats the pending CONFIRM at most `REPEATS` times and then
 // sends a fresh HELLO; a negative `REPEATS` repeats it without bound, which
 // is the broken variant.
@@ -25,7 +32,10 @@
 //   rank among the values in use: sequences per peer and client nonce,
 //   epochs per peer. The handlers compare these values only for equality
 //   and order and create new ones above every value in use, so the
-//   relabelled system has the same behaviors and finitely many states.
+//   relabelled system has the same behaviors and finitely many states. A
+//   client's first CONFIRM sequence can leave the values in use while its
+//   handshake stands pending; it is relabelled by the count of values in use
+//   below it, which keeps its order against each of them.
 // - The owner keeps one boot, so its nonce is fixed within a key epoch, and
 //   a re-key drops every frame in flight, because the receiver's new keys
 //   refuse frames sealed under the old ones. Data frames are checked for the
@@ -68,6 +78,9 @@ module session {
     pending: Option[Handshake],
     active: Option[Handshake],
     repeats: int,
+    // The bootstrap sequence of the pending handshake's first CONFIRM, 0 with
+    // none pending.
+    first: int,
     // Whether an opening is under way: the client resends its bootstrap
     // frame until a READY activates the handshake it opened.
     opening: bool,
@@ -99,6 +112,9 @@ module session {
     pendingDisplaced: bool,
     restart: bool,
     pendingForeign: bool,
+    // Whether an activating READY echoed a CONFIRM the client had since
+    // repeated.
+    behindRepeat: bool,
   }
 
   var s: State
@@ -107,7 +123,7 @@ module session {
   pure val noEvent: Event = {
     act: "init", peer: "", frame: None, verdict: "", changed: false,
     namedActive: false, binds: false, replaced: "", pendingDisplaced: false, restart: false,
-    pendingForeign: false,
+    pendingForeign: false, behindRepeat: false,
   }
 
   pure def names(h: Option[Handshake], f: Frame): bool = match h {
@@ -233,17 +249,18 @@ module session {
       else if (c.sent == 0 or f.seq != c.sent) (st, { ...ev, verdict: "stale" })
       else
         val h = { epoch: f.epoch, client: c.nonce }
-        val after = { ...c, sent: c.sent + 1, pending: Some(h), repeats: 0 }
+        val after = { ...c, sent: c.sent + 1, pending: Some(h), repeats: 0, first: c.sent + 1 }
         val confirm = { kind: "confirm", peer: f.peer, toOwner: true, client: c.nonce, epoch: f.epoch, seq: c.sent + 1 }
         (send({ ...st, clients: st.clients.set(f.peer, after) }, confirm), { ...ev, verdict: "accepted" })
     else if (f.kind == "ready")
       if (names(c.active, f)) (st, { ...ev, verdict: "repeat" })
       else if (not(names(c.pending, f))) (st, { ...ev, verdict: "mismatch" })
-      else if (f.seq != c.sent) (st, { ...ev, verdict: "stale" })
+      else if (f.seq == 0 or f.seq < c.first or f.seq > c.sent) (st, { ...ev, verdict: "stale" })
       else
-        val after = { ...c, active: c.pending, pending: None, opening: false }
+        val after = { ...c, active: c.pending, pending: None, first: 0, opening: false }
         ({ ...st, clients: st.clients.set(f.peer, after) },
-         { ...ev, verdict: "activated", binds: st.owner.get(f.peer).active == c.pending })
+         { ...ev, verdict: "activated", binds: st.owner.get(f.peer).active == c.pending,
+           behindRepeat: f.seq < c.sent })
     else
       val admitted = names(c.active, f)
       (st, { ...ev, verdict: if (admitted) "accepted" else "mismatch" })
@@ -268,7 +285,7 @@ module session {
   // activates a new one.
   pure def sendHello(st: State, peer: str, c: Client): State =
     val hello = { kind: "hello", peer: peer, toOwner: true, client: c.nonce, epoch: 0, seq: c.sent + 1 }
-    send({ ...st, clients: st.clients.set(peer, { ...c, sent: c.sent + 1, pending: None }) }, hello)
+    send({ ...st, clients: st.clients.set(peer, { ...c, sent: c.sent + 1, pending: None, first: 0 }) }, hello)
 
   // Relabelling of sequences and epochs by rank, 0 kept as 0.
 
@@ -315,7 +332,9 @@ module session {
     val clients = CLIENTS.mapBy(p =>
       val c = st.clients.get(p)
       val e = epochs(st, p)
-      { ...c, sent: rank(seqs(st, p, c.nonce), c.sent), pending: relabel(c.pending, e), active: relabel(c.active, e) })
+      val q = seqs(st, p, c.nonce)
+      { ...c, sent: rank(q, c.sent), first: rank(q, c.first), pending: relabel(c.pending, e),
+        active: relabel(c.active, e) })
     val net = st.net.keys().map(f =>
       ({ ...f, epoch: rank(epochs(st, f.peer), f.epoch), seq: rank(seqs(st, f.peer, f.client), f.seq) },
        st.net.get(f))).setToMap()
@@ -341,7 +360,7 @@ module session {
       owner: CLIENTS.mapBy(_ => { pending: None, active: None, issued: 0, activeFloor: None,
                                   otherFloor: None, displaced: None }),
       clients: CLIENTS.mapBy(_ => { nonce: { boot: 0, key: 0 }, sent: 0, pending: None, active: None, repeats: 0,
-                                    opening: true }),
+                                    first: 0, opening: true }),
       net: Map(),
       stable: false,
       rekeys: 0,
@@ -442,7 +461,7 @@ module session {
     s.clients.get(peer).nonce.boot + 1 < BOOTS,
     val c = s.clients.get(peer)
     val after = { nonce: { ...c.nonce, boot: c.nonce.boot + 1 }, sent: 0, pending: None, active: None, repeats: 0,
-                  opening: true }
+                  first: 0, opening: true }
     commit({ ...s, faults: s.faults + 1, clients: s.clients.set(peer, after) }, { ...noEvent, act: "reboot", peer: peer }),
   }
 
@@ -462,7 +481,7 @@ module session {
       owner: CLIENTS.mapBy(p => { ...s.owner.get(p), pending: None, active: None }),
       clients: CLIENTS.mapBy(p =>
         val c = s.clients.get(p)
-        { ...c, nonce: { ...c.nonce, key: key }, pending: None, active: None, repeats: 0, opening: true }),
+        { ...c, nonce: { ...c.nonce, key: key }, pending: None, active: None, repeats: 0, first: 0, opening: true }),
     }, { ...noEvent, act: "rekey" }),
   }
 
@@ -555,7 +574,9 @@ module session {
   val witnessConfirmRepeat = delivered(last, "confirm", "repeat")
   val witnessConfirmStale = delivered(last, "confirm", "stale")
   val witnessReadyRepeat = delivered(last, "ready", "repeat")
-  val witnessReadyStale = delivered(last, "ready", "stale")
+  // A READY that echoes a CONFIRM the client has since repeated activates
+  // the client.
+  val witnessReadyBehindRepeat = delivered(last, "ready", "activated") and last.behindRepeat
   val witnessClientActivation = delivered(last, "ready", "activated")
   val witnessReadyMismatch = delivered(last, "ready", "mismatch")
   val witnessOwnerData = last.act == "deliverToOwner" and delivered(last, "data", "accepted")

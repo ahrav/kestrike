@@ -19,7 +19,7 @@
       "inputs": [
         [
           "session.qnt",
-          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+          "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7"
         ],
         [
           "case.qnt",
@@ -74,7 +74,7 @@
       "inputs": [
         [
           "session.qnt",
-          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+          "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7"
         ],
         [
           "case.qnt",
@@ -328,7 +328,7 @@
       "witnessConfirmRepeat",
       "witnessConfirmStale",
       "witnessReadyRepeat",
-      "witnessReadyStale",
+      "witnessReadyBehindRepeat",
       "witnessClientActivation",
       "witnessReadyMismatch",
       "witnessOwnerData",
@@ -801,7 +801,7 @@
         "safety",
         "staleChangesNothing"
       ],
-      "sha256": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+      "sha256": "6afa43dec76b9e9caa2d601390c7fffd0c3fa7d5339d1df10478c0480eaef2a7"
     },
     "settle.qnt": {
       "properties": [

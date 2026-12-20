@@ -11,7 +11,7 @@ use super::*;
 use crate::json::{self, Object, Value};
 
 /// The digest covers the whole text of the names recording, its JSON whitespace included.
-const NAMES_SHA256: &str = "513f468a503759697533428737807736f5bfe68823b40080e86e7bfcdfc7f4f1";
+const NAMES_SHA256: &str = "191d76b0f6e908ac09bbe3407a68b6744dc9c5e4ab16a2ff65af638222b33700";
 
 fn pinned(text: &str) -> Result<&str, String> {
     let whole = crate::python::hexdigest(text.as_bytes());

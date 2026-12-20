@@ -55,7 +55,7 @@ fn mutants() -> [CaseFields; 8] {
         "activationBinds",
         concat!(
             "      else if (not(names(c.pending, f))) (st, { ...ev, verdict: \"mismatch\" })\n",
-            "      else if (f.seq != c.sent) (st, { ...ev, verdict: \"stale\" })\n"
+            "      else if (f.seq == 0 or f.seq < c.first or f.seq > c.sent) (st, { ...ev, verdict: \"stale\" })\n"
         ),
         "      else if (not(isSome(c.pending))) (st, { ...ev, verdict: \"mismatch\" })\n",
     );
