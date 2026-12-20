@@ -446,7 +446,7 @@ pub(crate) const DECLINED: [Candidate; 42] = [
         disposition: Disposition::Declined(NO_PROFILE),
     },
     Candidate {
-        function: "Locked::of",
+        function: "DirectoryLock::of",
         file: "soak/store.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` with the directory's path while another store value holds \
