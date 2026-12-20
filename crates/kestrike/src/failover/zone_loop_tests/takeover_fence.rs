@@ -47,7 +47,7 @@ fn listed(cell: &Cell, host: Host) -> bool {
     cell.listed(1).iter().any(|id| id == instance.as_str())
 }
 
-/// The fixture models shard 1's standby nomination as a report of one running takeover attempt.
+/// The fixture models shard 1's standby nomination as a report of a takeover attempt in `Running`.
 pub(super) fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
     nominating(&cell.shard(1), age_us)
 }
