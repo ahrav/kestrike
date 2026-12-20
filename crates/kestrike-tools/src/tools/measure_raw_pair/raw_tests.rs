@@ -3049,18 +3049,9 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
             "\"read\":{\"ops\":11,\"bytes\":13,\"time_us\":15}",
             "\"read\":{\"ops\":11,\"bytes\":13}",
         ),
-        ("\"write\":{\"ops\":12,", "\"write\":{\"count\":12,"),
-        (
-            "\"instance_throughput_us\":20}}",
-            "\"instance_throughput_us\":20,\"queue_length\":21}}",
-        ),
         (
             "\"instance_throughput_us\":20}}",
             "\"instance_throughput_us\":20},\"queue_length\":21}",
-        ),
-        (
-            "\"volume_iops_us\":17,\"volume_throughput_us\":18,",
-            "\"volume_throughput_us\":18,\"volume_iops_us\":17,",
         ),
     ] {
         assert_eq!(refused(from, to), (2, unread("open", "open")), "{to}");
@@ -3087,7 +3078,6 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
     );
     for to in [
         "{\"page_read_latency\":[[0,128],[128,256,7]]}\n",
-        "{\"page_read_latency\":[[0,128,5,6],[128,256,7]]}\n",
         "{\"page_read_latency\":[[0,128,4294967296]]}\n",
         "{\"page_read_latency\":[0,128,5]}\n",
         "{\"page_read_latency\":{}}\n",

@@ -897,14 +897,8 @@ impl<R: BufRead> Opened<R> {
     ///
     /// In a file that is `paged` the part's two readings of the statistics page stand around those lines, as
     /// [`paged`](Self::paged) reads them, with a look ahead of the first where [`look`](Self::look) finds
-    /// one. The stamps of those lines stand in the case's order: behind the part before and its close reading,
-    /// the look, the open reading's request and return, the part's begin; and behind the part's end, the close
-    /// reading's request. So a reading that returned a page stands outside every part's span. A look stands
-    /// only behind a close reading that gave no page, each part behind a part with a look holds one, and a
-    /// part with a look holds no reading that returned a page: behind a reading that did not return the raw
-    /// volume case asks no page and looks ahead of each later part. In a volume's file that is not `paged` a
-    /// page line ahead of the part or behind it is refused: a file holds both readings at every part or a page
-    /// line at none.
+    /// one, and their stamps and the look's place are held as the module's text states them. In a volume's
+    /// file that is not `paged` a page line ahead of the part or behind it is refused.
     fn part(
         &mut self,
         name: &'static str,
@@ -1031,11 +1025,8 @@ impl<R: BufRead> Opened<R> {
     }
 
     /// Reads one reading of the volume's statistics page, `at` the `open` or the `close` of the part `name`,
-    /// as the raw volume case writes it. A reading that returned a page is three lines:
-    /// `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,"time_us":N},"write":{...},"exceeded":{"volume_iops_us":N,"volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`,
-    /// then `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, each
-    /// of [`PAGE_BINS`] bins at the most. A reading that gave no page is the one line
-    /// `{"page":AT,"failed":REASON}`, whose reason holds a character or more. `looked` says that the part
+    /// in either form the module's text gives: the three lines of a reading that returned a page, or the one
+    /// line of a reading that gave none, whose reason holds a character or more. `looked` says that the part
     /// holds a look: beside one no reading returned a page.
     ///
     /// # Errors
