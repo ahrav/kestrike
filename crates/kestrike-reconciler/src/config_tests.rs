@@ -5,7 +5,7 @@ use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, DEBT_MAX_US, Field, TICK_US,
+    ConfigRefusal, Controller, DEBT_MAX_US, FENCE_PERIODS, Field, TICK_US,
 };
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
@@ -68,7 +68,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
         (Some(DEBT_MAX_US / 3 - 1), DEBT_MAX_US),
         (Some(DEBT_MAX_US / 3 + 1), DEBT_MAX_US + 3),
         (Some(DEBT_MAX_US), 3 * DEBT_MAX_US),
-        (Some(u64::MAX - 1), u64::MAX),
+        (Some(u64::MAX / FENCE_PERIODS), u64::MAX),
     ] {
         let path = scratch.config(|config| {
             if let Some(settle_us) = settle_us {
@@ -85,6 +85,17 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
             "{settle_us:?}"
         );
     }
+    let past = scratch.config(|config| {
+        config["detach_settle_us"] = json!(u64::MAX / FENCE_PERIODS + 1);
+    });
+    assert!(
+        matches!(
+            load(&past),
+            Err(ConfigError::Zone(ConfigRefusal::FenceBound))
+        ),
+        "{:?}",
+        load(&past).err()
+    );
 }
 
 #[test]

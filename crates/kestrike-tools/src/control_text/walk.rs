@@ -21,6 +21,9 @@ pub struct Scope {
     pub crate_name: OsString,
     pub root: &'static str,
     pub text: String,
+    /// Whether `text` is a file's from its first byte, as a crate's root and a module file are:
+    /// false for the body of an inline module alone, which starts behind the module's brace.
+    pub opens_file: bool,
 }
 
 fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
@@ -150,7 +153,7 @@ pub(super) fn scopes_with(
         let source = package.join("src");
         for (root, body) in crate_roots(&package)? {
             let first = Input::Body(body, source.clone(), source.join(root));
-            for text in walk(first, &names, declared)? {
+            for (text, opens_file) in marked(first, &names, declared, &mut |_| {})? {
                 scopes.push(Scope {
                     crate_name: package
                         .file_name()
@@ -158,6 +161,7 @@ pub(super) fn scopes_with(
                         .into(),
                     root,
                     text,
+                    opens_file,
                 });
             }
         }
@@ -235,14 +239,25 @@ pub(super) fn walk_with(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
+    let found = marked(first, names, declared, step)?;
+    Ok(found.into_iter().map(|(text, _)| text).collect())
+}
+
+/// `marked` gives each text of [`walk_with`] with the mark of [`Scope::opens_file`].
+fn marked(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Vec<(String, bool)>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
-    let mut pending = vec![(first, names)];
+    let mut pending = vec![(first, names, true)];
     let mut found = Vec::new();
-    while let Some((input, names)) = pending.pop() {
+    while let Some((input, names, opens_file)) = pending.pop() {
         let (body, directory, attr_dir, source) = match input {
             Input::Unknown => {
-                found.push(String::new());
+                found.push((String::new(), opens_file));
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
@@ -279,7 +294,7 @@ pub(super) fn walk_with(
             ));
         }
         let Some((&name, rest)) = names.split_first() else {
-            found.push(body);
+            found.push((body, opens_file));
             continue;
         };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
@@ -299,7 +314,7 @@ pub(super) fn walk_with(
                     directory: child_path(&directory, name),
                 },
             };
-            pending.push((child, rest));
+            pending.push((child, rest, !matches!(decl, Child::Inline(..))));
         }
     }
     Ok(found)

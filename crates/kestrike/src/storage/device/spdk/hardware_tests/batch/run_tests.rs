@@ -34,6 +34,8 @@ use crate::storage::{
 };
 
 /// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the
+/// tools crate, and this crate has no dependency edge to it.
 pub(super) struct Scratch(PathBuf);
 
 impl Scratch {

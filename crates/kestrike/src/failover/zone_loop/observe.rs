@@ -489,6 +489,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         self.survey.admit(&directory);
+        let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
+        // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
+        // listings that ends a fence or releases an ended entry starts behind the shard's return.
+        self.fences.retain(|shard, _| named.contains(shard));
+        self.clean.retain(|_, kept| named.contains(&kept.shard));
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
@@ -506,7 +511,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
-        let volumes = volume_read(&mut self.volumes, sources.volumes(zone), tick, now_us);
+        let volumes = sources.volumes(zone);
+        match &volumes {
+            Ok(listed) => self.forget_sighted(listed),
+            Err(Unlisted) => {
+                let sighted = sources.sighted();
+                let seen = sighted.iter().map(|(volume, ids)| (*volume, &ids[..]));
+                self.forget_seen(seen);
+            }
+        }
+        let volumes = volume_read(&mut self.volumes, volumes, tick, now_us);
         if volumes.is_ok() {
             let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
             self.uncounted.retain(|volume| unavailable.contains(volume));
