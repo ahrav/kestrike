@@ -42,7 +42,10 @@
 //! measuring programs' own, which gives the workload file's digest as well.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
-//! SHA-256 of the samples file's bytes among them.
+//! SHA-256 of the samples file's bytes among them. The command's function that creates the
+//! record names a flag and a call of the crate `libc` by their paths, for the open of a file
+//! with no name and for the link of that file at the record's path: they place the record's
+//! bytes and compute none of them.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 

@@ -2,7 +2,7 @@
 //! members, the record and the inputs the command does not take.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
 
@@ -13,7 +13,7 @@ use super::super::fixtures::{
     member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{cleared, created};
+use super::created;
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1487,15 +1487,29 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
     }
 }
 
-/// A record whose write fails leaves no entry: `created` removes the entry it made and names
-/// the cause, so the same path is free for the next run. An entry that stands is refused and
-/// stays as it is.
+/// A record whose write fails leaves no entry and removes none: the record's bytes stand in a
+/// file that has no name until they are written whole, so the failed call leaves the record's
+/// directory as it found it and the same path is free for the next run. An entry that stands
+/// at the path is refused and read back unchanged.
+///
+/// The case rejects a command that creates the record's entry ahead of its write, and one
+/// whose link replaces an entry.
 #[test]
 fn a_record_that_is_not_written_whole_leaves_no_entry() {
     let desk = Desk::new();
     let path = desk.path("record.json");
+    let entries = || {
+        let entries = fs::read_dir(desk.path("")).expect("the directory lists");
+        let names = entries.map(|entry| entry.expect("an entry").file_name());
+        let mut names: Vec<OsString> = names.collect();
+        names.sort();
+        names
+    };
+    let before = entries();
     let failed = created(&path, |file| {
         file.write_all(b"{\"form\"")?;
+        let entry = fs::symlink_metadata(&path).expect_err("the record has no name yet");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
         Err(io::Error::other("no room"))
     });
     let reason = failed.expect_err("the write failed");
@@ -1503,86 +1517,43 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         reason.ends_with("the record is not written: no room"),
         "{reason}"
     );
-    assert!(!path.exists(), "the entry is removed");
+    assert_eq!(entries(), before, "the directory holds what it held");
     created(&path, |file| file.write_all(b"{}\n")).expect("the path is free again");
-    let stands = created(&path, |_| Ok(())).expect_err("an entry stands");
-    assert!(stands.contains("the record is not written"), "{stands}");
+    let stands = created(&path, |file| file.write_all(b"another")).expect_err("an entry stands");
+    let refused = "the record is not written: File exists (os error 17)";
+    assert!(stands.ends_with(refused), "{stands}");
     assert_eq!(
         fs::read_to_string(&path).expect("the record stands"),
         "{}\n"
     );
 }
 
-/// A failed write removes the file the call created and no other. Where the created entry was
-/// taken away and another file put at the record's path ahead of the write's failure, that
-/// file stays as it is, and the refusal says that the entry is another file.
+/// A record's write that fails or ends touches no file that another program put at the
+/// record's path meanwhile. Where a file is put there inside a write that then fails, the
+/// file stays as it is and the refusal names the write's cause alone; where it is put there
+/// inside a write that ends, the link is refused, since it replaces nothing, and the file
+/// stays as it is.
 #[test]
 fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     let desk = Desk::new();
     let path = desk.path("record.json");
     let failed = created(&path, |file| {
         file.write_all(b"{\"form\"")?;
-        fs::remove_file(&path)?;
         fs::write(&path, "another")?;
         Err(io::Error::other("no room"))
     });
     let reason = failed.expect_err("the write failed");
-    let other = "the record is not written: no room, and the entry at its path is another file, \
-                 which stays";
-    assert!(reason.ends_with(other), "{reason}");
-    assert_eq!(
-        fs::read_to_string(&path).expect("the other file stands"),
-        "another"
+    assert!(
+        reason.ends_with("the record is not written: no room"),
+        "{reason}"
     );
-}
+    let other = || fs::read_to_string(&path).expect("the other file stands");
+    assert_eq!(other(), "another");
 
-/// An entry that is gone at the removal is no entry left: where the created entry is taken
-/// away between the comparison and the removal, the removal's own missing entry is no cause
-/// to name, and the refusal names no entry that stays. A removal that fails for another
-/// cause leaves the entry, and the words say that it stays, with the cause.
-#[test]
-fn an_entry_gone_at_the_removal_is_no_entry_left() {
-    let desk = Desk::new();
-    let path = desk.path("record.json");
-    let file = File::create_new(&path).expect("the record is created");
-    let left = cleared(&path, &file, |path| {
-        fs::remove_file(path)?;
-        fs::remove_file(path)
-    });
-    assert_eq!(left, None, "a missing entry at the removal");
-    let gone = fs::symlink_metadata(&path).expect_err("no entry stands");
-    assert_eq!(gone.kind(), io::ErrorKind::NotFound);
-
-    let file = File::create_new(&path).expect("the record is created again");
-    let left = cleared(&path, &file, |_| Err(io::Error::other("busy")));
-    assert_eq!(left.as_deref(), Some("and its entry stays: busy"));
-    fs::symlink_metadata(&path).expect("the entry stands");
-}
-
-/// Where the entry at the record's path cannot be read behind a failed write, the command
-/// removes nothing and says that the entry may stay, with the cause. The record's directory
-/// is moved away inside the failing write and a file put under its name, so the path leads
-/// through a file: the created record stands in the moved directory, and the refusal names
-/// the path's fault and claims neither a removal nor an entry that stays.
-#[test]
-fn a_failed_record_write_whose_entry_is_unread_says_that_the_entry_may_stay() {
-    let desk = Desk::new();
-    let (held, moved) = (desk.path("records"), desk.path("moved"));
-    fs::create_dir(&held).expect("the record's directory is made");
-    let path = held.join("record.json");
-    let failed = created(&path, |file| {
-        file.write_all(b"{\"form\"")?;
-        fs::rename(&held, &moved)?;
-        fs::write(&held, "a file where the directory stood")?;
-        Err(io::Error::other("no room"))
-    });
-    let reason = failed.expect_err("the write failed");
-    let unread = fs::symlink_metadata(&path).expect_err("the path leads through a file");
-    assert_ne!(unread.kind(), io::ErrorKind::NotFound, "{unread}");
-    let may = format!("the record is not written: no room, and its entry may stay: {unread}");
-    assert!(reason.ends_with(&may), "{reason}");
-    let stands = fs::read_to_string(moved.join("record.json"));
-    assert_eq!(stands.expect("the created file stands"), "{\"form\"");
+    let raced = created(&path, |file| file.write_all(b"{}\n")).expect_err("the link is refused");
+    let refused = "the record is not written: File exists (os error 17)";
+    assert!(raced.ends_with(refused), "{raced}");
+    assert_eq!(other(), "another");
 }
 
 /// A command line outside the usage exits 2 with the usage, which names `--samples-sha256`

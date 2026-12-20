@@ -7,11 +7,12 @@
 //! `--record`, which it creates new once the input is taken, ahead of its return, so a second
 //! call with the same words meets the entry and is refused.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{CString, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::run::numbered;
@@ -146,15 +147,15 @@ nothing of the caller's form; an entry at
 FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
-header's run and members. Where the write or its
-sync fails, the command removes the
-entry at FILE only where it is still the file it created; another file found there stays, and a
-removal that fails or an entry that cannot be read is named in the refusal. The comparison and
-the removal are two steps, so a file put at FILE between the two is removed in the created
-file's place: the command takes FILE's directory as the run's own, which no other program
-writes while it runs. The sync covers the record's bytes and neither the creation nor a removal
-of its directory entry, so a host crash behind the command's end can leave no entry at FILE, or
-the entry of a record the command removed.
+header's run and members. The command writes the record whole into a file that has no name in
+FILE's directory, syncs it and then links it at FILE by a call that replaces nothing. Where the
+write or its sync fails no entry is made, and where an entry stands at FILE when the link is
+made, that entry stays as it is and the command exits 1: the command removes no entry by its
+path at any point. FILE's directory must stand on a file system that takes a file with no name
+(an open with O_TMPFILE), and the host must mount /proc, through which the link names the open
+file; where either is missing the record is not written, with the system's text, and the
+command takes no other road to FILE. The sync covers the record's bytes and not the directory
+entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
@@ -385,59 +386,49 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     Ok((ended, prefixed(&arrivals::observed(&run), "observed: ")))
 }
 
-/// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The
-/// open asks for the mode 0644, less what the umask takes: no write bit of the group or of
-/// others.
-/// Where `write` fails, the entry at `path` is removed only where it is still the file this
-/// call created, as [`cleared`] reads it. A record that is not written whole then leaves no
-/// entry and the same words can run again.
+/// Publishes the record at `path`, which holds no entry: `write` is handed a file that has no
+/// name in the directory of `path`, and once it has written and synced the record whole that
+/// file is linked at `path` by a call that replaces nothing. The open asks for the mode 0644,
+/// less what the umask takes: no write bit of the group or of others. A record that is not
+/// written whole so leaves no entry, no entry is ever removed by its path, and an entry that
+/// stands at `path` when the link is made stays as it is.
+///
+/// The file is opened with `O_TMPFILE` on the directory and linked through its name under
+/// `/proc/self/fd` with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
+/// standard library holds neither the flag nor the call: its `fs::hard_link` passes no flag, so
+/// it would link the link of `/proc` and not the open file, and a link by the descriptor alone,
+/// `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the directory of
+/// `path` stands on a file system that takes a file with no name, and the host mounts `/proc`.
+/// The flag and the call are `libc`'s, named by their paths here and nowhere else in the tool:
+/// they place the record's bytes and compute none of them.
 ///
 /// # Errors
 ///
-/// The path with the cause: an entry that stands or another failed creation, or a failed
-/// `write`, with what [`cleared`] learned of the entry behind it where one stays or may stay.
+/// The path with the cause: a directory that takes no file with no name, a failed `write`, or
+/// a link that is refused, an entry that stands at `path` among its causes.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true).mode(0o644);
-    let created = options.open(path);
-    let mut file = created.map_err(unwritten)?;
-    write(&mut file).map_err(
-        |error| match cleared(path, &file, |path| fs::remove_file(path)) {
-            None => unwritten(error),
-            Some(left) => format!("{}, {left}", unwritten(error)),
-        },
-    )
-}
-
-/// What became of the entry at `path` behind a failed write of `file`, the file [`created`]
-/// made there: `None` where no entry is left, and otherwise the words of the refusal.
-///
-/// The entry is removed, through `remove`, only where it is still `file`: the open file's
-/// device and inode are those of the entry, read with no link followed. An entry that is
-/// another file by then, put there since the creation, stays as it is. An entry that is gone,
-/// at the comparison or at the removal, is no entry left. Where the entry or the open file
-/// cannot be read for another cause, the comparison is not made and nothing is removed: the
-/// entry may stay, and the words say so with the cause. The comparison and the removal are
-/// two calls on the path: an entry put there between the two is removed in the created file's
-/// place, and that window stays. The record's directory is taken as the run's own, which no
-/// other program writes while the command runs.
-fn cleared(
-    path: &Path,
-    file: &File,
-    remove: impl FnOnce(&Path) -> io::Result<()>,
-) -> Option<String> {
-    let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
-    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let made = file.metadata().map(identity);
-    match (made, fs::symlink_metadata(path).map(identity)) {
-        (Ok(made), Ok(stands)) if made == stands => match remove(path) {
-            Err(kept) if !gone(&kept) => Some(format!("and its entry stays: {kept}")),
-            _ => None,
-        },
-        (Ok(_), Ok(_)) => Some("and the entry at its path is another file, which stays".to_owned()),
-        (_, Err(unread)) if gone(&unread) => None,
-        (Err(unread), _) | (_, Err(unread)) => Some(format!("and its entry may stay: {unread}")),
+    // A path of one name lies in the working directory.
+    let directory = path.parent().filter(|above| !above.as_os_str().is_empty());
+    let directory = directory.unwrap_or(Path::new("."));
+    let mut unnamed = OpenOptions::new();
+    unnamed
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .mode(0o644);
+    let mut file = unnamed.open(directory).map_err(unwritten)?;
+    write(&mut file).map_err(unwritten)?;
+    let held = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let to = CString::new(path.as_os_str().as_bytes());
+    let both = held.and_then(|held| Ok((held, to?)));
+    let (held, to) = both.map_err(|nul| unwritten(nul.into()))?;
+    let (cwd, follow) = (libc::AT_FDCWD, libc::AT_SYMLINK_FOLLOW);
+    // SAFETY: `linkat` reads its two paths, each a NUL-terminated string that lives through
+    // the call, and no other memory of this process.
+    let linked = unsafe { libc::linkat(cwd, held.as_ptr(), cwd, to.as_ptr(), follow) };
+    match linked {
+        0 => Ok(()),
+        _ => Err(unwritten(io::Error::last_os_error())),
     }
 }
 
