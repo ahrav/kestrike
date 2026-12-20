@@ -13,8 +13,8 @@
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
-| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
+| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others or refused behind its open (step 3), the running service does not end the possible exposure: it stands until `{key_custodian}` confirms the keys replaced. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others or refused behind its open by the line on a key file's owner and permissions; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
 | Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`; a journal line on a refused `{config}` in a form this tree's loader does not print, which a build older than the loader's rule printed and which can quote the file, and a refused `{config}` as found stay out of it: step 3's branch for exit 2 records a fixed label and the disposition for each and sends the whole to `{escalation_security}` alone by a protected channel, or withholds it. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
@@ -364,20 +364,27 @@
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
   value that names the line's file from `{config}` ahead of the `stat`, and read the owner, group, mode, type
   and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
-  of the file. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
+  of the file. That `stat` reads the name: where the type reads `symbolic link`, the owner and mode are the
+  link's own, while the program checks the file it opened behind the link (`fn read` in
+  `crates/kestrike-reconciler/src/file.rs`). Read the file the name resolves to as well,
+  `sudo stat -L -c '%U %G %a %F %s' -- <the path>`, and judge by that reading alone whether a key file was
+  readable; where it is not to be had, record the target as unverified, and report no key file as readable
+  on a link's own mode. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
   and attach no reading of `{directory_file}` to the run's line. Where `{config}` changed after the run, by
   its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. A file that its group
-  or others could read was open to them: the report that step 3's case of a readable key file owes goes to
+  or others could read was open to them: the report that step 3's last case under exit 2 owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
+  `it belongs to a user other than root and this process's user`, `its group or others may write it` or
   `a key file must belong to this process's user and grant no group or other permission`, the run opened
   the file as `{reconciler_user}` ahead of every check on it and printed the line behind that open
-  (`file::read` of the reconciler crate): the file granted its group or others a permission at the run, or
-  another user owned it and the run still opened it. The report to `{escalation_security}` and
-  `{key_custodian}` is owed for every such line, on the directory file and on the status key file, as a file
-  that may have been readable, whatever owner and mode the reading shows now; it goes beside the routing of
-  the failed check, with the reading as evidence. Every other line of those
+  (`fn read` in `crates/kestrike-reconciler/src/file.rs`): at the run an account other than the file's owner
+  opened it, or its group or others held a permission on it. The report to `{escalation_security}` and
+  `{key_custodian}` is owed for every such line, on the directory file and on the status key file, as a
+  possible exposure of the keys, not a proved one, with the request to replace them that step 3's last case
+  under exit 2 words, whatever owner and mode the reading shows now, a mode narrowed since among them; it goes
+  apart from the routing of the failed check and beside it, with the reading as evidence. Every other line of those
   two files goes to the parties step 3 names for it, or to `{escalation_owner}` where step 3 names a repair
   and no party, with the line and that reading. Where step 3 names the party by the list that holds an entry
   or a line, which neither the run's line nor this step's reading shows, as for a `host 0` or a missing or
@@ -408,11 +415,13 @@
   status key file,
   the path read, which for those two files is the value of `directory` or of `status_key` in `{config}`,
   and, where the directory file's differs from `{directory_file}`, that it does; the file's owner, group,
-  mode, type and size as found, or that the line named a path that is not absolute
+  mode, type and size as found, of the name and, for a link, of the file it resolves to, or that the target
+  is unverified, or that the line named a path that is not absolute
   and no file was read, or that the metadata was not read and why; and for a key file found readable by its
-  group or others, or refused by the line
-  `a key file must belong to this process's user and grant no group or other permission`, whatever owner and
-  mode the reading shows, the report to `{escalation_security}` and `{key_custodian}` with that reading. No
+  group or others, or refused behind its open by one of the three lines the Deviation names for it, whatever
+  owner and
+  mode the reading shows, the line and the report to `{escalation_security}` and `{key_custodian}` as a
+  possible exposure, with its request to replace the keys and that reading. No
   part of a key file's content reaches
   `{evidence_store}`.
 
@@ -549,13 +558,16 @@
         write it again with `version` raised by one and no other change, owned by `{reconciler_user}` at mode
         0600; then start. A path that fails the rule, a command that fails or a second reading that shows
         another file has no repair: keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them:
-        the case of a readable key file, the last under exit 2, applies.
+        `{key_custodian}` with the path's reading. The line on a key file's owner and permissions owes the
+        report of the last case under exit 2 whatever this reading shows, and so does a file that its group or
+        others could read.
       - A file that another user owns (`it belongs to a user other than root and this process's user`) or that
         its group or others may write (`its group or others may write it`) has no repair in this step. Its keys
         can be another writer's, a rewrite at mode 0600 would carry them to the service, and the approver's
         check of the change reads no key. Keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the owner, group and mode as found.
+        `{key_custodian}` with the owner, group and mode as found. Each of the two lines owes the report of
+        the last case under exit 2 as well: this escalation is for keys that can be another writer's, and that
+        report for keys that may have been read.
       - `zone N, the configuration's zone is M` has no repair in this step. The file is another zone's, or
         `{config}` names another zone's file. A `zone` changed in the file would run this zone's service over
         the other zone's shards and keys with every check passed, and a change of `{config}`'s `zone` or
@@ -595,8 +607,10 @@
       `{reconciler_user}` at mode 600. Then start. The owner as found undoes the repair; a mode that granted
       the group or others a permission is never put back. A path that fails the rule, a command that fails and
       a second reading that shows another file have no repair: keep the unit stopped and escalate to
-      `{escalation_security}`. A file that its group or others could read was open to them: the case of a
-      readable key file, the last under exit 2, applies. Every other reading has no repair in this step. A file
+      `{escalation_security}`. A file that its group or others could read was open to them, and each of the
+      three lines that the reader prints behind its open shows a file that may have been read, whatever this
+      reading shows: the last case under exit 2 applies to both. Every other reading has no repair in this
+      step. A file
       that another user owns
       (`it belongs to a user other than root and this process's user`), or that its group or others may write
       (`its group or others may write it`), can hold another key than the reconciler's, and a change of its
@@ -606,12 +620,31 @@
       one. An error that the owner and mode do not explain has no repair either. Keep the unit stopped and
       escalate to `{escalation_security}` and `{key_custodian}`. `the path is not absolute` names the value of
       `status_key` itself: it is the `{config}` case above.
-    - A readable key file: a directory file or a status key file that its group or others could read was open
-      to them, on a stopped unit and on a running one. The repair above closes the file and not the exposure:
-      a copy taken before stays good until the keys are replaced where they are checked. Report the file to `{escalation_security}` and `{key_custodian}` with the owner
-      and mode as found, whether or not the start succeeds, and ask `{key_custodian}` to replace the keys: the
+    - A key file that may have been read: a directory file or a status key file that its group or others
+      could read was open to them, on a stopped unit and on a running one, and a key file that the reader
+      refused behind its open may have been, whatever a later reading shows. The reader opens a key file as
+      `{reconciler_user}` ahead of every check on it and prints three of its lines behind that open, from the
+      opened file's own owner and mode (`fn read` in `crates/kestrike-reconciler/src/file.rs`):
+      `it belongs to a user other than root and this process's user`, `its group or others may write it` and
+      `a key file must belong to this process's user and grant no group or other permission`. Each of the
+      three, on the directory file or on the status key file, from the unit's start, from a tick of its loop
+      or from a run of `verdict` (step 2), shows that at that read an account other than the file's owner
+      opened it, or that its group or others held a permission on it: a possible exposure of the keys, not a
+      proved one, which a mode narrowed since does not take back. Whether a key file was readable is judged
+      on the file its name resolves to: where the `stat` of the name reads `symbolic link`, that owner and
+      mode are the link's own and the reader checked the file it opened behind the link, so read the target
+      (`stat -L` with the same format) or record it as unverified, and report no key file as readable on a
+      link's mode; no repair of this step follows a link, as the path rule has it. For each such line, and
+      for each key file
+      found readable, report the file to `{escalation_security}` and `{key_custodian}` as a possible
+      exposure, not a proved one, with the line and the owner
+      and mode as found, and ask `{key_custodian}` to replace the keys: the
       report key and the planned-request key of every listed host for the directory file, the reconciler key
-      for the status key file. That replacement is `TBD - BLOCKS EXECUTION`: no step of these runbooks replaces
+      for the status key file. The report is owed apart from the routing of the failed check and beside it:
+      whatever the cases above did with the file, a repair or an escalation with no repair, whatever owner and
+      mode a reading shows now, and whether or not the start succeeds. The repair above closes the file and
+      not the exposure: a copy taken before stays good until the keys are replaced where they are checked.
+      That replacement is `TBD - BLOCKS EXECUTION`: no step of these runbooks replaces
       a key at the hosts or at the verifier of the status. On this tree the start goes ahead before it. The
       service only reads and takes no host report, so nothing here checks a report; a status sealed under the
       reconciler key and a request sealed under a planned-request key are checked outside the service, and a
@@ -621,7 +654,9 @@
   - A running unit whose loop refuses the directory file (step 1): the same repair of the directory file, with
     `{approver}` and under the same rules, and the unit left running. A file that another user owns or that its
     group or others may write has no repair here either, and neither has a change of `zone` in a file of
-    another zone: leave the unit running and escalate as that case says. For a key error the one repair here is
+    another zone: leave the unit running and escalate as that case says. The report of the last case under
+    exit 2 is owed here as for a stopped unit, for each of its three lines in the unit's journal and for a
+    file found readable. For a key error the one repair here is
     the restore of the last admitted content named below, its keys included; this step writes no new key value
     (the key case above).
     The rules' status proof cannot hold here
@@ -710,8 +745,11 @@
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
-  file found readable by its group or others, the report to
-  `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
+  file found readable by its group or others, or refused behind its open by one of the three lines of the last
+  case under exit 2, at a start, at a tick or by a run of `verdict`, whatever owner and mode a reading shows:
+  the line, the reading and the report to
+  `{escalation_security}` and `{key_custodian}` as a possible exposure, with its request to replace the keys.
+  For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
   count after.
 
