@@ -1540,11 +1540,17 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
     );
     assert!(attached().contains("0000:b7:1e.0"));
     assert_eq!(registration.devices(), 1, "the lease stays counted");
-    let watchdog = super::connect::teardown_watchdog().unwrap();
+    // The undo refuses for the device's lease ahead of every use of the watchdog, so the case arms one over a
+    // supervisor that parks no thread: the stage's own would park its worker for good where this thread ran
+    // past its deadline, and the watchdog's drop would then wait on that worker.
+    let supervisor = std::sync::Arc::new(registration_tests::Recorder::new());
+    let watchdog =
+        crate::native::Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
     let retained = registration
         .unregister(&watchdog)
         .expect_err("the undo refuses under an unproven stop");
     assert_eq!(retained.error.step, RegistrationStep::DeviceStop);
+    assert_eq!(supervisor.requests(), 0, "the refusal asks no containment");
     drop(retained);
     drop(unproven);
     assert!(
