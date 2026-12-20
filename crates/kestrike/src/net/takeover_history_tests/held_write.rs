@@ -22,8 +22,11 @@
 //! owner is never stepped behind D's fence, so the world's reservation script ends no command of it: the lost write
 //! ends with the drop of the owner's volume and device.
 //!
-//! A root picks only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
-//! the owner serves ahead of it. The world takes no root.
+//! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
+//! the owner serves ahead of it. A root draws one pick for each kind, and the table runs once each of the 40 picks a
+//! root can reach: 16 of the journal kind, the one block of the fills or the second of two under 0 to 7 rounds, 16
+//! of the checkpoint kind, the first or the second unit of the stage under the same rounds, and 8 of the payload
+//! kind, whose fill is one write. The world takes no root.
 //!
 //! The judgment. In a held arm, when the owner's last round has ended, the owner counts the picked write as not
 //! ended: the journal block is not durable, the checkpoint unit's write has returned no result, and the fill is not
@@ -96,8 +99,9 @@ enum Arm {
     Strayed,
 }
 
-/// Where a root puts the hold: the draw that picks the write among its kind's writes, and the rounds the owner
-/// serves ahead of the picked write's operation.
+/// Where the hold falls: the draw that picks the write among its kind's writes, and the rounds the owner serves
+/// ahead of the picked write's operation. A root draws one pick for each kind ([`Pick::of`]); the table states each
+/// pick a root can reach, a write of 0 or 1 for what a root's draw comes to among two writes.
 #[derive(Clone, Copy, Debug)]
 struct Pick {
     write: u64,
@@ -121,6 +125,16 @@ impl Pick {
     fn among(self, count: usize) -> usize {
         (self.write % count as u64) as usize
     }
+}
+
+/// `root`'s picks for the journal, the checkpoint and the payload kind, in that order.
+fn picks(root: u64) -> [Pick; 3] {
+    [Kind::Journal, Kind::Checkpoint, Kind::Payload].map(|kind| Pick::of(root, kind))
+}
+
+thread_local! {
+    /// The histories [`run`] started on this thread, which the table counts.
+    static RUNS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// What one arm's history showed.
@@ -163,6 +177,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         arm != Arm::Strayed || kind == Kind::Payload,
         "the control's plant runs on the payload history alone"
     );
+    RUNS.set(RUNS.get() + 1);
     let mut world = World::new(4, false);
     let found = world.a.media.borrow().clone();
     let (taken, _) = world.takeover(c_host());
@@ -514,14 +529,13 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     unit
 }
 
-/// Runs `kind`'s three arms under `root`'s pick. Its premises are the fixture's: every arm picked the same unit, and
+/// Runs `kind`'s three arms under `pick`. Its premises are the fixture's: every arm picked the same unit, and
 /// the lost write moved no byte of it. It then asserts that the sibling's write and the late landing each changed
 /// that unit, that at the kill the unit holds in `Landed` the bytes the sibling's write left, and what the arms of
 /// every kind share: a clean load, a completed cut, exact bytes at every hit, the world's judge with every object
 /// the successor served, and no other, counted as a retained entry served, and a successor that leaves the picked
 /// unit as the kill left it.
-fn arms(kind: Kind, root: u64) -> [Seen; 3] {
-    let pick = Pick::of(root, kind);
+fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
     let arms = [Arm::Completed, Arm::Landed, Arm::Lost];
     let seen = arms.map(|arm| run(kind, arm, pick));
     let [completed, landed, lost] = &seen;
@@ -529,26 +543,26 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
     assert_eq!(
         (landed.unit, lost.unit),
         (unit, unit),
-        "premise: {kind:?} under root {root}: every arm picks the same unit"
+        "premise: {kind:?} under {pick:?}: every arm picks the same unit"
     );
     assert!(
         lost.killed == lost.before,
-        "premise: {kind:?} under root {root}: the lost write moves no byte of unit {unit}"
+        "premise: {kind:?} under {pick:?}: the lost write moves no byte of unit {unit}"
     );
     assert!(
         completed.killed != completed.before,
-        "{kind:?} under root {root}: the sibling's write, which ended written, changes the bytes of unit {unit}"
+        "{kind:?} under {pick:?}: the sibling's write, which ended written, changes the bytes of unit {unit}"
     );
     assert!(
         landed.killed != landed.before,
-        "{kind:?} under root {root}: the held write's late landing changes the bytes of unit {unit}"
+        "{kind:?} under {pick:?}: the held write's late landing changes the bytes of unit {unit}"
     );
     assert!(
         landed.killed == completed.killed,
-        "{kind:?} under root {root}: at the kill unit {unit} holds in Landed the bytes the sibling's write left"
+        "{kind:?} under {pick:?}: at the kill unit {unit} holds in Landed the bytes the sibling's write left"
     );
     for (arm, seen) in arms.iter().zip(&seen) {
-        let name = format!("{kind:?} {arm:?} under root {root}");
+        let name = format!("{kind:?} {arm:?} under {pick:?}");
         let warm = seen.report.warm;
         assert_eq!(
             seen.outcome,
@@ -599,14 +613,13 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
     seen
 }
 
-/// The journal history under `root`. `Completed` and `Landed`: every fill is served and the load offers one
+/// The journal history under `pick`. `Completed` and `Landed`: every fill is served and the load offers one
 /// certified end, the end past the picked block for the owner's session. `Lost`: the block ends the suffix's
 /// unflushed tail, the fills recorded in it answer missing, the fill below it is served, and the load offers the
 /// block's LSN for the owner's session as its one certified end where a block below it is durable and no end
 /// otherwise.
-fn journal_arms(root: u64) -> String {
-    let [completed, landed, lost] = arms(Kind::Journal, root);
-    let pick = Pick::of(root, Kind::Journal);
+fn journal_arms(pick: Pick) -> String {
+    let [completed, landed, lost] = arms(Kind::Journal, pick);
     let below = pick.among(BLOCKS);
     let block = completed.lsn.expect("the journal history names its block");
     for (arm, whole) in [("Completed", &completed), ("Landed", &landed)] {
@@ -617,12 +630,12 @@ fn journal_arms(root: u64) -> String {
                 whole.report.warm.installed
             ),
             ((1..=7).collect(), &Vec::new(), 7),
-            "{arm} under root {root}: every fill is served"
+            "{arm} under {pick:?}: every fill is served"
         );
         assert_eq!(
             whole.ends,
             [(whole.session, block + 1)],
-            "{arm} under root {root}: the one certified end offered is the end past block {block}"
+            "{arm} under {pick:?}: the one certified end offered is the end past block {block}"
         );
     }
     let kept = 4 + below as u8;
@@ -633,64 +646,62 @@ fn journal_arms(root: u64) -> String {
             &FILLS[below..].to_vec(),
             u64::from(kept)
         ),
-        "Lost under root {root}: the fills of block {block} answer missing and every other object is served"
+        "Lost under {pick:?}: the fills of block {block} answer missing and every other object is served"
     );
     let offered = (below > 0).then_some((lost.session, block));
     assert_eq!(
         (lost.report.warm.suffix_tails, lost.ends.as_slice()),
         (1, offered.as_slice()),
-        "Lost under root {root}: block {block} ends the suffix's unflushed tail and no end above it is offered"
+        "Lost under {pick:?}: block {block} ends the suffix's unflushed tail and no end above it is offered"
     );
     let blocks = below + 1;
     format!("journal block {blocks} of {blocks} rounds {}", pick.rounds)
 }
 
-/// The checkpoint history under `root`. Every arm ends ahead of the Publish, so each successor installs and serves
+/// The checkpoint history under `pick`. Every arm ends ahead of the Publish, so each successor installs and serves
 /// what the sibling's does, byte for byte, and nothing answers missing. Only units of the reserved slot differ
 /// across the arms: the picked unit and, where the pick is not the stage's last unit, the units behind it, which
 /// the sibling alone writes. The history samples the picked unit alone.
-fn checkpoint_arms(root: u64) -> String {
-    let [completed, landed, lost] = arms(Kind::Checkpoint, root);
+fn checkpoint_arms(pick: Pick) -> String {
+    let [completed, landed, lost] = arms(Kind::Checkpoint, pick);
     assert_eq!(
         (completed.served(), completed.report.warm.installed),
         (vec![1, 2, 3, 4], 4),
-        "Completed under root {root}: the successor serves the named checkpoint"
+        "Completed under {pick:?}: the successor serves the named checkpoint"
     );
     for (arm, held) in [("Landed", &landed), ("Lost", &lost)] {
         assert!(
             held.gets.hits == completed.gets.hits && held.gets.missed.is_empty(),
-            "{arm} under root {root}: the successor serves the bytes the sibling's serves"
+            "{arm} under {pick:?}: the successor serves the bytes the sibling's serves"
         );
         assert_eq!(
             held.report.warm.installed, completed.report.warm.installed,
-            "{arm} under root {root}: the installed count is the sibling's"
+            "{arm} under {pick:?}: the installed count is the sibling's"
         );
     }
-    let rounds = Pick::of(root, Kind::Checkpoint).rounds;
-    format!("checkpoint unit {} rounds {rounds}", completed.unit)
+    format!("checkpoint unit {} rounds {}", completed.unit, pick.rounds)
 }
 
-/// The payload history under `root`. `Completed`: the successor serves the fill. `Landed` and `Lost`: the fill's
+/// The payload history under `pick`. `Completed`: the successor serves the fill. `Landed` and `Lost`: the fill's
 /// key answers missing, the installed count is the sibling's less one and every other object is served.
-fn payload_arms(root: u64) -> String {
-    let [completed, landed, lost] = arms(Kind::Payload, root);
+fn payload_arms(pick: Pick) -> String {
+    let [completed, landed, lost] = arms(Kind::Payload, pick);
     assert_eq!(
         (completed.served(), completed.report.warm.installed),
         (vec![1, 2, 3, 4, FILL], 5),
-        "Completed under root {root}: the successor serves the fill"
+        "Completed under {pick:?}: the successor serves the fill"
     );
     for (arm, held) in [("Landed", &landed), ("Lost", &lost)] {
         assert_eq!(
             (held.served(), &held.gets.missed, held.report.warm.installed),
             (vec![1, 2, 3, 4], &vec![FILL], 4),
-            "{arm} under root {root}: the unpublished fill answers missing and nothing else does"
+            "{arm} under {pick:?}: the unpublished fill answers missing and nothing else does"
         );
     }
-    let rounds = Pick::of(root, Kind::Payload).rounds;
-    format!("payload unit {} rounds {rounds}", completed.unit)
+    format!("payload unit {} rounds {}", completed.unit, pick.rounds)
 }
 
-/// The control under `root`: the payload history's `Landed` arm with the late write's bytes planted on the payload
+/// The control under `pick`: the payload history's `Landed` arm with the late write's bytes planted on the payload
 /// unit of [`VICTIM`], an object of the named checkpoint, and no damage row. The successor's load opens over the
 /// intact checkpoint and installs the object's entry, its GET of the object answers missing with no byte, and the
 /// history ends in the oracle's rule for a retained entry outside every damage set that was never served. Each
@@ -698,11 +709,11 @@ fn payload_arms(root: u64) -> String {
 /// first: the stray landing is the one place of these histories where bytes of another record lie under an
 /// installed entry. The control's premises are those of the payload history's run. Returns the rule the history's
 /// violation names.
-fn control(root: u64) -> &'static str {
-    let seen = run(Kind::Payload, Arm::Strayed, Pick::of(root, Kind::Payload));
+fn control(pick: Pick) -> &'static str {
+    let seen = run(Kind::Payload, Arm::Strayed, pick);
     assert!(
         seen.gets.inexact.is_empty(),
-        "the control under root {root}: every hit returns its label's exact bytes: {:?}",
+        "the control under {pick:?}: every hit returns its label's exact bytes: {:?}",
         seen.gets.inexact
     );
     assert_eq!(
@@ -718,25 +729,26 @@ fn control(root: u64) -> &'static str {
             &vec![VICTIM, FILL],
             &Vec::new()
         ),
-        "the control under root {root}: the successor's load ends open over the named checkpoint, and its GETs of \
+        "the control under {pick:?}: the successor's load ends open over the named checkpoint, and its GETs of \
          object {VICTIM} and of the fill miss while every other object is served"
     );
     assert_eq!(
         seen.report.warm.installed, 4,
-        "the control under root {root}: the successor installs every entry of the named checkpoint"
+        "the control under {pick:?}: the successor installs every entry of the named checkpoint"
     );
     violated(seen.judged).1
 }
 
 /// One root's line: the three histories' arms and the control under `root`, with each kind's pick.
 fn line(root: u64) -> String {
+    let [journal, checkpoint, payload] = picks(root);
     let picked = [
-        journal_arms(root),
-        checkpoint_arms(root),
-        payload_arms(root),
+        journal_arms(journal),
+        checkpoint_arms(checkpoint),
+        payload_arms(payload),
     ];
     assert_eq!(
-        control(root),
+        control(payload),
         crate::oracle::NEVER_SERVED,
         "the control under root {root} ends in the retention rule"
     );
@@ -842,21 +854,21 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
 /// the suffix's unflushed tail where it was lost.
 #[test]
 fn a_journal_block_held_at_the_owners_kill_is_read_whole_or_ends_the_unflushed_tail() {
-    journal_arms(PINNED[0]);
+    journal_arms(Pick::of(PINNED[0], Kind::Journal));
 }
 
 /// A checkpoint unit held at the owner's kill, under the first pinned root: the record names the earlier checkpoint
 /// and every arm's successor installs and serves the same.
 #[test]
 fn a_checkpoint_unit_held_at_the_owners_kill_leaves_the_named_checkpoint_and_its_load() {
-    checkpoint_arms(PINNED[0]);
+    checkpoint_arms(Pick::of(PINNED[0], Kind::Checkpoint));
 }
 
 /// A payload unit held at the owner's kill, under the first pinned root: its fill's key answers missing and every
 /// other object is served.
 #[test]
 fn a_payload_unit_held_at_the_owners_kill_leaves_its_fill_missing_and_every_other_object_served() {
-    payload_arms(PINNED[0]);
+    payload_arms(Pick::of(PINNED[0], Kind::Payload));
 }
 
 /// The control: a late write that lands on the payload unit of an object of the named checkpoint fails the history's
@@ -864,7 +876,46 @@ fn a_payload_unit_held_at_the_owners_kill_leaves_its_fill_missing_and_every_othe
 #[test]
 fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention() {
     let unserved = "a retained entry outside every damage set was never served after host loss";
-    assert_eq!(control(PINNED[0]), unserved);
+    assert_eq!(control(Pick::of(PINNED[0], Kind::Payload)), unserved);
+}
+
+/// The table: each of the 40 picks a root can reach runs once. A root's draw comes to the first or the second of two
+/// writes, the one block of the journal kind's fills or the second of two and the first or the second unit of the
+/// stage, under 0 to 7 rounds; the payload kind's fill is one write, so its rounds alone vary. Each pick's three arms
+/// pass their kind's judgment, and on each payload pick the control ends in its rule: 40 picks by three arms and 8
+/// controls, 128 histories, which the test counts as they start. The judgments' texts name 40 distinct picks, 16 of
+/// the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes that came to one block or one
+/// unit, as both do on a stage of one unit, would print one text.
+#[test]
+fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
+    let before = RUNS.get();
+    let mut texts = BTreeSet::new();
+    for rounds in 0..8 {
+        for write in 0..2 {
+            let pick = Pick { write, rounds };
+            texts.insert(journal_arms(pick));
+            texts.insert(checkpoint_arms(pick));
+        }
+        let pick = Pick { write: 0, rounds };
+        texts.insert(payload_arms(pick));
+        assert_eq!(
+            control(pick),
+            crate::oracle::NEVER_SERVED,
+            "the control under {pick:?} ends in the retention rule"
+        );
+    }
+    let of = |kind: &str| texts.iter().filter(|text| text.starts_with(kind)).count();
+    assert_eq!(
+        (
+            texts.len(),
+            of("journal"),
+            of("checkpoint"),
+            of("payload"),
+            RUNS.get() - before
+        ),
+        (40, 16, 16, 8, 128),
+        "the distinct picks, those of each kind, and the histories run: {texts:?}"
+    );
 }
 
 /// Every pinned root's line: the three histories pass and the control fails by its rule. The roots pin both

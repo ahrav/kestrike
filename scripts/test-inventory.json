@@ -3346,6 +3346,7 @@
             "net::takeover_history_tests::held_write::a_journal_block_held_at_the_owners_kill_is_read_whole_or_ends_the_unflushed_tail",
             "net::takeover_history_tests::held_write::a_payload_unit_held_at_the_owners_kill_leaves_its_fill_missing_and_every_other_object_served",
             "net::takeover_history_tests::held_write::control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention",
+            "net::takeover_history_tests::held_write::each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick",
             "net::takeover_history_tests::held_write::the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots",
             "net::takeover_history_tests::injected_damage_loses_exactly_its_damage_set_and_a_repeated_landing_repairs_it",
             "net::takeover_history_tests::live_only::a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exactly",
