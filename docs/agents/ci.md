@@ -1912,6 +1912,34 @@ holds a host, also take its runner offline: a revision from before
 `hardware.yml` reads no marker, and one from before the FIS marker removes it
 after a reboot.
 
+A person who runs the lane by hand names the host's roles in
+`KESTRIKE_HARDWARE_ROLES` as `profile/role` words separated by white space,
+such as `spdk-volume/owner clockbound-host/host`; a word `profile/role=FILE`
+gives that role the environment file at the absolute path `FILE`. A supported
+row's `devices` maps the address of a PCI function, as it stands
+under `/sys/bus/pci/devices`, to its vendor and device in the form
+`0x1d0f:0x8061`. `sweep` and the FIS controller take the host's reservation
+and read the custody markers. `run` takes no reservation and reads no marker,
+so it starts its case on a held host and beside a running sweep: start `run`
+by hand only behind a `sweep` that named no held custody, and while no sweep
+and no controller runs. SIGINT or SIGTERM ends a sweep at exit 5 where the
+running case closes on SIGTERM. Where the case's `closes_on_sigterm` is false,
+the lane stops the case's process group with SIGSTOP, writes the marker
+`<pgid>.json` and exits 4, and the group keeps what it holds, its mapped
+memory included, until a person has contained it; ending the group releases
+that memory. A sweep's start removes the marker of a group none of whose
+members lives, and a marker of another boot that is not `durable`. A person
+removes each other marker by its name once the condition its line gives is
+met: `supervisor-<pid>.json`, which a role that a signal ended leaves;
+`fis-<episode>.json`, whose line names the experiment and the template, or
+their tags, to read and end with the provider's CLI; and a file named
+`*.json` that is no marker. The FIS controller writes its receipts and its
+observer log under `evidence/fis` in the working directory unless
+`--artifacts` and `--observer` name other directories, and the lane credits no
+role in a checkout that holds untracked files outside the role's own artifacts
+directory: move that directory out of the checkout before the next `run` or
+`sweep` there.
+
 The manifest's `qualification` object is the predeclared hit-latency and
 recovery protocol of the `hit-gate` profile, so each lane receipt's manifest
 digest binds it. `bash scripts/tool.sh hit-gate judge --campaign CAMPAIGN` reads
