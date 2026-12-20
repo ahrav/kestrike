@@ -787,7 +787,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let moved = fencing.witness.shard_version() != witness.shard_version();
             *fencing = fencing.renewed(witness, made);
             if moved {
-                fencing.origin = fencing.origin.max(at.max(floor));
+                fencing.origin = fencing.origin.max(made.max(floor));
             }
         }
         let overdue = fencing.overdue(floor, fence_us, at);

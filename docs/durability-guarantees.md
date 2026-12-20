@@ -109,7 +109,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
   shard record's version its barrier and its write-back after the detach's return moved, never by the other's
   clock, so a reconciler that stops between its two write-backs leaves its return unread, and the settle counts
-  from this reconciler's reading of the first. A reconciler restarted while the loss reads unconfirmed takes the
+  from a tick behind this reconciler's reading of the first. A reconciler restarted while the loss reads unconfirmed takes the
   fence's bound from its first survey, so each restart postpones the alarm by at most one bound.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's

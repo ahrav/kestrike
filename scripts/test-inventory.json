@@ -1976,6 +1976,7 @@
             "failover::zone_loop::tests::replace::barrier::a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach",
             "failover::zone_loop::tests::replace::barrier::a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound",
             "failover::zone_loop::tests::replace::barrier::a_second_loop_s_detach_of_the_relisted_owner_between_two_listings_holds_the_flip_two_settle_periods_behind_it",
+            "failover::zone_loop::tests::replace::barrier::a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it",
             "failover::zone_loop::tests::replace::barrier::the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_drops",
             "failover::zone_loop::tests::replace::barrier::a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind_two_new_listings",
             "failover::zone_loop::tests::replace::barrier::a_parked_flip_commit_released_ahead_of_any_listing_commits_and_retires_the_marked_displaced_record",
