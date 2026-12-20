@@ -2849,3 +2849,6 @@ fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log()
 
 #[path = "hosted_zero_deadline_tests.rs"]
 mod zero_deadline;
+
+#[path = "hosted_made_records_tests.rs"]
+mod made_records;
