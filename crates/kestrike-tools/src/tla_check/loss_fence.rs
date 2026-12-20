@@ -4,10 +4,12 @@ use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Witness", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land",
-                      "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Tick", "Leave"];
+                      "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "SpareLost", "Abandon",
+                      "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Keep", "Flip", "Land", "Restart",
-                           "Elapse", "End", "Hold", "Relist", "Evidence", "Tick", "Leave"];
+                           "Elapse", "End", "Hold", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
+                           "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
                          ("Ends", "1"), ("Turns", "1"), ("Aheads", "0"), ("Alarms", "1"), ("Floor", "0")];
@@ -16,7 +18,7 @@ pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Witness", "Wait", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip",
                               "Land", "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist",
-                              "Evidence", "Tick", "Leave"];
+                              "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
 
 pub(super) fn loss_fence(
     name: &str,
@@ -49,7 +51,7 @@ pub(super) fn cases() -> Vec<Case> {
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
     ];
-    for (case, last) in [("LfNoFlip", "Land"), ("LfNoBoundFlip", "Land")] {
+    for (case, last) in [("LfNoFlip", "Land"), ("LfNoBoundFlip", "Land"), ("LfNoNextFlip", "Land")] {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
                         ..loss_fence(case, &none, Some(&[])) });
     }
@@ -63,7 +65,7 @@ pub(super) fn cases() -> Vec<Case> {
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
     let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
                       "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 7] = [
+    let mutations: [(&str, &str, &str, (&str, &str)); 10] = [
         ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
         ("detach-without-barrier", "FlipUnreachable", "Land",
@@ -77,6 +79,12 @@ pub(super) fn cases() -> Vec<Case> {
          ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
         ("ahead-bars-only-a-held-fence", "FlipUnreachable", "Land",
          ("    /\\ IF went[l] \\cap att # {}\n", "    /\\ IF held[l] /\\ went[l] \\cap att # {}\n")),
+        ("abandon-carries-the-fence", "FlipBehindDetaches", "Land", ("Carried(l) == {}", "Carried(l) == {l}")),
+        ("abandon-without-its-writes", "FlipOfAttempt", "Land",
+         ("       ELSE /\\ ShardWritten(Writer(l)) /\\ ReceiptWritten(Writer(l))\n",
+          "       ELSE /\\ UNCHANGED << cur, pkCur, bcur, rcur >>\n")),
+        ("flip-on-a-lost-host", "FlipOnLive", "Land",
+         ("    /\\ att = {} /\\ Settled(l) /\\ ~slost[l]\n", "    /\\ att = {} /\\ Settled(l)\n")),
     ];
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),

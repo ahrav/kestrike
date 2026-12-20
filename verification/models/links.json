@@ -1026,6 +1026,20 @@
       "model": "tla/LossFence.tla", "kind": "action", "name": "Leave",
       "abstraction": "A requested detach takes effect at the provider.",
       "note": "No code site: the step is the environment's, or the provider's, and no reconciler write or listing runs in it."
+    },
+    {
+      "model": "tla/LossFence.tla", "kind": "action", "name": "SpareLost",
+      "abstraction": "A loop's survey reads the named spare's attaching host lost (`HostEvidence::Lost`, LOST-NEEDS-TWO-CLASSES), apart from what the other loops read; the host evidence that decides it is outside the model.",
+      "note": "No code site: the step is the environment's, or the provider's, and no reconciler write or listing runs in it."
+    },
+    {
+      "model": "tla/LossFence.tla", "kind": "action", "name": "Abandon",
+      "anchors": [
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn spare_host_lost(", "digest": "6ee493691521ebf2ccacd673064f4e6045f0f34578d096be0110d152c0d454b5"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn abandon(", "digest": "d0465a44a36db3ca025262f0679fd9c82ba925066dd07f3090882b96586695f4"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn abandon(", "digest": "3a5c9a90b0bb60031c33e7b6288d3374cdf34714b37940d8f03f7977365264c6"}
+      ],
+      "note": "`spare_host_lost` reads the survey's shard record naming the created volume spare under an attaching host the survey reads lost, with the spare's record short of retired, and `ZoneLoop::replace` then takes `ZoneLoop::abandon`, which reads the receipt, retires the spare through `retire_lost` (`Reconciler::retire_spare`: the receipt's write-back, the spare's removal, its retired state and the settling shard write) and writes the receipt's next attempt through `Reconciler::abandon`, which refuses a held receipt and a receipt or shard record that moved. The actuation then drops every fence whose witness no longer stands (`Fencing::stands`), and the next attempt asks the loss evidence again. The model takes the retirement, the next attempt and that attempt's create, attach and naming as one step."
     }
   ]
 }

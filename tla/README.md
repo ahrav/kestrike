@@ -1016,9 +1016,17 @@ record (`BRead`), adds its standby's bound entry by an exact-version volume
 write (`BWrite`), writes the shard record back at its read and sends its
 attach request (`BBack`), and the attach takes effect within the tick
 (`BLand`). `End` is a peer's end of a live entry, one exact-version volume
-write. The environment's steps are `Hold`, `Relist`, `Leave` (a requested
+write. A loop whose survey reads the named spare's attaching host lost
+(`SpareLost`, apart from what the other loops read) abandons the attempt
+(`Abandon`, `ZoneLoop::abandon` behind `spare_host_lost`): the spare's
+retirement and the receipt's next attempt write the shard record and the
+receipt, every read of either turns stale, a commit in flight among them,
+every fence of the earlier attempt ends with its first listing, its origin,
+its bound and its loop's memory of a detach, and the next attempt's spare
+stands on a live host behind a fence of its own. A held receipt or a
+committed flip refuses the abandon. The environment's steps are `Hold`, `Relist`, `Leave` (a requested
 detach takes effect), `Evidence` (the loss evidence turns), `Restart`,
-`Elapse` (a fence's bound passes) and `Tick`, which advances the survey clock
+`SpareLost`, `Elapse` (a fence's bound passes) and `Tick`, which advances the survey clock
 once every loop has surveyed in the tick.
 
 | Invariant | Guarantee |
@@ -1027,6 +1035,8 @@ once every loop has surveyed in the tick.
 | `BinderOrFlip` | A binder and a flip that read one shard version never both commit: the flip commits at the binder's read only where the binder sends no attach request. |
 | `FlipBehindDetaches` | The committed flip's first listing stands at least a tick and a settle period behind every detach any loop sent; the tick is the stamp of that detach's return. So the flip follows two settled listings behind every loop's last return the fence read. `loss-fence` checks it with the loss evidence confirmed and `loss-fence-turning` with it turning, where a loop behind its own detach reads the evidence that detach keeps and waits ahead of its fence. |
 | `DetachUnheld` | No detach goes out while the receipt reads held. |
+| `FlipOfAttempt` | The receipt's attempt fences the abandoned spare: the committed flip is one of the attempt the receipt stands at. |
+| `FlipOnLive` | The flip names only a spare whose host its loop's survey read live. |
 
 `own` is each loop's memory of a detach it sent for the fence: behind it the
 loop reads the loss evidence that detach keeps (`ZoneLoop::loss_kept`) and
@@ -1039,9 +1049,9 @@ the store, a loop raises `Fence`, or the stage ends by the flip or a hold.
 commits, holds and restarts take none, so the property holds while the loss
 evidence turns at every survey and a commit stays parked for good.
 
-`LossFence.cfg` checks `TypeOK` and `Safety`, which conjoins the four
-invariants, over two loops, a binder, one hold, one relisting and one
-restart, with a settle period of one tick, a fresh fence's floor of one
+`LossFence.cfg` checks `TypeOK` and `Safety`, which conjoins the six
+invariants, over two loops, a binder, one hold, one relisting, one
+restart and one abandon (`Abandons`), with a settle period of one tick, a fresh fence's floor of one
 tick, the clock to tick 3 and deadlock
 checking on; a step can wait ahead of the fence for the spare (`Aheads`), the
 loss stays confirmed, no bound passes and no peer ends an
@@ -1108,13 +1118,22 @@ The model abstracts these things, and each bounds what a pass shows:
 - The bound of `FENCE_PERIODS` settle periods is the step `Elapse`, apart from
   the settle clock, and the `Fence` alarm stands for every overdue step that
   neither settles nor flips.
+- The abandon is one step: the spare's retirement, the receipt's next attempt
+  and that attempt's create, attach record, attach request and naming on a
+  live host, which the code takes over several surveys, and the loss
+  evidence the next attempt asks again stands as the tick's. The new spare's
+  fence starts at the next survey, so its origin stands earlier than the
+  code's, which follows the naming. `abandon-carries-the-fence` keeps the
+  abandoning loop's fence across its own writes, which then read as that
+  loop's own, and violates `FlipBehindDetaches`: the writes hide a peer's
+  barrier ahead of its detach.
 
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
 `bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
-of what a pass shows. Fourteen actions are anchored: `Witness` to
+of what a pass shows. Fifteen actions are anchored: `Witness` to
 `Reconciler::displacement`, `ZoneLoop::fence`, `Fencing::renewed` and
 `Fencing::stamp`; `Wait` to `ZoneLoop::unconfirmed`, `fence_restaged`,
 `fence_overdue` and `ZoneLoop::barred`; `Ahead` to
@@ -1125,8 +1144,9 @@ of what a pass shows. Fourteen actions are anchored: `Witness` to
 `fence_requested`; `Flip` to `ZoneLoop::promote`, `Reconciler::flip_to` and
 the displaced write of `flip_over`; `Land` to `Client::flip`; `Elapse` to
 `Fencing::overdue`; `BRead`, `BWrite` and `BBack` to
-`Reconciler::record_standby`; and `End` to `Reconciler::end`. The other
-seven are abstractions, each with its reason in its row. The
+`Reconciler::record_standby`; `End` to `Reconciler::end`; and `Abandon` to
+`spare_host_lost`, `ZoneLoop::abandon` and `Reconciler::abandon`. The other
+eight are abstractions, each with its reason in its row. The
 [unreached span report](#unreached-spans) leaves this model out.
 
 `loss-fence` is the positive case and covers every action but `Wait`,
@@ -1143,7 +1163,8 @@ relisted owner's instance is attached (`Land`), a commit in flight that a
 later shard write made stale (`Land`), a barrier whose receipt write-back a
 hold refuses (`Detach`) and a loop restarted in the unconfirmed wait that
 raises `Fence` from its restaged fence (`Wait`, under the liveness pair's
-settings). Each mutation removes one rule and must violate its invariant; a
+settings), and a flip that commits on the attempt after an abandon
+(`LfNoNextFlip`, `Land`). Each mutation removes one rule and must violate its invariant; a
 mutation case checks `TypeOK` and its named invariant alone:
 
 | Case | Rule removed | Violates | Last step |
@@ -1155,6 +1176,9 @@ mutation case checks `TypeOK` and its named invariant alone:
 | `fresh-fence-without-floor` | a fence made fresh takes no floor behind its making survey | `FlipBehindDetaches` | `Land` |
 | `barrier-skips-receipt` | the barrier lets the detach out over a held or moved receipt | `DetachUnheld` | `Detach` |
 | `ahead-bars-only-a-held-fence` | a wait ahead of the fence writes the barrier over a fence the loop holds alone | `FlipUnreachable` | `Land` |
+| `abandon-carries-the-fence` | the abandon keeps its own loop's fence, whose reads its writes keep current | `FlipBehindDetaches` | `Land` |
+| `abandon-without-its-writes` | the abandon writes neither the shard record nor the receipt | `FlipOfAttempt` | `Land` |
+| `flip-on-a-lost-host` | the flip goes out while its loop reads the spare's host lost | `FlipOnLive` | `Land` |
 | `origin-at-the-moved-survey` | under the turning evidence, a moved shard read raises the origin to that survey alone | `FlipBehindDetaches` | `Land` |
 | `wait-without-barrier` | under the turning evidence, the unconfirmed wait writes no barrier over a bound instance it lists | `FlipUnreachable` | `Land` |
 | `wait-without-restage` | the unconfirmed wait restages no fence | `AlarmAtBound` (temporal) | none: a lasso |
@@ -1176,8 +1200,14 @@ the moved survey alone the other loop then flips a tick short, and with no
 barrier in the unconfirmed wait a parked commit lands after the wait listed the relisted
 owner. With
 no restage, a loop restarted while the loss evidence keeps turning holds no
-fence and raises no `Fence`.
+fence and raises no `Fence`. Where the abandon keeps its own loop's fence,
+its writes read as that loop's own, so a peer's barrier and detach between
+that loop's witness and its abandon leave its first listing in place and its
+flip on the next attempt lands a tick short. Where the abandon writes neither
+record, a commit the earlier attempt parked lands on the next attempt; and a
+flip that goes out while its loop reads the spare's host lost lands on that
+spare.
 
-The nineteen cases run in the `pr` tier. With eight workers on a 32-vCPU
-aarch64 host `loss-fence` takes about 50 seconds, `loss-fence-turning` about
-100, and each other case under 20 seconds.
+The twenty-three cases run in the `pr` tier. With eight workers on a 32-vCPU
+aarch64 host and coverage on, `loss-fence` takes about 280 seconds,
+`loss-fence-turning` about 620, and each other case under 90 seconds.
