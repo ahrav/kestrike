@@ -104,6 +104,42 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
     assert!(absent.to_string().starts_with(&named), "{absent}");
 }
 
+/// The kernel writes a type, a source and superblock options behind the `-` field of a row and
+/// no field behind them. A source that is the empty string leaves two spaces behind the type.
+#[test]
+fn a_row_is_refused_for_an_empty_field_behind_its_separator_and_for_a_field_behind_its_options() {
+    let scratch = Scratch::new("reach-hold-fields");
+    let entry = at_proc(26, 25, "proc", "rw");
+    let alone = judged(&scratch, "premise", std::slice::from_ref(&entry), 26);
+    assert!(alone.is_ok(), "premise: the whole row: {alone:?}");
+    let tails = [
+        ("an empty type", "  proc rw"),
+        ("an empty source", " proc  rw"),
+        ("empty options behind a space", " proc proc "),
+        ("no options", " proc proc"),
+        ("a field behind the options", " proc proc rw extra"),
+        ("a space behind the options", " proc proc rw "),
+    ];
+    let mut wrong = Vec::new();
+    for (at, (what, tail)) in tails.into_iter().enumerate() {
+        let judged_row = format!("26 25 0:26 / /proc rw,nosuid -{tail}");
+        let elsewhere = format!("27 25 0:27 / /mnt rw,nosuid -{tail}");
+        let tables = [
+            ("at /proc", vec![judged_row]),
+            ("elsewhere", vec![entry.clone(), elsewhere]),
+        ];
+        for (place, lines) in tables {
+            let read = judged(&scratch, &format!("mountinfo-{at}"), &lines, 26);
+            let named =
+                matches!(&read, Err(error) if error.to_string().contains("a malformed entry: "));
+            if !named {
+                wrong.push(format!("{what}, {place}: {read:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Each stack holds a covered mount and the mount over it, whose parent ID is the covered
 /// mount's ID. The scan's `statx` reads the mount on top, so each leg judges by the covering
 /// mount's ID.

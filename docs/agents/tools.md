@@ -3003,8 +3003,12 @@ writes 125, with the refusal in its line:
   writes 125, with `the mount of /proc: statx reports no mount ID` in its line.
 - The tool reads the table by its bytes and takes 1 MiB at most. A table that holds more, one that
   the tool cannot open or read, one that ends inside an entry and one with an entry that does not
-  parse fail the scan. An NFS mount whose `fsc=` or `clientaddr=` value holds a line feed leaves
-  such an entry.
+  parse fail the scan. An entry parses where its fields, each parted from the next by one space,
+  start with a mount ID and a parent's ID of decimal digits, hold a field `-` behind the sixth,
+  and end with exactly three fields behind that `-`, each of a byte or more: the type, the source
+  and the super-block options. An NFS mount whose `fsc=` or `clientaddr=` value holds a line feed
+  leaves an entry that does not parse, and so does a mount whose source is the empty string, as
+  `mount -t tmpfs "" DIRECTORY` makes one: its row holds two spaces behind the type.
 - The tool judges one entry at `/proc`, the one with the mount ID that `statx` gave. A table with
   no such entry, or with two, fails the scan.
 - The judged entry is a procfs whose `hidepid` option, where it has one, reads `0`, `off`, `1` or
