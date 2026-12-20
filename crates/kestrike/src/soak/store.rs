@@ -1289,13 +1289,15 @@ type Named = (Shard, Host, Namespace);
 ///
 /// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
 /// its client, one that calls the constructor a second time while the first client lives, and one that
-/// passes a shared borrow of the lock, under which a second call would compile. The blocks are compiled
+/// passes a shared borrow of the lock, under which a second call would compile. The first two take the
+/// client alone out of the result, so the returned view of the lock is gone at that statement's end and the
+/// borrow that refuses each is the one the client's own types hold. The blocks are compiled
 /// where this item is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds
 /// none of them:
 ///
 /// ```compile_fail,E0505
 /// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let (_, client, _) = kestrike::host::lab::lab_client(&mut lock, nvme).unwrap();
 ///     drop(lock);
 ///     drop(client);
 /// }
@@ -1303,7 +1305,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0499
 /// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let (_, first, _) = kestrike::host::lab::lab_client(&mut lock, nvme).unwrap();
 ///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
 ///     drop(first);
 ///     drop(second);
