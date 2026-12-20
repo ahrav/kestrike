@@ -64,7 +64,9 @@
 //!   written without sign or leading zero, a `tagSet` that is present and
 //!   is no set of items, and two differing rows or two differing statuses
 //!   for one volume make the view `Unlisted`, as does any page failure. A
-//!   zone other than the listing's is `Unlisted` before any request.
+//!   zone other than the listing's is `Unlisted` before any request. When
+//!   a zone listing returns `Unlisted`, the adapter holds its first failure
+//!   as a `Refusal` (`Volumes::refused`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,7 +81,7 @@ use kestrike::storage::IO_UNIT;
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::actions::{LAYOUT_TAG, tagged_layout};
-use crate::ec2::pages::{Describe, ZoneListing};
+use crate::ec2::pages::{Describe, Refusal, ZoneListing};
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
 use crate::wire::Wire;
@@ -125,6 +127,9 @@ pub struct Volumes<W, C = SystemClock, Z = ()> {
     listing: Z,
     /// The attachment sightings of the last zone listing that read `Unlisted` (`VolumeSource::sighted`).
     sighted: Vec<(VolumeId, Vec<String>)>,
+    /// When a zone listing returns `Unlisted`, `refused` holds its first failure until the next zone listing
+    /// starts.
+    refused: Option<Refusal>,
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C> {
@@ -134,6 +139,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
             client,
             listing: (),
             sighted: Vec::new(),
+            refused: None,
         })
     }
 
@@ -146,6 +152,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
             client: self.client,
             listing,
             sighted: Vec::new(),
+            refused: None,
         })
     }
 }
@@ -159,12 +166,13 @@ impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
 impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.sighted.clear();
+        self.refused = None;
         let mut sighted = Vec::new();
-        let listed = self.zone_listing(zone, &mut sighted);
-        if listed.is_err() {
+        self.zone_listing(zone, &mut sighted).map_err(|refusal| {
             self.sighted = sighted;
-        }
-        listed
+            self.refused = Some(refusal);
+            Unlisted
+        })
     }
 
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
@@ -173,6 +181,12 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
+    /// `refused()` returns the first failure from the last `VolumeSource::volumes` call if that call returned
+    /// `Unlisted`, and `None` otherwise.
+    pub fn refused(&self) -> Option<&Refusal> {
+        self.refused.as_ref()
+    }
+
     /// The zone listing of `VolumeSource::volumes`. Each row whose volume ID and attachment set read adds its
     /// sighting to `sighted` as it is read, ahead of every check that can refuse the listing: an `in-use` row with
     /// no attachment record adds one empty entry, and a row of another state with none adds no sighting.
@@ -180,7 +194,7 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
         &mut self,
         zone: Zone,
         sighted: &mut Vec<(VolumeId, Vec<String>)>,
-    ) -> Result<Vec<ListedVolume>, Unlisted> {
+    ) -> Result<Vec<ListedVolume>, Refusal> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();

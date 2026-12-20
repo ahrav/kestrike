@@ -60,6 +60,8 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   own, and prints on standard output whether the volume read was complete
   and, for a complete read, each listed volume with its state, its status
   and the zone loop's verdict for it ([Verdict output](#verdict-output)).
+  For an incomplete read it prints one line on standard error that names
+  the listing's first failure.
   It writes nothing: it opens neither the state directory nor the store
   table, takes no lock, reads no watermark and publishes no status file.
   The `state` path and the
@@ -178,7 +180,7 @@ under the unit the streams go to the journal.
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
-| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows. |
+| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the listing's first failure. |
 
 ## Configuration file
 
@@ -513,10 +515,29 @@ the account's volumes of every workload, so the lines name each volume
 `DescribeVolumes` lists for the account in the zone and not the cache's
 alone. `DescribeVolumeStatus` gives those volumes their status, and a
 status row for a volume the first listing does not hold adds no line. An
-incomplete read prints the first line and no volume line, and nothing on
-standard error: a failed call or credential read, a denial, a reply the
-listing cannot use, the `pages` stop, the deadline and a volume named in two
-forms all read `volumes=incomplete`, and the command keeps no cause. Step 2
+incomplete read prints the first line and no volume line on standard
+output: a failed call or credential read, a denial, a reply the listing
+cannot use, the `pages` stop, the deadline and a volume named in two forms
+all read `volumes=incomplete`. On standard error it prints one line,
+`kestrike-reconciler: the volume listing: <failure>`, where `<failure>`
+names the first failure of the listing, after which the listing sent no
+further page:
+
+| `<failure>` | What ended the listing |
+| --- | --- |
+| `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of the action's first request, and no request went to EC2. `timed out`: the metadata service gave no whole answer inside the 500 ms wait, which bounds the session request, the role's name and the credentials together. `connection refused` or `connection reset`: nothing answered at the metadata service's address. `entity not found`: the service named no role for the instance. `invalid data`: the service refused the session or a request, or its credentials were cut short or had run out. |
+| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. |
+| `<action> failed at Exchange after <time>: <kind>` | The request may have reached EC2 and no whole reply arrived. `timed out` is the listing's deadline; `connection reset` and `unexpected end of file` are a reply that broke off. |
+| `<action> answered HTTP <status> with the code <code>` | EC2 refused the request. `<code>` is the error code of its reply, such as `UnauthorizedOperation` for an action the role lacks, `RequestLimitExceeded` for a throttle, `AuthFailure` for credentials EC2 could not validate and `RequestExpired` for a request time outside the window EC2 accepts. |
+| `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
+| `<action> answered HTTP 200 with a reply the listing cannot use` | The body is no one document of the action, holds no set of items, or carries a continuation token that is malformed or already followed. |
+| `<action> holds a further page behind the page bound of <pages>` | The `pages` stop: the action needs more pages than the `pages` the command loaded. |
+| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, or a second row that names the volume in another form. |
+
+`<action>` is `DescribeVolumes` or `DescribeVolumeStatus`, `<time>` is the
+time from the start of that page's request, and `<kind>` is the operating
+system's or the transport's error kind in words. The line names what the
+run's own read met; the unit's listing keeps no such line. Step 2
 of `docs/runbooks/failover/RB-control-plane.md` holds the reads that stand
 beside it. The exit status is the read's also where standard output refuses
 a line; `listed=<n>` tells a reader of the output whether it holds every

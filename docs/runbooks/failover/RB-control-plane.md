@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -35,7 +35,8 @@
 - The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
   nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or
   configuration and 1 on a boot clock that fails to read; a run that exits 2 or 1 prints no line on standard
-  output and names its cause on standard error
+  output and names its cause on standard error, and a run that exits 5 names there the first failure of its
+  listing
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1.
@@ -121,8 +122,12 @@
   row the listing holds for one volume states the same state, status, attachment entries in any order, capacity
   and layout. A listed volume needs no row of the status listing (the second limit below). The first line reads
   `volumes=incomplete` with no volume line, and the command exits 5, where the listing failed or two rows of one
-  volume differed, which names it in two forms; as in the journal, no cause is kept, and nothing goes to
-  standard error.
+  volume differed, which names it in two forms. The journal keeps no cause for the unit's listing; the run
+  prints one line on standard error, `kestrike-reconciler: the volume listing: <failure>`, that names the
+  first failure of its own listing: the action, and the credential read, the connection, the deadline, the
+  reply's status with EC2's error code, a reply the listing cannot use, the `pages` stop, or the row it
+  refused by its place in the action's replies
+  ([the reconciler guide](../../agents/reconciler.md#verdict-output) lists the forms).
   A run that exits 2 or 1 prints no line on standard output; on standard error it prints one line, and for a
   refused command line that line and the usage. A run whose standard output refuses a line can print nothing
   there as well, whatever its exit status, so a missing first line alone shows no exit 2 or 1. An exit 2 is a
@@ -159,8 +164,8 @@
   denial, a failed credential read or connection, the `pages` stop, the listing's deadline, a reply the loop
   cannot use, or two rows of one volume or of one instance that differ, which for a volume names it in two
   forms. The unit and the run list through one adapter, which refuses the last two with every call allowed,
-  and a CLI listing that passes can hold them as well. Neither the journal, `status.json` nor the run's first
-  line tells one cause from another, except that the tick's duration can rule the deadline out for the
+  and a CLI listing that passes can hold them as well. Neither the journal nor `status.json` tells one cause
+  from another for the unit's listing, except that the tick's duration can rule the deadline out for the
   reconciler's own listings: `status.json` reads it as `ended_us - observed_us`
   ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a listing that ended at its deadline ran
   for the whole of it (10 s) inside its tick, and so a tick shorter than that deadline did not end a listing
@@ -170,11 +175,21 @@
   may return fewer items a page than it is asked for, and slow pages spend the listing's one deadline, so the
   loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers, name no
   cause they do not show, and escalate to `{escalation_owner}` with the counts and the status lines. A run of
-  `verdict` that exits 5 shows one read of the volume listing that was incomplete, and tells no cause among
-  those above, as the unit's incomplete listing tells none. It does not show that the run signed as the unit's
-  role, or that a signed request was sent: a credential read that fails ends the read ahead of its first
-  request. Escalate the same way, with its
-  first line; where the unit's
+  `verdict` that exits 5 shows one read of the volume listing that was incomplete, and its line of standard
+  error names the first failure that read met
+  ([the reconciler guide](../../agents/reconciler.md#verdict-output)). The line is the run's: it shows what a
+  process of the service's user met on this host at the run, and the unit's own listing can have failed for
+  another cause. Route it by its words. `failed at Credentials` is a failed read of the instance role's
+  credentials ahead of any request: the metadata service's answer, for `{escalation_owner}` with the line.
+  `answered HTTP 403 with the code UnauthorizedOperation` is a denial for the role the run signed as: the
+  principal lost an action, as above. `with the code RequestLimitExceeded` is a throttle of that role's
+  calls, `AuthFailure` is credentials EC2 could not validate, and `RequestExpired` is a request time outside the
+  window EC2 accepts. `failed at Connect` and `failed at Exchange` are the name lookup, the connection or the
+  listing's deadline (`timed out`). `holds a further page behind the page bound of <pages>` is the `pages`
+  stop: compare the counts as above. `item <n> of <action> is a row the listing cannot read ...` and
+  `answered HTTP 200 with a reply the listing cannot use` are the provider's rows and reply: `<n>` counts the
+  action's rows in the order EC2 returned them to the run, and the CLI listing under the read profile can show
+  the row. Escalate to `{escalation_owner}` with the first line and that line; where the unit's
   documents read `complete.volumes` true beside it, say so, since the run's failure is then the run's own and not
   the unit's listing. A run that exits 0 while `complete.volumes` of the document read before the run reads false
   shows one volume read that completed after that tick's, and nothing of the unit's own listing. In each
@@ -208,8 +223,8 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, the status lines and the CLI call's error; for a run of `verdict`, the document
-  read before it, its exit status, its duration where taken, and its first line or, where it printed none, its
-  line of standard error; for a run that exits 2 over `{config}`, the directory file or the status key file,
+  read before it, its exit status, its duration where taken, its first line and its line of standard error;
+  for a run that exits 2 over `{config}`, the directory file or the status key file,
   the file's owner, group, mode, type and size as found, and for a key file found readable by its group or
   others the report to `{escalation_security}` and `{key_custodian}`. No part of a key file's content reaches
   `{evidence_store}`.
