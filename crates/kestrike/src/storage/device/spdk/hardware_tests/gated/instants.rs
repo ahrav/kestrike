@@ -5,7 +5,7 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the four words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the words that [`Instant`] names; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
@@ -204,8 +204,8 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// four, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
+    /// `read` returns the variable's name with the values it admits: for a word that is none of the words of
+    /// [`Instant`], and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);

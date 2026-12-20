@@ -1,4 +1,5 @@
-//! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
+//! The commands of a crash with device writes outstanding, and of a device loss, on the gated owner. `loss` waits
+//! for the record and the end of an owner whose device is lost. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
 //! next start until the recorded ranges are covered, and `check` judges the cycle.
 //!
@@ -6,9 +7,12 @@
 //!
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, and
 //!   `kill` runs the standing stop's own parts, its lock, its wait, its release and its final scan, over units
-//!   that kill. No file of the cell changes.
+//!   that kill, and `loss` runs the same parts over units that it lists and leaves to end by themselves. No file
+//!   of the cell changes.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
+//! - MARK-STANDS: `loss` reads the custody mark and writes none: no line of it clears, replaces or unlinks the
+//!   stop mark of an owner whose driver's stop is unproven.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
@@ -32,6 +36,13 @@
 //!   missed fills read. With
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
+//!   a start below the judged one was armed with `loss` and its owner left no loss record (the judged start, the
+//!   restart, owes none); where a loss record stands beside no armed record of `loss`, beside a clean end record
+//!   of its start or under another session than its start's open; where the judged start was given `loss` and
+//!   the interrupted start it stands behind was not armed with it; where neither the loss record of a start that
+//!   was armed with `loss` nor an answer of its owner that counts every act the loss record acknowledges as owed
+//!   states a count of owed acts; where the rows of such a start's session number more than its loss record's
+//!   acknowledged acts or fewer than its owed acts, since a loss costs the ledger no row; where
 //!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
