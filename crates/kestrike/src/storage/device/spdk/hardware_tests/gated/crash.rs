@@ -479,10 +479,13 @@ impl Drop for Ended<'_> {
 /// `watched` holds the relay's word ahead of its first write of a line and writes no line where the word is
 /// closed: a call that failed, or the fill behind its work and its wait for the relay, closed it first, and
 /// `watched` then returns `Ok(false)`. While the fill sends, `watched` takes the word by itself; in the fill's
-/// wait for the relay it asks for the word and reads again until the fill has granted or closed it
-/// ([`Word::take`]). Between its read of a record that fits and each such act it runs the thread's [`TAKING`]
-/// hook with `done`; the hook holds nothing unless a case installed one. It requires `sent` before reading a
-/// record or writing either line.
+/// wait for the relay it asks for the word and keeps the record that raised the ask: while the ask stands it
+/// polls the word and `done` alone, with no further read of the record, until the fill has granted or closed
+/// the word ([`Word::take`]) or has raised `done`, and the record it relays at a grant is the kept one. The
+/// relayed record is so the one whose read stood ahead of the fill's reading inside the limit, whatever
+/// stands under the record's name behind that read. Between its read of a record that fits and its first act
+/// on the word it runs the thread's [`TAKING`] hook with `done`, once; the hook holds nothing unless a case
+/// installed one. It requires `sent` before reading a record or writing either line.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill was
 /// refused ahead of its first request, or, on a connection that runs the seam's hook behind its write, its
 /// first request was not written whole, whatever record stands for its start.
@@ -517,18 +520,26 @@ fn watched(
                     hook(done);
                 }
             });
-            let held = relay.take();
-            if held == Some(false) {
+            // The ask stands on this record: the watcher waits for the fill's answer with no further read, so
+            // the record it relays is the one that raised the ask. A fill whose scope unwinds raises `done`
+            // with the word still asked for, and the wait ends there too.
+            let held = loop {
+                let ending = done.load(Ordering::Acquire);
+                match relay.take() {
+                    Some(held) => break held,
+                    None if ending => break false,
+                    None => std::thread::sleep(WATCH),
+                }
+            };
+            if !held {
                 return Ok(false);
             }
-            if held == Some(true) {
-                let written = tagged(out, "HELD", instants::line(&record).trim_end())
-                    .and_then(|()| tagged(out, "INSTANT", instant.word()));
-                return match written {
-                    Ok(()) => Ok(true),
-                    Err(error) => Err(format!("standard output: {:?}", error.kind())),
-                };
-            }
+            let written = tagged(out, "HELD", instants::line(&record).trim_end())
+                .and_then(|()| tagged(out, "INSTANT", instant.word()));
+            return match written {
+                Ok(()) => Ok(true),
+                Err(error) => Err(format!("standard output: {:?}", error.kind())),
+            };
         }
         if last {
             return Ok(false);

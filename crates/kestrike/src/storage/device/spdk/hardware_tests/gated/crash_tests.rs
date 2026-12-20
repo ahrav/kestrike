@@ -10084,6 +10084,11 @@ enum Stands {
     /// its take, and until a watcher that could take by itself would have relayed. The reading behind it
     /// passes the limit.
     AtTheLimitsStart,
+    /// At a reading inside the limit, as `InTime`. Behind the watcher's ask on that record the case publishes
+    /// another record under its name, and a later reading inside the limit grants the ask.
+    Replaced,
+    /// As `Replaced`, with the entry removed in the place of the other record.
+    Removed,
 }
 
 /// The relay is bound by the limit of the fill's wait for it. The fill sends every act and waits for the
@@ -10097,7 +10102,9 @@ enum Stands {
 /// the record first stands inside the reading that sets the limit, behind that reading's sample of the clock,
 /// and the next reading passes the limit: the word left its open state ahead of that reading, so the watcher
 /// asks and takes nothing by itself, no reading inside the limit follows its ask, and the fill exits 1 with no
-/// line.
+/// line. In the last two rows the record stands in time, and behind the watcher's ask the entry of its name
+/// holds another record, or none: the watcher keeps the record that raised its ask and reads no more while
+/// the ask stands, so the two lines that the fill prints at its grant are that record's, exit 0.
 #[test]
 fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_is_not_relayed_and_one_inside_it_is()
  {
@@ -10107,6 +10114,8 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
         Stands::AcrossTheLimit,
         Stands::InTime,
         Stands::AtTheLimitsStart,
+        Stands::Replaced,
+        Stands::Removed,
     ] {
         let (held, unheld) = (
             Given {
@@ -10120,7 +10129,7 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (exit, (at_take, ended), out), parks) =
+        let (first, (exit, (at_take, ended), out, kept), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 assert_eq!(super::commands::armed(exercise, &held), 0);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
@@ -10168,7 +10177,12 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                         return sampled;
                     }
                     if readings != 2 {
-                        return clock_us();
+                        // A row that changes the entry behind the ask ends its wait at a bound of readings.
+                        let changes = matches!(stands, Stands::Replaced | Stands::Removed);
+                        return match changes && readings > 300 {
+                            true => Some(u64::MAX),
+                            false => clock_us(),
+                        };
                     }
                     state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                     match stands {
@@ -10183,6 +10197,21 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                             clock_us()
                         }
                         Stands::AtTheLimitsStart => unreachable!("that row's readings end above"),
+                        Stands::Replaced | Stands::Removed => {
+                            // The watcher stands at its take with the record it read; its ask follows at
+                            // once, and the entry changes behind it.
+                            until(&at_take, SPAN);
+                            std::thread::sleep(Duration::from_millis(20));
+                            let mut other = record.clone();
+                            other.owed -= 1;
+                            match stands {
+                                Stands::Replaced => {
+                                    state::publish(dir, &name, line(&other).as_bytes()).unwrap();
+                                }
+                                _ => std::fs::remove_file(dir.join(&name)).unwrap(),
+                            }
+                            clock_us()
+                        }
                     }
                 };
                 WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(taking)));
@@ -10195,10 +10224,18 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                     at_take.load(Ordering::Acquire),
                     ended.load(Ordering::Acquire),
                 );
-                (exit, stood, String::from_utf8(out.text).unwrap())
+                (
+                    exit,
+                    stood,
+                    String::from_utf8(out.text).unwrap(),
+                    line(&record),
+                )
             });
         assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-        let record = cycle.record(1).expect("the record of the fill's instant");
+        let record = match stands {
+            Stands::Removed => None,
+            _ => Some(cycle.record(1).expect("the record of the fill's instant")),
+        };
         assert!(
             at_take,
             "{stands:?}: the watcher read the record and stood at its take"
@@ -10235,12 +10272,34 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                     exit, 0,
                     "a record first read inside the limit is relayed: {out}"
                 );
+                let record = record.expect("the record of the fill's instant");
                 assert_eq!(
                     lines,
                     [
                         format!("HELD {}", line(&record).trim_end()),
                         format!("INSTANT {}", instant.word())
                     ]
+                );
+            }
+            Stands::Replaced | Stands::Removed => {
+                let standing = record.map(|record| line(&record));
+                assert_ne!(
+                    standing.as_ref(),
+                    Some(&kept),
+                    "{stands:?}: the entry holds another record than the one that raised the ask, or none"
+                );
+                assert_eq!(
+                    exit, 0,
+                    "{stands:?}: a record first read inside the limit is relayed behind its grant: {out}"
+                );
+                assert_eq!(
+                    lines,
+                    [
+                        format!("HELD {}", kept.trim_end()),
+                        format!("INSTANT {}", instant.word())
+                    ],
+                    "{stands:?}: the lines are those of the record that raised the ask, whatever stands \
+                     under its name behind the ask"
                 );
             }
         }
