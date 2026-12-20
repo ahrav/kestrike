@@ -469,6 +469,43 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
     assert!(!reader.declares_test("guides::refuses", k).unwrap());
 }
 
+/// A read from one root takes no function inside a macro call's input: a function with a body
+/// under `#[test]` there is no test of its target and has no text, where a function of the
+/// same shape at the module's outer depth is a test with its text. The read over a package's
+/// roots takes a header at every line start and finds both.
+#[test]
+fn a_read_from_one_root_takes_no_function_inside_a_macro_call_s_input() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let source = concat!(
+        "cases! {\n    #[test]\n    fn inside() {\n        in_call()\n    }\n}\n\n",
+        "#[test]\nfn outside() {\n    direct()\n}\n",
+    );
+    let top = planted(
+        "reader-macro-call",
+        &[
+            ("crates/k/src/lib.rs", source),
+            ("crates/k/tests/cases.rs", source),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Library, Start::Target("cases")] {
+        let declared = reader.declares_test_from("inside", k, start).unwrap();
+        assert!(!declared, "{start:?}");
+        let text = reader.control_text_from("inside", k, start).unwrap();
+        assert_eq!(text, "", "{start:?}");
+        assert!(reader.declares_test_from("outside", k, start).unwrap());
+        let text = reader.control_text_from("outside", k, start).unwrap();
+        assert!(text.contains("direct()"), "{start:?}: {text}");
+    }
+    for id in ["inside", "outside"] {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
+}
+
 /// A `cfg` or `cfg_attr` on a root's include of a sibling file gates the whole expansion, Rust
 /// ignores any other attribute there, and the spliced text would carry it on the first item
 /// alone. The root's read is refused with
