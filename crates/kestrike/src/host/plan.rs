@@ -1,0 +1,515 @@
+//! The values of an owner's start that need no device, store or port, each built by its own constructor from
+//! the owner's configuration: the storage's sizing with its index, the volume's metadata prefix, the arena's
+//! pools, the wire's ports and client addresses, and the owner endpoint's caps.
+//!
+//! Invariants owned by this module:
+//!
+//! - BUILT-BEFORE-ACCESS: [`Plan::of`] takes a configuration and a CPU set and holds no disk, store or port, so
+//!   each of its refusals returns before any device, store or port access. [`recovery_cpus`] reads the calling
+//!   thread's affinity and its current CPU, and nothing else of the host.
+//! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
+//!   beside the configuration keys whose values the plan handed it ([`Refused`]).
+//! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
+//!   [`BufferConfig::validate`], [`Wire::new`] and the prefix floor of the records' layout. The plan adds the
+//!   arithmetic that joins them, each step checked, and restates no range.
+//! - VET-READS-ONCE: [`Plan::vet`] reads each coverage page of the shard once through the client it is given
+//!   and writes nothing. It is the last check of those pages ahead of a tenure's fence: a page that changes
+//!   behind it is the fence's to judge.
+//!
+//! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
+//! object, and every other value of the sizing stands here. No run on a device has shown that an attach
+//! admits them; the storage's own constructors and its engine budget are what a build checks.
+
+use std::fmt;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use super::config::Config;
+use crate::failover::records::{
+    CoveragePage, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, VolumeRecord, prefix_floor,
+    slot_units,
+};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
+use crate::net::{Caps, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+
+use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
+
+use crate::storage::store::{Client, Key, Store, WatermarkLog};
+use crate::storage::{
+    BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD, EngineBudget,
+    FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig, Platform, PoolKind,
+    PoolSpec, ROOT_BYTES, RecordConfig, RecoveryLimits, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedConfig, VolumeConfig, block_bytes, block_order,
+};
+
+/// The three keys of the configuration that size the storage.
+const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
+/// The two keys the reservation pool is built from.
+const RESERVATIONS: [&str; 2] = ["registrant_max", "report_deadline_us"];
+/// The keys the wire's addressing is built from; `client` stands for each `client.<n>`.
+const WIRE: [&str; 2] = ["port", "client"];
+
+/// The inclusive metadata length cap of an object.
+const METADATA_CAP: usize = 64;
+/// Units of the metadata prefix beyond the checkpoint slots' floor.
+const DELTA_UNITS: u64 = 32;
+/// The widest guard a warm load's input holds, in bytes.
+const GUARD_LIMIT: usize = 1 << 26;
+/// The storage's engine memory limit, in bytes.
+const ENGINE_BUDGET: usize = 1 << 28;
+/// The length of a read, receive and maintenance buffer, a multiple of the record's chunk length.
+const BUFFER_BYTES: u32 = 16_384;
+/// Request slots of the owner's table, which the storage's read operations and fill records are sized for.
+const REQUESTS: u32 = 4;
+/// Shards of the index.
+const SHARDS: usize = 1;
+/// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
+/// view keeps from data use.
+const RECEIVE: (u32, u32) = (1024, 600);
+
+/// The command table's depth at each attach.
+pub const DEPTH: u16 = 8;
+/// The work of one storage poll.
+pub const TICK: TickConfig = TickConfig {
+    submit_burst: 8,
+    terminal_burst: 8,
+    validate_bytes: 1 << 20,
+};
+/// The storage driver's queue depth and its two report thresholds.
+pub const SPDK: SpdkConfig = SpdkConfig {
+    queue_depth: 8,
+    timeout_io_us: 30_000_000,
+    timeout_admin_us: 30_000_000,
+};
+/// The bytes a start's stages, its volume's attach and its endpoint may charge.
+pub const BUDGET: usize = 1 << 30;
+/// The intervals of one key a coverage page keeps.
+pub const INTERVALS: usize = 4;
+/// The bounds a tenure's mutation suffix runs under.
+pub const SUFFIX: SuffixBounds = SuffixBounds {
+    limits: SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+    },
+    step: 64,
+    margin: 32,
+};
+
+/// The bounded-clock contract the volume records: smeared UTC, readings up to 10 ms wide and a 200 ppm writer
+/// rate-error bound.
+const CLOCK: ClockContract = ClockContract {
+    scale: ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+/// The feed whose coverage positions the storage takes.
+const FEED: FeedContract = FeedContract {
+    authority: *b"kestrike-owner-1",
+    contract: 1,
+};
+
+/// A value of the plan that its constructor refused: the configuration keys whose values the plan handed that
+/// constructor, and the refusal in the constructor's words (KEYS-NAMED).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub keys: &'static [&'static str],
+    pub refusal: String,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (keys, refusal) = (self.keys.join(", "), &self.refusal);
+        write!(f, "the values of {keys} are refused: {refusal}")
+    }
+}
+
+fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
+    move |refusal| Refused { keys, refusal }
+}
+
+/// The calling thread's permitted CPUs other than the one it runs on: the set an owner's recovery helpers and
+/// its store lane run on, since the dataplane's start pins the owner's thread to its current CPU.
+///
+/// # Errors
+///
+/// The words of a read that failed, and of a thread that is permitted no second CPU.
+pub fn recovery_cpus() -> Result<CpuSet, String> {
+    let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
+    let owner =
+        crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
+    cpus.remove(owner as usize);
+    if cpus.is_empty() {
+        return Err(format!(
+            "recovery CPUs: none apart from the owner's CPU {owner}"
+        ));
+    }
+    Ok(cpus)
+}
+
+/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: the checkpoint
+/// slots' floor for the entry cap and [`DELTA_UNITS`] beyond it, rounded up to the root's unit.
+fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
+    let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
+    let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
+    let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
+    let floor = prefix_floor(MIN_SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
+    let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
+    let units = (floor.checked_add(DELTA_UNITS))
+        .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
+        .ok_or("the metadata prefix passes its type")?;
+    Ok(Layout {
+        units,
+        slots: MIN_SLOTS as u32,
+        slot_units: slot,
+        entries,
+    })
+}
+
+/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
+/// load's windows and for its guard.
+fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
+    let window = (BUFFER_BYTES as usize).min(READ_LEN as usize);
+    let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
+        .and_then(|words| words.checked_mul(8))
+        .filter(|&guard| guard <= GUARD_LIMIT)
+        .ok_or("the warm load's guard passes its limit")?;
+    let jobs = (WINDOWS + 2) as u32;
+    let input_bytes = (8 * 4096).max(window).max(guard);
+    Ok(RecoveryLimits {
+        cpus,
+        helpers: 2,
+        jobs,
+        input_bytes,
+        output_bytes: (8 * 4096 * 24).max(window.saturating_mul(24)),
+        adopt: jobs,
+        io: HostShare {
+            bytes: 64 << 20,
+            interval: 1_000_000,
+            owners: 1,
+        },
+    })
+}
+
+/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
+/// two and PUTs hold two, with one slot of each share kept for GETs.
+fn owner(endpoint: u32) -> OwnerConfig {
+    OwnerConfig {
+        endpoint,
+        caps: Caps {
+            slots: 4,
+            window: 4,
+        },
+        serve: ServeConfig {
+            retry_us: 2_000,
+            attempts: 50,
+            linger_us: 50_000,
+            rate_per_sec: 10_000_000,
+            burst: 64,
+            slots: 4,
+            replies: 8,
+            max_wait_us: 30_000_000,
+        },
+        batch: 8,
+        lookup_retries: 3,
+        lookup_work: 1024,
+        request_slots: REQUESTS,
+        peer_requests: 2,
+        get_reserve: 1,
+        peer_get_reserve: 1,
+        maintain_work: 0,
+        put: PutConfig {
+            puts: 2,
+            peer_puts: 1,
+            run_waiters: 2,
+            get_backlog: u32::MAX,
+            commands: 8,
+            command_bytes: 1 << 20,
+            window: 4,
+            copy_bytes: 1 << 16,
+            publish_tries: 4,
+            publish_work: 1 << 12,
+        },
+        follow: FollowConfig {
+            followers: 4,
+            fill_followers: 2,
+            peer_followers: 2,
+            wake: 4,
+        },
+    }
+}
+
+/// The values one start is built from (BUILT-BEFORE-ACCESS).
+#[derive(Debug, Clone)]
+pub struct Plan {
+    layout: Layout,
+    storage: ValidatedConfig,
+    /// The storage's object slots, one for each key and one more.
+    slots: usize,
+    pools: Vec<PoolSpec>,
+    peers: Vec<(Ipv4Addr, u16)>,
+    owner: OwnerConfig,
+}
+
+impl Plan {
+    /// The plan of `config`, whose recovery helpers run on `recovery`.
+    ///
+    /// # Errors
+    ///
+    /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
+    /// configuration, an index or an engine charge its constructor refuses; the reservation keys for arena
+    /// pools [`BufferConfig::validate`] refuses; and the wire's keys for a port or a client address
+    /// [`Wire::new`] refuses.
+    pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
+        let sizing = refused(&SIZING);
+        let words = |words: &str| sizing(words.to_owned());
+        let body = usize::try_from(config.object_bytes);
+        let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
+        let (body, largest) = largest.ok_or_else(|| words("the largest object passes its type"))?;
+        let layout = layout(config.keys_max, largest as u64).map_err(&sizing)?;
+        let slots = usize::try_from(config.keys_max).ok();
+        let slots = (slots.and_then(|keys| keys.checked_add(1)))
+            .ok_or_else(|| words("the slot count passes its type"))?;
+        let bytes = usize::try_from(config.volume_bytes)
+            .map_err(|_| words("the volume's bytes pass their type"))?;
+        let prefix = usize::try_from(layout.units).ok();
+        let payload = (prefix.and_then(|units| (bytes / IO_UNIT).checked_sub(units)))
+            .filter(|&payload| payload > 0)
+            .ok_or_else(|| words("the metadata prefix fills the volume"))?;
+        let extents = (largest as u64).div_ceil(EXTENT_PAYLOAD);
+        let large = match extents {
+            0 | 1 => 0,
+            _ => (slots as u64).min((payload * IO_UNIT) as u64 / EXTENT_PAYLOAD),
+        };
+        let roots = (large.checked_mul(block_bytes(block_order(extents.max(2)))))
+            .and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok())
+            .ok_or_else(|| words("the sequence arena passes its type"))?;
+        let record_units = (largest / IO_UNIT) as u64 + 2;
+        let volume = VolumeConfig {
+            raw_bytes: bytes,
+            metadata_units: layout.units,
+            slot_count: slots,
+            alloc_search_words: crate::storage::work_bound(
+                payload as u64,
+                slots,
+                record_units.min(64),
+            ),
+            read_ops: REQUESTS,
+            read_commands: 4,
+            read_ahead: 0,
+            metadata_commands: 1,
+            metadata_retries: 4,
+            clock: CLOCK,
+            feed: FEED,
+            block_roots: roots,
+            reserve_units: 1,
+            record: RecordConfig { chunk_len: 8192 },
+            nodes: node_zero().map_err(&sizing)?,
+            maintenance: None,
+            recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
+        };
+        let storage = StorageConfig {
+            page_size: 4096,
+            engine_budget: ENGINE_BUDGET,
+            body_cap: body,
+            metadata_cap: Some(METADATA_CAP),
+            lease_limit: 2 * REQUESTS as usize + 16,
+            object_rights: (REQUESTS as usize + 1).max(8),
+            reader_limit: 2,
+            volume,
+        };
+        let storage =
+            (storage.validate()).map_err(|error| sizing(format!("storage config: {error:?}")))?;
+        let planned = Self {
+            layout,
+            storage,
+            slots,
+            pools: pools(config),
+            peers: (config.clients.iter())
+                .map(|client| (*client.address.ip(), client.address.port()))
+                .collect(),
+            owner: owner(config.endpoint),
+        };
+        planned
+            .indexed(|index| {
+                let charges = StorageCharges::of(&planned.storage, Some(&index))
+                    .map_err(|error| format!("storage: {error:?}"))?;
+                let total = charges.total().ok_or("storage: the engine charge")?;
+                let charged = planned.storage.engine_budget().charge(total);
+                charged.map_err(|error| format!("storage: {error:?}"))
+            })
+            .and_then(|charged| charged)
+            .map_err(&sizing)?;
+        let reservations = refused(&RESERVATIONS);
+        (planned
+            .arena(node_zero().map_err(&reservations)?)
+            .validate())
+        .map_err(|error| reservations(format!("arena config: {error:?}")))?;
+        planned.wired(config.port).map_err(refused(&WIRE))?;
+        Ok(planned)
+    }
+
+    /// The index's validated configuration, which `with` takes by value: [`SHARDS`] shards of one slot a key,
+    /// with a fill record for each request slot.
+    fn indexed<R>(&self, with: impl FnOnce(ValidatedIndex) -> R) -> Result<R, String> {
+        let (limits, fills) = ([self.slots; SHARDS], [REQUESTS as usize; SHARDS]);
+        let index = IndexConfig {
+            shards: ShardLimits::Explicit(&limits),
+            load: Ratio {
+                numerator: 1,
+                denominator: 2,
+            },
+            overflow: Ratio {
+                numerator: 1,
+                denominator: 1,
+            },
+            depth: 1,
+            batch_max: 4,
+            fills: &fills,
+        };
+        let index = index.validate(&self.storage);
+        Ok(with(
+            index.map_err(|error| format!("index config: {error:?}"))?,
+        ))
+    }
+
+    fn arena(&self, nodes: NodeMask) -> BufferConfig<'_> {
+        BufferConfig {
+            hugepage: HugepageSize::TwoMiB,
+            nodes,
+            pools: &self.pools,
+        }
+    }
+
+    /// Builds the wire's addressing for `port` and the clients' addresses, as the bring-up's wire stage
+    /// builds it behind the port's start. The link addresses come from the bound interface and are no part
+    /// of what [`Wire::new`] judges, so they stand as zeros here, and the wire built is dropped.
+    fn wired(&self, port: u16) -> Result<(), String> {
+        let station = |ip: [u8; 4], port| Station {
+            mac: [0; 6],
+            ip,
+            port,
+            ports: SOURCE_PORTS,
+        };
+        let peers = (self.peers.iter()).map(|(ip, port)| station(ip.octets(), *port));
+        let peers: Vec<Station> = peers.collect();
+        let mut unbounded = EngineBudget::new(usize::MAX);
+        let wire = Wire::new(station([0; 4], port), &peers, &mut unbounded);
+        wire.map(drop).map_err(|error| format!("wire: {error:?}"))
+    }
+
+    /// The volume record's layout this plan's storage is sized for.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The owner endpoint's caps.
+    pub fn owner(&self) -> OwnerConfig {
+        self.owner
+    }
+
+    /// The plan's storage, initialized on `platform` with its index.
+    ///
+    /// # Errors
+    ///
+    /// The words of the initialization's failure, with the mappings a rollback retained.
+    pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
+        let placement = PlacementConfig { control_home: 0 };
+        self.indexed(|index| {
+            let initialized =
+                Storage::initialize_indexed(&self.storage, index, &placement, platform);
+            initialized.map_err(|failure| match failure.cleanup {
+                Cleanup::Complete => format!("storage: {:?}", failure.error),
+                Cleanup::Incomplete(retained) => format!(
+                    "storage: {:?}; the rollback retained {:?}",
+                    failure.error,
+                    retained.iter().collect::<Vec<_>>()
+                ),
+            })
+        })?
+    }
+
+    /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, `config`'s port, hugepage
+    /// directory and clients, and a DMA policy that admits no host without an IOMMU.
+    ///
+    /// # Errors
+    ///
+    /// The words of a node mask that does not hold node 0.
+    pub fn dataplane<'a>(&'a self, config: &'a Config) -> Result<DataplaneConfig<'a>, String> {
+        Ok(DataplaneConfig {
+            arena: self.arena(node_zero()?),
+            receive: RECEIVE.0,
+            reserve: RECEIVE.1,
+            descriptors: 256,
+            batch: self.owner.batch as usize,
+            port: config.port,
+            hugepage_dir: &config.hugepages,
+            dma: DmaPolicy {
+                allow_no_iommu: false,
+            },
+            recovery: Duration::from_secs(30),
+            teardown: Duration::from_secs(60),
+            peers: &self.peers,
+        })
+    }
+
+    /// Whether the records a role read returned fit this plan: the volume record holds the plan's layout, and
+    /// each coverage page of the shard, read through `client`, reads unsaturated and within the shard's page
+    /// cap (VET-READS-ONCE).
+    ///
+    /// # Errors
+    ///
+    /// The words of the first record that does not fit, or of the first page read the store failed.
+    pub fn vet<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        volume: &VolumeRecord,
+        shard: &ShardRecord,
+    ) -> Result<(), String> {
+        if volume.layout != self.layout {
+            return Err("the volume record holds another layout than the plan's".to_owned());
+        }
+        let cap = shard.page_cap.get() as usize;
+        for page in 0..shard.pages.get() {
+            let read = client.read::<CoveragePage>(Key::Page(shard.shard, page));
+            let read = read.map_err(|error| format!("coverage page {page}: {error:?}"))?;
+            let (held, saturated) = (read.value().encoded_len(), read.value().saturated);
+            if saturated || held > cap {
+                return Err(format!(
+                    "coverage page {page} holds {held} bytes of a {cap}-byte cap, saturated {saturated}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn node_zero() -> Result<NodeMask, String> {
+    NodeMask::from_nodes(&[0]).ok_or_else(|| "placement: node 0".to_owned())
+}
+
+/// The arena's pools: the volume's read, receive-write and maintenance buffers, the reservation commands'
+/// buffers, each long enough for the report `config`'s limits state, and the two packet kinds.
+fn pools(config: &Config) -> Vec<PoolSpec> {
+    let pool = |kind, count, buffer_len| PoolSpec {
+        kind,
+        count,
+        buffer_len,
+    };
+    let report = (config.limits.report_bytes().max(4096)).next_power_of_two();
+    vec![
+        pool(PoolKind::ReadResponse, 64, BUFFER_BYTES),
+        pool(PoolKind::ReceiveWrite, 8, BUFFER_BYTES),
+        pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+        pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
+        pool(PoolKind::Reservation, config.limits.commands(), report),
+        pool(PoolKind::PacketHeader, 512, 4096),
+    ]
+}
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;

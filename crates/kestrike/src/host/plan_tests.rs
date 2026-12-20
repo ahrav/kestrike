@@ -1,0 +1,228 @@
+//! The plan over a configuration built in place: its storage initializes on a heap platform, each refusal
+//! names the keys its constructor was handed, and the vetting step judges the records of a simulated store.
+
+use std::path::PathBuf;
+
+use super::{Plan, Refused, SUFFIX};
+use crate::failover::attachments::InstanceId;
+use crate::failover::bounds::Bounds;
+use crate::failover::fresh::tests::volume_record;
+use crate::failover::records::{CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord};
+use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
+use crate::host::duties::Periods;
+use crate::native::SOURCE_PORTS;
+use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::{Key, Tallied};
+use crate::storage::store_tests::{client, record, seeded, shard};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{CpuSet, IO_UNIT, PoolKind, ReservationLimits};
+
+/// The configuration the owner binary's lab cases load, built by the constructors its loader calls.
+fn configured() -> Config {
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
+    let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
+    let periods = Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000)).unwrap();
+    let client = |principal, address: &str| Client {
+        principal,
+        address: address.parse().unwrap(),
+    };
+    Config {
+        state: PathBuf::from("/var/lib/kestrike/owner-1"),
+        keys: PathBuf::from("/etc/kestrike/owner-1.keys"),
+        endpoint: 7,
+        port: 4000,
+        clients: vec![client(11, "10.0.0.11:4100"), client(12, "10.0.0.12:4101")],
+        put: vec![11, 12],
+        hugepages: PathBuf::from("/dev/hugepages"),
+        no_iommu: false,
+        limits,
+        bounds,
+        clock_error_us: 1_000,
+        periods,
+        volume_bytes: 1 << 30,
+        keys_max: 1024,
+        object_bytes: 1 << 20,
+        attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+    }
+}
+
+fn cpus() -> CpuSet {
+    CpuSet::current().expect("the thread's affinity mask")
+}
+
+fn planned(config: &Config) -> Result<Plan, Refused> {
+    Plan::of(config, cpus())
+}
+
+/// The lab configuration's plan: a layout of the least slot count whose prefix is a whole number of root
+/// units and holds an entry for each extent a key may have, a storage that initializes with its index on a
+/// heap platform inside its engine budget, and a dataplane configuration whose arena validates and holds the
+/// configuration's port and clients.
+#[test]
+fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_arena() {
+    let config = configured();
+    let plan = planned(&config).expect("the lab configuration plans");
+    let layout = plan.layout();
+    assert_eq!(u64::from(layout.slots), MIN_SLOTS);
+    // An object of 1 MiB and its metadata spans five extents, and the entry cap holds one more a key.
+    assert_eq!(layout.entries, 1024 * 6);
+    assert_eq!(layout.units % (MAX_ROOT_UNIT / IO_UNIT as u64), 0);
+    assert!(layout.units * (IO_UNIT as u64) < config.volume_bytes);
+    let storage = plan.storage(TestPlatform::heap(4096));
+    drop(storage.expect("the storage initializes"));
+    let dataplane = plan.dataplane(&config).expect("node 0");
+    let arena = dataplane.arena.validate().expect("the arena validates");
+    assert_eq!(
+        arena.pool(PoolKind::Reservation).count,
+        config.limits.commands()
+    );
+    assert_eq!(dataplane.receive, arena.pool(PoolKind::PacketReceive).count);
+    assert!(dataplane.reserve < dataplane.receive);
+    assert_eq!(dataplane.port, config.port);
+    assert_eq!(dataplane.hugepage_dir, config.hugepages);
+    assert!(!dataplane.dma.allow_no_iommu);
+    let peers: Vec<_> = (config.clients.iter())
+        .map(|client| (*client.address.ip(), client.address.port()))
+        .collect();
+    assert_eq!(dataplane.peers, peers);
+    let owner = plan.owner();
+    assert_eq!(owner.endpoint, config.endpoint);
+    assert_eq!(dataplane.batch, owner.batch as usize);
+    // The duties open a tenure's suffix only under bounded limits and a positive step.
+    assert!(SUFFIX.limits.bounded() && SUFFIX.step > 0);
+}
+
+/// The refusal of `config`'s plan: its keys and its words.
+#[track_caller]
+fn refusal(config: &Config) -> (Vec<&'static str>, String) {
+    let refused = planned(config).expect_err("the plan is refused");
+    let shown = refused.to_string();
+    let keys = refused.keys.join(", ");
+    assert_eq!(
+        shown,
+        format!("the values of {keys} are refused: {}", refused.refusal)
+    );
+    (refused.keys.to_vec(), refused.refusal)
+}
+
+/// A port whose source ports run past 65535 is refused by the wire's own constructor with the wire's keys,
+/// for the owner's port and for a client's, and so are two clients whose port ranges overlap at one address;
+/// the last port whose range fits is planned.
+#[test]
+fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
+    let last = u16::MAX - (SOURCE_PORTS - 1);
+    let fits = Config {
+        port: last,
+        ..configured()
+    };
+    assert!(planned(&fits).is_ok());
+    let past = Config {
+        port: last + 1,
+        ..configured()
+    };
+    assert_eq!(
+        refusal(&past),
+        (vec!["port", "client"], "wire: Ports".to_owned())
+    );
+    let mut client_past = configured();
+    client_past.clients[1].address.set_port(last + 1);
+    assert_eq!(
+        refusal(&client_past),
+        (vec!["port", "client"], "wire: Ports".to_owned())
+    );
+    let mut overlapping = configured();
+    overlapping.clients[1].address = overlapping.clients[0].address;
+    assert_eq!(
+        refusal(&overlapping),
+        (vec!["port", "client"], "wire: Overlap".to_owned())
+    );
+}
+
+/// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
+/// words: a volume the metadata prefix fills, a volume off the storage's unit and a key count whose entry cap
+/// passes its type.
+#[test]
+fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
+    let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
+    let prefix = planned(&configured()).unwrap().layout().units * IO_UNIT as u64;
+    let filled = Config {
+        volume_bytes: prefix,
+        ..configured()
+    };
+    let words = "the metadata prefix fills the volume".to_owned();
+    assert_eq!(refusal(&filled), (sizing.clone(), words));
+    let off_unit = Config {
+        volume_bytes: (1 << 30) + 1,
+        ..configured()
+    };
+    let (keys, words) = refusal(&off_unit);
+    assert_eq!(keys, sizing);
+    assert!(words.starts_with("storage config: "), "{words}");
+    let countless = Config {
+        keys_max: u64::MAX,
+        ..configured()
+    };
+    let words = "the entry cap passes its type".to_owned();
+    assert_eq!(refusal(&countless), (sizing, words));
+}
+
+/// The records of the lab configuration's plan: a volume record that holds the plan's layout.
+fn fitting(plan: &Plan) -> VolumeRecord {
+    VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    }
+}
+
+/// The requests `store` received for the first `pages` coverage pages of the shard.
+fn page_requests(store: &Shared, pages: u16) -> u64 {
+    let store = store.0.borrow();
+    let requests = (0..pages).map(|page| store.requests(&Key::Page(shard(), page)));
+    requests.sum()
+}
+
+/// The vetting step passes records that fit the plan and reads each coverage page of the shard once, with no
+/// write; it refuses a volume record of another layout ahead of every page read, a page the store fails as
+/// unavailable, with the store's words, and a page that reads saturated.
+#[test]
+fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
+    let plan = planned(&configured()).unwrap();
+    let (store, shard_record) = (seeded(), record());
+    let pages = shard_record.pages.get();
+    let mut owner = client(&store);
+    let (before, written) = (page_requests(&store, pages), store.0.borrow().received());
+    assert_eq!(plan.vet(&mut owner, &fitting(&plan), &shard_record), Ok(()));
+    let read = page_requests(&store, pages) - before;
+    assert_eq!(read, u64::from(pages), "one read a page");
+    assert_eq!(store.0.borrow().received(), written, "no write");
+
+    let other = VolumeRecord {
+        layout: crate::failover::records::Layout {
+            units: plan.layout().units + 1,
+            ..plan.layout()
+        },
+        ..volume_record()
+    };
+    let before = page_requests(&store, pages);
+    let refused = plan.vet(&mut owner, &other, &shard_record);
+    let words = "the volume record holds another layout than the plan's";
+    assert_eq!(refused, Err(words.to_owned()));
+    assert_eq!(page_requests(&store, pages), before, "no page is read");
+
+    store.schedule(Arm::Unavailable);
+    let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
+    assert_eq!(refused, Err("coverage page 0: Unavailable".to_owned()));
+    assert_eq!(owner.outcomes().total(Tallied::Unavailable), 1);
+
+    let page = Key::Page(shard(), 1);
+    let held = owner.read::<CoveragePage>(page).unwrap();
+    let saturated = CoveragePage {
+        saturated: true,
+        ..held.value().clone()
+    };
+    owner.replace(&held, saturated).unwrap();
+    let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
+    let words = refused.expect_err("a saturated page is refused");
+    assert!(words.starts_with("coverage page 1 holds "), "{words}");
+    assert!(words.ends_with("saturated true"), "{words}");
+}
