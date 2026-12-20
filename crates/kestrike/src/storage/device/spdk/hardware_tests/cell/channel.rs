@@ -78,6 +78,13 @@ pub(crate) struct Reply {
 
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
+
+    /// `call_noting` is [`Call::call`] with `sent` run once the request is written whole and its reply is not yet awaited. This provided body cannot tell its implementer's write from its wait, so it runs `sent` and then `call`; an implementer that holds both steps overrides it. The cases alone compile it.
+    #[cfg(test)]
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        sent();
+        self.call(request)
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -813,6 +820,14 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         let id = self.send(request)?;
+        self.reply(id)
+    }
+
+    /// Runs `sent` between the request's whole write and the wait for its reply. Where the send fails, `sent` does not run.
+    #[cfg(test)]
+    fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        let id = self.send(request)?;
+        sent();
         self.reply(id)
     }
 }
