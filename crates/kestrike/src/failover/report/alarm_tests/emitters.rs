@@ -1388,11 +1388,15 @@ fn the_status_builder_gives_the_wave_halted_row() {
 
 /// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An
 /// incarnation that ended on a fault reads the label `fault` and one that ended for a rerun the clean twin's, and
-/// an attach whose root names a version this build does not read reads `unsupported` where one that opened reads
-/// the clean twin's. A request to retire reads `retire`, the value `retirement-parked-fresh` names.
+/// an attach that found a block of another encoding version, which this build reads as foreign, reads
+/// `unsupported` where one that opened reads the clean twin's. A request to retire reads `retire`, the value
+/// `retirement-parked-fresh` names. The label is the exit of the owner's last incarnation, and the next
+/// incarnation carries it on every status it publishes, so the entry that reads `fault` beside phase `serving` is
+/// the successor's: `owner-ended-fault` reads the label and no phase, fires once on that serving entry however
+/// many reports hold it, and stays silent on the successor of a rerun.
 #[test]
 fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
-    use crate::failover::report::{Ended, Metadata, VolumeEntry};
+    use crate::failover::report::{Ended, Metadata, Phase, VolumeEntry};
     use crate::host::{Exit, Rerun};
     use crate::storage::{MetadataOutcome, Slot};
     let label = |exit: &Exit| Some(Ended::from(exit));
@@ -1401,14 +1405,16 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
     assert_eq!(twin(fault, rerun), controls::owner_ended_fault());
     let ended = |ended| VolumeEntry {
         ended,
+        phase: Some(Phase::Serving),
         ..controls::owner()
     };
     assert_eq!(
-        super::fired_on_entries("owner-ended-fault", &[ended(fault)]),
-        1
+        super::fired_on_entries("owner-ended-fault", &[ended(fault); 3]),
+        1,
+        "the serving successor of a faulted incarnation"
     );
     assert_eq!(
-        super::fired_on_entries("owner-ended-fault", &[ended(rerun)]),
+        super::fired_on_entries("owner-ended-fault", &[ended(rerun); 3]),
         0
     );
     let request = Exit::Retire(crate::failover::retire::Target::of(&shard_record(4)));

@@ -304,9 +304,10 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
 
 /// The rows every judged run fires beside its scenario's stated set. The fleet's clients read each shard in a
 /// burst and then leave it, so each judged scenario holds an owner whose served count stays flat for six reports
-/// of one tenure behind a baseline report, and `owner-stalled`, which reads no count of reads offered, fires on
-/// such an idle owner as it fires on a stalled one. [`judged`] joins these rows to every stated set, so a judged
-/// run that does not fire one of them fails by [`ALARM_SET`] with that row missing, as it does for any other row.
+/// of one tenure behind a baseline report, and `owner-stalled`, which reads the count of completed reads and no
+/// count of reads offered, fires on an owner that completes none, an idle one here, as it fires on a stalled one.
+/// [`judged`] joins these rows to every stated set, so a judged run that does not fire one of them fails by
+/// [`ALARM_SET`] with that row missing, as it does for any other row.
 pub(crate) const IDLE: &[&str] = &["owner-stalled"];
 
 const SILENT: &[&str] = &["host-silent", "shard-silent"];
@@ -318,8 +319,9 @@ const ZONE_LOST: &[&str] = &[
     "shard-silent",
 ];
 
-/// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
-/// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
+/// The rows each scenario states for its run on its fixture shape, by the scenario and, for a one-zone settle, the
+/// census cap of its shape; the run fires them and the rows of [`IDLE`]. A hostile store or registrant profile
+/// admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
 /// duties or an owner process), the successive-owner cells, the drawn cycles, the paused zone and the volume of an
 /// earlier format have no expected set here. A one-zone repair scenario other than the settle, the full
@@ -378,7 +380,7 @@ const ZONE_LOST: &[&str] = &[
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
 ///
-/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
+/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby states no row. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
@@ -557,8 +559,9 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     Expected::Rows(rows)
 }
 
-/// The alarm rows each planned handoff fault cell fires on root 1. A cell whose drain resumes H0's tenure in place
-/// fires nothing: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
+/// The alarm rows each planned handoff fault cell states for root 1, which its run fires beside the rows of
+/// [`IDLE`]. A cell whose drain resumes H0's tenure in place
+/// states no row: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
 /// the shard with no live owner for longer than six statuses, between the outgoing tenure's end or crash and its
 /// successor's service (`shard-silent`). The gate halts (`wave-halted`) in every cell that gives it no positive
 /// evidence of the transfer: at its progress bound when the tenure's ledger refused the request, when the transfer

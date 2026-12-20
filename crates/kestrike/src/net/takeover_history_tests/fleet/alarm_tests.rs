@@ -28,7 +28,9 @@ fn without(id: &str) -> serde_json::Value {
 /// naming the row missing; judged against the empty set under the shipped catalog the same run fails with every
 /// row of its set extra; and the clean run passes under a catalog without `host-silent`, a row it never fires.
 /// Every judged run also fires `owner-stalled`, which the oracle joins to each stated set ([`alarms::IDLE`]): the
-/// clean run fails under a catalog without that row, which reads it missing.
+/// clean run fails under a catalog without that row, which reads it missing, and under the shipped catalog it
+/// fails the same way over its own records cut ahead of the row's first firing, so the pass rests on a firing the
+/// run's records give and not on the join.
 #[test]
 fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text() {
     let cases = [
@@ -69,8 +71,24 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
             let missing = "missing [\"owner-stalled\"] extra []".to_owned();
             assert_eq!(
                 idle,
-                Verdict::Fail(text, missing),
+                Verdict::Fail(text, missing.clone()),
                 "{scenario:?} without the row every judged run fires"
+            );
+            let shipped = catalog();
+            let (inputs, _) = alarms::inputs(log);
+            let first = (alarms::fired(&shipped, &inputs).iter())
+                .filter(|fired| fired.row == "owner-stalled")
+                .map(|fired| fired.at_us)
+                .min()
+                .expect("the settle fires owner-stalled");
+            let mut short = log.clone();
+            short.sealed.retain(|sealed| sealed.at_us < first);
+            let held = |source| short.sealed.iter().any(|sealed| sealed.source == source);
+            assert!(held(Source::Report) && held(Source::Status), "{scenario:?}");
+            assert_eq!(
+                alarms::judged(&short, &shipped, expected, true),
+                Verdict::Fail(text, missing),
+                "{scenario:?} cut ahead of the row's first firing"
             );
             continue;
         };
@@ -519,7 +537,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     assert_eq!(fleet.recon.past_target, 1, "s5's Past row");
 }
 
-/// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
+/// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it joined with
+/// the rows of [`alarms::IDLE`], holds its
 /// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), earns
 /// the credit it states there ([`credited`]), and prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
 /// dependency-fault scenarios and the owner-path cells, which state no set, read not judged. The fleet verdict over all of them reads
@@ -1325,12 +1344,13 @@ const UNJUDGED: [&str; 39] = [
     "metadata-unsupported",
 ];
 
-/// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds, less the rows of
-/// [`alarms::IDLE`], which the oracle joins to every stated set.
+/// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set
+/// joined with the rows of [`alarms::IDLE`] as the oracle joins it. A list in which no scenario states a set judges
+/// no row, the rows of [`alarms::IDLE`] included.
 fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
     let stated: BTreeSet<&str> = (listed.iter())
         .filter_map(|(_, config)| match alarms::expected(config) {
-            Expected::Rows(rows) => Some(rows.iter().copied()),
+            Expected::Rows(rows) => Some(rows.iter().chain(alarms::IDLE).copied()),
             Expected::NotJudged => None,
         })
         .flatten()
@@ -1339,7 +1359,7 @@ fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
     let rows = shipped["rows"].as_array().expect("the catalog's rows");
     (rows.iter())
         .map(|row| row["id"].as_str().expect("a row id"))
-        .filter(|id| !stated.contains(id) && !alarms::IDLE.contains(id))
+        .filter(|id| !stated.contains(id))
         .map(str::to_owned)
         .collect()
 }
@@ -1348,11 +1368,16 @@ fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
 /// scenario's root-1 configuration, are the written list `UNJUDGED`, so a catalog row that enters or leaves the union
 /// of the stated sets, a new row no set states included, changes the list by name. The control drops the
 /// standby-target scenario, the one scenario whose set holds `no-standby-past-target`, and the computed list gains
-/// exactly that row.
+/// exactly that row. Over no scenario at all the list is the whole catalog, `owner-stalled` included: the rows of
+/// [`alarms::IDLE`] are judged only where a scenario states a set.
 #[test]
 fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
     let listed = scenarios();
     assert_eq!(unjudged(&listed), UNJUDGED);
+    let every = unjudged(&[]);
+    let shipped = catalog();
+    assert_eq!(every.len(), shipped["rows"].as_array().unwrap().len());
+    assert!(every.iter().any(|row| row == "owner-stalled"));
     let without: Vec<(String, Config)> = (listed.into_iter())
         .filter(|(_, config)| config.scenario != Scenario::PastTarget)
         .collect();

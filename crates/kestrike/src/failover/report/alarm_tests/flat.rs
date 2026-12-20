@@ -1,17 +1,18 @@
 //! Cases of the `flat` condition: the validator's rules for a row under it, and the reference evaluator's arm.
 //!
 //! A `flat` row reads a counter of the report contract and fires when the counter shows no rise across the row's
-//! window of consecutive records of one reset identity. The first record of an identity is the run's baseline, so
-//! a window of six reports spans six report periods. The validator's cases plant the condition on a shipped
-//! counter row, and the evaluator's cases read the shipped row under it, `owner-stalled`.
+//! window of consecutive records of one reset identity. The first reading of a run is its baseline, so a window
+//! of six reports spans six report periods. The validator's cases plant the condition on a shipped counter row,
+//! and the evaluator's cases read the shipped row under it, `owner-stalled`.
 
 use serde_json::{Value, json};
 
 use super::controls::Step;
 use super::{
-    Deltas, Refusal, at, catalog, controls, evaluate, firing_times, report, row_at, validate,
+    Deltas, Refusal, accepted, at, catalog, controls, evaluate, firing_times, report, row_at,
+    validate,
 };
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Phase, RecordedRole, Recovery, VolumeEntry};
 use crate::failover::zone_loop::config::{FRESH_PERIODS, SILENT_PERIODS};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
@@ -103,12 +104,9 @@ fn the_validator_holds_a_flat_row_to_a_counter_and_a_window_in_reports() {
 /// The window the evaluator's cases run under, in reports.
 const WINDOW: usize = 6;
 /// The terms the shipped window rests on: it is the zone loop's default count of silent periods, at which a host
-/// that reports nothing reads as lost, and it is longer than the fresh window, so one quiet fresh window raises
-/// nothing.
+/// that reports nothing reads as lost, and it is longer than the default fresh window, so one quiet fresh window
+/// raises nothing. The pin holds the defaults alone: a zone's configuration can state other counts.
 const _: () = assert!(WINDOW as u32 == SILENT_PERIODS && WINDOW as u32 > FRESH_PERIODS);
-/// The time between two records the fixture seals, 10 s: the report period of the reconciler's fixture
-/// configuration.
-const PERIOD_US: u64 = 10_000_000;
 
 /// The row the evaluator's cases read, the shipped `owner-stalled`: `flat` on the count of a tenure's completed
 /// reads, over [`WINDOW`] reports of an owner entry in phase `serving`. Its window is an assumed number, so the row
@@ -126,17 +124,23 @@ fn stalled() -> Value {
     row
 }
 
-/// The owner entry of host 1 in phase `serving` at epoch `epoch`, with `served` completed reads.
-fn entry(served: Option<u64>, epoch: u32) -> VolumeEntry {
+/// The owner entry of host 1 in phase `serving` at the tenure of `generation` and `epoch`, with `served`
+/// completed reads.
+fn entry_at(served: Option<u64>, generation: u64, epoch: u32) -> VolumeEntry {
     VolumeEntry {
         tenure: Some((
-            ShardGeneration::new(1).unwrap(),
+            ShardGeneration::new(generation).unwrap(),
             ActivatedEpoch::new(epoch).unwrap(),
         )),
         phase: Some(Phase::Serving),
         served,
         ..controls::owner()
     }
+}
+
+/// The owner entry of host 1 in phase `serving` at generation 1 and epoch `epoch`, with `served` completed reads.
+fn entry(served: Option<u64>, epoch: u32) -> VolumeEntry {
+    entry_at(served, 1, epoch)
 }
 
 /// One report of host 1 for each count of `served`, each holding the serving owner entry at epoch 2.
@@ -148,7 +152,7 @@ fn reports(served: &[u64]) -> Vec<Step> {
 
 /// A count that stays flat fires at its window and not one report before. The first report is the series'
 /// baseline, so the row fires on the sixth report after it that shows no rise, six report periods behind the
-/// baseline, which is 60 s at the fixture's period of 10 s. It fires once: the reports behind the window raise
+/// baseline where the host seals one report a period. It fires once: the reports behind the window raise
 /// nothing more. The window's first six records, the baseline and five reports with no rise, raise nothing; an
 /// arm that counted the baseline among the window's records would fire on the last of them, as the same history
 /// does under a window of five.
@@ -158,11 +162,6 @@ fn a_flat_count_fires_at_its_window_and_not_one_report_before() {
     let steps = reports(&[7; WINDOW + 3]);
     let (on, times) = firing_times(&row, &steps);
     assert_eq!(on, [times[WINDOW]], "the sixth report behind the baseline");
-    assert_eq!(
-        on[0] - times[0],
-        6 * PERIOD_US,
-        "the firing stands six report periods behind the baseline, 60 s at the fixture's period"
-    );
     let (on, _) = firing_times(&row, &steps[..WINDOW]);
     assert_eq!(on, Vec::<u64>::new(), "one report before the window");
     let mut five = row.clone();
@@ -172,9 +171,11 @@ fn a_flat_count_fires_at_its_window_and_not_one_report_before() {
 }
 
 /// A rise inside the window ends the run: five reports with no rise, a rise, then five more raise nothing, since
-/// the rising report is the baseline of the next run, and the sixth report behind it fires. A row that fired fires
-/// again only behind a rise: the reports that follow its firing raise nothing, and six reports behind the next
-/// rise fire a second time.
+/// the rising report is the baseline of the next run, and the sixth report behind it fires. A row that fired
+/// stays latched while its run lasts: the reports that follow its firing raise nothing. A record that ends the
+/// run clears the latch, a rise here, and six reports behind the next baseline fire a second time; a record
+/// outside the filter, an unavailable reading under `quiet` and a report of another tenure end a run the same
+/// way, as the cases below show, so a row can fire again with no rise between its firings.
 #[test]
 fn a_rise_inside_the_window_ends_the_run() {
     let row = stalled();
@@ -195,11 +196,16 @@ fn a_rise_inside_the_window_ends_the_run() {
     assert_eq!(on, [times[WINDOW], times[2 * WINDOW + 3]]);
 }
 
-/// A reading below the run's highest is no rise and lowers no baseline. Within one tenure the count never falls
-/// inside a boot, so the lower reading is a late report of an earlier boot: a baseline at 7, the late report at 5
-/// and five reports at 7 fire on the last of them, the sixth record behind the baseline. An arm that took the
-/// late report for its baseline would read the next 7 as a rise and stay silent, and so would an arm that ended
-/// the run on any change of the count.
+/// A reading below the tenure's highest is no rise and lowers no baseline. Within one tenure the count never falls
+/// inside a boot, so the lower reading is a report of an earlier boot of the host: a baseline at 7, the earlier
+/// boot's report at 5 and five reports at 7 fire on the last of them, the sixth record behind the baseline. An
+/// arm that took the lower reading for its baseline would read the next 7 as a rise and stay silent, and so would
+/// an arm that ended the run on any change of the count. The fixture seals each report one step behind the last,
+/// so the earlier boot's report is late by its writer's boot alone and not by its seal time; the arm reads the
+/// count and the tenure, and no seal time. The tenure keeps its highest reading across its runs: behind a report
+/// with no count, which ends the run, the earlier boot's 5 is the next run's baseline and the return to 7 is no
+/// rise, so the sixth report at 7 fires. An arm that kept the highest for one run alone would take that return
+/// for a rise and fire one report later.
 #[test]
 fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
     let row = stalled();
@@ -210,43 +216,120 @@ fn a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline() {
     let (on, times) = firing_times(&row, &steps);
     assert_eq!(times.len(), WINDOW + 1);
     assert_eq!(on, [times[WINDOW]]);
+    let mut steps = vec![boot(2), report(entry(Some(7), 2))];
+    steps.extend([report(entry(None, 2)), boot(1)]);
+    steps.extend([report(entry(Some(5), 2)), boot(2)]);
+    steps.extend(reports(&[7; WINDOW]));
+    let (on, times) = firing_times(&row, &steps);
+    assert_eq!(times.len(), WINDOW + 3);
+    assert_eq!(on, [times[WINDOW + 2]], "the highest outlasts the run");
 }
 
 /// A change of tenure starts a new series: the first report of the new tenure is its baseline, whatever its count
 /// reads beside the old tenure's, so five flat reports of one tenure and the first six of the next raise nothing,
-/// and the sixth report behind the new baseline fires. The control is the reset-blind evaluator, which counts the
-/// new tenure's first reading against the old tenure's and fires on it. A run holds one tenure: behind one report
-/// of another tenure, a report of the earlier tenure is a baseline again, whatever that tenure read before.
+/// and the sixth report behind the new baseline fires. A tenure that differs in its generation alone is another
+/// tenure. The control is the reset-blind evaluator, which counts the new tenure's first reading against the old
+/// tenure's and fires on it. A run holds one tenure: behind one report of another tenure, a report of the earlier
+/// tenure is a baseline again, whatever that tenure read before. Under `breach` a report of another tenure ends
+/// the run though its count is unavailable: five flat reports and one such report raise nothing, the sixth
+/// unavailable report of the new tenure fires, and unavailable reports that alternate between two tenures fill no
+/// window.
 #[test]
 fn a_change_of_tenure_starts_a_new_series() {
     let row = stalled();
+    let across = |next: (u64, u32), first: Option<u64>, count: usize| -> Vec<Step> {
+        let mut steps = reports(&[7; WINDOW]);
+        steps.extend((0..count).map(|_| report(entry_at(first, next.0, next.1))));
+        steps
+    };
     for first in [0, 7, 9] {
-        let old = (0..WINDOW).map(|_| report(entry(Some(7), 2)));
-        let new = (0..=WINDOW).map(|_| report(entry(Some(first), 4)));
-        let steps: Vec<Step> = old.chain(new).collect();
-        let (on, times) = firing_times(&row, &steps);
+        let (on, times) = firing_times(&row, &across((1, 4), Some(first), WINDOW + 1));
         assert_eq!(on, [times[2 * WINDOW]], "a new tenure at {first}");
     }
-    let mut back = reports(&[7; WINDOW]);
-    back.push(report(entry(Some(7), 4)));
+    let (on, times) = firing_times(&row, &across((2, 2), Some(7), WINDOW + 1));
+    assert_eq!(on, [times[2 * WINDOW]], "a new generation at one epoch");
+    let mut back = across((1, 4), Some(7), 1);
     back.extend(reports(&[7; WINDOW + 1]));
     let (on, times) = firing_times(&row, &back);
     assert_eq!(on, [times[2 * WINDOW + 1]], "back at the earlier tenure");
-    let old = (0..WINDOW).map(|_| report(entry(Some(7), 2)));
-    let new = (0..=WINDOW).map(|_| report(entry(Some(0), 4)));
-    let steps: Vec<Step> = old.chain(new).collect();
-    let (inputs, _) = controls::sealed(&steps);
+    let inputs = accepted("reset-blind", &across((1, 4), Some(0), WINDOW + 1));
     let blind = evaluate(&row, &inputs, Deltas::ResetBlind);
     assert_eq!(
         blind.iter().map(|f| f.at_us).collect::<Vec<_>>(),
         [at(&inputs[WINDOW])],
         "the reset-blind evaluator fires on the new tenure's first report"
     );
+    let mut breach = row.clone();
+    breach["missing"] = "breach".into();
+    let (on, times) = firing_times(&breach, &across((1, 4), None, WINDOW));
+    assert_eq!(
+        on,
+        [times[2 * WINDOW - 1]],
+        "breach: six unavailable reports of the new tenure"
+    );
+    let (on, _) = firing_times(&breach, &across((1, 4), None, 1));
+    assert_eq!(on, Vec::<u64>::new(), "breach: the old tenure's run ends");
+    let turns: Vec<Step> = (0..2 * WINDOW)
+        .map(|turn| report(entry(None, [2, 4][turn % 2])))
+        .collect();
+    let (on, _) = firing_times(&breach, &turns);
+    assert_eq!(on, Vec::<u64>::new(), "breach: no tenure fills the window");
+}
+
+/// A count the report contract resets at the writer's boot forms its series within that boot: `flat` planted on
+/// the count of recovery attempts, over an entry with no activated tenure, reads the first report of a new boot
+/// as a baseline, so five flat reports of one boot and the first six of the next raise nothing and the sixth
+/// behind the new baseline fires. The control is the reset-blind evaluator, which fires on the new boot's first
+/// report. Under `breach` a report of the new boot that omits the entry names that boot and ends the old boot's
+/// run: the report raises nothing, and the sixth such report fires.
+#[test]
+fn a_boot_counter_s_run_holds_one_writer_boot() {
+    let mut catalog = planted();
+    let planted_at = row_at(&catalog, PLANTED);
+    catalog["rows"][planted_at]["signal"] = "entries.recovery.attempts".into();
+    assert_eq!(validate(&catalog, &controls::names()), []);
+    let row = catalog["rows"][planted_at].clone();
+    let refused = VolumeEntry {
+        tenure: None,
+        serving: None,
+        recovery: Recovery {
+            attempts: Some(3),
+            ..controls::fresh_refused().fault
+        },
+        ..controls::owner()
+    };
+    let boot = |boot| Step::Boot { host: 1, boot };
+    let mut steps: Vec<Step> = (0..WINDOW).map(|_| report(refused)).collect();
+    steps.push(boot(2));
+    steps.extend((0..=WINDOW).map(|_| report(refused)));
+    let (on, times) = firing_times(&row, &steps);
+    assert_eq!(on, [times[2 * WINDOW]], "a new boot is a new series");
+    let inputs = accepted("reset-blind", &steps);
+    let blind = evaluate(&row, &inputs, Deltas::ResetBlind);
+    assert_eq!(
+        blind.iter().map(|f| f.at_us).collect::<Vec<_>>(),
+        [at(&inputs[WINDOW])],
+        "the reset-blind evaluator fires on the new boot's first report"
+    );
+    let mut breach = row.clone();
+    breach["missing"] = "breach".into();
+    let omitted = || Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: Vec::new(),
+    };
+    let mut steps: Vec<Step> = (0..WINDOW).map(|_| report(refused)).collect();
+    steps.push(boot(2));
+    steps.extend((0..WINDOW).map(|_| omitted()));
+    let (on, times) = firing_times(&breach, &steps);
+    assert_eq!(on, [times[2 * WINDOW - 1]], "breach: the new boot's sixth");
 }
 
 /// A record outside the row's `where` filter ends the run: five flat reports, one report whose entry reads
 /// another phase or another role at the same count, then a baseline and five flat reports raise nothing, and the
-/// report behind them fires. A run the filtered record only paused would fire on the first report behind it.
+/// report behind them fires. A run the filtered record only paused would fire on the first report behind it. The
+/// record clears a fired row's latch as well: a row that fired fires a second time on the sixth report behind the
+/// next baseline, with no rise between the two firings.
 #[test]
 fn a_record_outside_the_filter_ends_the_run() {
     let row = stalled();
@@ -265,6 +348,16 @@ fn a_record_outside_the_filter_ends_the_run() {
         let (on, times) = firing_times(&row, &steps);
         assert_eq!(times.len(), 2 * WINDOW + 2);
         assert_eq!(on, [times[2 * WINDOW + 1]], "{:?}", outside.phase);
+        let mut twice = reports(&[7; WINDOW + 1]);
+        twice.push(report(outside));
+        twice.extend(reports(&[7; WINDOW + 1]));
+        let (on, times) = firing_times(&row, &twice);
+        assert_eq!(
+            on,
+            [times[WINDOW], times[2 * WINDOW + 2]],
+            "{:?}: a second firing with no rise",
+            outside.phase
+        );
     }
 }
 
@@ -278,7 +371,6 @@ fn a_record_outside_the_filter_ends_the_run() {
 #[test]
 fn an_unavailable_count_follows_the_missing_policy() {
     let quiet = stalled();
-    assert_eq!(quiet["missing"], "quiet");
     let mut breach = quiet.clone();
     breach["missing"] = "breach".into();
     let untenured = VolumeEntry {

@@ -2315,29 +2315,40 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
 }
 
 /// `retirement-parked-fresh` and `fresh-refused`: the fresh first acquisition gives each row's control pair. An
-/// acquisition whose Acquire another holder refuses ends with a request to retire, whose label reads `retire`, and
-/// its recovery part reads the first row's control; one that acquires its tenure reads the clean twin's. An
+/// acquisition whose first check refuses a volume of foreign creation, ahead of its bump, ends with a request to
+/// retire that names the record's `E = 0`, with the stored record still at `E = 0`; its label reads `retire`, and
+/// its recovery part reads the first row's control. One that acquires its tenure reads the clean twin's. An
 /// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
-/// control, `next` `stop`; one whose coverage fencing refuses behind its acknowledged bump reads the clean twin's,
-/// `next` `restart`. Each row fires once on the entry the report contract carries for its state, built here from
-/// those values, since no production code seals that entry: the request's park publishes its label with no entry,
-/// and a refusal that reruns publishes nothing behind `Starting`. The successor of the parked incarnation
-/// carries the label `retire` on its own entry: once it acquires its tenure it requests nothing, and where its own
-/// record read fails it reads `next` `stop`, so the first row stays silent on both. A refusal that stands for one
-/// report fewer than the second row's window raises nothing.
+/// control, `next` `stop`; one whose coverage fencing refuses a page cap behind its acknowledged bump parks with no
+/// request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
+/// carries for its state, built here from those values, since no production code seals that entry: the request's
+/// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
+/// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
+/// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
+/// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
+/// record read failed, which reads `next` `stop`, the first row stays silent beside the label. The second row
+/// counts consecutive reports: a refusal that stands for one report fewer than three raises nothing, and a report
+/// that reads the next attempt in flight, outcome `running`, ends the run, so three more refused reports behind it
+/// fire and two do not.
 #[test]
 fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows() {
+    use crate::failover::records::CreationSource;
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
     let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
     let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let clock = Ticking::default();
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let held = fresh_driver(&shared_table(vec![registrant(foreign(), 9, true)]));
-    let (ending, retire) = marked(Role::Fresh, &plain(), held, &clock, &mut status);
-    let Ending::Exit(request @ Exit::Retire(_)) = ending else {
-        panic!("the refused Acquire requests no retirement: {ending:?}");
+    let foreign_creation = VolumeRecord {
+        source: CreationSource::Foreign,
+        ..fresh_tests::volume_record()
     };
+    let created = fresh_tests::store(fresh_tests::shard_record(0), foreign_creation);
+    let idle = fresh_driver(&shared_table(Vec::new()));
+    let (ending, retire) = marked(Role::Fresh, &created, idle, &clock, &mut status);
+    let request = Exit::Retire(Target::of(&fresh_tests::shard_record(0)));
+    assert_eq!(ending, Ending::Exit(request.clone()), "a request at E = 0");
+    assert_eq!(shard_now(&created).attempts, 0, "ahead of the bump");
     let acquires = |records: &Shared| {
         let (disk, control) = fresh_driver(&shared_table(Vec::new()));
         let driving = super::fencer_tests::Driving::new(&control, []);
@@ -2362,9 +2373,13 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         ..fresh_tests::shard_record(0)
     };
     let (ending, behind) = acquires(&fresh_tests::store(capped, fresh_tests::volume_record()));
-    assert!(
-        matches!(&ending, Ending::Exit(exit) if !matches!(exit, Exit::Retire(_))),
-        "a refusal behind the bump with no request: {ending:?}"
+    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::Fencing(
+        FencingRefusal::PageCap,
+    )));
+    assert_eq!(
+        ending,
+        Ending::Exit(capped.clone()),
+        "a page cap behind the bump parks with no request"
     );
     let refused = controls::fresh_refused();
     assert_eq!(
@@ -2393,9 +2408,11 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         0,
         "a successor whose record read failed behind the label"
     );
-    let window = window_of("fresh-refused");
+    let window = 3;
+    assert_eq!(window_of("fresh-refused"), window, "the row's window");
     assert_eq!(fired_on_entries("fresh-refused", &vec![parked; window]), 0);
-    let reruns = vec![entry(stopped, Phase::Starting, &rerun); window];
+    let refused = entry(stopped, Phase::Starting, &rerun);
+    let reruns = vec![refused; window];
     assert_eq!(fired_on_entries("fresh-refused", &reruns), 1);
     assert_eq!(
         fired_on_entries("fresh-refused", &reruns[..window - 1]),
@@ -2403,6 +2420,18 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         "one report short of the window"
     );
     assert_eq!(fired_on_entries("retirement-parked-fresh", &reruns), 0);
-    let bumped = vec![entry(behind, Phase::Starting, &rerun); window];
+    let mut next = RecoveryStatus::NO_ATTEMPT;
+    next.start(RecoveryKind::Fresh, STARTED_US);
+    let running = entry(next.recovery(STARTED_US + AGE_US), Phase::Starting, &rerun);
+    let mut in_flight = vec![refused, running];
+    in_flight.extend([refused; 2]);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &in_flight),
+        0,
+        "an attempt in flight ends the run"
+    );
+    in_flight.push(refused);
+    assert_eq!(fired_on_entries("fresh-refused", &in_flight), 1);
+    let bumped = vec![entry(behind, Phase::Parked, &capped); window];
     assert_eq!(fired_on_entries("fresh-refused", &bumped), 0);
 }

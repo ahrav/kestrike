@@ -19,7 +19,8 @@
 //! row's `where` filter ends the run. The evaluator caps severity at `ticket` for rows with an assumed number. A
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
 //! counter of the report contract the other way: its run counts the consecutive records of one reset identity that
-//! show no rise, and the first record of an identity is the run's baseline, which counts nothing. The evaluator
+//! show no rise over the identity's highest reading, and the first reading of a run is its baseline, which counts
+//! nothing. The evaluator
 //! measures `us` windows and absence using input timestamps from its receive clock. Absence checks cover previously
 //! seen series, so an external evaluator needs the list of expected writers and zones.
 
@@ -813,7 +814,7 @@ pub(crate) struct Fired {
 
 /// How the evaluator reads a counter: within one reset identity, as the reference does, or across identities, a
 /// planted defect. The defect computes a `delta` row's rise as the plain difference of successive readings and
-/// counts a `flat` row's record against its run's highest reading whatever its identity.
+/// reads every record of a `flat` row as one identity's, whatever identity it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Deltas {
     ResetAware,
@@ -853,15 +854,18 @@ struct Series {
     fired: bool,
     /// The tenures an `above` row fired on.
     tenures: BTreeSet<String>,
-    /// A counter's reading within each reset identity.
+    /// A counter's reading within each reset identity: the last one for a `delta` row, the highest for a `flat`
+    /// row, which keeps it across its runs.
     held: BTreeMap<String, Held>,
     /// A counter's last reading whatever its identity, which the reset-blind defect differences.
     previous: Option<u64>,
     /// A counter's rises, each with its record's time.
     rises: VecDeque<(u64, i128)>,
-    /// A `flat` run's reset identity and the highest reading among its records; `None` between runs, so the next
-    /// reading is a baseline.
-    flat: Option<(String, u64)>,
+    /// The reset identity a `flat` run's records name; `None` between runs and for a run whose records name none.
+    flat: Option<String>,
+    /// Whether the `flat` run holds a baseline, a reading of its identity behind which its records count. A run of
+    /// unavailable records under `breach` holds none.
+    based: bool,
     /// `known` preserves each tenure's last known `entries.retention` account across later null readings.
     known: BTreeMap<String, Value>,
     damaged: BTreeSet<String>,
@@ -878,11 +882,12 @@ impl Series {
 
     /// Ends the run and clears the latch, as a record outside the row's `where` filter or a record the condition
     /// does not hold on does. A record the row's guard holds on leaves the series as it stands. A `flat` run loses
-    /// its baseline with it.
+    /// its identity and its baseline with it, and each identity keeps its highest reading.
     fn end_run(&mut self) {
         self.run = 0;
         self.fired = false;
         self.flat = None;
+        self.based = false;
     }
 }
 
@@ -1146,28 +1151,61 @@ impl<'r> Rule<'r> {
         state.latch(met)
     }
 
+    /// The reset identity a record names for a `flat` row's counter, `None` where it names none: an entry with no
+    /// activated tenure, or an omitted entry of a counter the contract resets at the tenure. The reset-blind defect
+    /// reads every named identity as one.
+    fn named(&self, record: &Value, scope: &Value, deltas: Deltas) -> Option<String> {
+        let named = identity(record, scope, self.source, self.signal)?;
+        Some(match deltas {
+            Deltas::ResetAware => named,
+            Deltas::ResetBlind => String::new(),
+        })
+    }
+
+    /// Ends a `flat` run whose records name another reset identity than `named`, and takes `named` as the run's.
+    /// A run holds one identity whatever its records' counts read, so a record of another identity with no count
+    /// ends it as one with a count does.
+    fn renamed(state: &mut Series, named: Option<&String>) {
+        let Some(named) = named else {
+            return;
+        };
+        if state.flat.as_ref().is_some_and(|held| held != named) {
+            state.end_run();
+        }
+        state.flat = Some(named.clone());
+    }
+
     /// Advances a `flat` condition by one record of its series. The run counts the consecutive records of one reset
-    /// identity whose reading shows no rise over the run's highest, and the row fires when the run first reaches
-    /// its window of reports. The first reading of an identity is the run's baseline and counts nothing, so the
-    /// records of a window span that many report periods. A reading above the run's highest ends the run and is
-    /// the baseline of the next one, as the first reading of another identity is. A reading below the run's
-    /// highest, which a late report of an earlier boot gives, is a record with no rise and lowers no baseline. A
-    /// record whose count or identity is unavailable follows `missing`: under `breach` it counts as a record with
-    /// no rise, and under `quiet` it ends the run, so the next reading is a baseline.
+    /// identity whose reading shows no rise over the identity's highest, and the row fires when the run first
+    /// reaches its window of reports. The first reading of a run is its baseline and counts nothing, so the
+    /// records of a window span that many report periods. A reading above the identity's highest ends the run and
+    /// is the baseline of the next one, as the first reading of another identity is. A reading at or below the
+    /// identity's highest is a record with no rise and lowers nothing: a late report of an earlier boot gives one
+    /// below it, and the identity keeps its highest across its runs, so such a reading that opens a run is a
+    /// baseline behind which a return to the highest is no rise. A record whose count or identity is unavailable
+    /// follows `missing`: under `breach` it counts as a record with no rise, and under `quiet` it ends the run,
+    /// so the next reading is a baseline. A record that names another identity than the run's ends the run first,
+    /// whatever its count reads.
     fn flat(&self, state: &mut Series, record: &Value, scope: &Value, deltas: Deltas) -> bool {
         let reading = field(record, scope, self.signal).and_then(Value::as_u64);
-        let identity = identity(record, scope, self.source, self.signal);
-        let (Some(reading), Some(identity)) = (reading, identity) else {
+        let named = self.named(record, scope, deltas);
+        Self::renamed(state, named.as_ref());
+        let (Some(reading), Some(identity)) = (reading, named) else {
             return self.run(state, self.breach);
         };
-        let continues = state.flat.as_ref().is_some_and(|(held, highest)| {
-            (*held == identity || deltas == Deltas::ResetBlind) && reading <= *highest
-        });
-        if continues {
+        let seen = state.held.get(&identity).map(|held| held.reading);
+        let highest = seen.map_or(reading, |seen| seen.max(reading));
+        let rose = seen.is_none_or(|seen| reading > seen);
+        let kept = Held {
+            reading: highest,
+            tick: 0,
+        };
+        state.held.insert(identity.clone(), kept);
+        if state.based && !rose {
             return self.run(state, true);
         }
         state.end_run();
-        state.flat = Some((identity, reading));
+        (state.flat, state.based) = (Some(identity), true);
         false
     }
 
@@ -1347,6 +1385,11 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                         state.end_run();
                         false
                     }
+                    "flat" => {
+                        let named = rule.named(record, &Value::Null, deltas);
+                        Rule::renamed(state, named.as_ref());
+                        rule.run(state, rule.breach)
+                    }
                     _ => rule.run(state, rule.breach),
                 };
                 if starts {
@@ -1363,25 +1406,31 @@ pub(crate) fn row(catalog: &Value, id: &str) -> Value {
     rows.iter().find(|row| row["id"] == id).unwrap().clone()
 }
 
-/// A row's window of reports, and one more under `flat`, whose first record is a baseline: the consecutive
-/// records on which a run row first fires.
+/// A row's window of reports, and one more under `flat`, whose run opens on a baseline reading: the consecutive
+/// records on which a run row first fires over a history that holds its signal on every record. A `flat` row
+/// under `breach` over records with no count holds no baseline and fires on its window of them.
 fn records_to_fire(row: &Value) -> Option<u64> {
     let baseline = u64::from(row["condition"]["op"] == "flat");
     (row["window"]["reports"].as_u64()).map(|window| window + baseline)
 }
 
+/// What the sealed `steps` give the evaluator, every record of which the readers accept; `who` names the judged
+/// row or case in the failure.
+fn accepted(who: impl std::fmt::Display, steps: &[controls::Step]) -> Vec<Input> {
+    let (inputs, refused) = controls::sealed(steps);
+    assert_eq!(refused, [], "{who}: every record is accepted");
+    inputs
+}
+
 /// The firings of `row` over the sealed `steps`, every record of which the readers accept.
 fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
-    let (inputs, refused) = controls::sealed(steps);
-    assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
-    evaluate(row, &inputs, Deltas::ResetAware)
+    evaluate(row, &accepted(&row["id"], steps), Deltas::ResetAware)
 }
 
 /// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
 /// which the readers accept.
 fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
-    let (inputs, refused) = controls::sealed(steps);
-    assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
+    let inputs = accepted(&row["id"], steps);
     let on = evaluate(row, &inputs, Deltas::ResetAware);
     let on = on.iter().map(|fired| fired.at_us).collect();
     (on, inputs.iter().map(at).collect())
@@ -1390,16 +1439,14 @@ fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
 /// Each report row of `catalog` that fires over `steps`, with its count of firings, in catalog order. Every record
 /// of `steps` is one the readers accept.
 fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, usize)> {
-    let (inputs, refused) = controls::sealed(steps);
-    assert_eq!(refused, [], "every record is accepted");
+    let inputs = accepted("the report rows", steps);
     let rows = catalog["rows"].as_array().unwrap();
     (rows.iter())
         .filter(|row| row["source"] == "report")
-        .map(|row| {
+        .filter_map(|row| {
             let count = evaluate(row, &inputs, Deltas::ResetAware).len();
-            (row["id"].as_str().unwrap().to_owned(), count)
+            (count > 0).then(|| (row["id"].as_str().unwrap().to_owned(), count))
         })
-        .filter(|(_, count)| *count > 0)
         .collect()
 }
 
@@ -1578,7 +1625,8 @@ pub(crate) fn signal_on_part(id: &str, part: &crate::failover::report::status::Z
         .clone()
 }
 
-/// The window of the shipped row `id`, in records.
+/// The window of the shipped row `id`, in records. A `flat` row's run opens on a baseline reading, so the row
+/// first fires one record behind its window.
 pub(crate) fn window_of(id: &str) -> usize {
     let window = &row(&catalog(), id)["window"]["reports"];
     usize::try_from(window.as_u64().expect("a window in records")).unwrap()

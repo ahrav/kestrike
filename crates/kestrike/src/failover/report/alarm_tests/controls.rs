@@ -579,12 +579,12 @@ pub(crate) fn warm_up_unended() -> Twin<bool> {
     }
 }
 
-/// The recovery part of a fresh acquisition whose Acquire another holder refused, which requests the flip, and of
-/// one that acquired its tenure.
+/// The recovery part of a fresh acquisition whose first check refused a volume of foreign creation, ahead of its
+/// bump, which requests the flip at `E = 0`, and of one that acquired its tenure.
 pub(crate) fn retirement_parked_fresh() -> Twin<Recovery> {
     let fault = refused(
         RecoveryKind::Fresh,
-        RecoveryCheck::Acquire,
+        RecoveryCheck::Origin,
         RecoveryNext::Flip,
         None,
     );
@@ -596,8 +596,8 @@ pub(crate) fn retirement_parked_fresh() -> Twin<Recovery> {
 }
 
 /// The recovery part of a fresh acquisition whose record read the store failed, ahead of its bump and with no flip
-/// request, and of one whose coverage fencing refused behind its acknowledged bump, which the same-host restart
-/// follows at `E = 1`.
+/// request, and of one whose coverage fencing refused a page cap behind its acknowledged bump: the sequence names
+/// the same-host restart at `E = 1` as its next step, and the host parks that refusal.
 pub(crate) fn fresh_refused() -> Twin<Recovery> {
     let fault = refused(
         RecoveryKind::Fresh,
@@ -630,7 +630,9 @@ pub(crate) fn owner_ended_fault() -> Twin<Option<Ended>> {
     }
 }
 
-/// The metadata outcome of an attach whose root names a version this build does not read, and of one that opened.
+/// The metadata outcome of an attach that found a block of another encoding version, which this build reads as
+/// foreign: a root whose version field was damaged, or a whole root of another version beside a valid root of
+/// this one. The clean twin's is that of an attach that opened.
 pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unsupported),
