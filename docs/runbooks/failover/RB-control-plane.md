@@ -66,24 +66,31 @@
   one `systemctl show` reply at each boundary; count no document or comparison on an incomplete reading, a
   non-active unit or a changed ID, and apply the start-time, publication and clock checks only for the same
   identified active invocation. The reply is that of
-  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`; it identifies
-  the unit at its read and no longer, and a reply that lacks one of the three values is a reading that
-  failed. This step's boundaries are ahead of the document's read and behind it. Read the start of that
-  process ahead of the document, in the first reply; it prints in whole seconds: the document
-  counts as that process's only where its `observed_at_us`, the tick's start on the wall clock
-  ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the second
-  that the start prints, so that a document dated inside the start's second does not count. Read the start
-  again behind the document. The first reply holds the `InvocationID` to record, and the second the
+  `systemctl show --timestamp=unix -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`;
+  it identifies the unit at its read and no longer, and a reply that lacks one of the three lines is a
+  reading that failed. A reply that holds the three lines with `ActiveState=inactive` and an empty
+  `InvocationID` and start is a reading that was made: the service manager holds no run of a unit of that
+  name. That is a unit stopped while it was not enabled, a unit not started since the boot, or a name
+  written wrong, and it reads as a unit that is not `active`, as below. This step's boundaries are ahead
+  of the document's read and behind it. Read the start of that process ahead of the document, in the first
+  reply; it prints as `@` and a whole number, the seconds of the wall clock since the epoch, in every time
+  zone: the document counts as that process's only where its `observed_at_us`, the tick's start on the wall
+  clock in microseconds ([the reconciler guide](../../agents/reconciler.md#status-output)), is at least that
+  number plus one, times 1,000,000, so that a document dated inside the start's second does not count. Read
+  the start again behind the document. The first reply holds the `InvocationID` to record, and the second the
   `InvocationID` and the state to hold it to. The document counts only while the unit reads
   `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
   differs reads as a restart; a unit in any other state than `active` is stopping, stopped or waiting for its
-  restart, and a stopped unit keeps the `InvocationID` and the start of its last run. In both cases no
+  restart, and a stopped unit keeps the `InvocationID` and the start of its last run where it is enabled or
+  ended `failed`: one stopped while it was not enabled reads both empty. In both cases no
   document counts and this branch is not taken: read the unit again by this step's Action and classify it by
   what it then shows (a stopped unit by its exit status, step 3) before any repair. Where the two readings of
   the start differ, a reading fails, or a step of the
   wall clock between the times cannot be ruled out, since each of these times is that clock's, no document
   counts: escalate to `{escalation_owner}` with the journal and both readings, and this Deviation's first
-  case and the journal's lines of the running process stand. Take this branch on no document that does not
+  case and the journal's lines of the running process stand. That escalation is for two readings of one
+  invocation: where the `InvocationID` differs or the unit does not read `active`, the start reads otherwise
+  as well, or empty, and the classification above takes the escalation's place. Take this branch on no document that does not
   count: an older one is an earlier run's, so read the unit's next document in its place, inside this step's
   timeout. Even if no document arrived or counted, take the closing unit reading at the two-tick deadline:
   use the journal of the original invocation as a running-unit fallback only if that invocation is still
@@ -239,15 +246,21 @@
   again; where it still reads false, or the unit publishes none inside the timeout, escalate as above with the
   documents and the run's first line. A denial, a failed instance listing and an owner's failed listing are
   escalated as above without that wait. Whether `{config}` changed after the unit's start is read behind the
-  run, from three readings: `sudo stat -c '%F %z' -- {config}` and `sudo stat -L -c '%z' -- {config}`, the
-  last change of the name and of the file it resolves to (its content, owner or mode), of which the later
-  counts, and the start of the unit's process, which loads `{config}` once, at that start. Take the start
+  run, from three readings: `sudo stat -c '%F %Z' -- {config}` and `sudo stat -L -c '%Z' -- {config}`, the
+  last change of the name and of the file it resolves to (its content, owner or mode), each in seconds of
+  the wall clock since the epoch, of which the larger counts, and the start of the unit's process, which
+  loads `{config}` once, at that start. The two `stat` lines read the name and the file. A directory or a
+  link above the name that was replaced, with a tree made before the unit's start behind it (a release
+  directory turned back), changes neither number: on a host where the path of `{config}` holds such a
+  directory or link the readings show no such change, and the comparison is recorded as of a configuration
+  not known to be the unit's. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
-  has it: `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`. The
-  run can have read another configuration than
-  the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
-  or after the start, which prints in whole seconds, so that a change inside the start's second counts as
+  has it:
+  `systemctl show --timestamp=unix -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`.
+  The run can have read another configuration than
+  the unit's, or the documents can be of two runs of the unit, in each of six cases: the larger change
+  number is at least the start's number, so that a change inside the start's second counts as
   after it; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
   is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
@@ -256,13 +269,15 @@
   second,
   and not that the running process published the first document: a document counts as that process's only
   where its `observed_at_us`, the tick's start on the wall clock
-  ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the
-  second that the start read ahead of it prints, so that a document dated inside the start's second does not
+  ([the reconciler guide](../../agents/reconciler.md#status-output)), is at least the number that the start
+  read ahead of it prints plus one, times 1,000,000, so that a document dated inside the start's second does not
   count. In each of the first four cases escalate on the unit's documents and record the run apart. In the
   fifth, wait inside this step's timeout for the unit's next document and compare with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
   than the start. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
-  record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
+  record the run apart, and take step 1 again to classify the unit before any repair. Where the sixth holds
+  beside the second or the third, the sixth's act is taken: a unit that restarted or stopped reads another
+  start as well, or an empty one. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
   or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
   exit 2 that may be one, is kept whole and unread for `{escalation_security}` alone, change nothing and
