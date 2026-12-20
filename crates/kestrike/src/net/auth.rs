@@ -193,12 +193,20 @@ impl PeerKey {
     /// The POLYVAL of `body`, its two slices read as one stream zero-padded to whole blocks, under the data key of owner `endpoint`'s session named by `nonces`.
     ///
     /// Carries the data key too when this call derived it because no key is kept or the kept key names another endpoint or session; the kept key stays in place until [`keep`](Self::keep) installs the derived one.
-    fn digest(&self, endpoint: u32, nonces: ([u8; 16], [u8; 16]), body: [&[u8]; 2]) -> BodyDigest {
+    ///
+    /// When the kept key matches `endpoint` and `nonces`, `digest` uses `next` for read hints while hashing `body`.
+    fn digest(
+        &self,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        body: [&[u8]; 2],
+        next: &[u8],
+    ) -> BodyDigest {
         if let Some(data) = self.data.borrow().as_ref()
             && (data.endpoint, data.nonces) == (endpoint, nonces)
         {
             return BodyDigest {
-                bytes: data.hash.digest(body),
+                bytes: data.hash.digest_ahead(body, next),
                 derived: None,
             };
         }
@@ -462,7 +470,7 @@ impl KeyRing {
         body: [&[u8]; 2],
     ) -> Option<[u8; DATA_DIGEST_LEN]> {
         let key = self.keyed.get(usize::from(peer.0))?;
-        let mut digest = key.digest(endpoint, nonces, body);
+        let mut digest = key.digest(endpoint, nonces, body, &[]);
         key.keep(&mut digest);
         Some(digest.bytes)
     }
@@ -524,6 +532,7 @@ impl KeyRing {
         peer: PeerId,
         endpoint: u32,
         direction: Direction,
+        next: &[u8],
     ) -> BodyDigest {
         let header = frame.header();
         if header.kind != Kind::Data || direction != Direction::OwnerToClient {
@@ -536,6 +545,7 @@ impl KeyRing {
             endpoint,
             (header.owner_nonce, header.client_nonce),
             [frame.raw_body(), &[]],
+            next,
         )
     }
 
@@ -705,7 +715,7 @@ impl KeyRing {
         direction: Direction,
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        let mut digest = self.frame_digest(frame, peer, endpoint, direction);
+        let mut digest = self.frame_digest(frame, peer, endpoint, direction, &[]);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
         self.kept(verified(tag, frame, peer), peer, &mut digest)
@@ -757,7 +767,7 @@ impl KeyRing {
             });
         }
         let mut digests: [BodyDigest; N] = std::array::from_fn(|at| {
-            self.frame_digest(frames[at].0, frames[at].1, endpoint, direction)
+            self.frame_digest(frames[at].0, frames[at].1, endpoint, direction, &[])
         });
         let inputs: [MacInput<'_>; N] = std::array::from_fn(|at| {
             input_of(frames[at].0, &digests[at].bytes, endpoint, direction)
@@ -786,6 +796,22 @@ impl KeyRing {
         Result<Authenticated<'f, 'b>, AuthError>,
         Result<Authenticated<'g, 'c>, AuthError>,
     ) {
+        self.authenticate_pair_ahead(first, second, endpoint, direction, &[])
+    }
+
+    /// Like [`authenticate_pair`](Self::authenticate_pair). For `Direction::OwnerToClient`, digesting a `Kind::Data` frame issues read hints for the second frame's body if the DATA frame is first, or for `next` if it is second.
+    #[inline]
+    pub fn authenticate_pair_ahead<'f, 'b, 'g, 'c>(
+        &self,
+        first: (&'f Frame<'b>, PeerId),
+        second: (&'g Frame<'c>, PeerId),
+        endpoint: u32,
+        direction: Direction,
+        next: &[u8],
+    ) -> (
+        Result<Authenticated<'f, 'b>, AuthError>,
+        Result<Authenticated<'g, 'c>, AuthError>,
+    ) {
         let admitted = (self.admit(first.0, first.1), self.admit(second.0, second.1));
         let (Ok(()), Ok(())) = admitted else {
             return (
@@ -798,8 +824,8 @@ impl KeyRing {
             );
         };
         let mut digests = (
-            self.frame_digest(first.0, first.1, endpoint, direction),
-            self.frame_digest(second.0, second.1, endpoint, direction),
+            self.frame_digest(first.0, first.1, endpoint, direction, second.0.raw_body()),
+            self.frame_digest(second.0, second.1, endpoint, direction, next),
         );
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),

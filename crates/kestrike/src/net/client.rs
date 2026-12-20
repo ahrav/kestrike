@@ -858,11 +858,18 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let (verified_first, verified_second) = inbox.ring.authenticate_pair(
+            // When `second` is a DATA frame and the cached data key matches its endpoint and session, its digest uses `next` for read hints. The bytes in `next` may belong to any frame kind.
+            let next = (at < got)
+                .then(|| scratch[at].as_ref())
+                .flatten()
+                .and_then(|lease| lease.bytes().get(HEADER_LEN..))
+                .unwrap_or_default();
+            let (verified_first, verified_second) = inbox.ring.authenticate_pair_ahead(
                 (&first, OWNER),
                 (&second, OWNER),
                 inbox.endpoint,
                 Direction::OwnerToClient,
+                next,
             );
             let accepted = match verified_first {
                 Ok(frame) => {

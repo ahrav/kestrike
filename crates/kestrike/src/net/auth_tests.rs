@@ -3085,6 +3085,73 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
     assert_eq!(fresh_owner.kept_session(PeerId(0)), None);
 }
 
+/// `owner` identifies the session by its owner boot nonce.
+fn data_header(owner: [u8; 16], len: u32) -> Header {
+    Header {
+        total: u64::from(len),
+        body_len: len - 4,
+        datagram_len: len,
+        ..data_of(owner)
+    }
+}
+
+/// `authenticate_pair_ahead` preserves each frame's `authenticate` verdict at `next` lengths of 0, 1023, 1024, and 8192 bytes. On AArch64 with `neon`, `aes`, and `sha3`, each call adds `8 + ahead / 1024` hinted steps.
+#[test]
+fn a_pair_verified_ahead_of_a_next_body_keeps_each_frame_s_verdict() {
+    let (owner_ring, client_ring) = rings();
+    let (peer, client) = (PeerId(0), Direction::OwnerToClient);
+    let body = |seed: u8| -> Vec<u8> {
+        (0..8192usize)
+            .map(|at| (at as u8).wrapping_mul(31) ^ seed)
+            .collect()
+    };
+    let header = data_header(OWNER_NONCE, 8192);
+    let datagram = |seed: u8| sealed(&owner_ring, peer, &header, &body(seed), client);
+    let (one, two, next) = (datagram(1), datagram(2), body(3));
+    let mut forged = one.clone();
+    forged[HEADER_LEN + 4100] ^= 1;
+    assert!(authenticate(&client_ring, &parsed(&one), peer, client).is_ok());
+    assert_eq!(
+        client_ring.kept_session(peer),
+        Some((OWNER_NONCE, CLIENT_NONCE))
+    );
+    for (first, second, expect) in [
+        (&one, &two, [None, None]),
+        (&forged, &two, [Some(AuthError::Tag), None]),
+        (&two, &forged, [None, Some(AuthError::Tag)]),
+    ] {
+        let (a, b) = (parsed(first), parsed(second));
+        let alone = [
+            authenticate(&client_ring, &a, peer, client).err(),
+            authenticate(&client_ring, &b, peer, client).err(),
+        ];
+        assert_eq!(alone, expect);
+        for ahead in [0, 1023, 1024, 8192] {
+            #[cfg(target_arch = "aarch64")]
+            let before = super::data_hash::DataHash::hinted_steps();
+            let (ra, rb) = client_ring.authenticate_pair_ahead(
+                (&a, peer),
+                (&b, peer),
+                ENDPOINT,
+                client,
+                &next[..ahead],
+            );
+            assert_eq!([ra.err(), rb.err()], expect, "next {ahead}");
+            #[cfg(target_arch = "aarch64")]
+            if std::arch::is_aarch64_feature_detected!("neon")
+                && std::arch::is_aarch64_feature_detected!("aes")
+                && std::arch::is_aarch64_feature_detected!("sha3")
+            {
+                assert_eq!(
+                    super::data_hash::DataHash::hinted_steps() - before,
+                    8 + ahead / 1024,
+                    "next {ahead}"
+                );
+            }
+        }
+    }
+}
+
 /// A re-key replaces the data key even when a session keeps its boot nonces: the digest after the re-key is the reference POLYVAL under the key the new peer key derives, and differs from the digest before it.
 #[test]
 fn a_rekey_installs_a_new_data_key_for_the_same_session_nonces() {

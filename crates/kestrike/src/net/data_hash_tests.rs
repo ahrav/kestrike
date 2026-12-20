@@ -139,3 +139,74 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
         both_engines_match_the_reference_polyval_at_every_length_and_split,
     );
 }
+
+/// Across the tested splits and `next` lengths, `digest_ahead` matches the reference POLYVAL of `body` alone.
+#[test]
+fn a_digest_with_a_next_body_matches_the_reference_polyval() {
+    let mut rng = SplitMix64::new(0x00DA_7A02);
+    let key: [u8; 16] = bytes(&mut rng);
+    let next: Vec<u8> = (0..8193).map(|_| rng.next_u64() as u8).collect();
+    let lengths = (0..=1100usize).chain([2047, 2048, 2049, 3056, 4096, 8035, 8191, 8192, 8193]);
+    for len in lengths {
+        let body: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
+        let expected = reference(key, &body);
+        for hash in [DataHash::new(key), DataHash::portable(key)] {
+            for ahead in [0, 1, 1023, 1024, 2048, 8193] {
+                for split in [len, len / 2] {
+                    let (first, second) = body.split_at(split);
+                    assert_eq!(
+                        hash.digest_ahead([first, second], &next[..ahead]),
+                        expected,
+                        "length {len} split {split} next {ahead} wide {}",
+                        hash.is_wide()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `digest_ahead` on `pmull` hints one 1,024-byte span per 64-block step when the body forms one run, capped at `next.len() / 1024` spans.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_pmull_engine_hints_whole_spans_of_the_next_body() {
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let bytes: Vec<u8> = (0..16_384).map(|_| rng.next_u64() as u8).collect();
+    let (body, next) = bytes.split_at(8192);
+    let vector = std::arch::is_aarch64_feature_detected!("neon")
+        && std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("sha3");
+    let hash = DataHash::new(key);
+    assert_eq!(hash.is_wide(), vector);
+    let hinted = |hash: &DataHash, body: [&[u8]; 2], next: &[u8]| {
+        let before = DataHash::hinted_steps();
+        let digest = hash.digest_ahead(body, next);
+        assert_eq!(digest, reference(key, &[body[0], body[1]].concat()));
+        DataHash::hinted_steps() - before
+    };
+    for (len, split, ahead, spans) in [
+        (8192, 8192, 8192, 8),
+        (8192, 8192, 8191, 7),
+        (8192, 8192, 1024, 1),
+        (8192, 8192, 1023, 0),
+        (8192, 8192, 0, 0),
+        (4096, 4096, 8192, 4),
+        (8035, 8035, 8035, 7),
+        (1009, 1009, 8192, 1),
+        (1008, 1008, 8192, 0),
+        (8192, 8185, 8192, 8),
+        (8192, 4096, 8192, 0),
+    ] {
+        let pieces = [&body[..split], &body[split..len]];
+        assert_eq!(
+            hinted(&hash, pieces, &next[..ahead]),
+            if vector { spans } else { 0 },
+            "length {len} split {split} next {ahead}"
+        );
+        assert_eq!(hinted(&DataHash::portable(key), pieces, &next[..ahead]), 0);
+    }
+    let before = DataHash::hinted_steps();
+    assert_eq!(hash.digest([body, &[]]), reference(key, body));
+    assert_eq!(DataHash::hinted_steps(), before);
+}

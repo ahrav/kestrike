@@ -4,6 +4,7 @@
 //!
 //! - [`DataHash::digest`] reads a body's two slices as one stream zero-padded to whole 16-byte blocks and returns the stream's POLYVAL under the hash's key, the same value on every CPU, and allocates nothing.
 //! - On x86_64 with `avx512f`, `avx512bw`, `avx512vbmi2` and `vpclmulqdq`, a hash keeps its key's powers H^1 to H^32 under POLYVAL's product and absorbs the stream in one pass, 32 blocks per step, reading each 64-byte register of the stream from the slice that holds it and assembling a register that straddles the slices from both: the accumulator joins the step's first block, each block takes the carry-less product with the power equal to its distance from the step's end, the products sum unreduced in the four 128-bit lanes of AVX-512 registers, and one reduction per step, a multiplication by x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, runs on all four lanes' sums before they add to the next accumulator. Each block's product is Karatsuba's three 64-bit carry-less products, of the low halves, the high halves and the halves' sums; registers go two at a time with both registers' halves' sums packed into one register, so a pair of registers takes six multiplications, and an odd last register of the last step takes its three alone. The stream's last step of n blocks, n from 1 to 32 with the last block partial when its bytes end inside one, takes the powers H^n to H^1, and its masked loads read no byte past either slice or the powers. On aarch64 with `neon`, `aes` and `sha3`, whose carry-less multiply is `pmull` and whose `eor3` adds three registers, a hash keeps the powers H^1 to H^64 two to a table entry, as the three vectors a pair of blocks multiplies by: the two powers' low halves, their high halves and each power's halves summed. It absorbs each run of the stream in steps of at most 64 blocks in 128-bit registers: each block's product is Karatsuba's three 64-bit carry-less products, so a pair of blocks takes six and a block that goes alone takes three, the products sum unreduced, and one reduction per step, two carry-less multiplies by x^63 + x^62 + x^57, yields the next accumulator. A step of n blocks, n from 1 to 64, takes the powers H^n to H^1. A run of fewer than 64 blocks, the last one zero-padded when partial, is one step; a longer run is a first step of the blocks it holds beyond a multiple of 64, when it holds any, and then steps of 64 that end with the run. A partial last block comes from the run's last 16 bytes moved down by a table lookup, or from loads inside its own bytes when the run is shorter than a block or the second slice completes it, so no load reads past either slice. The steps of 64 go through an assembly loop written out over a step's 32 pairs: it reads the last step's last two blocks through a pointer of their own, at a copy with the partial block zero-padded when the run ends inside one, adds each kind's two products to their sum in a single `eor3` and reduces each step's sums among the first pairs of the next step. On every other CPU the `polyval` crate computes the same function.
+//! - [`DataHash::digest_ahead`] and [`DataHash::digest`] return the same digest for the same body. Each hint for `next` requests a prefetch at an address within `next`.
 //! - A hash's key, powers and accumulator stay in the hash and the computation; the type has no `Debug`, so diagnostics carry none of them.
 
 use polyval::Polyval;
@@ -65,6 +66,15 @@ impl DataHash {
 
     /// The POLYVAL of `body`, its two slices read as one stream zero-padded to whole blocks.
     pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
+        self.digest_ahead(body, &[])
+    }
+
+    /// Returns the same digest as [`digest`](Self::digest) for `body`. The aarch64 engine uses `next` for cache hints.
+    #[cfg_attr(
+        not(target_arch = "aarch64"),
+        expect(unused_variables, reason = "the aarch64 engine alone issues hints")
+    )]
+    pub(super) fn digest_ahead(&self, body: [&[u8]; 2], next: &[u8]) -> [u8; DATA_DIGEST_LEN] {
         match &self.engine {
             Engine::Portable(keyed) => {
                 let mut hash = keyed.clone();
@@ -74,8 +84,14 @@ impl DataHash {
             #[cfg(target_arch = "x86_64")]
             Engine::Wide(powers) => powers.digest(body),
             #[cfg(target_arch = "aarch64")]
-            Engine::Pmull(powers) => powers.digest(body),
+            Engine::Pmull(powers) => powers.digest(body, next),
         }
+    }
+
+    /// Counts digest steps that requested hints for `next` on the calling thread.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(super) fn hinted_steps() -> usize {
+        pmull::hinted_steps()
     }
 
     /// Whether the hash runs on the vector engine.
@@ -157,11 +173,22 @@ mod pmull {
             })
         }
 
-        /// The POLYVAL of `body`, its two slices read as one stream zero-padded to whole blocks.
-        pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
+        /// Computes POLYVAL over the concatenated slices of `body`, zero-padded to whole blocks. The engine uses `next` for cache hints.
+        pub(super) fn digest(&self, body: [&[u8]; 2], next: &[u8]) -> [u8; DATA_DIGEST_LEN] {
             // SAFETY: only `new` builds a `Powers`, after runtime detection reported every CPU feature `digest` enables.
-            unsafe { digest(self, body) }
+            unsafe { digest(self, body, next) }
         }
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Counts digest steps that requested hints for `next`.
+        static HINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn hinted_steps() -> usize {
+        HINTED.get()
     }
 
     /// The powers H^1 to H^64 of `key` under POLYVAL's product, packed two to an entry. Each power above H is the product of two lower ones, H^n for the highest power of two n below its exponent and the power that completes it, so a power is at most six multiplications behind the key and the products of one n do not wait on each other.
@@ -205,15 +232,15 @@ mod pmull {
         [low, high, veorq_u8(low, high)]
     }
 
-    /// The digest of `first` then `second`: the first slice as one run, completed to a whole block by the second slice's first bytes when it ends inside one, then the rest of the second slice as another. A body of one run is that run's [`absorb`] from a zero accumulator, in return position; a body of two runs goes through [`two_runs`].
+    /// The digest of `first` then `second`: the first slice as one run, completed to a whole block by the second slice's first bytes when it ends inside one, then the rest of the second slice as another. A body of one run is that run's [`absorb`] from a zero accumulator, in return position; a body of two runs goes through [`two_runs`]. Only a body of one run hints `next`.
     #[target_feature(enable = "neon,aes")]
-    fn digest(powers: &Powers, [first, second]: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
+    fn digest(powers: &Powers, [first, second]: [&[u8]; 2], next: &[u8]) -> [u8; DATA_DIGEST_LEN] {
         #[cfg(test)]
         crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalPmull);
         let (straddle, rest) =
             second.split_at((first.len().wrapping_neg() % BLOCK).min(second.len()));
         if rest.is_empty() {
-            absorb(powers, 0, first, straddle)
+            absorb(powers, 0, first, straddle, next)
         } else {
             two_runs(powers, first, straddle, rest)
         }
@@ -223,18 +250,18 @@ mod pmull {
     #[inline(never)]
     #[target_feature(enable = "neon,aes")]
     fn two_runs(powers: &Powers, first: &[u8], straddle: &[u8], rest: &[u8]) -> [u8; BLOCK] {
-        let sum = u128::from_le_bytes(absorb(powers, 0, first, straddle));
-        absorb(powers, sum, rest, &[])
+        let sum = u128::from_le_bytes(absorb(powers, 0, first, straddle, &[]));
+        absorb(powers, sum, rest, &[], &[])
     }
 
-    /// The accumulator's bytes after `run` then `more`, whose blocks follow `sum`'s stream and whose last block, when partial, is zero-padded; `more` is at most the bytes that complete `run`'s last block. A run of at least 64 blocks, a partial last one counted, goes through [`whole_steps`], which takes its steps of 64 through an assembly loop; a shorter run is a [`fold`].
+    /// The accumulator's bytes after `run` then `more`, whose blocks follow `sum`'s stream and whose last block, when partial, is zero-padded; `more` is at most the bytes that complete `run`'s last block. A run of at least 64 blocks, a partial last one counted, goes through [`whole_steps`], which takes its steps of 64 through an assembly loop and hints `next`; a shorter run is a [`fold`].
     #[inline]
     #[target_feature(enable = "neon,aes")]
-    fn absorb(powers: &Powers, sum: u128, run: &[u8], more: &[u8]) -> [u8; BLOCK] {
+    fn absorb(powers: &Powers, sum: u128, run: &[u8], more: &[u8], next: &[u8]) -> [u8; BLOCK] {
         if run.len() <= STEP_LEN - BLOCK {
             fold(&powers.entries, sum, run, more)
         } else {
-            whole_steps(powers, sum, run, more)
+            whole_steps(powers, sum, run, more, next)
         }
     }
 
@@ -243,7 +270,13 @@ mod pmull {
     /// The loop loads blocks 62 and 63 of the last step through a pointer of their own: to the run's last 32 bytes, or, when the run ends inside block 63, to a stack copy of block 62 followed by that block's bytes, `more` and zeros. So the loop reads no byte past the run.
     #[inline(never)]
     #[target_feature(enable = "neon,aes")]
-    fn whole_steps(powers: &Powers, sum: u128, run: &[u8], more: &[u8]) -> [u8; BLOCK] {
+    fn whole_steps(
+        powers: &Powers,
+        sum: u128,
+        run: &[u8],
+        more: &[u8],
+        next: &[u8],
+    ) -> [u8; BLOCK] {
         let entries = &powers.entries;
         let blocks = run.len().div_ceil(BLOCK);
         debug_assert!(blocks >= STEP && more.len() <= run.len().wrapping_neg() % BLOCK);
@@ -277,8 +310,22 @@ mod pmull {
             u128::from_le_bytes(fold(entries, sum, head, &[]))
         };
         let count = blocks / STEP;
+        // Hints cover whole 1,024-byte spans of `next`, so each hinted address lies inside `next`.
+        let hinted = count.min(next.len() / STEP_LEN);
+        #[cfg(test)]
+        HINTED.set(HINTED.get() + hinted);
         // SAFETY: `steps` spans the run's final `count = blocks / 64` steps of 64 blocks each. It contains the whole block `before`, so `count >= 1`. Only the final block can be partial. Each preceding step has 1,024 readable bytes; the final step has at least 992. `last` points to 32 readable bytes that hold the last step's last two blocks: the end of `steps`, or `assembled`, which outlives the call. `Powers::new` built `powers` only after runtime detection reported `neon`, `aes` and `sha3`, every CPU feature the loop enables.
-        let sum = unsafe { steps_eor3(entries, sum, steps.as_ptr(), count, last) };
+        let sum = unsafe {
+            steps_eor3(
+                entries,
+                sum,
+                steps.as_ptr(),
+                count,
+                last,
+                next.as_ptr(),
+                hinted,
+            )
+        };
         sum.to_le_bytes()
     }
 
@@ -427,6 +474,8 @@ mod pmull {
     ///
     /// Blocks 62 and 63 of a step load through a pointer of their own, which in the last step is `last`.
     ///
+    /// Each of the first `hinted` steps requests an L2 prefetch of the next 1,024 bytes from `ahead` so memory access can overlap product computation.
+    ///
     /// # Safety
     ///
     /// `count` is at least 1; `steps` points to `count - 1` steps of 1,024 readable bytes followed by 992 readable bytes, and `last` to 32 readable bytes, the last step's last two blocks; the CPU has `neon`, `aes` and `sha3`.
@@ -438,9 +487,11 @@ mod pmull {
         steps: *const u8,
         count: usize,
         last: *const u8,
+        ahead: *const u8,
+        hinted: usize,
     ) -> u128 {
         let (low, high): (u64, u64);
-        // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
+        // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. A `prfm` loads nothing, so `ahead` needs no readable bytes. Every register the instructions write is an output or a clobber, and they touch no stack.
         unsafe {
             std::arch::asm!(
                 "fmov d3, {low}",
@@ -451,6 +502,26 @@ mod pmull {
                 "mov v10.16b, v3.16b",
                 "fmov d11, {p1}",
                 "2:",
+                "cbz {hinted}, 4f",
+                "prfm pldl2keep, [{ahead}]",
+                "prfm pldl2keep, [{ahead}, #64]",
+                "prfm pldl2keep, [{ahead}, #128]",
+                "prfm pldl2keep, [{ahead}, #192]",
+                "prfm pldl2keep, [{ahead}, #256]",
+                "prfm pldl2keep, [{ahead}, #320]",
+                "prfm pldl2keep, [{ahead}, #384]",
+                "prfm pldl2keep, [{ahead}, #448]",
+                "prfm pldl2keep, [{ahead}, #512]",
+                "prfm pldl2keep, [{ahead}, #576]",
+                "prfm pldl2keep, [{ahead}, #640]",
+                "prfm pldl2keep, [{ahead}, #704]",
+                "prfm pldl2keep, [{ahead}, #768]",
+                "prfm pldl2keep, [{ahead}, #832]",
+                "prfm pldl2keep, [{ahead}, #896]",
+                "prfm pldl2keep, [{ahead}, #960]",
+                "add {ahead}, {ahead}, #1024",
+                "sub {hinted}, {hinted}, #1",
+                "4:",
                 "add {pair}, {data}, #992",
                 "cmp {count}, #1",
                 "csel {pair}, {last}, {pair}, eq",
@@ -546,6 +617,8 @@ mod pmull {
                 data = inout(reg) steps => _,
                 pair = out(reg) _,
                 last = in(reg) last,
+                ahead = inout(reg) ahead => _,
+                hinted = inout(reg) hinted => _,
                 keys = in(reg) entries.as_ptr(),
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
                 count = inout(reg) count => _,
@@ -947,7 +1020,7 @@ mod wide {
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi2,vpclmulqdq")]
-    fn digest(powers: &Powers, [first, second]: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
+    fn digest(powers: &Powers, [first, second]: [&[u8]; 2], next: &[u8]) -> [u8; DATA_DIGEST_LEN] {
         let slices = Slices { first, second };
         let table = powers.0.as_flattened();
         let len = first.len() + second.len();
