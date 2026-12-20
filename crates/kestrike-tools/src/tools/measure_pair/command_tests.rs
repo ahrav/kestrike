@@ -1671,6 +1671,28 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     assert_eq!(read(&unread), "{}\n", "the record stands");
 }
 
+/// The record's directory is held by an open that asks no permission of the directory itself:
+/// a record is published in a directory whose mode gives its owner write and search permission
+/// and no read permission.
+///
+/// The case rejects an open of the directory for reading, which is what the standard
+/// library's open makes of `O_PATH` under a C library whose mask of the access mode holds
+/// that flag's bit. The superuser opens the directory either way.
+#[test]
+fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
+    let desk = Desk::new();
+    let unread = desk.path("unread");
+    fs::create_dir(&unread).expect("the directory is made");
+    let mode = |bits| fs::set_permissions(&unread, Permissions::from_mode(bits));
+    mode(0o300).expect("the directory takes its mode");
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let published = created(&unread.join("record.json"), whole, File::sync_all, linked);
+    mode(0o700).expect("the directory takes its mode again");
+    assert_eq!(published, Ok(()));
+    let record = fs::read_to_string(unread.join("record.json"));
+    assert_eq!(record.expect("the record stands"), "{}\n");
+}
+
 /// The record's directory is read from its path once: where the directory is moved aside
 /// inside the write and another is set at its name, the record stands in the directory that
 /// was opened, and the other holds nothing.

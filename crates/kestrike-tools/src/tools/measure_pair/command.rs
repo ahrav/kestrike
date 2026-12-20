@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -533,6 +533,10 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// file itself there is a record written, and another file or no entry is a record not
 /// written, with the link's error.
 ///
+/// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
+/// interrupts it, so the open asks no permission of the directory itself. The standard
+/// library's open clears the bits of the access mode from the flags it is handed, and under
+/// musl those hold the bit of `O_PATH`: its open would there ask for read permission.
 /// The file is opened with `O_TMPFILE` through the held directory's name under
 /// `/proc/thread-self/fd`, the descriptors of the calling thread, and linked through its own
 /// name there with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
@@ -540,9 +544,9 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// flag, so it would link the link of `/proc` and not the open file, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
-/// mounts `/proc`. The constants and the call are `libc`'s, named by their paths here and in
-/// [`linked`] and nowhere else in the tool: they place the record's bytes and compute none of
-/// them.
+/// mounts `/proc`. The constants and the two calls are `libc`'s, named by their paths here
+/// and in [`linked`] and nowhere else in the tool: they place the record's bytes and compute
+/// none of them.
 ///
 /// # Errors
 ///
@@ -574,10 +578,22 @@ fn created(
     let Some(name) = name else {
         return Err(unwritten(named));
     };
-    let mut held = OpenOptions::new();
-    held.read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY);
-    let held = held.open(directory).map_err(unwritten)?;
+    let above = CString::new(directory.as_os_str().as_bytes());
+    let above = above.map_err(|nul| unwritten(nul.into()))?;
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let held = loop {
+        // SAFETY: `open` reads its path, a NUL-terminated string that lives through the call,
+        // and no mode, since none of the flags creates a file.
+        let opened = unsafe { libc::open(above.as_ptr(), flags) };
+        if opened >= 0 {
+            // SAFETY: `opened` is a descriptor that the call above opened and nothing else owns.
+            break unsafe { File::from_raw_fd(opened) };
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(unwritten(error));
+        }
+    };
     let mut unnamed = OpenOptions::new();
     unnamed
         .write(true)
