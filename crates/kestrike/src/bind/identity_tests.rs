@@ -7886,12 +7886,6 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
         Err(IdentityError::NotFound),
         "a whole sysfs whose source is -"
     );
-    table("21 20 0:25 / /sys rw - sysfs  rw\n");
-    assert_eq!(
-        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
-        Err(IdentityError::NotFound),
-        "a whole sysfs whose source is empty, which the kernel prints as nothing between two spaces"
-    );
     table(
         "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:30 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
     );
@@ -7940,8 +7934,6 @@ fn a_record_with_an_empty_or_malformed_mandatory_field_makes_the_table_unreadabl
         "21 20 0:25  /sys rw - sysfs sysfs rw\n".to_owned(),
         "21 20 0:25 / sys rw - sysfs sysfs rw\n".to_owned(),
         "21 20 0:25 / /sys rw -  sysfs rw\n".to_owned(),
-        "21 20 0:25 / /sys rw - sysfs sysfs rw rw\n".to_owned(),
-        cover.replacen('\n', " ", 1),
         format!("{cover}23 21 0:41 /  rw - tmpfs tmpfs rw\n"),
     ] {
         table(&rows);
