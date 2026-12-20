@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE ORDER OF SLOTS: [`slots_stand`] holds a slot list to one form. Every slot holds an endpoint, every endpoint stands in exactly one slot, and the declared shard numbers rise strictly in slot order, so no number repeats and two configurations of one shard set list their slots in one order. Nothing is sorted. A zero is no shard number: [`Shard`] holds none.
-//! - THE KEY FUNCTION READS BYTE 0: [`key_number`] maps a key to a slot by the slot count alone, from the key's first byte, as its text states.
+//! - THE KEY FUNCTION READS BYTE 0: [`key_number`] maps a key to a slot by the slot count alone, from the key's first byte, as its text states, so it names at most 256 slots.
 
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ pub type KeyFunction = fn(key: &[u8; 32], slots: u32) -> u32;
 /// The base the cluster simulation profiles add to a key's number to form the first byte of its 32-byte key: their fixture builds key number `k` as the key whose byte 0 is `100 + k` (`KEY_BASE` and `key_bytes` of `net/world_tests/cluster.rs`, over `key` of `net/owner_tests.rs`).
 pub const KEY_NUMBER_BASE: u8 = 100;
 
-/// The one key function of the closed set: the cluster profiles' key number modulo the slot count. The key's number is its byte 0 less [`KEY_NUMBER_BASE`], wrapping within a byte; bytes 1 through 31 are not read. So a key whose first byte is 100 goes to slot 0, and one whose first byte is 99 has the number 255. With no slot the function returns 0, which names none.
+/// The one key function of the closed set: the cluster profiles' key number modulo the slot count. The key's number is its byte 0 less [`KEY_NUMBER_BASE`], wrapping within a byte; bytes 1 through 31 are not read. So a key whose first byte is 100 goes to slot 0, and one whose first byte is 99 has the number 255. A key's number is below 256, so the function names at most 256 slots: of a longer list it gives no key a slot at or above 256, and under a count that does not divide 256 the lower slots take one more first byte each. With no slot the function returns 0, which names none.
 pub fn key_number(key: &[u8; 32], slots: u32) -> u32 {
     let first = key[0];
     // A negative control's planted defect: the key is read from its other end.
@@ -151,7 +151,7 @@ pub enum DriverError {
     Client(ClientError),
 }
 
-/// Whether `clients` is a count of clients a driver takes: at least one, and no more than a peer index names.
+/// Whether `clients` is a count of clients a driver takes, with `memory` the count of boards and sources its memory holds for them: at least one client, no more than a peer index names, and as many in the memory.
 pub(super) fn clients_stand(clients: usize, memory: usize) -> bool {
     (1..=MAX_PEERS).contains(&clients) && clients == memory
 }

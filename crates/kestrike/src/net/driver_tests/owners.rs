@@ -406,7 +406,7 @@ fn put_of(version: u64, bytes: &[u8]) -> Request {
     }
 }
 
-/// A two-slot list, one endpoint a slot, and a one-slot list of two endpoints, each under the scenes' shards.
+/// A two-slot list, one endpoint a slot, under the scenes' shards.
 fn two_slots() -> [Slot<'static>; 2] {
     [0, 1].map(|at| Slot {
         shard: shard(SHARDS[at as usize]),
