@@ -32,14 +32,15 @@ pub fn top() -> PathBuf {
         .expect("the checkout resolves")
 }
 
-/// A directory of mode 0700 that this case made under a name of its own in `CARGO_TARGET_TMPDIR`; a
-/// taken name is left as it is, and the directory is removed when the case ends.
+/// A directory of mode 0700 that this case made under a name of its own in the scratch root, as the
+/// test support's `judged` returns it; a taken name is left as it is, and the directory is removed
+/// when the case ends.
 pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = crate::scratch_support::scratch_root();
+        let parent = crate::scratch_support::judged(crate::scratch_support::scratch_root());
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("weaken-{label}-{}-{at}", std::process::id()));

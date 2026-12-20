@@ -320,14 +320,20 @@ struct Tree {
 
 impl Tree {
     fn new(workflow: &[u8]) -> Self {
+        Self::under(crate::scratch_support::scratch_root(), workflow)
+    }
+
+    /// `under` is [`Tree::new`] with the tree's directory under `root`. It passes `root` to the
+    /// test support's `judged` ahead of its first directory and makes the tree under the resolved
+    /// root: under a directory that another account can write, that account could put its own
+    /// scripts at the stand-ins' paths, which the launcher's calls then start.
+    fn under(root: &Path, workflow: &[u8]) -> Self {
         let env = fs::metadata(WRAPPER).expect("the cases need /usr/bin/env");
         assert!(
             env.is_file() && env.permissions().mode() & 0o111 != 0,
             "/usr/bin/env is executable"
         );
-        let scratch = crate::scratch_support::scratch_root()
-            .canonicalize()
-            .expect("the scratch directory resolves");
+        let scratch = crate::scratch_support::judged(root);
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -547,6 +553,48 @@ impl Drop for Tree {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// A tree whose root stands under a directory that takes its group's writes is refused ahead of
+/// its first directory: the panic opens with the words of the shared judgment and names that
+/// directory, and the root holds no entry and keeps the modification time the case gave it, which
+/// a directory made there and removed again would move. Once the owner alone can write the same
+/// directory, the tree is made in the root.
+#[test]
+fn a_tree_under_an_ancestor_that_a_group_can_write_is_refused_ahead_of_its_first_directory() {
+    let own = crate::scratch_support::Own::new();
+    let shared = own.directory("shared", 0o700);
+    let root = own.directory("shared/root", 0o700);
+    let workflow = workflow_text("\n");
+    let set_mode = |mode: u32| {
+        fs::set_permissions(&shared, fs::Permissions::from_mode(mode))
+            .expect("the ancestor's mode is set");
+    };
+    set_mode(0o770);
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let opened = File::open(&root).expect("the root opens");
+    opened
+        .set_modified(past)
+        .expect("the root's modification time is set");
+    let refused = std::panic::catch_unwind(|| Tree::under(&root, workflow.as_bytes())).err();
+    let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
+    let said = said.expect("a tree under a group-writable ancestor is refused with a sentence");
+    assert!(
+        said.starts_with("another user owns or can write") && said.contains(&format!("{shared:?}")),
+        "the refusal names {shared:?}: {said}"
+    );
+    let entries = || fs::read_dir(&root).expect("the root lists").count();
+    assert_eq!(entries(), 0, "the refused root holds an entry");
+    let modified = fs::metadata(&root).and_then(|status| status.modified());
+    assert_eq!(
+        modified.expect("the root's modification time reads"),
+        past,
+        "nothing is made under the refused root at any time of the call"
+    );
+    set_mode(0o700);
+    let tree = Tree::under(&root, workflow.as_bytes());
+    assert_eq!(tree.root.parent(), Some(root.as_path()));
+    assert_eq!(entries(), 1, "the tree stands in the root");
 }
 
 fn text(bytes: &[u8]) -> &str {
