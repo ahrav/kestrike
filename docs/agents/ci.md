@@ -3519,16 +3519,20 @@ other change; the kernel also clears the set-group-ID bit of a directory
 whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
 another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
-mode, and the same first call judges each of them and then the two: where
-another account than the run's user and root owns a directory from `/` down
-to the root, or its group or other users can write one, sticky or not,
-`scratch_root` panics in every case that takes the root, ahead of the
-clearing where that directory stands above the two. A case that takes the
-scratch root therefore runs only under a target directory whose every
-ancestor belongs to the run's user or to root and takes the writes of
-neither its group nor other users; the scratch check of this section, which
-judges the tool's own scratch directory, still refuses such a mode only
-without the sticky bit. A target
+mode, and the same first call judges each of them ahead of the clearing and
+the two as the clearing left them, with each directory that the root's
+spelling leads through: where another account than the run's user and root
+owns one of those directories, or its group or other users can write one,
+sticky or not, `scratch_root` panics in every case that takes the root. A
+case that takes the scratch root therefore runs only under a target
+directory whose every ancestor belongs to the run's user or to root and
+takes the writes of neither its group nor other users; the scratch check of
+this section, which judges the tool's own scratch directory, still refuses
+such a mode only without the sticky bit. The hook's Cargo rows build into
+`target/tools` of the checkout, so the checkout's top and `target` stand
+above that root and its holder: in a checkout whose top or `target` its
+group can write, as one made under a umask of 002, a case of such a row that
+takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
 in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,

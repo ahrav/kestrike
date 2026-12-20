@@ -311,9 +311,10 @@ row to [Rules held twice](#rules-held-twice).
    `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
    that file fails where another file names `CARGO_TARGET_TMPDIR` in a string. The first call of
    `scratch_root` in a process judges the root's lineage, and every call panics where the judgment
-   refused it; a fixture that starts a child under a root, that one or one of its own, passes the
-   root to `judged` of the same file ahead of its first directory and makes it under the resolved
-   root that call returns.
+   refused it, so each case under that root stands under a judged lineage. A new fixture that
+   starts a child under a root of its own, or that makes its first directory under the resolved
+   root, passes the root to `judged` of the same file ahead of that directory and works under the
+   path that call returns.
    Every case is a module of the one test executable `tools`, built from
    `crates/kestrike-tools/tests/tools.rs`, so a test `<rest>` of a case has the id `<case>::<rest>`, and
    one process runs every case: the tests of all cases run as threads of one libtest process, so a setting
