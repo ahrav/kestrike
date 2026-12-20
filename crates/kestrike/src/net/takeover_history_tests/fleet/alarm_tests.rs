@@ -7,7 +7,7 @@ use super::super::cycles::Verdict;
 use super::alarms::{self, AlarmLog, Expected, Source};
 use super::hosts::{self, Scenario};
 use super::*;
-use crate::failover::report::alarm_tests::{Input, catalog, window_of};
+use crate::failover::report::alarm_tests::{Input, at, catalog, window_of};
 use std::collections::BTreeSet;
 
 /// The shipped catalog with row `id` removed.
@@ -816,8 +816,7 @@ fn the_late_correlated_loss_fires_shard_silent_and_its_control_fails_it() {
     let report = run_shared(&config).expect("a run that ends");
     let (inputs, refused) = alarms::inputs(&report.alarm_log);
     assert_eq!(refused, 0, "a reader refused a sealed record");
-    let s3 = report.shards[hosts::FAULTED].placement.shard.get();
-    let statuses = statuses_outside_warm_up(&inputs, s3)
+    let statuses = statuses_outside_warm_up(&inputs, &report.shards[hosts::FAULTED].placement)
         .unwrap_or_else(|defect| panic!("correlated-late: {defect:?}"));
     let run = silent_run(&statuses).unwrap_or_else(|defect| panic!("correlated-late: {defect:?}"));
     let window = window_of("shard-silent");
@@ -903,6 +902,7 @@ enum Defect {
     Zones,
     Split,
     Run,
+    Unobserved,
     Count,
     Stated,
     Firing,
@@ -943,8 +943,8 @@ fn cell_reading(report: &Report, inputs: &[Input], refused: u32) -> Reading {
         let detail = format!("a reader refused {refused} sealed records");
         defects.push((Defect::Unread, detail));
     }
-    let s0 = report.shards[0].placement.shard.get();
-    let read = statuses_outside_warm_up(inputs, s0).and_then(|statuses| {
+    let placed = &report.shards[0].placement;
+    let read = statuses_outside_warm_up(inputs, placed).and_then(|statuses| {
         let run = silent_run(&statuses)?;
         Ok((statuses, run))
     });
@@ -959,6 +959,16 @@ fn cell_reading(report: &Report, inputs: &[Input], refused: u32) -> Reading {
     if run.is_empty() != cell.strands() {
         let detail = format!("{} statuses read s0 silent", run.len());
         defects.push((Defect::Run, detail));
+    }
+    if run.is_empty() {
+        let cold = |status: &Status<'_>| status.row_class == Some("cold");
+        let last = statuses.iter().rposition(cold);
+        let behind = last.map(|last| &statuses[last + 1..]);
+        let settled = |status: &Status<'_>| status.row_class.is_none();
+        if !behind.is_some_and(|behind| behind.iter().any(settled)) {
+            let detail = "no status outside warm-up reads s0 cold ahead of one with no row of s0";
+            defects.push((Defect::Unobserved, detail.to_owned()));
+        }
     }
     let counts = statuses[run.clone()].iter();
     let counts: Vec<u64> = counts.map(|status| status.silent_shards).collect();
@@ -1003,8 +1013,8 @@ fn legal_replace_cell(name: &str) -> (Report, Vec<Input>) {
 }
 
 fn silent_inputs(report: &Report, inputs: &[Input]) -> (Vec<usize>, Option<usize>) {
-    let s0 = report.shards[0].placement.shard.get();
-    let statuses = statuses_outside_warm_up(inputs, s0).expect("one writer's statuses");
+    let placed = &report.shards[0].placement;
+    let statuses = statuses_outside_warm_up(inputs, placed).expect("one writer's statuses");
     let run = silent_run(&statuses).expect("one silent run");
     let behind = statuses.get(run.end).map(|status| status.input);
     let silent = statuses[run].iter().map(|status| status.input);
@@ -1018,10 +1028,10 @@ fn status_view(inputs: &mut [Input], input: usize) -> &mut serde_json::Value {
     }
 }
 
-fn received_at(inputs: &[Input], input: usize) -> u64 {
-    match &inputs[input] {
-        Input::Record { at_us, .. } | Input::Tick { at_us } => *at_us,
-    }
+fn inputs_without(inputs: &[Input], removed: &[usize]) -> Vec<Input> {
+    let kept = inputs.iter().enumerate();
+    let kept = kept.filter(|(input, _)| !removed.contains(input));
+    kept.map(|(_, input)| input.clone()).collect()
 }
 
 #[test]
@@ -1052,9 +1062,7 @@ fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_un
     let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
     assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
-    let kept = inputs.iter().enumerate();
-    let kept = kept.filter(|(input, _)| !silent.contains(input));
-    let removed: Vec<Input> = kept.map(|(_, input)| input.clone()).collect();
+    let removed = inputs_without(&inputs, &silent);
     assert_eq!(removed.len(), inputs.len() - silent.len());
     let read = cell_reading(&report, &removed, 0);
     assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
@@ -1079,11 +1087,61 @@ fn a_filled_replace_cell_fails_its_reading_by_the_firing_with_the_zone_count_one
     let (kept, _) = silent_inputs(&report, &inputs);
     assert_eq!(kept, silent, "the rows of s0 stand as the run sealed them");
     let read = cell_reading(&report, &inputs, 0);
-    let due = received_at(&inputs, silent[window - 1]);
-    let late = received_at(&inputs, *silent.get(window).unwrap_or(&behind));
+    let due = at(&inputs[silent[window - 1]]);
+    let late = at(&inputs[*silent.get(window).unwrap_or(&behind)]);
     let firing = (Defect::Firing, firing_detail(&[late], &[due]));
     assert!(read.defects.contains(&firing), "{read:?}");
     assert_eq!(read.kinds(), [Defect::Count, Defect::Firing]);
+}
+
+#[test]
+fn a_filled_replace_cell_whose_statuses_name_another_zone_fails_its_reading_ahead_of_its_run() {
+    let (report, mut inputs) = legal_replace_cell("replace-flip-lost");
+    let shipped = catalog();
+    let fired = firings(&shipped, &inputs, "shard-silent");
+    assert_eq!(fired.len(), 1);
+    let zone = report.shards[0].placement.zone.0;
+    for record in &mut inputs {
+        if let Input::Record {
+            source: "status",
+            view,
+            ..
+        } = record
+        {
+            view["zones"][0]["zone"] = (zone + 1).into();
+        }
+    }
+    assert_eq!(
+        firings(&shipped, &inputs, "shard-silent"),
+        fired,
+        "the row fires at the same time in the series of the other zone"
+    );
+    let read = cell_reading(&report, &inputs, 0);
+    let other = zone + 1;
+    let detail =
+        format!("a status holds the part of zone {other}, and the shard stands in zone {zone}");
+    assert_eq!(read.defects, [(Defect::Zones, detail)]);
+    assert_eq!(read.silent, None);
+}
+
+#[test]
+fn a_landed_flip_cell_fails_its_reading_with_its_cold_or_its_settled_statuses_removed() {
+    let (report, inputs) = legal_replace_cell("replace-flip-acknowledged");
+    let placed = &report.shards[0].placement;
+    let statuses = statuses_outside_warm_up(&inputs, placed).expect("one writer's statuses");
+    let cold = |status: &Status<'_>| status.row_class == Some("cold");
+    let last = statuses.iter().rposition(cold).expect("a cold status");
+    let behind = statuses[last + 1..].iter();
+    let settled = behind.filter(|status| status.row_class.is_none());
+    let settled: Vec<usize> = settled.map(|status| status.input).collect();
+    let cold = statuses.iter().filter(|status| cold(status));
+    let cold: Vec<usize> = cold.map(|status| status.input).collect();
+    assert!(!settled.is_empty() && settled.len() < statuses.len() - cold.len());
+    for removed in [cold, settled] {
+        let read = cell_reading(&report, &inputs_without(&inputs, &removed), 0);
+        let wanted = (Some(0), vec![Defect::Unobserved]);
+        assert_eq!((read.silent, read.kinds()), wanted, "{read:?}");
+    }
 }
 
 fn toggled(stated: &[&'static str], row: &'static str) -> Expected {
@@ -1109,10 +1167,11 @@ struct Status<'a> {
     silent_shards: u64,
 }
 
-fn statuses_outside_warm_up(
-    inputs: &[Input],
-    shard: u32,
-) -> Result<Vec<Status<'_>>, (Defect, String)> {
+fn statuses_outside_warm_up<'a>(
+    inputs: &'a [Input],
+    placed: &topology::Placement,
+) -> Result<Vec<Status<'a>>, (Defect, String)> {
+    let shard = placed.shard.get();
     let mut statuses = Vec::new();
     let mut writer = None;
     for (input, record) in inputs.iter().enumerate() {
@@ -1138,6 +1197,13 @@ fn statuses_outside_warm_up(
             let detail = format!("a status holds {} zone parts", zones.len());
             return Err((Defect::Zones, detail));
         };
+        if zone["zone"] != placed.zone.0 {
+            let (other, own) = (&zone["zone"], placed.zone.0);
+            let detail = format!(
+                "a status holds the part of zone {other}, and the shard stands in zone {own}"
+            );
+            return Err((Defect::Zones, detail));
+        }
         let warm_up = zone["flags"]["warm-up"].as_bool();
         if warm_up.expect("the warm-up flag") {
             continue;

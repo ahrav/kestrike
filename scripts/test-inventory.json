@@ -2840,6 +2840,8 @@
             "net::takeover_history_tests::each_strategy_reads_as_declared",
             "net::takeover_history_tests::fleet::alarm_tests::a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict",
             "net::takeover_history_tests::fleet::alarm_tests::a_filled_replace_cell_fails_its_reading_by_the_firing_with_the_zone_count_one_status_late",
+            "net::takeover_history_tests::fleet::alarm_tests::a_filled_replace_cell_whose_statuses_name_another_zone_fails_its_reading_ahead_of_its_run",
+            "net::takeover_history_tests::fleet::alarm_tests::a_landed_flip_cell_fails_its_reading_with_its_cold_or_its_settled_statuses_removed",
             "net::takeover_history_tests::fleet::alarm_tests::a_replace_cell_whose_report_holds_no_crash_fails_its_reading_by_the_crash_witness",
             "net::takeover_history_tests::fleet::alarm_tests::a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its_run",
             "net::takeover_history_tests::fleet::alarm_tests::a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_fleet_verdict_incomplete",
