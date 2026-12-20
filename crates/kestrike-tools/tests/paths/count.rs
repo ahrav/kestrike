@@ -25,6 +25,7 @@ use kestrike_tools::json::Text;
 
 use crate::paths::tests::{Scratch, private_dir};
 use crate::pre_push_checks::push::top;
+use crate::scratch_support::scratch_root;
 
 /// The file of the checked helper, below the repository's top.
 const HELPER: &str = "crates/kestrike-tools/tests/paths/scratch.rs";
@@ -343,14 +344,12 @@ fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// `fixture` makes the scratch directory of one case in the build tree's temporary directory and
-/// not in the one that `TMPDIR` names. The count's case walks `crates/` of the checkout while
-/// these cases run, and their fixtures hold what fails it: a definition and a Rust file whose
-/// name is no text. A `TMPDIR` below `crates/` would put them into that walk.
+/// `fixture` makes the scratch directory of one case under the scratch root, the build tree's
+/// temporary directory, and not in the one that `TMPDIR` names. The count's case walks `crates/`
+/// of the checkout while these cases run, and their fixtures hold what fails it: a definition and
+/// a Rust file whose name is no text. A `TMPDIR` below `crates/` would put them into that walk.
 fn fixture(label: &str) -> Scratch {
-    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
-    Scratch::within(parent, label)
+    Scratch::within(scratch_root(), label)
 }
 
 /// `made` makes the directory `path` of a fixture by the checked helper's `private_dir`, at mode
