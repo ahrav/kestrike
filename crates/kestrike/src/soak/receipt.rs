@@ -13,6 +13,10 @@
 //!   refusal immediately, so the lock holder waits for neither the lease break nor a reader on a replacement FIFO.
 //!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
 //!   device's driver receives `O_NONBLOCK` at open.
+//! - STAGED-PUBLISH: when the receipt name is absent, `open_receipt` creates an unnamed file (`O_TMPFILE`) in the
+//!   opened parent directory, checks that file and links it at the receipt name as its last step. `linkat` fails
+//!   when an entry exists at the name. A refusal preserves existing entries.
+//! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -39,11 +43,25 @@ impl Locked<'_> {
     /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
     /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
     /// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
-    /// names at that check, or the locked directory with the receipt at a reserved name.
+    /// names at that check, the store directory this run holds, or the locked directory with the receipt at a
+    /// reserved name. When [`STORE_DIR`] is absent, `open_receipt` rejects a parent whose name matches
+    /// [`STORE_DIR`] under ASCII case folding.
     /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
     /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
     /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
     /// state-directory read errors.
+    ///
+    /// `open_receipt` reports these errors when checking the store directory or publishing the receipt:
+    ///
+    /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
+    ///   when the scanned and held store directories differ in device or inode, or only one exists.
+    /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
+    /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
+    ///   exists at publication.
+    /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
+    ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
+    ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
         opened(path, self, self.store())
     }
@@ -146,7 +164,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     Ok(file)
 }
 
-/// `Entry` anchors receipt opens and cleanup to the same opened directory.
 struct Entry<'p> {
     directory: HeldDirectory,
     readable: File,

@@ -733,16 +733,6 @@ const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
-/// The store directory `soak-store` of the locked state directory, held open, and the user that owns it. The state
-/// directory must first pass the owner lock's state-directory rule, the one attach applies to the authority files: a
-/// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
-/// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
-/// descriptor must identify the directory held by the owner lock, with a matching device and inode, and be a 0700
-/// directory of this user; the store directory's create, its open and the state
-/// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
-/// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
-/// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
-/// is durable before any record write.
 fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
@@ -862,7 +852,6 @@ pub(super) type Change = (Admission, Box<dyn FnOnce()>);
 
 #[cfg(test)]
 thread_local! {
-    /// The change the next [`store_dir`] on this thread makes behind its step.
     pub(super) static BEHIND: std::cell::Cell<Option<Change>> = const { std::cell::Cell::new(None) };
 }
 

@@ -1,6 +1,3 @@
-//! A directory-link swap or a replaced name between refusal and removal can redirect path-resolved cleanup to a
-//! file the open did not create.
-//!
 //! A retained refusal record's name ends in a digest. The alias check finds it and its staging file by prefix and
 //! matches each by device and inode: a receipt that names or links one is refused and the record keeps its bytes,
 //! and a receipt that is another file beside one opens.
