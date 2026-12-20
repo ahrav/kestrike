@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, errored, flying, gate, gate_of,
-    held, latencies, member, number, recorded, rows, text, with, workload,
+    held, latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{cleared, created, ended};
@@ -24,6 +24,10 @@ mod driver_file;
 /// The command on a driver's header `patches`, the marks of a line and a row's last members.
 #[path = "marks_tests.rs"]
 mod marks;
+
+/// The command on a phase's two bounds, the earlier form of a driver's file and the cap.
+#[path = "bounds_tests.rs"]
+mod bounds;
 
 /// The target of a `MEASURE` line with its value, its low and its high.
 fn figures(line: &str) -> (String, [f64; 3]) {
@@ -81,7 +85,7 @@ fn the_large_row_alone_gives_its_note_where_its_own_requests_ended_otherwise() {
     assert_eq!(targets(&ended.out), kind_rows(&printed));
     let note = others(ROWS[3], 2, larges.len());
     assert!(ended.err.contains(&note), "{note}\n{:?}", ended.err);
-    assert_eq!(ended.err.len(), 2, "{:?}", ended.err);
+    assert_eq!(noted(&ended).len(), 2, "{:?}", ended.err);
 }
 
 /// The hit gate's file, with 368 hits of the large record or more, gives the kind's four
@@ -129,7 +133,7 @@ fn the_driver_s_file_prints_the_seven_lines() {
         "measure-pair: {misses} samples are neither a hit nor an acknowledged fill and count for \
          no measure"
     );
-    assert_eq!(ended.err, [note]);
+    assert_eq!(noted(&ended), [note]);
 }
 
 /// A driver's file that ends in a `failed` line prints no line and exits 1 with the line's phase,
@@ -195,7 +199,7 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     let Value::Object(members) = &mut kept else {
         panic!("{kept:?} is no object");
     };
-    assert_eq!(members.len(), 17, "the record's members");
+    assert_eq!(members.len(), 21, "the record's members");
     *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
     let digest = format!("\"{}\"", sha256(text(&debug)));
     *members.get_mut("samples_sha256").expect("the member") =
@@ -535,7 +539,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!((hits.len(), misses, under), (2_401, 799, 2));
     let (ended, stated) = record(&failed(under), "driver-under.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS));
-    assert_eq!(ended.err, [uncounted(misses + under)]);
+    assert_eq!(noted(&ended), [uncounted(misses + under)]);
     assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(2_401, 2));
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 0));
     // The large row expects the large object's GETs of a key of the population alone: the
@@ -562,7 +566,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
     let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
     let notes: Vec<String> = [uncounted(misses + 3)].into_iter().chain(hits).collect();
-    assert_eq!(ended.err, notes);
+    assert_eq!(noted(&ended), notes);
 
     let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
     let fill = fill.expect("a fill");
@@ -574,7 +578,10 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let (ended, stated) = record(&refused, "fills-over.json");
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
-    assert_eq!(ended.err, [uncounted(misses + 1), others(ROWS[4], 1, 799)]);
+    assert_eq!(
+        noted(&ended),
+        [uncounted(misses + 1), others(ROWS[4], 1, 799)]
+    );
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 1));
 }
 
@@ -627,7 +634,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             ),
             others(ROWS[4], 1, 799),
         ];
-        assert_eq!(ended.err, notes);
+        assert_eq!(noted(&ended), notes);
         let hits = r#"{"requests": 2401, "others": 0}"#;
         assert_eq!(held(&record, &["expected", ROWS[0]]), hits);
         // The record's table by object size holds the samples of the lines: the hits of the
@@ -725,8 +732,10 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
-    // The members stand in the order the record's module states: a driver's file's three last
-    // stand behind `in_flight`, the most in flight, the mean and the header's word on the build.
+    // The members stand in the order the record's module states: behind `in_flight` a driver's
+    // file's stand, the most in flight, the mean, the header's word on the build, the port's
+    // counts at each phase's bounds, the sustained rate with each throughput row's cap and
+    // figure, and the sentence on the owner's port.
     let Value::Object(members) = &record else {
         panic!("{record:?} is no object");
     };
@@ -749,6 +758,10 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         "in_flight_most",
         "in_flight_mean",
         "debug_assertions",
+        "counters",
+        "sustained_bits_per_second",
+        "throughput",
+        "owner_port",
     ];
     assert_eq!(keys, ordered, "the record's members in their order");
 
@@ -1208,8 +1221,8 @@ fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     let desk = Desk::new();
     let mut driver = driver();
     let end = rows(&driver, "load").end;
-    assert_eq!(driver[end], r#"{"phase":"load","end_us":670}"#);
-    driver[end] = r#"{"phase":"load","end_us":6000}"#.to_owned();
+    assert_eq!(stamp(&driver[end]), 670);
+    driver[end] = counted(&driver[end], "end_us", |_| 6000);
     let (_, record) = recorded(&desk, &driver, "record.json");
     let rates = r#"{"load": 10666, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
@@ -1869,7 +1882,7 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
         let stamped = [0, 1, 2, 8].into_iter();
         driver[at] = stamped.fold(driver[at].clone(), |row, place| with(&row, place, 0));
     }
-    driver[load.end] = r#"{"phase":"load","end_us":0}"#.to_owned();
+    driver[load.end] = counted(&driver[load.end], "end_us", |_| 0);
     let (ended, record) = recorded(&desk, &driver, "record.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..6]));
     let note = "measure-pair: fill-throughput: phase load spans no time".to_owned();

@@ -4,22 +4,28 @@
 use std::collections::BTreeMap;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
+use super::{Counters, Poll};
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
 /// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
-/// `order` passes over 4.
+/// `order` passes over 4. The load's two lines state the answer of a client that reads no port
+/// and keeps no counter, written by a driver that has no count of the poll's turns there. The
+/// later lines state a port whose third count is missing by itself and whose fourth falls over
+/// the steady phase, two counters of the client's own, and the count of the poll's turns.
 const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"patches":null,"debug_assertions":false}
-{"phase":"load","begin_us":0}
+{"phase":"load","begin_us":0,"counters":[null,null,null,null,null,null],"handle_counters":{}}
 [0,0,40,"fill",0,8192,"acked",null,0,0,0,1,null]
-{"phase":"load","end_us":50}
-{"phase":"steady","begin_us":100}
+{"phase":"load","end_us":50,"counters":[null,null,null,null,null,null],"handle_counters":{}}
+{"phase":"steady","begin_us":100,"counters":[0,10,null,3,0,0],"handle_counters":{"fetch.get_retries":1,"fetch.outcomes.complete":1},"poll_turns":7}
 [100,100,160,"get",0,8192,"hit",8240,100,0,1,1,130]
 [1766,1770,1800,"get",1,8192,"miss",null,1768,0,2,1,null]
 [1766,1800,1900,"fill",1,8192,"acked",null,1800,0,3,1,1850]
-{"phase":"steady","end_us":2000}
-{"phase":"saturation","begin_us":2000}
+{"phase":"steady","end_us":2000,"counters":[0,25,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":3},"poll_turns":26}
+{"phase":"read_back","begin_us":2000,"counters":[0,25,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":3},"poll_turns":26}
+{"phase":"read_back","end_us":2000,"counters":[0,26,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":4},"poll_turns":27}
+{"phase":"saturation","begin_us":2000,"counters":[0,26,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":4},"poll_turns":27}
 [2000,2000,2050,"get",0,8192,"hit",8240,2000,0,5,1,null]
-{"phase":"saturation","end_us":2100}
+{"phase":"saturation","end_us":2100,"counters":[0,27,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":5},"poll_turns":29}
 {"closed":{"hits":2,"compared_bytes":16480,"fills":2,"read_back":1}}
 "#;
 
@@ -60,19 +66,55 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     let mut out = Vec::new();
     let mut samples = Samples::new(&mut out, false, None);
     let digest = "0".repeat(64);
+    // What the client counted at a bound: the port's second count and the second of its own
+    // two counters move from bound to bound, and the port's fourth count falls once. The writer
+    // takes the count of the poll's turns from the driver and reads none off the answer, so the
+    // thread the answer names moves no byte.
+    let counted = |second, fourth, last, [retries, complete]: [u64; 2]| Counters {
+        port: [
+            Some(0),
+            Some(second),
+            None,
+            Some(fourth),
+            Some(0),
+            Some(last),
+        ],
+        handle: BTreeMap::from([
+            ("fetch.get_retries".to_owned(), retries),
+            ("fetch.outcomes.complete".to_owned(), complete),
+        ]),
+        poll: Poll::Runtime(Some(1)),
+    };
+    let none = Counters {
+        port: [None; 6],
+        handle: BTreeMap::new(),
+        poll: Poll::Driver,
+    };
     let lines = [
         samples.header("io2", 1, &digest, "fixture", &BTreeMap::new(), 0),
-        samples.begin(Phase::Load, 0),
+        samples.begin(Phase::Load, 0, &none, None),
         samples.row(&acked([0, 0, 40, 0], 0)),
-        samples.end(Phase::Load, 50),
-        samples.begin(Phase::Steady, 100),
+        samples.end(Phase::Load, 50, &none, None),
+        samples.begin(Phase::Steady, 100, &counted(10, 3, 0, [1, 1]), Some(7)),
         samples.row(&admitted(hit([100, 100, 160, 100]), 1, Some(130))),
         samples.row(&admitted(missed, 2, None)),
         samples.row(&admitted(acked([1766, 1800, 1900, 1800], 1), 3, Some(1850))),
-        samples.end(Phase::Steady, 2000),
-        samples.begin(Phase::Saturation, 2000),
+        samples.end(Phase::Steady, 2000, &counted(25, 2, 1, [4, 3]), Some(26)),
+        samples.begin(Phase::ReadBack, 2000, &counted(25, 2, 1, [4, 3]), Some(26)),
+        samples.end(Phase::ReadBack, 2000, &counted(26, 2, 1, [4, 4]), Some(27)),
+        samples.begin(
+            Phase::Saturation,
+            2000,
+            &counted(26, 2, 1, [4, 4]),
+            Some(27),
+        ),
         samples.row(&admitted(hit([2000, 2000, 2050, 2000]), 5, None)),
-        samples.end(Phase::Saturation, 2100),
+        samples.end(
+            Phase::Saturation,
+            2100,
+            &counted(27, 2, 1, [4, 5]),
+            Some(29),
+        ),
         samples.closed(1),
     ];
     assert!(lines.iter().all(Result::is_ok), "{lines:?}");

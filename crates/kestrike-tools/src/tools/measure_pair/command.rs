@@ -12,7 +12,8 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::run::{MARKS, numbered};
+use super::cap;
+use super::run::{GET_RETRIES, MARKS, Run, Stage, numbered};
 use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
@@ -24,9 +25,13 @@ use crate::stream::{block_file_size_signal, catch_file_size_signal};
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
+/// The flag of the client class's sustained rate.
+const SUSTAINED: &str = "--sustained-bits-per-second";
+
 const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
-                           [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
+                           [--sustained-bits-per-second N] [--targets FILE] [--record FILE]
+                           [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -70,6 +75,41 @@ driver's file is refused where two of its rows hold one order, where within a ph
 started behind another holds a smaller order, and where a phase's greatest in_flight stands
 under the least count of requests in flight that the phase's stamps force or above the most
 that they admit.
+Each opening and closing line of a driver's phase states what the client counted at that bound,
+read outside the phase's span: counters, six counts of the client's port in one order, the
+port's five allowance counts and then the receiving port's count of missed frames, each a whole
+number or null where the client gave none, and handle_counters, the client's own counters, each
+a whole number under the name the client gives it, with a counter the client does not have
+absent. Behind those two a phase line may state poll_turns, a whole number, the cumulative
+count of turns of the thread that turns the client's poll, read at that bound; a line with no
+count states no such member, the command requires it of no line and reads it for nothing, and
+a header whose members name poll_turns is refused, since the count belongs to a phase's bound.
+Between the closing line of steady and the opening line of saturation stand the opening
+and the closing line of read_back, with the same members and no row between them; the two lines
+bound the read-back's checks and open no measured phase, and the command reads them for no
+span, count, width or rate. A driver's file whose phase lines state no counters and that holds
+no lines of read_back is the earlier form: every phase line of a file is of the form of its
+first one, so a file that states counters on some lines alone is refused, and so is a row
+between the two lines of read_back. The owner's port is not read in a driven run: an owner
+reports no counters to a client, and the record says so.
+--sustained-bits-per-second gives the client class's sustained rate in bits a second on the
+wire, a whole number above 0, as the run's order states it. It is required beside a driver's
+file, which is refused without it, and taken beside the hit gate's file, where it changes no
+line. From it and the workload file the command derives the cap of each throughput row, the
+most body bytes a second of the workload's mix that the rate carries: a datagram costs its bytes
+and 42 of Ethernet, IPv4 and UDP headers; an object crosses as its metadata and body in DATA
+datagrams of at most 8,192 bytes of payload behind a header of 192; a hit of the mix costs one
+object of each class by its weight toward the client, and a fill one datagram of a header more
+for each object; the cap is the mix's body bytes over those wire bytes, times the rate over 8,
+rounded down. io2.hit-throughput and io2.fill-throughput print the lesser of the phase's figure
+and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
+classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills.
+Beside each latency line it prints from a driver's file the command writes one note on standard
+error that names the row and the phase steady and states how far the client's counter
+fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
+unknown where either reading is missing, as in every file of the earlier form, or the later
+is the lower. The count is of GET retries that fell due in the phase; it names no request and
+changes no member or figure of a line.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -134,7 +174,10 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
 count of requests in flight, the steady phase's greatest in_flight as that phase's count in
-flight and the header's debug_assertions; an entry at FILE is refused. The
+flight, the header's debug_assertions, each phase's two readings of the port's six counts with
+each count's difference, which is null where a reading is missing or the later is the lower,
+the sustained rate as given, each throughput row's cap with the figure ahead of the cap, and
+the sentence that the owner's port is not read; an entry at FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
 header's run and members. Where the write or its
@@ -164,6 +207,8 @@ struct Asked {
     samples: PathBuf,
     /// The SHA-256 that the run stated of its samples file, where the words give one.
     samples_sha256: Option<String>,
+    /// The client class's sustained rate in bits a second, where the words give one.
+    sustained: Option<u64>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
     members: Vec<(String, u64)>,
@@ -273,16 +318,24 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         "--workload",
         "--samples",
         "--samples-sha256",
+        SUSTAINED,
         "--targets",
         "--record",
     ];
-    let [workload, samples, digest, targets, record] = input::flags(&others, names)?;
+    let [workload, samples, digest, sustained, targets, record] = input::flags(&others, names)?;
     let digest = digest
         .map(|word| stated(word).ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits"));
+    let sustained = sustained.map(|word| {
+        let bits = word.to_str().filter(|bits| !bits.starts_with('+'));
+        let bits = bits.and_then(|bits| bits.parse::<u64>().ok());
+        bits.filter(|bits| *bits > 0)
+            .ok_or(format!("{SUSTAINED} takes a whole number above 0"))
+    });
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
         samples_sha256: digest.transpose()?,
+        sustained: sustained.transpose()?,
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -333,23 +386,38 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     };
     let holds = |key: &str| header.iter().find(|(name, _)| name == key);
     let gated = ["workload", "records", "rate"];
-    let run = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
+    let (run, wire) = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
         if !asked.members.is_empty() {
             let beside = "--member stands beside a driver's file, whose header names its members";
             return Err(refused(beside.to_owned()));
         }
+        // A driver's throughput lines stand under the cap, so its file is read beside the rate
+        // the cap is derived from.
+        let bits = asked.sustained.ok_or_else(|| {
+            refused(format!(
+                "a driver's file is read beside {SUSTAINED}, the client class's sustained rate, \
+                 and the words give none"
+            ))
+        })?;
+        let caps = cap::caps(&workload, bits).ok_or_else(|| {
+            refused(format!(
+                "the cap of {bits} bits a second over the workload's mix does not stand in 128 bits"
+            ))
+        })?;
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
-        driven.run(workload.population_objects())
+        let run = driven.run(workload.population_objects());
+        (run, Some((bits, caps)))
     } else if gated.iter().all(|key| holds(key).is_some()) {
         let mut run = gate::read(bytes, &workload).map_err(refused)?;
         run.members.clone_from(&asked.members);
-        run
+        (run, None)
     } else {
         return Err(refused("line 1 is no header of a samples form".to_owned()));
     };
-    let verdict = rows::lines(&workload, &run).map_err(refused)?;
+    let caps = wire.map(|(_, caps)| caps);
+    let verdict = rows::lines(&workload, &run, caps).map_err(refused)?;
     let verdict = match targets {
         Some((path, targets)) => verdict
             .select(&targets)
@@ -357,15 +425,41 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run, &taken);
+        let text = record::text(&workload, &run, &taken, wire);
         created(path, |file| {
             file.write_all(text.as_bytes())?;
             file.sync_all()
         })?;
     }
-    let notes = verdict.notes().iter();
+    let out = verdict.text();
+    let notes = verdict.notes().iter().cloned();
+    let notes = notes.chain(retried(&run, workload.kind(), &out));
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
-    Ok((membered(&verdict.text(), &run.members, run.mark), notes))
+    Ok((membered(&out, &run.members, run.mark), notes))
+}
+
+/// The notes of a run on the client's retries: one for each latency line of `out`, the lines
+/// the command prints of the kind `kind`, from a driver's file, and none from the hit gate's.
+/// Each names its row and the steady phase, which every latency row stands on, and states how
+/// far the client's counter [`GET_RETRIES`] rose over that phase, or the word `unknown` where
+/// the phase's two lines do not give the rise: a reading is missing, as in a file of the
+/// earlier form, or the later one is the lower.
+fn retried(run: &Run, kind: &str, out: &str) -> Vec<String> {
+    let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
+    let Some(steady) = steady else {
+        return Vec::new();
+    };
+    let rise = steady.get_retries();
+    let rise = rise.map_or("is unknown".to_owned(), |rise| format!("is {rise}"));
+    let printed = |row: &&&str| {
+        let target = format!("\"target\": \"{kind}.{row}\", ");
+        out.lines().any(|line| line.contains(&target))
+    };
+    // The first five rows are the latency rows, each over requests of the steady phase.
+    let latency = rows::ROWS[..5].iter().filter(printed);
+    latency
+        .map(|row| format!("{row}: phase steady: the rise of the client's {GET_RETRIES} {rise}"))
+        .collect()
 }
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The

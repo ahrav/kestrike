@@ -321,6 +321,9 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
         &[&workload, &samples, &record],
     ));
     lines.extend([OsStr::new("--samples-sha256"), OsStr::new(&digest)]);
+    // A driver's file is read beside the client class's sustained rate.
+    let sustained = ["--sustained-bits-per-second", "3750000000"];
+    lines.extend(sustained.map(OsStr::new));
     unmasked(&witness, &lines);
     let held = mode(&record);
     assert_eq!(held & !0o644, 0, "the record's mode {held:o}");

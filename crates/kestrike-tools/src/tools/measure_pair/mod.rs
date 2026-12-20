@@ -29,6 +29,23 @@
 //! admission, which `schedule` holds to the file's stamps, and the instant of the engine's
 //! admission, which the tool reads for nothing.
 //!
+//! Each opening and closing line of a driver's phase states what the client counted at that
+//! bound, outside the phase's span: `counters`, six counts of its port, and `handle_counters`,
+//! its own counters by name, with `poll_turns`, the count of turns of the thread that turns
+//! its poll, where the driver has one; and the read-back's two lines stand between the steady
+//! phase and the saturation. `driven` states both forms of a driver's file, the one whose phase lines
+//! state counters and the earlier one that states none, and tells them apart by the load's
+//! opening line. The record holds each phase's two readings of the port's counts with each
+//! count's difference, which is missing where a reading is missing or the later is the lower.
+//! The owner's port is not read in a driven run: an owner reports no counters to a client.
+//! Beside each latency line of a driver's file the tool notes, on standard error, how far the
+//! client's `fetch.get_retries` rose over the steady phase, or that the rise is unknown.
+//!
+//! Beside a driver's file the tool requires `--sustained-bits-per-second`, the client class's
+//! sustained rate, and prints each throughput line as the lesser of the phase's figure and the
+//! cap that `cap` derives from that rate and the workload file; [`caps`] is that rule, the one
+//! statement of it in the tools crate.
+//!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
 //! `high`, and a line the text `measure::judge` writes, with the run's members as its last
@@ -50,6 +67,7 @@
 
 pub const NAME: &str = "measure-pair";
 
+mod cap;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
@@ -70,6 +88,7 @@ mod schedule;
 #[cfg(target_os = "linux")]
 mod tape;
 
+pub use cap::{Caps, caps};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use command::entered;
 #[cfg(target_os = "linux")]

@@ -24,9 +24,13 @@
 //! record size of positive weight has no request that the phase started, or more than one in a
 //! thousand of the requests of one record size ended otherwise, the others times 1,000 above
 //! the started, the row gives a note with the counts by record size and no line. Under that
-//! bound the value is the body bytes of the requests that ended as the row expects over
-//! the phase's span, and `low` and `high` are the least and the greatest rate among ten equal
-//! parts of the span, a request counting in the part its end falls in. A row with no counting
+//! bound the figure is the body bytes of the requests that ended as the row expects over
+//! the phase's span, as [`rate`] gives it, with the least and the greatest rate among ten
+//! equal parts of the span beside it, a request counting in the part its end falls in. A
+//! driver's file is read beside the caps of `cap`: the line's `value` is the lesser of the
+//! figure and the row's cap, and its `low` and `high` the lesser of each of those two rates and
+//! the cap, so no line stands above the wire's limit at the client class's sustained rate; the
+//! record states the figure ahead of the cap. A row with no counting
 //! sample, with no rank on one side of the interval or, for a throughput row under its bound,
 //! over a phase that spans no time gives a note and no line. Through the command only the load
 //! phase reaches the note of a span of no time: `schedule::held` refuses a saturation phase
@@ -52,6 +56,7 @@
 
 use std::collections::BTreeMap;
 
+use super::cap::Caps;
 use super::run::{Form, Request, Run, Stage, thousandths};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
@@ -150,12 +155,28 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
 ///
 /// A latency row that counts more samples than [`COUNT_MAX`], also in a driver's file whose
 /// header states `debug_assertions` as `true`, which gives no line.
-pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
-    lines_within(workload, run, COUNT_MAX)
+pub(super) fn lines(workload: &Workload, run: &Run, caps: Option<Caps>) -> Result<Verdict, String> {
+    lines_within(workload, run, caps, COUNT_MAX)
+}
+
+/// The body bytes a second of the requests of `stage` that ended as `outcome`, over the phase's
+/// span, rounded down: the figure of the phase's throughput row ahead of its cap. `None` for a
+/// phase the run does not open and for one that spans no time.
+pub(super) fn rate(run: &Run, stage: Stage, outcome: Outcome) -> Option<u128> {
+    let phase = run.phases.iter().find(|phase| phase.stage == stage)?;
+    let counted = run.requests.iter();
+    let counted = counted.filter(|request| request.stage == stage && request.outcome == outcome);
+    let bytes: u128 = counted.map(|request| u128::from(request.bytes)).sum();
+    (bytes * MICROS).checked_div(u128::from(phase.end_us - phase.begin_us))
 }
 
 /// [`lines`] with `limit`, at most [`COUNT_MAX`], as the most samples a latency row counts.
-fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, String> {
+fn lines_within(
+    workload: &Workload,
+    run: &Run,
+    caps: Option<Caps>,
+    limit: u64,
+) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
@@ -181,8 +202,21 @@ fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, S
                 let note = vec![REHEARSAL.to_owned()];
                 return Ok(Verdict::new(workload.kind(), &[], Vec::new(), note));
             }
-            figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
-            figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);
+            let (hit, fill) = (caps.map(|caps| caps.hit), caps.map(|caps| caps.fill));
+            figures.throughput(
+                hit_rate,
+                workload,
+                run,
+                (Stage::Saturation, Outcome::Hit),
+                hit,
+            );
+            figures.throughput(
+                fill_rate,
+                workload,
+                run,
+                (Stage::Load, Outcome::Acked),
+                fill,
+            );
             &ROWS
         }
     };
@@ -267,14 +301,16 @@ impl Figures {
     /// size's ended otherwise than as `outcome`, and the phase's mean count of requests in
     /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`; a note with
     /// the counts by record size past the first bound, a note for a phase under it that spans
-    /// no time, and a note with the mean for a phase under its width.
+    /// no time, and a note with the mean for a phase under its width. The line's `value`,
+    /// `low` and `high` are each the lesser of the phase's figure and `cap`, where the row has
+    /// one.
     fn throughput(
         &mut self,
         name: &'static str,
         workload: &Workload,
         run: &Run,
-        stage: Stage,
-        outcome: Outcome,
+        (stage, outcome): (Stage, Outcome),
+        cap: Option<u128>,
     ) {
         let word = stage.word();
         let started = || run.requests.iter().filter(|request| request.stage == stage);
@@ -336,7 +372,11 @@ impl Figures {
         let rates = parts.map(|bytes| bytes * MICROS * 10 / span);
         let low = rates.iter().copied().min().unwrap_or(0);
         let high = rates.iter().copied().max().unwrap_or(0);
-        let value = parts.iter().sum::<u128>() * MICROS / span;
+        // The span is above 0, so the phase has a rate. Each figure of the line is the lesser
+        // of the phase's own and the cap.
+        let value = rate(run, stage, outcome).unwrap_or(0);
+        let [value, low, high] =
+            [value, low, high].map(|figure| cap.map_or(figure, |cap| figure.min(cap)));
         self.lines
             .push(Line::clamped(name, Unit::Count, value, low, high));
     }

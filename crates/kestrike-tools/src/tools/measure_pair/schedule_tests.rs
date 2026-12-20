@@ -1437,7 +1437,8 @@ fn a_row_off_its_intended_send_prints_no_line() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;
         held(workload, &driven)?;
-        lines(workload, &driven.run(workload.population_objects())).map(|verdict| verdict.text())
+        lines(workload, &driven.run(workload.population_objects()), None)
+            .map(|verdict| verdict.text())
     });
 }
 
@@ -1455,6 +1456,7 @@ fn negative_control_an_intended_send_left_unchecked_prints_lines() {
             Err(refusal) if refusal.ends_with(OFF_TIME) => {}
             held => held?,
         }
-        lines(workload, &driven.run(workload.population_objects())).map(|verdict| verdict.text())
+        lines(workload, &driven.run(workload.population_objects()), None)
+            .map(|verdict| verdict.text())
     });
 }

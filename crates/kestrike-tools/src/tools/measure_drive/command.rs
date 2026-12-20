@@ -54,7 +54,17 @@ of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clo
 every object of the run in memory. A row's last three members are order, the count of the run's
 calls that the stand-in admitted ahead of it, in_flight, the count of requests the stand-in held
 admitted directly behind its admission, itself among them, and engine_us, the instant of an
-engine's admission, which is null: the stand-in reports none. The driver writes the rows of a
+engine's admission, which is null: the stand-in reports none. Each phase's opening and closing
+line holds, behind its stamp, counters, the six counts of the client's port at that bound, each
+null on the stand-in, which reads no port, handle_counters, the client's own counters by name,
+an empty map on the stand-in, and poll_turns, the cumulative count of turns of the thread that
+turns the client's poll, read at that bound: the driver's own count of its turns on the
+stand-in, whose poll the driver's thread turns. A driver whose client's runtime turns the poll
+on a thread of its own writes that runtime's count there, and no such member where the runtime
+gives none; the member is never 0 in a missing count's place and never a member of the header.
+The read-back between the steady phase and the saturation writes
+an opening and a closing line of the word read_back, with the same members and no row between
+them. The driver writes the rows of a
 phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
 the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
