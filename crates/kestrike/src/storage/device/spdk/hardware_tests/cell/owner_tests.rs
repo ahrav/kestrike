@@ -6,13 +6,13 @@ use super::cap::Capped;
 use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, OwnerScope, RETIRING, Refused,
-    Shape, Storages, Tenure, open, remove_store_owned, remove_store_with, stop,
+    Shape, Storages, Tenure, Turn, open, remove_store_owned, remove_store_with, stop,
 };
 use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
@@ -20,6 +20,10 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
+/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
+/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
+/// edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
@@ -98,6 +102,26 @@ pub(crate) fn scripted<T>(
     let value = act();
     let script = SCRIPT.with(|slot| slot.borrow_mut().take());
     (value, script.expect("the script this call set").reached)
+}
+
+pub(super) fn link_step() -> RecordStep {
+    writer_step("Link")
+}
+
+pub(super) fn writer_step(name: &str) -> RecordStep {
+    static STEPS: std::sync::OnceLock<Vec<RecordStep>> = std::sync::OnceLock::new();
+    let steps = STEPS.get_or_init(|| {
+        let read = std::thread::spawn(|| {
+            let scratch = Scratch::new();
+            let publish = || state::publish(scratch.path(), "record", b"one\n");
+            let (published, reached) = scripted(vec![], Box::new(|_| {}), publish);
+            published.expect("the premise: the publish succeeds");
+            reached.into_iter().map(|(step, _)| step).collect()
+        });
+        read.join().expect("the thread that reads the steps")
+    });
+    let found = steps.iter().find(|step| format!("{step:?}") == name);
+    *found.unwrap_or_else(|| panic!("the record writer takes no step {name}: {steps:?}"))
 }
 
 /// `owned` writes a scope line for `line` using the simulated rig's run, cycle, and `bytes`, then writes `line` to the owner file. Device authorization stays unchanged.
@@ -1227,24 +1251,288 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries, and rejects a piece with one changed byte.
+/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on either result. Swapping distinct words yields two identical nonzero differences whose XOR is zero. Read as little-endian `u64` values, the first two word differences in `opposed` are 1 and `u64::MAX`, whose wrapping sum is zero. In both cases, `Pattern::matches` must reject a piece containing both words.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
-    let bytes = content(6, 3, 1, 61);
-    for size in [1, 3, 7, 8, 9, 13, 61] {
-        let mut pattern = Pattern::new(6, 3, 1);
-        let pieces = bytes.chunks(size);
-        assert!(pieces.fold(true, |all, piece| all & pattern.matches(piece)));
-        for at in [0, 8, 37, 60] {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1;
-            let mut pattern = Pattern::new(6, 3, 1);
-            let pieces = changed.chunks(size);
-            let equal = pieces.fold(true, |all, piece| all & pattern.matches(piece));
-            assert!(!equal, "{size} {at}");
+    let longer = content(6, 3, 1, 72);
+    let (bytes, behind) = longer.split_at(61);
+    let mut objects = vec![bytes.to_vec()];
+    for at in 0..bytes.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut changed = bytes.to_vec();
+            changed[at] ^= flip;
+            objects.push(changed);
         }
     }
-    assert!(!Pattern::new(6, 3, 2).matches(&bytes));
+    assert_ne!(bytes[..8], bytes[8..16]);
+    let mut swapped = bytes.to_vec();
+    swapped[..16].rotate_left(8);
+    objects.push(swapped);
+    let mut opposed = bytes.to_vec();
+    opposed[0] ^= 0x01;
+    opposed[8..16].iter_mut().for_each(|byte| *byte ^= 0xff);
+    objects.push(opposed);
+    let sizes = [1, 3, 7, 8, 9, 13, 16, 24, 61];
+    let cuts = |size: usize| (size..bytes.len()).step_by(size).chain([bytes.len()]);
+    let mut splits: Vec<Vec<usize>> = sizes.map(|size| cuts(size).collect()).into();
+    for first in 0..=bytes.len() {
+        for second in first..=bytes.len() {
+            splits.push(vec![first, second, bytes.len()]);
+        }
+    }
+    for (at, object) in objects.iter().enumerate() {
+        for ends in &splits {
+            let mut pattern = Pattern::new(6, 3, 1);
+            let mut start = 0;
+            for &end in ends {
+                let piece = &object[start..end];
+                let allocations = crate::instrument::allocations();
+                let matched = pattern.matches(piece);
+                assert_eq!(crate::instrument::allocations(), allocations, "allocated");
+                let equal = *piece == bytes[start..end];
+                assert_eq!(matched, equal, "object {at} {ends:?} piece {start}..{end}");
+                start = end;
+            }
+            assert!(pattern.matches(behind), "object {at} {ends:?}");
+        }
+    }
+    let mut long = content(6, 3, 1, BUFFER_BYTES as usize + 5);
+    for at in 0..long.len() {
+        long[at] ^= 0x01;
+        let mut pattern = Pattern::new(6, 3, 1);
+        let (head, rest) = long.split_at(3);
+        let matched = (pattern.matches(head), pattern.matches(rest));
+        assert_eq!(matched, (at >= 3, at < 3), "byte {at}");
+        long[at] ^= 0x01;
+    }
+    assert!(!Pattern::new(6, 3, 2).matches(bytes));
+}
+
+/// The closed-load case uses `Counted::poll` calls as clock ticks.
+struct Counted<'c, O> {
+    ops: O,
+    polls: &'c std::cell::Cell<u64>,
+}
+
+impl<O: Ops> Ops for Counted<'_, O> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+        self.polls.set(self.polls.get() + 1);
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.ops.failed()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+fn idle_room<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    values: super::shape::Values,
+) -> u32 {
+    let lent = std::cell::Cell::new(0);
+    super::binding::head_form! {
+        let facts = volume.attach_facts().expect("the simulated device's attach facts");
+        if facts.read_share == crate::storage::device::ReadShare::Lent {
+            lent.set(values.read_commands.saturating_sub(1));
+        }
+    }
+    let kept = u32::from(values.table_depth).checked_sub(values.read_commands);
+    let room = kept.expect("a table deeper than the read share") + lent.get();
+    assert_eq!(volume.write_room(), room, "the write room");
+    room
+}
+
+#[test]
+fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    closed_load(None);
+}
+
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+/// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
+fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
+    use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
+    const FILLS: u64 = 2000;
+    const BOUND: u64 = 64;
+    const WRITES: u64 = 9000;
+    let class = |metadata, body| Class { metadata, body };
+    let classes = vec![
+        class(48, 8192),
+        class(48, 15_743),
+        class(48, 241_011),
+        class(0, 8076),
+    ];
+    let in_turn = |op: Op, key: u64| Request {
+        op,
+        key,
+        version: 1,
+        class: key as usize % classes.len(),
+    };
+    let rows = |op: Op| -> Vec<Row> {
+        let row = |key| Row {
+            offset_us: None,
+            request: in_turn(op, key),
+        };
+        (0..FILLS).map(row).collect()
+    };
+    let unit = crate::storage::IO_UNIT;
+    let per_fill = |key: u64| {
+        let staged = classes[in_turn(Op::Fill, key).class].staged();
+        (staged + unit).next_multiple_of(unit) as u64
+    };
+    let headroom: u64 = 24 << 20;
+    let pinned = r#"{"read_ops":8,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let tuned = Shape {
+        bytes: ((0..FILLS).map(per_fill).sum::<u64>() + headroom).next_multiple_of(1 << 20),
+        keys: FILLS,
+        classes: classes.clone(),
+        concurrency: 8,
+        record: Some(super::shape::Record::parse(pinned.as_bytes()).unwrap()),
+        cpus: None,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    rig.facts = facts;
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = idle_room(tenure.volume(), tuned.values());
+    let control = rig.control().expect("the simulated device").clone();
+    let polls = std::cell::Cell::new(0);
+    let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+    let mut counted = Counted { ops, polls: &polls };
+    let mut load = |op: Op, outcome: Outcome| {
+        let begin = polls.get();
+        let bounds = Bounds {
+            concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
+            cut_us: begin + FILLS * BOUND,
+            cut: "limit",
+            phase: op.word(),
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let mut samples = Vec::new();
+        let ran = run(
+            &mut counted,
+            &mut || Some(polls.get()),
+            (&rows(op), &classes),
+            Mode::Closed,
+            bounds,
+            &mut |sample| {
+                samples.push(sample);
+                Ok(())
+            },
+        );
+        assert!(ran.is_ok(), "{op:?}: {ran:?}");
+        let ended = |sample: &&Sample| (sample.op, sample.outcome) != (op, outcome);
+        let other: Vec<&Sample> = samples.iter().filter(ended).collect();
+        assert!(other.is_empty(), "{other:?}");
+        assert_eq!(samples.len(), FILLS as usize, "{op:?}");
+        (samples, polls.get() - begin)
+    };
+    let accepted = control.capture().accepted;
+    let (filled, spent) = load(Op::Fill, Outcome::Acked);
+    let writes = control.capture().accepted - accepted;
+    assert_eq!(
+        writes, WRITES,
+        "the commands the device accepted over the load"
+    );
+    let waited = filled.iter().map(|sample| sample.end_us - sample.start_us);
+    let waited = waited.max().expect("a fill");
+    assert!(waited <= BOUND, "the longest fill took {waited} polls");
+    let mut ends: Vec<_> = (filled.iter())
+        .map(|sample| (sample.key, sample.end_us))
+        .collect();
+    ends.sort_unstable();
+    let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
+    assert_eq!(overtaken, None, "a fill ended behind a later fill");
+    let needed = WRITES.div_ceil(u64::from(room));
+    assert!(
+        (needed..=needed + 1).contains(&spent),
+        "the load took {spent} polls"
+    );
+    load(Op::Get, Outcome::Hit);
+    drop(counted);
+    stop(&mut rig, tenure).unwrap();
+    room
+}
+
+super::binding::head_form! {
+    fn kept_share(capacity: u64) -> Option<crate::storage::AttachFacts> {
+        let facts = crate::storage::volume_fixture::facts_for(capacity, BUFFER_BYTES);
+        Some(crate::storage::AttachFacts {
+            read_share: crate::storage::device::ReadShare::Kept,
+            ..facts
+        })
+    }
+
+    /// `ReadShare::Kept` reserves four of the eight command slots for reads, leaving four for fills.
+    #[test]
+    fn a_closed_load_on_a_kept_read_share_holds_its_order_and_its_64_polls_at_four_write_slots() {
+        assert_eq!(
+            closed_load(Some(kept_share)),
+            4,
+            "the room of a kept read share"
+        );
+    }
+}
+
+#[test]
+fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in_start_order() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let wide = Shape {
+        concurrency: 8,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = idle_room(tenure.volume(), wide.values());
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    let keys = [0u64, 2, 1, 3, 5];
+    for (id, &key) in keys.iter().enumerate() {
+        assert_eq!(ops.start(id as u64, request(Op::Fill, key)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len(), ended.len()), (room as usize, 0), "{ended:?}");
+    control.hold(writes[0]);
+    control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
+    ops.step(&mut ended);
+    assert_eq!(ended, [(1, Outcome::Error)]);
+    control.release(writes[0]);
+    for _ in 0..256 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    let acked = |id| (id, Outcome::Acked);
+    let reported = [(1, Outcome::Error), acked(0), acked(2), acked(3), acked(4)];
+    assert_eq!(ended, reported);
+    let gets = keys.map(|key| ops.start(10 + key, request(Op::Get, key)));
+    assert_eq!(gets, [None, Some(Outcome::Miss), None, None, None]);
+    let hit = |key: u64| (10 + key, Outcome::Hit);
+    assert_eq!(drained(&mut ops, || {}), [hit(0), hit(1), hit(3), hit(5)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
@@ -1508,8 +1796,9 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
-fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+fn a_publish_that_meets_a_file_planted_at_the_staging_name_as_its_create_begins_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     let scratch = Scratch::new();
     let dir = scratch.path();
     state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
@@ -1532,11 +1821,11 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::Create, None)),
-        "{reached:?}"
-    );
+    let refused_at = match start_form {
+        true => RecordStep::Create,
+        false => link_step(),
+    };
+    assert_eq!(reached.last(), Some(&(refused_at, None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         (
@@ -1638,6 +1927,31 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
 }
 
 #[test]
+fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_record() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+    std::fs::write(dir.join("record.tmp"), b"a cut publish's file\n").unwrap();
+    let error = state::publish(dir, "record", b"two\n").unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    assert_eq!(
+        std::fs::read(dir.join("record.tmp")).unwrap(),
+        b"a cut publish's file\n"
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1655,8 +1969,8 @@ fn a_failed_publish_leaves_no_staged_file() {
     }
 }
 
-/// Another file takes the staging name as the publish's file sync is reached. The writer refuses before renaming.
-/// `state::publish` preserves the inode and bytes of the file at the staging name.
+/// When another file occupies the staging name at `RecordStep::Link`, `state::publish` returns `AlreadyExists`
+/// before renaming and preserves the inode and bytes of that file.
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
@@ -1667,8 +1981,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);
         let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync && seen.get().is_none() {
-                std::fs::remove_file(&staging).unwrap();
+            if step == link_step() && seen.get().is_none() {
                 std::fs::write(&staging, b"another writer's file").unwrap();
                 seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
             }
@@ -1697,13 +2010,9 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             state::foreign_staging(&error),
             state::replaced(&error)
         ),
-        (std::io::ErrorKind::InvalidData, true, false)
+        (std::io::ErrorKind::AlreadyExists, true, false)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::FileSync, None)),
-        "{reached:?}"
-    );
+    assert_eq!(reached.last(), Some(&(link_step(), None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         left(dir),
@@ -2032,6 +2341,124 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
     let (record, _tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
     assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
     assert_eq!(record.reason_code, "Bootstrapping");
+}
+
+struct Turns {
+    taken: usize,
+    then: Option<Turn>,
+}
+
+impl owner::Attach for Turns {
+    fn admit(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+
+    fn turn(&mut self) -> Turn {
+        if let Some(left) = self.taken.checked_sub(1) {
+            self.taken = left;
+            return Turn::Taken;
+        }
+        if self.then == Some(Turn::Patience) {
+            return Turn::Patience;
+        }
+        let asked = "the wait asked for a turn behind the answer that ended it";
+        self.then.take().expect(asked)
+    }
+}
+
+/// A warm load's wait polls once for each `Turn::Taken`. `Taken` at every turn opens warm one poll past the rig's patience. `Turn::Over` shuts the warm volume and opens cold as `Bootstrapping`. `Turn::Cut` refuses the open as `warm-wait` with the cut in the record and the driver stopped, and the next open loads the same owner file warm.
+#[test]
+fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let granted = Scratch::new();
+    let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, granted.path()));
+    let storages = Storages::default();
+    let mut every = Turns {
+        taken: WARM_STEPS,
+        then: Some(Turn::Over),
+    };
+    let (record, tenure) = open(&mut rig, granted.path(), &shape(), &storages, &mut every);
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Warm, "Open", false),
+        "{record:?}"
+    );
+    assert_eq!(rig.steps, WARM_STEPS);
+    stop(&mut rig, tenure.unwrap()).unwrap();
+
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    for taken in [0, 1, WARM_STEPS - 1] {
+        let over = Scratch::new();
+        let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, over.path()));
+        let storages = Storages::default();
+        let then = Some(Turn::Over);
+        let mut turns = Turns { taken, then };
+        let (record, tenure) = open(&mut rig, over.path(), &shape(), &storages, &mut turns);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{taken} {record:?}"
+        );
+        let seen = rig.seen.take();
+        assert_eq!(seen[..2 * taken], loading.repeat(taken), "{taken}");
+        assert_eq!(seen[2 * taken], Seen::Latch, "{taken}");
+        assert_ne!(seen[2 * taken + 1], loading[1], "{taken}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+
+        for ended in [Cut::new("ended"), Cut::unproven("ended")] {
+            let cut = Scratch::new();
+            let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, cut.path()));
+            let storages = Storages::default();
+            let then = Some(Turn::Cut(ended.clone()));
+            let mut turns = Turns { taken, then };
+            let (record, tenure) = open(&mut rig, cut.path(), &shape(), &storages, &mut turns);
+            assert!(tenure.is_none(), "{taken}");
+            assert_eq!(
+                (record.open, record.reason_code.as_str(), record.fallback),
+                (Opened::Refused, "warm-wait", false),
+                "{taken} {record:?}"
+            );
+            assert_eq!(
+                (record.stop.as_deref(), record.unproven),
+                (None, ended.unproven)
+            );
+            assert_eq!(record.cut, Some(ended));
+            assert!(!rig.sim.attached(), "{taken}");
+            let seen = rig.seen.take();
+            assert_eq!(seen[..2 * taken], loading.repeat(taken), "{taken}");
+            assert!(!seen[2 * taken..].iter().any(|seen| loading.contains(seen)));
+            let storages = Storages::default();
+            let (record, tenure) = open(&mut rig, cut.path(), &shape(), &storages, &mut || Ok(()));
+            assert_eq!(record.open, Opened::Warm, "{taken} {record:?}");
+            stop(&mut rig, tenure.unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_patience_answer_behind_taken_turns_counts_the_polls_those_turns_granted() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    let polls = WARM_STEPS - 1;
+    for taken in [1, WARM_STEPS / 2, polls] {
+        let scratch = Scratch::new();
+        let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, scratch.path()));
+        let storages = Storages::default();
+        let then = Some(Turn::Patience);
+        let mut turns = Turns { taken, then };
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut turns);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{taken} {record:?}"
+        );
+        assert_eq!(turns.taken, 0, "{taken}");
+        let seen = rig.seen.take();
+        assert_eq!(seen[..2 * polls], loading.repeat(polls), "{taken}");
+        assert_eq!(seen[2 * polls], Seen::Latch, "{taken}");
+        assert_ne!(seen[2 * polls + 1], loading[1], "{taken}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
 }
 
 /// Each turn of a warm open's wait reads the failure latch, then polls once. In the turn whose poll completes the load, the open reads the latch again and requests the store handle, which is the replay's first step.
@@ -11296,3 +11723,40 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 }
 
 mod reach;
+
+fn turned<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>) -> (Outcome, Vec<bool>) {
+    let (mut ended, mut found) = (Vec::new(), Vec::new());
+    while ended.is_empty() && found.len() < 65536 {
+        ops.poll();
+        found.push(ops.found());
+        ops.settle(&mut ended);
+    }
+    assert_eq!((ended.len(), ops.in_flight()), (1, 0), "{ended:?}");
+    (ended[0].1, found)
+}
+
+#[test]
+fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+
+    ops.poll();
+    assert!(!ops.found(), "an empty volume hands over no event");
+    assert_eq!(ops.start(0, request(Op::Fill, 0)), None);
+    let (acked, found) = turned(&mut ops);
+    assert_eq!(acked, Outcome::Acked);
+    assert!(found.iter().all(|found| !found), "a fill reads nothing");
+    assert_eq!(ops.start(1, request(Op::Get, 0)), None);
+    let (hit, found) = turned(&mut ops);
+    assert_eq!(hit, Outcome::Hit);
+    assert_eq!(found.last(), Some(&true), "the read's end is an event");
+    ops.poll();
+    assert!(!ops.found(), "the settle took the events");
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}

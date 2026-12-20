@@ -472,11 +472,7 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
 
     pass.borrow_mut().open(now.get());
     stepped(&mut sim, &mut tenure, (&pass, &now), turns(7));
-    storage
-        .pool()
-        .capture_membership_guard()
-        .unwrap()
-        .joined(false);
+    super::cell_form::membership(storage).unwrap().joined(false);
     assert_eq!(pass.borrow().word(), Word::Released);
     stepped(&mut sim, &mut tenure, (&pass, &now), turns(5));
     let split = Flight {
@@ -528,11 +524,7 @@ fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
         .unwrap();
     let proves = |pass: &Pass<'_>| pass.turn() == Turn::Prove;
     stepped(&mut sim, &mut tenure, (&pass, &now), proves);
-    storage
-        .pool()
-        .capture_membership_guard()
-        .unwrap()
-        .joined(false);
+    super::cell_form::membership(storage).unwrap().joined(false);
     let (turns, _) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let taken: Vec<Turn> = turns.iter().map(|(turn, _)| *turn).collect();
     assert_eq!(taken, [Turn::Finish, Turn::Ended]);
@@ -618,7 +610,7 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
         Turn::Prove,
         "premise: the proof was taken"
     );
-    let busy = storage.pool().capture_membership_guard().unwrap();
+    let busy = super::cell_form::membership(storage).unwrap();
     let left = Cell::new(3usize);
     let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
     let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), three);
@@ -629,7 +621,7 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
     );
     assert!(!pass.borrow().ended() && !pass.borrow().intact());
     drop(busy);
-    drop(storage.pool().capture_membership_guard().unwrap().finish());
+    drop(super::cell_form::membership(storage).unwrap().finish());
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
@@ -715,7 +707,7 @@ fn a_busy_mutex_keeps_the_pass_at_its_turn_and_an_abandonment_at_the_side_list_e
             .unwrap();
         let reached = |pass: &Pass<'_>| pass.turn() == at;
         stepped(&mut sim, &mut tenure, (&pass, &now), reached);
-        let busy = storage.pool().capture_membership_guard().unwrap();
+        let busy = super::cell_form::membership(storage).unwrap();
         let left = Cell::new(3usize);
         let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
         let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), three);
@@ -741,7 +733,7 @@ fn a_busy_mutex_keeps_the_pass_at_its_turn_and_an_abandonment_at_the_side_list_e
         .unwrap();
     let saves = |pass: &Pass<'_>| pass.turn() == Turn::Save;
     stepped(&mut sim, &mut tenure, (&pass, &now), saves);
-    storage.pool().capture_membership_guard().unwrap().abandon();
+    super::cell_form::membership(storage).unwrap().abandon();
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
@@ -766,7 +758,7 @@ fn an_abandoned_pass_ends_early_at_its_next_call_with_its_cut() {
     pass.borrow_mut()
         .start(now.get(), || Ok(now.get()))
         .unwrap();
-    storage.pool().capture_membership_guard().unwrap().abandon();
+    super::cell_form::membership(storage).unwrap().abandon();
     assert_eq!(pass.borrow().word(), Word::Out);
     let (turns, _) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let taken: Vec<Turn> = turns.iter().map(|(turn, _)| *turn).collect();

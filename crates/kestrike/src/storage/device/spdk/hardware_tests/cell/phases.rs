@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
-    stop, zero, zero_held,
+    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
+    open, stop, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, forward, run};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
@@ -52,13 +52,47 @@ pub(crate) struct Ran {
     pub(crate) opens: Vec<OpenRecord>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
+    pub(crate) busy: Vec<(&'static str, Busy)>,
     pub(crate) cut: Option<Cut>,
+}
+
+/// `Busy` records one phase's timed loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Busy {
+    pub(crate) turns: Turns,
+    /// `span_us` is the phase's `end_us - begin_us`, clamped at zero.
+    pub(crate) span_us: u64,
+    /// `cpu_ns` measures `CLOCK_PROCESS_CPUTIME_ID` elapsed across the timed loop. A failed reading or a decrease yields `None`.
+    pub(crate) cpu_ns: Option<u64>,
+    /// `owner_cpu_ns` measures `CLOCK_THREAD_CPUTIME_ID` elapsed across the same loop, on the thread that runs it.
+    pub(crate) owner_cpu_ns: Option<u64>,
+}
+
+fn processor() -> [Option<u64>; 2] {
+    let clocks = [
+        libc::CLOCK_PROCESS_CPUTIME_ID,
+        libc::CLOCK_THREAD_CPUTIME_ID,
+    ];
+    clocks.map(crate::storage::os::clock_ticks)
+}
+
+pub(crate) fn spent(ahead: [Option<u64>; 2], behind: [Option<u64>; 2]) -> [Option<u64>; 2] {
+    std::array::from_fn(|clock| {
+        let read = behind[clock].zip(ahead[clock]);
+        read.and_then(|(behind, ahead)| behind.checked_sub(ahead))
+    })
 }
 
 impl Ran {
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn busy_in(&self, phase: &str) -> Option<Busy> {
+        let ran = self.busy.iter().find(|(name, _)| *name == phase);
+        ran.map(|&(_, busy)| busy)
     }
 
     pub(crate) fn drained_hit(&self) -> Option<Cut> {
@@ -131,6 +165,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    busy: Vec<(&'static str, Busy)>,
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -395,7 +430,10 @@ struct Gate<'g, C> {
     samples: &'g mut Samples,
     commanded: Option<(&'static str, u64)>,
     command: Option<Result<u64, Cut>>,
+    warm_s: Option<u64>,
 }
+
+const UNOBSERVED: &str = "open: no attach reading";
 
 impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
     fn admit(&mut self) -> Result<(), Cut> {
@@ -417,6 +455,42 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
         });
         self.command = Some(read);
     }
+
+    /// With `warm_s` unset, `turn` returns `Turn::Patience` before reading the clock. With `warm_s` set, `turn` computes a deadline `warm_s` seconds after the `command` reading. A missing or failed `command` or deadline overflow yields `Turn::Cut` before the clock read. Otherwise, `turn` calls [`reading`] once and propagates any cut as `Turn::Cut`. A successful reading below the deadline yields `Turn::Taken`; at or past the deadline, `turn` returns `Turn::Over`.
+    fn turn(&mut self) -> Turn {
+        let Some(span_s) = self.warm_s else {
+            return Turn::Patience;
+        };
+        let until = match &self.command {
+            Some(Ok(command_us)) => after(*command_us, span_s),
+            Some(Err(cut)) => Err(cut.clone()),
+            None => Err(Cut::new(UNOBSERVED)),
+        };
+        let within = until.and_then(|until| Ok(reading(self.clock, self.limit_us)? < until));
+        match within {
+            Ok(true) => Turn::Taken,
+            Ok(false) => Turn::Over,
+            Err(cut) => Turn::Cut(cut),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn gate_turn(
+    clock: &mut impl FnMut() -> Option<u64>,
+    limit_us: u64,
+    command: Option<Result<u64, Cut>>,
+    warm_s: Option<u64>,
+) -> Turn {
+    let mut gate = Gate {
+        clock,
+        limit_us,
+        samples: &mut Samples::bounded(0),
+        commanded: None,
+        command,
+        warm_s,
+    };
+    gate.turn()
 }
 
 fn admitting<'c>(
@@ -475,6 +549,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         storages: &'s Storages,
         commanded: Option<(&'static str, u64)>,
+        warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let mut gate = Gate {
             clock: &mut self.clock,
@@ -482,6 +557,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             samples: &mut self.samples,
             commanded,
             command: None,
+            warm_s,
         };
         let shape = &self.plan.shape;
         let (record, tenure) = open(rig, self.place.path(), shape, storages, &mut gate);
@@ -497,7 +573,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         match (tenure, command) {
             (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
             (Some(tenure), Some(Err(cut))) => Err(halt(rig, tenure, cut)),
-            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new("open: no attach reading"))),
+            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new(UNOBSERVED))),
             (None, command) => {
                 let observed = command.and_then(|read| read.err());
                 let mut cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
@@ -547,7 +623,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
-        let ran = run(
+        let ahead = processor();
+        let ran = counted(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
@@ -555,15 +632,25 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut |sample| samples.take(sample),
         );
+        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         drop(ops);
         self.drained.push((span.phase, drained));
         let ended = match ran {
-            Ok(end_us) => {
+            Ok((end_us, turns)) => {
                 let closed = match span.phase {
                     "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
                     _ => samples.end(end_us),
                 };
+                if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
+                    let busy = Busy {
+                        turns,
+                        span_us: spanned.end_us.saturating_sub(spanned.begin_us),
+                        cpu_ns,
+                        owner_cpu_ns,
+                    };
+                    self.busy.push((span.phase, busy));
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             Err(cut) => Err(unwritten(cut, samples.rows())),
@@ -656,7 +743,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, _) = self.open(rig, &storages, None)?;
+        let (tenure, _) = self.open(rig, &storages, None, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
 
@@ -688,7 +775,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, restart)?;
+        // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
+        let span_s = Some(plan.restart_span_s);
+        let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
@@ -705,7 +794,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, refill)?;
+        let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
@@ -765,6 +854,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
 }
 
 /// `five_phases` checks `tape` against `plan`, then runs load, steady, saturation, restart and refill in order over `bench`, with a zeroing and a session draw ahead of the load and ahead of the refill. `Ran.cut` names the step that ended the run early, and `Ran.opens` holds every open record in order, refusals included.
+#[cfg(test)]
 pub(crate) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -791,6 +881,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             samples,
             opens,
             drained: Vec::new(),
+            busy: Vec::new(),
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -804,6 +895,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         opens,
         step,
         drained: Vec::new(),
+        busy: Vec::new(),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -812,6 +904,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         samples: runner.samples,
         opens: runner.opens,
         drained: runner.drained,
+        busy: runner.busy,
         cut,
     }
 }

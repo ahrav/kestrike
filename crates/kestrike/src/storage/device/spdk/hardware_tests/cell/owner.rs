@@ -19,9 +19,9 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
@@ -297,6 +297,7 @@ impl Shape {
         super::shape::unbudgeted_arena(&validated, platform)
     }
 
+    #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -421,11 +422,45 @@ pub(crate) trait Attach {
     fn admit(&mut self) -> Result<(), Cut>;
 
     fn observe(&mut self) {}
+
+    /// A warm load's wait calls `turn` before each attempt. The default answer leaves the wait to the rig's patience.
+    fn turn(&mut self) -> Turn {
+        Turn::Patience
+    }
+}
+
+/// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// `R::PATIENCE` bounds the wait.
+    Patience,
+    /// The caller that answers `Taken` bounds the wait.
+    Taken,
+    Over,
+    Cut(Cut),
 }
 
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
     fn admit(&mut self) -> Result<(), Cut> {
         self()
+    }
+}
+
+/// `cut` holds the cut that refused the open.
+struct Hooks<'h> {
+    attach: &'h mut dyn Attach,
+    cut: Option<Cut>,
+}
+
+impl Hooks<'_> {
+    fn admit(&mut self) -> Result<(), Refused> {
+        let admitted = self.attach.admit();
+        admitted.map_err(|cut| self.refused("attach", cut))
+    }
+
+    fn refused(&mut self, code: &str, cut: Cut) -> Refused {
+        self.cut = Some(cut);
+        Refused::new(code)
     }
 }
 
@@ -878,15 +913,28 @@ impl OwnerFile {
     }
 }
 
-fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
+}
+
+/// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
+fn turned<'a, R: Rig<'a>, T>(
+    mut turn: impl FnMut() -> Turn,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Cut> {
     let (started, mut polls) = (Instant::now(), 0);
-    while R::PATIENCE.allows(polls, started.elapsed()) {
+    loop {
+        match turn() {
+            Turn::Taken => {}
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
+            Turn::Patience | Turn::Over => return Ok(None),
+            Turn::Cut(cut) => return Err(cut),
+        }
         if let Some(done) = attempt() {
-            return Some(done);
+            return Ok(Some(done));
         }
         polls += 1;
     }
-    None
 }
 
 fn label(outcome: &MetadataOutcome) -> String {
@@ -1039,11 +1087,13 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 }
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
+/// The wait asks `hooks.attach.turn()` before each attempt. On `Turn::Cut`, `warm` records the cut in `hooks.cut`, calls `shut`, and returns the `warm-wait` refusal in the outer `Err`.
 fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
     entries: usize,
+    hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
@@ -1060,7 +1110,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None
         }
     };
-    let opened = waited::<R, _>(|| {
+    let turn = || hooks.attach.turn();
+    let waited = turned::<R, _>(turn, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
         }
@@ -1076,6 +1127,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => replayed(rig, &mut volume, &mut out, polled),
         }
     });
+    let opened = match waited {
+        Ok(opened) => opened,
+        Err(cut) => return Err(hooks.refused("warm-wait", cut).behind(shut(rig, volume))),
+    };
     if let Some(failure) = rig.read_failure() {
         return Err(Refused::new(failure).behind(shut(rig, volume)));
     }
@@ -1128,7 +1183,7 @@ pub(super) fn sourced(
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
-        ..crate::storage::store_tests::record()
+        ..super::binding::planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
 }
@@ -1231,13 +1286,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     storages: &'s Storages,
     attach: &mut dyn Attach,
 ) -> (OpenRecord, Option<Tenure<'s, 'a, R::Disk>>) {
-    let mut stopped = None;
-    let mut admit = |attach: &mut dyn Attach| {
-        attach.admit().map_err(|cut| {
-            stopped = Some(cut);
-            Refused::new("attach")
-        })
-    };
+    let mut hooks = Hooks { attach, cut: None };
     let mut record = OpenRecord {
         open: Opened::Refused,
         reason_code: String::new(),
@@ -1295,14 +1344,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let mut drawn = None;
         if let Some(file) = placing {
             let storage = storages.slot(&storages.first, (shape, true))?;
-            admit(attach)?;
+            hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
             match sourced(layout, file, &authority) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
-                    attach.observe();
-                    match warm(rig, storage, loading, file.captured.entries)? {
+                    hooks.attach.observe();
+                    match warm(rig, storage, loading, file.captured.entries, &mut hooks)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
@@ -1334,7 +1383,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let authority = match drawn {
             Some(authority) => authority,
             None => {
-                admit(attach)?;
+                hooks.admit()?;
                 let authority = rig.authority()?;
                 note(&mut record, &authority);
                 authority
@@ -1345,7 +1394,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
         })?;
-        attach.observe();
+        hooks.attach.observe();
         // The cold tenure writes its checkpoint under the shape's layout, which its attach binds.
         let volume = cold(
             rig,
@@ -1371,8 +1420,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.fallback = false;
             record.reason_code = refused.code;
             record.reason = refused.reason;
-            record.unproven = refused.unproven || stopped.as_ref().is_some_and(|cut| cut.unproven);
-            record.cut = stopped;
+            record.unproven =
+                refused.unproven || hooks.cut.as_ref().is_some_and(|cut| cut.unproven);
+            record.cut = hooks.cut;
             (record, None)
         }
     }
@@ -1408,15 +1458,14 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
 }
 
 fn later(session: u64) -> Option<Session> {
-    use crate::storage::recovery::session_at;
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
     if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
-        return Some(session_at(generation, attempt));
+        return Some(super::binding::session_at(generation, attempt));
     }
     (1..last)
         .contains(&generation)
-        .then(|| session_at(generation + 1, 0))
+        .then(|| super::binding::session_at(generation + 1, 0))
 }
 
 pub(super) fn enveloped<'a, R: CellRig<'a>>(
@@ -1481,7 +1530,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         seal,
         &mut possible,
         (checkpoint, &entries),
-        &EngineBudget::unlimited(),
+        &EngineBudget::new(usize::MAX),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let nonce = crate::entropy::nonce_from(draw)
@@ -1843,15 +1892,18 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
 
 type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
 
+#[cfg(test)]
 pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
     remove_store_with(dir, &mount_root)
 }
 
 /// `remove_kept_store` retires the store at the kept name that [`kept_admitted`] admits, then removes the keep marker.
+#[cfg(test)]
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
     remove_kept_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
@@ -1860,6 +1912,7 @@ pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result
     unmarked(dir, KEEPING)
 }
 
+#[cfg(test)]
 pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner).map(drop)
@@ -1910,6 +1963,7 @@ fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     remove_store_owned(dir, mounted, state_owner(dir)?)
 }
@@ -2162,10 +2216,12 @@ fn present(path: &Path) -> Result<bool, Cut> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2235,6 +2291,7 @@ pub(crate) fn redrawn<T>(
 }
 
 /// `condemned` is a read-only check. It returns `Ok(true)` when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state. Before creating a store, admission calls [`condemned_at_draw`], which also removes a marker that names no directory.
+#[cfg(test)]
 pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
@@ -2398,6 +2455,7 @@ pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
     present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
 }
 
+#[cfg(test)]
 pub(crate) fn settle_store(dir: &Path, aside_now: bool) -> Result<(), Cut> {
     match aside_now && present(&dir.join(KEPT))? {
         true => remove_kept_store(dir),

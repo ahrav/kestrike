@@ -183,6 +183,10 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner>;
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
+
+    /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
+    /// ahead of the tenure's first driver. The device adapter takes nothing from it.
+    fn laid(&mut self, _layout: &Layout) {}
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -1252,6 +1256,7 @@ where
         storage,
         sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    inside.laid(&sized_on.1);
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1387,7 +1392,8 @@ where
         receive: &receive,
     };
     let link = Rc::new(crate::host::link::Link::default());
-    let (mut discarded, mut recovery) = (std::io::sink(), std::io::sink());
+    let (mut discarded, mut recovery, mut unprinted) =
+        (std::io::sink(), std::io::sink(), std::io::sink());
     let mut budget = EngineBudget::new(planner.budget);
     let mut refusals = Refusals::default();
     let unbound = |_: crate::failover::records::Host| None::<InstanceId>;
@@ -1445,6 +1451,7 @@ where
         stop: &halt,
         record: &mut recovery,
         sink: &mut discarded,
+        opens: &mut unprinted,
         patience_us: gated.patience_us,
     };
     // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the

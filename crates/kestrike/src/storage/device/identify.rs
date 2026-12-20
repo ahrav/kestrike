@@ -20,6 +20,10 @@ pub const IDENTIFY_LEN: usize = 4096;
 const _: () = assert!(size_of::<sys::spdk_nvme_ctrlr_data>() == IDENTIFY_LEN);
 const _: () = assert!(size_of::<sys::spdk_nvme_ns_data>() == IDENTIFY_LEN);
 const _: () = assert!(offset_of!(sys::spdk_nvme_ns_data, vendor_specific) + 3712 == IDENTIFY_LEN);
+const _: () = assert!(
+    offset_of!(sys::spdk_nvme_ctrlr_data, mn) - offset_of!(sys::spdk_nvme_ctrlr_data, sn)
+        == crate::bind::SERIAL_MAX
+);
 
 /// Owned copies of a controller's and one namespace's Identify data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +86,7 @@ impl IdentifyRaw {
     }
 
     /// Both structures from bytes a caller already holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn from_parts(
         nsid: u32,
         controller: Box<[u8; IDENTIFY_LEN]>,
@@ -365,6 +369,17 @@ pub struct AttachFacts {
     pub identify: IdentifySnapshot,
     /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
+    /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
+    pub read_share: ReadShare,
+}
+
+/// `ReadShare` determines whether fill writes may borrow idle read slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadShare {
+    /// Fill writes may borrow idle read slots.
+    Lent,
+    /// The read share retains its idle slots.
+    Kept,
 }
 
 /// `BlockWrite` specifies the metadata block size and write qualification rule.

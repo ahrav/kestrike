@@ -797,14 +797,23 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
             "[ok] No violation found\nModel checking completed. No error has been found.\n{counts}\nThe depth of the complete state graph search is 5.\n"
         )
     };
+    let unexplored = || Err("stray: TLC reports no explored state".to_owned());
+    let below =
+        || Err("stray: TLC reports 6 states generated, below its 7 distinct states".to_owned());
+    let damaged = |line: &str| {
+        Err(format!(
+            "stray: the log's last state-count summary is '{line}', not one of the form '<count> \
+             states generated, <count> distinct states found, <count> states left on queue'"
+        ))
+    };
     for (counts, outcome) in [
         (
             "10 states generated, 0 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            unexplored(),
         ),
         (
             "6 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports 6 states generated, below its 7 distinct states"),
+            below(),
         ),
         (
             "7 states generated, 7 distinct states found, 0 states left on queue",
@@ -824,11 +833,11 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue.\nwrote /x/9 states generated, 1 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            Ok([8, 7, 0]),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress: 9 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            Ok([8, 7, 0]),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress(2): 9 states generated (9 s/min), 7 distinct states found (7 ds/min)",
@@ -836,38 +845,32 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
         ),
         (
             "-8 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            damaged("-8 states generated, 7 distinct states found, 0 states left on queue"),
         ),
         (
             "Progress: 8 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            unexplored(),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue at the end",
-            Err("stray: TLC reports no explored state"),
+            damaged(
+                "8 states generated, 7 distinct states found, 0 states left on queue at the end",
+            ),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue\n6 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports 6 states generated, below its 7 distinct states"),
+            below(),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue\n-8 states generated, 7 distinct states found, 0 states left on queue",
-            Err("stray: TLC reports no explored state"),
+            damaged("-8 states generated, 7 distinct states found, 0 states left on queue"),
         ),
     ] {
-        let found = verdict(
-            &safe,
-            &passing(counts),
-            &zero,
-            Ok(false),
-            Ok(None),
-            None,
-            &session,
-        );
+        let found = judge(&DISPATCH, &safe, &passing(counts), &zero, &session);
         match outcome {
             Err(sentence) => assert_eq!(
                 class(&found.unwrap_err()),
-                ("mismatch", sentence),
+                ("mismatch", sentence.as_str()),
                 "{counts}"
             ),
             Ok(read) => {
@@ -1038,26 +1041,22 @@ fn the_depth_of_the_search_is_read_from_a_whole_line() {
         ),
         (
             "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 4.",
-            Err("stray: the search reached depth 4, not 5"),
+            Ok(()),
         ),
         (
             "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 5 or more.",
-            Err("stray: the search reached depth None, not 5"),
+            Ok(()),
         ),
         (
             "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search island",
             Ok(()),
         ),
+        (
+            "The depth of the complete state graph search is 4.\nThe depth of the complete state graph search is 5.",
+            Err("stray: the search reached depth 4, not 5"),
+        ),
     ] {
-        let found = verdict(
-            &deep,
-            &passing(depth),
-            &zero,
-            Ok(false),
-            Ok(None),
-            None,
-            &session,
-        );
+        let found = judge(&DISPATCH, &deep, &passing(depth), &zero, &session);
         match outcome {
             Err(sentence) => {
                 assert_eq!(

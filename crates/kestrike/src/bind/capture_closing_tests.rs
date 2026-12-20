@@ -22,6 +22,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
@@ -30,6 +31,11 @@ use super::fixture::{BDF, FakeKernel, Fixture, VOLUME, hold_ring, ring_info};
 use super::identity::IdentityError;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::Mappings;
+use super::tool_tests::refuse;
+use crate::exact_child;
+
+/// The time a case's child has to end.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The descriptor number the ring holds in each table of a ring history.
 const RING: u32 = 3;
@@ -87,6 +93,60 @@ fn bound(fixture: &Fixture, steps: Vec<Step<'_>>) -> Bound {
     }
 }
 
+/// Each pair has the same task counts and one device event. In one arm
+/// the very first device sample already includes the event; in the other
+/// it comes inside the last preflight's first process reading. The
+/// budget of closing windows can admit the seventeenth window, not an
+/// invalidated preflight.
+#[test]
+fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
+    let mut rows = Vec::new();
+    for moves in [15, 16] {
+        for inside in [false, true] {
+            let fixture = Fixture::new(4096);
+            let seq = fixture.host.sys.join("kernel/uevent_seqnum");
+            assert_eq!(fs::read_to_string(&seq).unwrap(), "7065\n");
+            let first = if inside { "7065\n" } else { "7066\n" };
+            let mut steps = vec![Step::at(&seq, first, || ())];
+            let stat = fixture.host.proc.join("stat");
+            let processes = |i| format!("processes {}\n", 1 + i);
+            for i in 0..=moves {
+                let seq = &seq;
+                steps.push(Step::at(&stat, &processes(i), move || {
+                    if inside && i == 1 {
+                        fs::write(seq, "7066\n").unwrap();
+                    }
+                }));
+            }
+            // The first equal count ends the first ring reading; the walk
+            // and the second ring reading each need two equal samples.
+            steps.extend((0..5).map(|_| Step::at(&stat, &processes(moves), || ())));
+            let seen = bound(&fixture, steps);
+            assert_eq!(fs::read_to_string(&seq).unwrap(), "7066\n");
+            let answer = match seen.result {
+                Ok(_) => "bound",
+                Err(BindError::Identity(IdentityError::Unverifiable(what))) => what,
+                Err(error) => panic!("unexpected refusal: {error}"),
+            };
+            rows.push((
+                seen.made.checked_sub(1).expect("first device sample"),
+                answer,
+                untouched(&seen.binder),
+                mappings_path(&fixture.state_dir()).exists(),
+            ));
+        }
+    }
+    assert_eq!(
+        rows,
+        [
+            (21, "bound", false, true),
+            (21, "loops", true, false),
+            (22, "bound", false, true),
+            (22, "loops", true, false),
+        ]
+    );
+}
+
 impl Bound {
     /// Asserts that the second capture refused the namespace as in use and
     /// the bind rolled back: the bind's reads reached each of the
@@ -108,6 +168,27 @@ impl Bound {
             "a namespace in use at every instant of the bind's last check: {:?}",
             self.result
         );
+        self.rolled_back_at_the_second_capture(fixture, steps, sighted);
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::InUse("nvme1n1".into())),
+            "premise: the entered task holds the namespace"
+        );
+    }
+
+    /// Asserts that a bind the second capture refused rolled back: the
+    /// bind's reads reached each of the history's `steps`, `sighted`,
+    /// taken inside the second capture, shows the record published and
+    /// the device lock held, and after the bind the record is gone, both
+    /// locks are free, no driver file was written and no device call was
+    /// made, so the refusal came ahead of the count of the namespace's open
+    /// files.
+    fn rolled_back_at_the_second_capture(
+        &self,
+        fixture: &Fixture,
+        steps: usize,
+        sighted: &Mutex<Sighted>,
+    ) {
         assert_eq!(
             self.made, steps,
             "premise: the bind made every read the history holds"
@@ -128,13 +209,129 @@ impl Bound {
             "{:?}",
             self.binder.kernel.writes.borrow()
         );
-        assert_eq!(observed(fixture, BDF), (Some("nvme".into()), None));
         assert_eq!(
-            fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::InUse("nvme1n1".into())),
-            "premise: the entered task holds the namespace"
+            *self.binder.kernel.disk.calls.borrow(),
+            Vec::<String>::new(),
+            "the refused bind made no device call"
         );
+        assert_eq!(observed(fixture, BDF), (Some("nvme".into()), None));
     }
+}
+
+/// A wait behind a closing pass that the host refuses fails the reading
+/// that made it, and the bind refuses as it does for any reading of its
+/// second capture that has no answer. A filter answers the two sleep
+/// calls of the thread that binds with `EPERM`, as a host's system call
+/// policy can; the early check waits for no window, so the first wait is
+/// the second capture's, behind the first closing pass of its first ring
+/// reading. The bind refuses under the rings' unread label, with its
+/// record published and its device lock held at that reading, and rolls
+/// back: the record is gone, both locks are free and no driver file was
+/// written. A wait that panicked would pass that rollback by and leave
+/// the record, which refuses the next bind.
+#[test]
+fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_back() {
+    exact_child::run(
+        "bind::capture_closing_tests::a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_back",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let sighted = Mutex::new(None);
+            // The early check reads no count of entered tasks, so this read
+            // of `stat` is the second capture's first count.
+            let steps = vec![Step::at(
+                &fixture.host.proc.join("stat"),
+                "processes 1\n",
+                || sight(&fixture, &sighted),
+            )];
+            let binder = new_binder(&fixture);
+            let (result, made) = played(steps, || {
+                refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+                refuse(libc::SYS_nanosleep, libc::EPERM);
+                bind_volume(&binder, VOLUME, ALLOWLISTED)
+            });
+            let bound = Bound {
+                result,
+                made,
+                binder,
+            };
+            assert!(
+                matches!(
+                    &bound.result,
+                    Err(BindError::Identity(IdentityError::Unverifiable(
+                        "rings-unread"
+                    )))
+                ),
+                "a bind whose first closing wait the host refused: {:?}",
+                bound.result
+            );
+            bound.rolled_back_at_the_second_capture(&fixture, 1, &sighted);
+        },
+    );
+}
+
+/// A ring whose table holds a slot whose text is `/` and no more shows the
+/// check no name for that slot's file, which may be the namespace's node,
+/// so a bind whose second capture meets such a ring refuses under the
+/// rings' unread label and moves no driver. [`HOLDER`] takes the ring
+/// behind the early check, at the second capture's first count of entered
+/// tasks, and closes it at that capture's second count, so the first
+/// closing pass of the capture's first ring reading reads it and no later
+/// pass or reading does. The refused bind never takes that second count:
+/// it refuses in that pass, with its record published and its device lock
+/// held, and rolls back: the record is gone, both locks are free, no
+/// driver file was written and no device call was made. Control: in the
+/// same history a ring over another file leaves the bind, its record
+/// published and its device lock held at the first count as well, to take
+/// the second count, keep its record and write the driver's files.
+#[test]
+fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_unread() {
+    let ringed = |slot: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.process(HOLDER);
+        let sighted = Mutex::new(None);
+        let count = fixture.host.proc.join("stat");
+        let steps = vec![
+            Step::at(&count, "processes 1\n", || {
+                sight(&fixture, &sighted);
+                hold_ring(&fixture, &HOLDER.to_string(), RING, &ring_info(&[slot]));
+            }),
+            Step::at(&count, "processes 1\n", || close_ring(&fixture)),
+        ];
+        let bound = bound(&fixture, steps);
+        (fixture, sighted, bound)
+    };
+    let (fixture, sighted, refused) = ringed("/");
+    let answer =
+        (refused.result.as_ref().map(drop)).map_err(|refusal| format!("kestrike-bind: {refusal}"));
+    println!("a bind whose second capture met a ring's slot `/` answered {answer:?}");
+    assert_eq!(
+        answer,
+        Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned()),
+        "a bind beside a ring whose slot shows no name"
+    );
+    refused.rolled_back_at_the_second_capture(&fixture, 1, &sighted);
+
+    let (fixture, sighted, bound) = ringed("/dev/null");
+    assert!(
+        bound.result.is_ok(),
+        "control: a bind beside a ring over another file: {:?}",
+        bound.result
+    );
+    assert_eq!(
+        (bound.made, *sighted.lock().unwrap()),
+        (2, Some((true, Err(io::ErrorKind::WouldBlock)))),
+        "control: the ring stood from the second capture's first count to its second, record \
+         published"
+    );
+    assert!(
+        mappings_path(&fixture.state_dir()).exists() && !untouched(&bound.binder),
+        "control: the bind kept its record and wrote the driver's files"
+    );
+    assert!(
+        !bound.binder.kernel.disk.calls.borrow().is_empty(),
+        "control: the bind counted the namespace's open files"
+    );
 }
 
 /// The namespace's node and the paths a walk history scripts: the walk's

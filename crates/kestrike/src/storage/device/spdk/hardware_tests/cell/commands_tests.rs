@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::binding::{Check, OwnerLock, Record, Recorded};
 use super::binding_tests::{
-    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, renew,
-    stated,
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
+    on_driver, planted, renew, stated,
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
@@ -1261,15 +1261,27 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         ),
         ("an end already passed", Some(1), false, Ended::Failed, 0),
         ("a zero end", Some(0), false, Ended::Failed, 0),
+        (
+            "a zero end behind the release's own bind",
+            Some(0),
+            false,
+            Ended::Failed,
+            0,
+        ),
         ("an unread end", None, false, Ended::Failed, 0),
     ];
     for (row, until, expires_on_open, ended, reads) in rows {
+        let own_bind = row == "a zero end behind the release's own bind";
         let bound = Bound::on("nvme");
         let (base, binding) = parting_on(&bound);
         let state = bound.state.as_path();
         let (_, boot) = bound.mappings.pair();
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        if own_bind {
+            let pci = binder.host().sys().join("bus/pci/devices");
+            std::fs::remove_file(pci.join(binding.bdf()).join("driver")).unwrap();
+        }
         let rdev = planted_ebs_block(&binder, &binding);
         let (now, reads_started) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(0)));
         let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, ahead: Ahead<'_>| {
@@ -1302,10 +1314,22 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             stop_asked: &|| false,
             pause: &|_, _| {},
         };
-        let exit = owned(&base, 1, |lock| {
-            taken(state, 1, boot, false).unwrap();
-            hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
-        });
+        let parted = || {
+            owned(&base, 1, |lock| {
+                taken(state, 1, boot, false).unwrap();
+                hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
+            })
+        };
+        let (exit, bind) = match own_bind {
+            true => beside_a_kernel_bind(&bound, parted),
+            false => (parted(), None),
+        };
+        let own = own_bind.then_some(binding.bdf());
+        assert_eq!(bind.as_deref(), own, "{row}: the release's own bind");
+        if own_bind {
+            let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+            assert_eq!(bound.overrides(), restored, "{row}: the saved override");
+        }
         assert_eq!(exit, i32::from(ended == Ended::Failed), "{row}");
         let end = state::read(state, &record_name("end", 1)).unwrap();
         assert_eq!(
@@ -2378,13 +2402,10 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
     }
 }
 
-/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
-/// reached. The file at the staging name keeps its bytes behind the confirmation. Other text that stands at the
-/// end name by then is another writer's entry and stays. Where the end name is absent, the confirmation installs
-/// the failed line by a link of a file that has no name.
+/// The writer rejects the owner's clean end line when another file occupies the end record's staging name, and
+/// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
-    use super::binding::RecordStep;
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2404,8 +2425,7 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    std::fs::remove_file(&staging).unwrap();
+                if step == super::owner_tests::link_step() {
                     std::fs::write(&staging, b"another writer's file").unwrap();
                     std::fs::remove_file(&target).unwrap();
                     if other {
@@ -4066,7 +4086,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by, start_by};
     use super::owner::{Shape, Storages, clean_stop, open, stop};
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -8820,8 +8840,13 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let launch = (&[][..], &[][..]);
-        let words =
-            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
+        let words = super::units::cased_words(
+            "unit",
+            1,
+            launch,
+            executable.to_str().unwrap(),
+            (case, super::subcommands::Started::Case),
+        );
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -10679,9 +10704,9 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
         ),
         (
             "the staging name links another file",
-            RecordStep::FileSync,
+            super::owner_tests::link_step(),
             1,
-            "InvalidData",
+            "AlreadyExists",
             "cell-ready.1.tmp",
         ),
     ];
@@ -10698,16 +10723,18 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             0,
         );
         let observe = Box::new(move |at| {
-            if at != step || !staged.exists() {
+            if at != step || (step == RecordStep::Rename && !staged.exists()) {
                 return;
             }
             reached_staged += 1;
             if reached_staged != 2 {
                 return;
             }
-            std::fs::remove_file(&staged).unwrap();
             let other = match step {
-                RecordStep::Rename => &staged,
+                RecordStep::Rename => {
+                    std::fs::remove_file(&staged).unwrap();
+                    &staged
+                }
                 _ => {
                     std::fs::write(&staged, b"another writer's file").unwrap();
                     std::fs::remove_file(&at_name).unwrap();
@@ -11224,7 +11251,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11299,7 +11326,7 @@ fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11560,7 +11587,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         let (mut renames, mut stagings, mut syncs, mut rebound) = (0, 0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
-            stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            stagings += usize::from(step == RecordStep::Create);
             syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
             if rebind == Rebind::ReadBack && renames == 2 && step == rename {
@@ -11568,9 +11595,9 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
                 super::owner_tests::put(&ready, planted.as_bytes()).unwrap();
             }
             let due = match rebind {
-                Rebind::Pending => stagings == 1 && step == RecordStep::TemporaryUnlink,
+                Rebind::Pending => stagings == 1 && step == RecordStep::Create,
                 Rebind::Removal => syncs == 2 && step == sync,
-                Rebind::Publication => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Publication => stagings == 2 && step == RecordStep::Create,
                 Rebind::ReadBack => renames == 2 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
             };
@@ -12049,7 +12076,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
@@ -18453,7 +18480,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
@@ -19232,7 +19259,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             pause: &|delay, _| std::thread::sleep(delay),
         };
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
