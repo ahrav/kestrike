@@ -4,7 +4,7 @@ use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
-use super::form_tests::{block_commented, doubled, form_functions};
+use super::super::io2::tenure_tests::{block_commented, doubled, form_functions};
 use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
 use super::volume_form::{join_of, volume_on};
