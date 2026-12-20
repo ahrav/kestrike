@@ -133,14 +133,14 @@ fn owner_step(owner: Host) -> impl Fn(&Outcome) -> bool {
     }
 }
 
-fn advanced_end(owner: Host) -> impl Fn(&Outcome) -> bool {
+pub(super) fn advanced_end(owner: Host) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| {
         let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
         end && outcome.verdict == Verdict::Advance
     }
 }
 
-fn requested(owner: Host) -> impl Fn(&Outcome) -> bool {
+pub(super) fn requested(owner: Host) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| {
         let detach = matches!(outcome.step, Step::Detach { host, .. } if host == owner);
         detach && outcome.reclaim == Some(Reclaim::DetachRequested)

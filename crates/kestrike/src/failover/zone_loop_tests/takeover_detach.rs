@@ -20,7 +20,10 @@ use crate::storage::{CacheVersion, HolderRefusal, LineagePreempt, SelfPreempt};
 
 use super::actuate::{Cell, shard};
 use super::directory::instance;
-use super::takeover_fence::{FRESH_US, fenced_cell, marked, nominated_tick, nominating};
+use super::observe::S;
+use super::takeover_fence::{
+    FRESH_US, advanced_end, fenced_cell, marked, nominated_tick, nominating, requested,
+};
 
 const TICKS: usize = 400;
 
@@ -463,4 +466,134 @@ fn a_reservation_released_at_the_predecessor_s_detach_leaves_the_successor_owner
         assert_eq!(table.borrow().entries, cleared, "{name}");
         cell.clean();
     }
+}
+
+/// The cell's clock at each stage of one takeover after A's loss; `None` marks a stage the run did not reach.
+#[derive(Debug)]
+struct Stages {
+    nominated: u64,
+    ended: Option<u64>,
+    detached: Option<u64>,
+    marked: Option<u64>,
+    taken: Option<u64>,
+    acted: Option<u64>,
+}
+
+/// Runs one takeover after A's loss. C attempts takeover before the zone loop advances each round, and reports its
+/// nomination while step 1 returns `Unfenced`. The first visible act is C's first acknowledged INVALIDATE. When
+/// `present` is true, `takeover::tests::Unfenced` supplies the mark for step 1 and the Report rereads. The returned
+/// array contains the detach settle time, tick interval and report period, in microseconds.
+fn stages(present: bool) -> (Stages, [u64; 3]) {
+    let (mut cell, roles, table, local) = seeded();
+    let Roles {
+        owner,
+        standby,
+        c_pair,
+        ..
+    } = roles;
+    let config = cell.bounds.config();
+    let pace = [
+        config.detach_settle_us,
+        config.tick_us,
+        config.report_period_us,
+    ];
+    let _unfenced = present.then(takeover::tests::Unfenced::set);
+    cell.lose(owner.get());
+    let mut stages = Stages {
+        nominated: cell.now_us,
+        ended: None,
+        detached: None,
+        marked: None,
+        taken: None,
+        acted: None,
+    };
+    let unfenced = Refused {
+        check: Check::Unfenced,
+        recovery: None,
+    };
+    for _ in 0..TICKS {
+        let at = cell.now_us;
+        match take_over(&cell, &table, (standby, c_pair), &local) {
+            Ok(done) => {
+                stages.taken = Some(at);
+                stages.acted = invalidate(&cell, done).then_some(at);
+                break;
+            }
+            Err(refused) => assert_eq!(refused, unfenced, "at {at}"),
+        }
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        let first = |seen: Option<u64>, now: bool| seen.or(now.then_some(at));
+        stages.ended = first(stages.ended, outcomes.iter().any(advanced_end(owner)));
+        stages.detached = first(stages.detached, outcomes.iter().any(requested(owner)));
+        stages.marked = first(stages.marked, marked(&cell.volume(1), owner));
+    }
+    cell.clean();
+    (stages, pace)
+}
+
+/// Both runs measure cell time from the nomination after A's loss. The fenced takeover waits for the loop's End, its
+/// detach request and two listings a settle time apart, and the unfenced form takes over at C's first attempt. Each
+/// fenced stage stays within a bound from the zone configuration, and the fenced first visible act trails the
+/// unfenced one by at most two settle times and four ticks. Each run must reach its first visible act within `TICKS`
+/// rounds.
+#[test]
+fn the_fenced_takeover_s_first_act_trails_the_unfenced_form_by_two_settle_times_and_four_ticks() {
+    let (fenced, pace) = stages(false);
+    let (present, present_pace) = stages(true);
+    let [settle, tick, period] = pace;
+    assert_eq!(present_pace, pace);
+    assert_eq!(present.nominated, fenced.nominated, "one seeded state");
+    for (form, run) in [("fenced", &fenced), ("unfenced", &present)] {
+        let at = |stage: Option<u64>| stage.map(|us| (us - run.nominated) / S);
+        println!(
+            "{form}: seconds after the nomination at {} s: End {:?}, detach {:?}, mark {:?}, CAS {:?}, first act {:?}",
+            run.nominated / S,
+            at(run.ended),
+            at(run.detached),
+            at(run.marked),
+            at(run.taken),
+            at(run.acted),
+        );
+    }
+    let reached = |run: &Stages| {
+        (run.acted).unwrap_or_else(|| panic!("no first act within {TICKS} rounds: {run:?}"))
+    };
+    let (fenced_act, present_act) = (reached(&fenced), reached(&present));
+    assert_eq!(
+        (present.taken, present_act),
+        (Some(present.nominated), present.nominated),
+        "the unfenced form takes over at its first attempt"
+    );
+    let stage = |stage: Option<u64>, name: &str| {
+        stage.unwrap_or_else(|| panic!("the fenced run reached no {name}: {fenced:?}"))
+    };
+    let ended = stage(fenced.ended, "End");
+    let detached = stage(fenced.detached, "detach");
+    let mark = stage(fenced.marked, "mark");
+    let taken = stage(fenced.taken, "CAS");
+    assert!(
+        ended <= fenced.nominated + tick,
+        "End at {ended}, nomination at {}",
+        fenced.nominated
+    );
+    assert!(
+        ended <= detached && detached <= ended + tick,
+        "End at {ended}, detach at {detached}"
+    );
+    assert!(
+        mark >= detached + 2 * settle && mark <= detached + 2 * settle + 2 * tick,
+        "mark at {mark}, detach at {detached}"
+    );
+    assert!(
+        mark < taken && taken <= mark + period,
+        "CAS at {taken}, mark at {mark}"
+    );
+    assert!(
+        fenced_act - mark <= 2 * tick,
+        "first act at {fenced_act}, mark at {mark}"
+    );
+    assert!(
+        fenced_act - present_act <= 2 * settle + 4 * tick,
+        "fenced first act at {fenced_act}, unfenced at {present_act}"
+    );
 }
