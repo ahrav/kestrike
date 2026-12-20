@@ -209,12 +209,20 @@ impl WcManifest {
     /// failed open, `fstat` or read, `mode` for group or other write
     /// permission, `owner` for an owner other than root, else as
     /// [`parse`](Self::parse).
+    ///
+    /// `read` returns `WcError::Manifest("file system")` before checking
+    /// ownership or mode when the descriptor's file system type read fails
+    /// or `local_fs::local` rejects the type.
     pub fn read(path: &Path) -> Result<Self, WcError> {
+        use std::os::fd::AsFd;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|_| WcError::Manifest("file"))?;
+        if !super::binder::file_system_type(file.as_fd()).is_ok_and(super::local_fs::local) {
+            return Err(WcError::Manifest("file system"));
+        }
         let meta = file.metadata().map_err(|_| WcError::Manifest("file"))?;
         if meta.mode() & 0o022 != 0 {
             return Err(WcError::Manifest("mode"));
