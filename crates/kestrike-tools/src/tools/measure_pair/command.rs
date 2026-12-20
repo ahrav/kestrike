@@ -45,6 +45,10 @@ hit in the saturation phase. It gives a note with the phase's mean count of requ
 and no line where that mean, the sum of each row's end less its start over the phase's span, is
 under 0.95 of the workload file's concurrency; a mean at the bound gives the line. A phase that
 breaks the bound by record size gives that bound's note alone, and the record states its mean.
+It gives a note and no line as well where the requests of the phase that ended otherwise held,
+each from its start to its end, more than a twentieth of the phase's slot time, its span times
+the workload file's concurrency: the count of such requests bounds no time, and the mean counts
+them as in flight. A phase at that bound gives the line.
 A driver's file whose header states debug_assertions as true gives no latency line and no
 throughput line, and one note: the driver ran with debug assertions, and its lines are no lines
 of the kind; beside --targets it gives that note alone as well. The exit status is 0 and

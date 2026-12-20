@@ -13,8 +13,10 @@
 //! weight has no request that its phase started or more than one in a thousand of one record
 //! size's ended otherwise; `rows` states both bounds. A throughput row also gives a note in
 //! its line's place where its phase's mean count of requests in flight is under 0.95 of the
-//! workload file's `concurrency`, and a driver's file whose header states `debug_assertions`
-//! as `true` gives one note and no line, beside a targets file as well; `rows` states both.
+//! workload file's `concurrency` or where the requests of its phase that ended otherwise held
+//! more than a twentieth of the phase's slot time, and a driver's file whose header states
+//! `debug_assertions` as `true` gives one note and no line, beside a targets file as well;
+//! `rows` states all three.
 //! A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
 //!

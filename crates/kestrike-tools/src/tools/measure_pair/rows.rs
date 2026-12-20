@@ -43,6 +43,17 @@
 //! record. The steady phase's count in flight follows from its offered rate, and no latency row
 //! reads it.
 //!
+//! A throughput row also stands on the slot time its phase's other outcomes held. The bound by
+//! record size counts requests and holds no time, and the width counts a row of every outcome:
+//! one request that ends otherwise can hold one of the phase's `concurrency` slots through the
+//! whole span, and the phase passes both while its rate is the rate of the slots that were
+//! left. A phase's slot time is the workload file's `concurrency` times its span, and a row
+//! that ended otherwise than the row expects held its end less its start of it. Where those
+//! rows together held more than a twentieth of the slot time, as [`OTHERS_HELD`] states it,
+//! the row gives a note with both figures and no line; a phase at the bound gives the line. A
+//! phase that breaks the bound by record size or stands under its width gives that bound's
+//! note alone.
+//!
 //! A driver's file whose header states `debug_assertions` as `true` gives no line of either
 //! kind and one note: the driver ran with debug assertions, and its lines are no lines of the
 //! kind. Its verdict names no row, so a targets file adds no note of a row left out. Such a
@@ -80,6 +91,12 @@ const WIDTH_HELD: (u128, u128) = (19, 20);
 // The record states a mean rounded down to a thousandth, which reads on the bound's side of the
 // comparison only where the bound is a whole count of thousandths.
 const _: () = assert!((WIDTH_HELD.0 * 1_000).is_multiple_of(WIDTH_HELD.1));
+
+/// The most of a closed phase's slot time, the workload file's `concurrency` times the phase's
+/// span, that the phase's rows that ended otherwise than its throughput row expects hold under
+/// the row's line, as a numerator and a denominator: 0.05, the share the raw pair's reader
+/// allows the lost exchanges of a wire part. It is a working value of the kind's measurement.
+const OTHERS_HELD: (u128, u128) = (1, 20);
 
 /// The one note of a driver's file whose header states `debug_assertions` as `true`.
 const REHEARSAL: &str = "the driver ran with debug assertions, and its lines are no lines of \
@@ -264,10 +281,12 @@ impl Figures {
 
     /// The line of `name` over the requests that the phase `stage` started, where each record
     /// size of positive weight holds one or more, at most one in a thousand of each record
-    /// size's ended otherwise than as `outcome`, and the phase's mean count of requests in
-    /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`; a note with
+    /// size's ended otherwise than as `outcome`, the phase's mean count of requests in
+    /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`, and the rows
+    /// that ended otherwise held at most [`OTHERS_HELD`] of the phase's slot time; a note with
     /// the counts by record size past the first bound, a note for a phase under it that spans
-    /// no time, and a note with the mean for a phase under its width.
+    /// no time, a note with the mean for a phase under its width, and a note with the slot
+    /// time the other outcomes held for a phase past the last bound.
     fn throughput(
         &mut self,
         name: &'static str,
@@ -324,6 +343,23 @@ impl Figures {
             self.notes.push(format!(
                 "{name}: phase {word} held a mean of {held} requests in flight, under the \
                  {least} that the workload file's concurrency of {width} asks"
+            ));
+            return;
+        }
+        // The microseconds in flight of the rows that ended otherwise against a twentieth of
+        // the phase's slot time. Both products stand in 128 bits, as the width's do.
+        let others = started().filter(|request| request.outcome != outcome);
+        let held: u128 = others
+            .map(|request| u128::from(request.end_us - request.start_us))
+            .sum();
+        let (share, of) = OTHERS_HELD;
+        if held * of > share * width * span {
+            let allowed = share * width * span / of;
+            self.notes.push(format!(
+                "{name}: the requests of phase {word} that ended with another outcome held \
+                 {held} microseconds in flight, above the {allowed} that a twentieth of the \
+                 phase's slot time, its span times the workload file's concurrency of {width}, \
+                 allows"
             ));
             return;
         }

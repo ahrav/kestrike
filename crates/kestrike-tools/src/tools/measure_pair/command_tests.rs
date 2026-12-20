@@ -21,6 +21,10 @@ use crate::measure::workload::Workload;
 #[path = "driver_file_tests.rs"]
 mod driver_file;
 
+/// The command on the files of a driver whose client held one request of a closed loop.
+#[path = "held_slot_tests.rs"]
+mod held_slot;
+
 /// The target of a `MEASURE` line with its value, its low and its high.
 fn figures(line: &str) -> (String, [f64; 3]) {
     let object = line.strip_prefix("MEASURE ").map(json::parse);
