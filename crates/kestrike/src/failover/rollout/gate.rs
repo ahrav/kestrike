@@ -1594,6 +1594,7 @@ impl Gate {
             retargeted(&rows.0, owed.release, owed.target)
                 || self.rebinds(owed.release, owed.target)
                 || held.is_some_and(|held| uncovered_by(owed, &held.colors))
+                || self.beside(owed.release)
         };
         if let Some(owed) = taken.filter(rebound) {
             return Err(RebuildError::Release(owed.release));
@@ -1806,7 +1807,11 @@ impl Gate {
         };
         let restored = (self.recovered.as_ref())
             .is_some_and(|owed| owed.release == release && owed.target != digest);
-        match retargeted(actions, release, digest) || self.rebinds(release, digest) || restored {
+        let refused = retargeted(actions, release, digest)
+            || self.rebinds(release, digest)
+            || restored
+            || self.beside(release);
+        match refused {
             true => Err(RebuildError::Release(release)),
             false => Ok(()),
         }
@@ -1815,6 +1820,10 @@ impl Gate {
     fn carried(&self) -> Option<&(Release, Authorization)> {
         let held = self.halt.is_some() && self.wave.is_none();
         self.carried_wave.as_ref().filter(|_| held)
+    }
+
+    fn beside(&self, release: u64) -> bool {
+        (self.carried()).is_some_and(|(held, _)| held.id != release)
     }
 
     fn bound(&self) -> Option<&Release> {
