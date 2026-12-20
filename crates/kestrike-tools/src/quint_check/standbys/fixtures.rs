@@ -1,5 +1,3 @@
-//! The 97 standbys traces share one declaration for generation and receipt binding.
-
 use std::sync::LazyLock;
 
 use super::roots::*;
@@ -23,6 +21,53 @@ struct Spec {
 }
 
 type ReplayRecipe = (&'static str, Vec<String>, Option<&'static Settings>);
+
+fn write_backs(op_name: &'static str, lead: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    let binder = |requests| op(0, op_name, 1, 3, requests);
+    let at_back = chain(&[lead, &binder(2)]);
+    let retried = chain(&[&at_back, &acts(&[r#"unknown(0, "lost")"#]), &binder(1)]);
+    let name = |what: &str| -> &'static str { format!("{op_name}{what}").leak() };
+    let committed = acts(&[r#"unknown(0, "commit")"#]);
+    let held = acts(&[r#"unknown(0, "hold")"#, "deliver"]);
+    let bumped = acts(&["bump(1)", "request(0)"]);
+    vec![
+        (name("BackUnknownCommitted"), chain(&[&at_back, &committed])),
+        (
+            name("BackUnknownLost"),
+            chain(&[&at_back, &acts(&[r#"unknown(0, "lost")"#])]),
+        ),
+        (name("BackHeldDelivered"), chain(&[&at_back, &held])),
+        (
+            name("BackHeldRefused"),
+            chain(&[
+                &at_back,
+                &acts(&[r#"unknown(0, "hold")"#, "bump(1)", "deliver"]),
+            ]),
+        ),
+        (name("BackRefusedAfterBump"), chain(&[&at_back, &bumped])),
+        (
+            name("RetryBackUnknownCommitted"),
+            chain(&[&retried, &committed]),
+        ),
+        (name("RetryBackHeldDelivered"), chain(&[&retried, &held])),
+        (
+            name("RetryBackRefusedAfterBump"),
+            chain(&[&retried, &bumped]),
+        ),
+    ]
+}
+
+static WRITE_BACKS: LazyLock<Vec<(&'static str, Vec<String>)>> = LazyLock::new(|| {
+    let reserved = reserve(0, 1, 3);
+    let attached = chain(&[
+        &reserved,
+        &op(0, "record", 1, 3, 3),
+        &acts(&["attachEnds(1, 3, true)"]),
+    ]);
+    let mut recipes = write_backs("record", &reserved);
+    recipes.extend(write_backs("enroll", &attached));
+    recipes
+});
 
 static REPLAY: LazyLock<Vec<ReplayRecipe>> = LazyLock::new(|| {
     let record = op(0, "record", 1, 3, 3);
@@ -195,6 +240,9 @@ static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     let replays = REPLAY
         .iter()
         .map(|(name, recipe, instance)| row("replay", name, recipe, *instance));
+    let write_backs = WRITE_BACKS
+        .iter()
+        .map(|(name, recipe)| row("replay", name, recipe, Some(&*S2E)));
     // Seeds 5b03, 5b33 and 5b34 repeat the states of 5b00, 5b30 and 5b31.
     let seeded = [
         (
@@ -220,7 +268,11 @@ static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             recipe: Vec::new(),
         })
     });
-    runs.chain(recipes).chain(replays).chain(seeded).collect()
+    runs.chain(recipes)
+        .chain(replays)
+        .chain(write_backs)
+        .chain(seeded)
+        .collect()
 });
 
 impl Spec {
