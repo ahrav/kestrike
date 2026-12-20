@@ -7,6 +7,7 @@
       "quint/session.qnt": "1f9be188ed7f3906c001d8d31a7858a497e6644c"
     }
   },
+  "note": "Each of 27 rows keeps the two-state log it was recorded with and holds the native runner's refusal of that log: `run-reach-witnessHello`, `run-reach-witnessStaleHello`, `run-reach-witnessChallenge`, `run-reach-witnessChallengeMismatch`, `run-reach-witnessChallengeStale`, `run-reach-witnessOwnerActivation`, `run-reach-witnessConfirmMismatch`, `run-reach-witnessConfirmRepeat`, `run-reach-witnessConfirmStale`, `run-reach-witnessReadyRepeat`, `run-reach-witnessReadyBehindRepeat`, `run-reach-witnessClientActivation`, `run-reach-witnessReadyMismatch`, `run-reach-witnessOwnerData`, `run-reach-witnessClientData`, `run-reach-witnessStaleData`, `run-reach-witnessOwnerStaleData`, `run-reach-witnessReplacement`, `run-reach-witnessDisplacement`, `run-reach-witnessPendingDisplaced`, `run-reach-witnessRestart`, `run-reach-witnessDisplacedRestart`, `run-reach-witnessLose`, `run-reach-witnessDuplicate`, `run-reach-witnessReopen`, `run-reach-witnessReopenWindow` and `run-reach-witnessAllActive`. The record is that of the Python runner quint/check.py at commit 7592e8ab22ec6810fe3fce64e2ad1d23224842c1 and is not regenerated. Each of the 27 rows was recorded as a pass of its log, exit 0 with one result of trace 2, because a reach case declared no trace length. A reach case now holds the states of its witness's shortest trace as a floor, and the judge refuses a trace of fewer states. `run-reach-witnessReboot` and `run-reach-witnessRekey` keep their passes: the shortest trace to each of those two witnesses holds two states.",
   "family": "session",
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
@@ -512,9 +513,9 @@
       "names": [
         "reach-witnessHello"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessHello\nPASS reach-witnessHello\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessHello\n",
+      "stderr": "quint-check: reach-witnessHello: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2\n",
       "files": {
         "reach-witnessHello/": "",
         "reach-witnessHello/case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4",
@@ -527,51 +528,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessHello",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessHello/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessHello",
+          "reason": "reach-witnessHello: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -586,9 +548,9 @@
       "names": [
         "reach-witnessStaleHello"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleHello\nPASS reach-witnessStaleHello\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleHello\n",
+      "stderr": "quint-check: reach-witnessStaleHello: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2\n",
       "files": {
         "reach-witnessStaleHello/": "",
         "reach-witnessStaleHello/case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6",
@@ -601,51 +563,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessStaleHello",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessStaleHello/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessStaleHello",
+          "reason": "reach-witnessStaleHello: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -660,9 +583,9 @@
       "names": [
         "reach-witnessChallenge"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallenge\nPASS reach-witnessChallenge\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallenge\n",
+      "stderr": "quint-check: reach-witnessChallenge: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 3 < N <= 2\n",
       "files": {
         "reach-witnessChallenge/": "",
         "reach-witnessChallenge/case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781",
@@ -675,51 +598,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessChallenge",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessChallenge/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessChallenge",
+          "reason": "reach-witnessChallenge: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 3 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -734,9 +618,9 @@
       "names": [
         "reach-witnessChallengeMismatch"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeMismatch\nPASS reach-witnessChallengeMismatch\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeMismatch\n",
+      "stderr": "quint-check: reach-witnessChallengeMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2\n",
       "files": {
         "reach-witnessChallengeMismatch/": "",
         "reach-witnessChallengeMismatch/case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d",
@@ -749,51 +633,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessChallengeMismatch",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessChallengeMismatch/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessChallengeMismatch",
+          "reason": "reach-witnessChallengeMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -808,9 +653,9 @@
       "names": [
         "reach-witnessChallengeStale"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeStale\nPASS reach-witnessChallengeStale\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeStale\n",
+      "stderr": "quint-check: reach-witnessChallengeStale: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2\n",
       "files": {
         "reach-witnessChallengeStale/": "",
         "reach-witnessChallengeStale/case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e",
@@ -823,51 +668,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessChallengeStale",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessChallengeStale/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessChallengeStale",
+          "reason": "reach-witnessChallengeStale: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -882,9 +688,9 @@
       "names": [
         "reach-witnessOwnerActivation"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerActivation\nPASS reach-witnessOwnerActivation\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerActivation\n",
+      "stderr": "quint-check: reach-witnessOwnerActivation: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2\n",
       "files": {
         "reach-witnessOwnerActivation/": "",
         "reach-witnessOwnerActivation/case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332",
@@ -897,51 +703,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessOwnerActivation",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessOwnerActivation/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessOwnerActivation",
+          "reason": "reach-witnessOwnerActivation: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 4 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -956,9 +723,9 @@
       "names": [
         "reach-witnessConfirmMismatch"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmMismatch\nPASS reach-witnessConfirmMismatch\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmMismatch\n",
+      "stderr": "quint-check: reach-witnessConfirmMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2\n",
       "files": {
         "reach-witnessConfirmMismatch/": "",
         "reach-witnessConfirmMismatch/case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149",
@@ -971,51 +738,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessConfirmMismatch",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessConfirmMismatch/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessConfirmMismatch",
+          "reason": "reach-witnessConfirmMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1030,9 +758,9 @@
       "names": [
         "reach-witnessConfirmRepeat"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmRepeat\nPASS reach-witnessConfirmRepeat\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmRepeat\n",
+      "stderr": "quint-check: reach-witnessConfirmRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessConfirmRepeat/": "",
         "reach-witnessConfirmRepeat/case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d",
@@ -1045,51 +773,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessConfirmRepeat",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessConfirmRepeat/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessConfirmRepeat",
+          "reason": "reach-witnessConfirmRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1104,9 +793,9 @@
       "names": [
         "reach-witnessConfirmStale"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmStale\nPASS reach-witnessConfirmStale\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmStale\n",
+      "stderr": "quint-check: reach-witnessConfirmStale: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessConfirmStale/": "",
         "reach-witnessConfirmStale/case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76",
@@ -1119,51 +808,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessConfirmStale",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessConfirmStale/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessConfirmStale",
+          "reason": "reach-witnessConfirmStale: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1178,9 +828,9 @@
       "names": [
         "reach-witnessReadyRepeat"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyRepeat\nPASS reach-witnessReadyRepeat\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyRepeat\n",
+      "stderr": "quint-check: reach-witnessReadyRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2\n",
       "files": {
         "reach-witnessReadyRepeat/": "",
         "reach-witnessReadyRepeat/case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f",
@@ -1193,51 +843,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReadyRepeat",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReadyRepeat/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReadyRepeat",
+          "reason": "reach-witnessReadyRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1252,9 +863,9 @@
       "names": [
         "reach-witnessReadyBehindRepeat"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyBehindRepeat\nPASS reach-witnessReadyBehindRepeat\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyBehindRepeat\n",
+      "stderr": "quint-check: reach-witnessReadyBehindRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessReadyBehindRepeat/": "",
         "reach-witnessReadyBehindRepeat/case.qnt": "6d83cda3637c63856b1fd81450c9ed9e463a09f99a91b95ae3903b5fae8b3fd9",
@@ -1267,51 +878,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReadyBehindRepeat",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReadyBehindRepeat/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "6d83cda3637c63856b1fd81450c9ed9e463a09f99a91b95ae3903b5fae8b3fd9"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReadyBehindRepeat",
+          "reason": "reach-witnessReadyBehindRepeat: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1326,9 +898,9 @@
       "names": [
         "reach-witnessClientActivation"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientActivation\nPASS reach-witnessClientActivation\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientActivation\n",
+      "stderr": "quint-check: reach-witnessClientActivation: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 5 < N <= 2\n",
       "files": {
         "reach-witnessClientActivation/": "",
         "reach-witnessClientActivation/case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0",
@@ -1341,51 +913,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessClientActivation",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessClientActivation/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessClientActivation",
+          "reason": "reach-witnessClientActivation: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 5 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1400,9 +933,9 @@
       "names": [
         "reach-witnessReadyMismatch"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyMismatch\nPASS reach-witnessReadyMismatch\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyMismatch\n",
+      "stderr": "quint-check: reach-witnessReadyMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessReadyMismatch/": "",
         "reach-witnessReadyMismatch/case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9",
@@ -1415,51 +948,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReadyMismatch",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReadyMismatch/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReadyMismatch",
+          "reason": "reach-witnessReadyMismatch: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1474,9 +968,9 @@
       "names": [
         "reach-witnessOwnerData"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerData\nPASS reach-witnessOwnerData\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerData\n",
+      "stderr": "quint-check: reach-witnessOwnerData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2\n",
       "files": {
         "reach-witnessOwnerData/": "",
         "reach-witnessOwnerData/case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a",
@@ -1489,51 +983,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessOwnerData",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessOwnerData/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessOwnerData",
+          "reason": "reach-witnessOwnerData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1548,9 +1003,9 @@
       "names": [
         "reach-witnessClientData"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientData\nPASS reach-witnessClientData\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientData\n",
+      "stderr": "quint-check: reach-witnessClientData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2\n",
       "files": {
         "reach-witnessClientData/": "",
         "reach-witnessClientData/case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063",
@@ -1563,51 +1018,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessClientData",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessClientData/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessClientData",
+          "reason": "reach-witnessClientData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 7 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1622,9 +1038,9 @@
       "names": [
         "reach-witnessStaleData"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleData\nPASS reach-witnessStaleData\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleData\n",
+      "stderr": "quint-check: reach-witnessStaleData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessStaleData/": "",
         "reach-witnessStaleData/case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18",
@@ -1637,51 +1053,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessStaleData",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessStaleData/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessStaleData",
+          "reason": "reach-witnessStaleData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1696,9 +1073,9 @@
       "names": [
         "reach-witnessOwnerStaleData"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerStaleData\nPASS reach-witnessOwnerStaleData\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerStaleData\n",
+      "stderr": "quint-check: reach-witnessOwnerStaleData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2\n",
       "files": {
         "reach-witnessOwnerStaleData/": "",
         "reach-witnessOwnerStaleData/case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e",
@@ -1711,51 +1088,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessOwnerStaleData",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessOwnerStaleData/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessOwnerStaleData",
+          "reason": "reach-witnessOwnerStaleData: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1770,9 +1108,9 @@
       "names": [
         "reach-witnessReplacement"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReplacement\nPASS reach-witnessReplacement\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReplacement\n",
+      "stderr": "quint-check: reach-witnessReplacement: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 9 < N <= 2\n",
       "files": {
         "reach-witnessReplacement/": "",
         "reach-witnessReplacement/case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3",
@@ -1785,51 +1123,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReplacement",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReplacement/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReplacement",
+          "reason": "reach-witnessReplacement: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 9 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1844,9 +1143,9 @@
       "names": [
         "reach-witnessDisplacement"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacement\nPASS reach-witnessDisplacement\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacement\n",
+      "stderr": "quint-check: reach-witnessDisplacement: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 10 < N <= 2\n",
       "files": {
         "reach-witnessDisplacement/": "",
         "reach-witnessDisplacement/case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110",
@@ -1859,51 +1158,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessDisplacement",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessDisplacement/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessDisplacement",
+          "reason": "reach-witnessDisplacement: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 10 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1918,9 +1178,9 @@
       "names": [
         "reach-witnessPendingDisplaced"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessPendingDisplaced\nPASS reach-witnessPendingDisplaced\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessPendingDisplaced\n",
+      "stderr": "quint-check: reach-witnessPendingDisplaced: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 5 < N <= 2\n",
       "files": {
         "reach-witnessPendingDisplaced/": "",
         "reach-witnessPendingDisplaced/case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184",
@@ -1933,51 +1193,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessPendingDisplaced",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessPendingDisplaced/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessPendingDisplaced",
+          "reason": "reach-witnessPendingDisplaced: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 5 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -1992,9 +1213,9 @@
       "names": [
         "reach-witnessRestart"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessRestart\nPASS reach-witnessRestart\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessRestart\n",
+      "stderr": "quint-check: reach-witnessRestart: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2\n",
       "files": {
         "reach-witnessRestart/": "",
         "reach-witnessRestart/case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae",
@@ -2007,51 +1228,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessRestart",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessRestart/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessRestart",
+          "reason": "reach-witnessRestart: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2066,9 +1248,9 @@
       "names": [
         "reach-witnessDisplacedRestart"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacedRestart\nPASS reach-witnessDisplacedRestart\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacedRestart\n",
+      "stderr": "quint-check: reach-witnessDisplacedRestart: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2\n",
       "files": {
         "reach-witnessDisplacedRestart/": "",
         "reach-witnessDisplacedRestart/case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380",
@@ -2081,51 +1263,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessDisplacedRestart",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessDisplacedRestart/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessDisplacedRestart",
+          "reason": "reach-witnessDisplacedRestart: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2140,9 +1283,9 @@
       "names": [
         "reach-witnessLose"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessLose\nPASS reach-witnessLose\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessLose\n",
+      "stderr": "quint-check: reach-witnessLose: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2\n",
       "files": {
         "reach-witnessLose/": "",
         "reach-witnessLose/case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4",
@@ -2155,51 +1298,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessLose",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessLose/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessLose",
+          "reason": "reach-witnessLose: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2214,9 +1318,9 @@
       "names": [
         "reach-witnessDuplicate"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDuplicate\nPASS reach-witnessDuplicate\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDuplicate\n",
+      "stderr": "quint-check: reach-witnessDuplicate: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2\n",
       "files": {
         "reach-witnessDuplicate/": "",
         "reach-witnessDuplicate/case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d",
@@ -2229,51 +1333,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessDuplicate",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessDuplicate/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessDuplicate",
+          "reason": "reach-witnessDuplicate: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 2 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2436,9 +1501,9 @@
       "names": [
         "reach-witnessReopen"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopen\nPASS reach-witnessReopen\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopen\n",
+      "stderr": "quint-check: reach-witnessReopen: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2\n",
       "files": {
         "reach-witnessReopen/": "",
         "reach-witnessReopen/case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51",
@@ -2451,51 +1516,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReopen",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReopen/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReopen",
+          "reason": "reach-witnessReopen: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 6 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2510,9 +1536,9 @@
       "names": [
         "reach-witnessReopenWindow"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopenWindow\nPASS reach-witnessReopenWindow\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopenWindow\n",
+      "stderr": "quint-check: reach-witnessReopenWindow: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 9 < N <= 2\n",
       "files": {
         "reach-witnessReopenWindow/": "",
         "reach-witnessReopenWindow/case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d",
@@ -2525,51 +1551,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessReopenWindow",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessReopenWindow/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessReopenWindow",
+          "reason": "reach-witnessReopenWindow: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 9 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2584,9 +1571,9 @@
       "names": [
         "reach-witnessAllActive"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessAllActive\nPASS reach-witnessAllActive\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessAllActive\n",
+      "stderr": "quint-check: reach-witnessAllActive: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2\n",
       "files": {
         "reach-witnessAllActive/": "",
         "reach-witnessAllActive/case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d",
@@ -2599,51 +1586,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "reach-witnessAllActive",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "q1case",
-              "--backend",
-              "tlc",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--tlc-config",
-              "{dir}/out/reach-witnessAllActive/tlc.json",
-              "--invariant",
-              "unreached"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "CLIENTS": "Set(\"c1\", \"c2\")",
-              "BOOTS": "2",
-              "REKEYS": "1",
-              "FAULTS": "2",
-              "CAP_TO_OWNER": "2",
-              "CAP_TO_CLIENT": "1",
-              "COPIES": "2",
-              "REPEATS": "2"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "session.qnt": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4",
-              "case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "reach-witnessAllActive",
+          "reason": "reach-witnessAllActive: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in order with 11 < N <= 2"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null

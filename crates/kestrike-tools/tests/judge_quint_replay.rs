@@ -4459,6 +4459,9 @@ fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
     );
 }
 
+/// `at_declared_length` gives each case of the fixture whose log the tool refuses by its length a log of
+/// the length the case declares: its `trace`, or for a case that declares an `after` at or above the
+/// log's states, one state more than that `after`.
 fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
     static HEADER: OnceLock<regex::Regex> = OnceLock::new();
     let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
@@ -4468,13 +4471,20 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
     let mut document = document.clone();
     let fixture = &mut document.fixture;
     let mut moved = Vec::new();
+    let count = |length: &Integer| -> usize {
+        let length = length.to_string().parse();
+        length.expect("a trace length counts")
+    };
     for case in &cases {
         let f = case.fields();
-        let Some(trace) = &f.trace else { continue };
-        let declared: usize = trace.to_string().parse().expect("a trace length counts");
+        let declared = match (&f.trace, &f.after) {
+            (Some(trace), _) => count(trace),
+            (None, Some(after)) => count(after) + 1,
+            (None, None) => continue,
+        };
         let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
             assert!(
-                born().made(&f.name).is_some(),
+                f.trace.is_none() || born().made(&f.name).is_some(),
                 "the fixture holds {}",
                 f.name
             );
@@ -4483,7 +4493,7 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
         let held = log.lines().filter(|l| header.is_match(l)).count();
-        if held == declared {
+        if held == declared || (f.trace.is_none() && held > declared) {
             continue;
         }
         let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
@@ -4594,11 +4604,22 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
         || {
             let frozen = recorded();
             let (document, moved) = at_declared_length(&frozen);
-            assert_eq!(moved.len(), 161, "{moved:?}");
-            for (name, held, declared) in &moved {
+            let floored = |(name, ..): &(String, usize, usize)| name.starts_with("reach-");
+            let (reaches, twins): (Vec<_>, Vec<_>) = moved.iter().cloned().partition(floored);
+            assert_eq!(twins.len(), 161, "{twins:?}");
+            for (name, held, declared) in &twins {
                 let twin = name.ends_with("-reached") && *held == 4;
                 assert!(twin, "{name}: {held} and {declared}");
             }
+            // The fixture's log of a session reach case holds four states, so each such case whose
+            // recorded shortest trace holds more moves to that trace.
+            let longer: Vec<_> = crate::quint_family_cli::least_traces()
+                .into_iter()
+                .filter(|(_, least)| *least > 4)
+                .map(|(witness, least)| (format!("reach-{witness}"), 4, least))
+                .collect();
+            assert_eq!(longer.len(), 23);
+            assert_eq!(reaches, longer);
             let mut shortened: Vec<_> = moved
                 .iter()
                 .filter(|(_, held, declared)| declared < held)
