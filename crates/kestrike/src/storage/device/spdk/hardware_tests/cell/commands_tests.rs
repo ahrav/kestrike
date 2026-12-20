@@ -20281,51 +20281,60 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
     }
 }
 
-/// A caller's publisher takes the place of the check's own publication. The check hands it the state directory,
-/// the record's name and the bytes it would have written, as a replacing write, writes no entry under the final
-/// name, and prints and exits as a check with no publisher does. The publisher's error is the publication's:
-/// exit 1 and no `RESULT`. A publisher serves the one call it is handed to, so the next check with none writes
-/// its entry itself.
+/// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm.
+/// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
+/// write, writes no entry under the final name, and prints and exits as a check with no publisher does. The
+/// publisher's error is the publication's: exit 1 and no `RESULT`. A publisher serves the one call it is handed
+/// to, so the next check with none writes its entry itself.
 #[test]
 fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
  {
-    let cell = Cell::new(Opened::Warm);
-    let mut mem = Mem::new();
-    assert_eq!(cell.fill(&mut mem), 0);
-    let name = record_name("check", 1);
-    let entry = || state::read(cell.dir(), &name).unwrap();
-    let mut handed = Vec::new();
-    let mut hold = |dir: &Path, name: &str, report: &[u8], form: Put| {
-        handed.push((dir.to_owned(), name.to_owned(), report.to_vec(), form));
-        Ok(())
-    };
-    let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
-    assert_eq!(entry(), None, "no entry stands under the final name");
-    let mut refuse = |_: &Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
-        Err(std::io::ErrorKind::PermissionDenied.into())
-    };
-    let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
-    assert_eq!(exit, 1, "a publisher's error is the publication's: {out}");
-    assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{out}");
-    assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{out}");
-    assert_eq!(
-        entry(),
-        None,
-        "a refused publication writes no entry either"
-    );
-    let own = cell.check(&seen("b1", true), Some(&mut mem));
-    assert_eq!(own.0, 0, "{}", own.1);
-    assert_eq!(
-        held, own,
-        "the exit, RESULT and CLOCK are those of a check with no publisher"
-    );
-    let written = entry().expect("the next check, with no publisher, writes its entry itself");
-    let dir = cell.exercise.base.state.clone();
-    assert_eq!(
-        handed,
-        [(dir, name.clone(), written.into_bytes(), Put::Replacing)],
-        "one call, with the directory, the name and the bytes that the check writes under it"
-    );
+    for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        cell.exercise.arm = arm;
+        let arm = arm.word();
+        let name = record_name("check", 1);
+        let entry = || state::read(cell.dir(), &name).unwrap();
+        let mut handed = Vec::new();
+        let mut hold = |dir: &Path, name: &str, report: &[u8], form: Put| {
+            handed.push((dir.to_owned(), name.to_owned(), report.to_vec(), form));
+            Ok(())
+        };
+        let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+        assert_eq!(entry(), None, "{arm}: no entry stands under the final name");
+        let mut refuse = |_: &Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
+        assert_eq!(
+            exit, 1,
+            "{arm}: a publisher's error is the publication's: {out}"
+        );
+        assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(
+            entry(),
+            None,
+            "{arm}: a refused publication writes no entry either"
+        );
+        let own = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(own.0, 0, "{arm}: {}", own.1);
+        assert_eq!(
+            held, own,
+            "{arm}: the exit, RESULT and CLOCK are those of a check with no publisher"
+        );
+        let written = entry().expect("the next check, with no publisher, writes its entry itself");
+        let report: Value = serde_json::from_str(written.trim_end()).unwrap();
+        assert_eq!(report["arm"], arm, "{report}");
+        let dir = cell.exercise.base.state.clone();
+        assert_eq!(
+            handed,
+            [(dir, name.clone(), written.into_bytes(), Put::Replacing)],
+            "{arm}: one call, with the directory, the name and the bytes that the check writes under it"
+        );
+    }
 }
 
 #[test]

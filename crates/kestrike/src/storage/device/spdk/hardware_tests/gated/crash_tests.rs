@@ -1896,7 +1896,9 @@ fn a_check_behind_a_standing_exit_above_0_publishes_no_report_and_leaves_an_earl
 
 /// A check that passes the standing lines through publishes the standing report once, behind its own judgment:
 /// no entry stands under the report's name between the two judgments, and behind the command the name holds
-/// the bytes that the cell's check builds for the start and the printed `RESULT`.
+/// the bytes that the cell's check builds for the start and the printed `RESULT`. That publication replaces a
+/// regular file that stands under the name: a second check, between whose standing check and judgment another
+/// report takes the name, leaves its own report there.
 #[test]
 fn a_check_that_passes_the_standing_lines_through_publishes_the_standing_bytes_behind_its_judgment()
 {
@@ -1906,11 +1908,21 @@ fn a_check_that_passes_the_standing_lines_through_publishes_the_standing_bytes_b
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let (first, (filled, ((exit, out), stood), published), _) =
+    let name = record_name("check", 1);
+    // A report of this exercise and start that states no result, which no check of the start publishes.
+    let plant = commands::check_report(exercise, 1, &Value::Null, 0);
+    let (first, (filled, ((exit, out), stood), published, again), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
             let filled = fill(exercise, &given);
             let checked = stood_under(dir, 1, || check(exercise));
-            (filled, checked, standing_under(dir, 1))
+            let published = standing_under(dir, 1);
+            let planted = Cell::new(false);
+            let again = check_behind(exercise, || {
+                state::publish(dir, &name, plant.as_bytes()).unwrap();
+                planted.set(true);
+            });
+            let behind = (again, planted.get(), standing_under(dir, 1));
+            (filled, checked, published, behind)
         });
     assert_eq!(
         (first.open, &first.stopped, filled),
@@ -1928,6 +1940,24 @@ fn a_check_that_passes_the_standing_lines_through_publishes_the_standing_bytes_b
         published.as_deref(),
         Some(built.as_str()),
         "behind the command the name holds the standing report's bytes as the cell's check builds them"
+    );
+    let ((exit, out), planted, replaced) = again;
+    assert!(
+        planted,
+        "premise: the file took the report's name behind the second standing check"
+    );
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (exit, result["ok"].as_bool()),
+        (0, Some(true)),
+        "the second check: the file under the report's name is no input of its judgment: {out}"
+    );
+    let built = commands::check_report(exercise, 1, &result, 0);
+    assert_ne!(built, plant, "premise: the planted file holds other bytes");
+    assert_eq!(
+        replaced.as_deref(),
+        Some(built.as_str()),
+        "the second check's one publication replaces the file that took the report's name"
     );
 }
 
