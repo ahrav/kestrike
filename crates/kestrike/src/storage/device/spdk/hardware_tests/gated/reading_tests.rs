@@ -9616,6 +9616,12 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
             false,
         ),
         (
+            "a later write of the range that the driver refused",
+            at,
+            vec![held(at), write(2, at, &new), refused(2)],
+            false,
+        ),
+        (
             "the write with no terminal, inside the root area",
             2 * UNIT,
             vec![held(2 * UNIT)],
