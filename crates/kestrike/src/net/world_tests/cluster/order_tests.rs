@@ -17,6 +17,7 @@ use std::cell::RefCell;
 
 use crate::oracle::Obligation;
 use crate::sim::choice::{Candidate, Chooser, Domain};
+use crate::sim::stratify::Stratified;
 use crate::sim::trace::{Event, Outcome, Terminal};
 use crate::sim::turn::{End, Hook, Turn};
 
@@ -806,4 +807,33 @@ fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
     caught_as_drawn_and_idle_once_diverted(3, 7);
+}
+
+/// The depth-3 control from one root under both selections. The drawn
+/// selection, uniform among the runnable candidates, ends the run with no
+/// effect; the two-stage selection of [`Stratified`], which draws a class
+/// of events and then one of its candidates, forms the plant's orders from
+/// the same root and the run is caught under the foreign-bytes rule. Each
+/// forced selection is on the tape as a decision, so the caught run's tape
+/// replays to the same ending with no hook.
+#[test]
+fn a_class_first_run_is_caught_where_the_drawn_run_is_idle_and_replays_with_no_hook() {
+    const ROOT: u64 = 41;
+    let (drawn, _) = witnessed(3, ROOT, None);
+    assert_eq!(
+        (drawn.acted, drawn.report.end, drawn.failure.clone()),
+        (false, End::Done, Some(Failure::Unsuccessful(NO_EFFECT)))
+    );
+    let shape = control(3);
+    let (_, topology, _) = drawn_at(shape, ROOT);
+    let witness = Witness::new(topology.hot % topology.owners, topology.hot, None);
+    let profile = profile_at(shape, ROOT);
+    let chooser = profile.recorder(&super::sites());
+    let mut hook = Stratified::new(ROOT, witness);
+    let caught = run(chooser, &profile, shape, LIMITS, &mut hook);
+    let witness = hook.into_inner();
+    assert!(caught.acted);
+    assert_eq!(caught.failure, Some(FOREIGN));
+    assert_eq!(witness.turns, caught.report.turn_count);
+    assert_eq!(ending(&replayed(3, ROOT, witness.tape)), ending(&caught));
 }

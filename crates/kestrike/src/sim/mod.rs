@@ -11,6 +11,8 @@
 //! drives the shard simulation's stale and unrecorded attach arms.
 //! `chaos` holds the macro production code asks a seeded chaos point
 //! through, and in test builds the points' catalog and decisions.
+//! `stratify` holds a hook that forces each turn's selection to a class
+//! of the runnable events first and one of its candidates second.
 
 #[cfg_attr(
     not(test),
@@ -105,6 +107,12 @@ pub(crate) mod round;
 
 #[cfg(test)]
 pub(crate) mod round_tests;
+
+#[cfg(test)]
+pub(crate) mod stratify;
+
+#[cfg(test)]
+pub(crate) mod stratify_tests;
 
 #[cfg(test)]
 pub(crate) mod trace;
