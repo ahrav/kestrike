@@ -123,8 +123,9 @@ impl Delayed {
         Self::parse(&text).ok_or_else(|| format!("{name} is no record of a delay"))
     }
 
-    /// The reading of the wall clock from which no command of the delay is held: the end plus the latency.
-    /// `None` where the sum passes `u64`.
+    /// The end plus the latency: the instant from which the delay's own statement holds no command. A command
+    /// that waits for it reads the host's wall clock against it and observes no completion. `None` where the
+    /// sum passes `u64`.
     pub(crate) fn quiet_us(&self) -> Option<u64> {
         self.end_us.checked_add(self.latency_ms.checked_mul(1_000)?)
     }

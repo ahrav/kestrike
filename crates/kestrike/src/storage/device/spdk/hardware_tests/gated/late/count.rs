@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::super::MIN_FIS_TIMEOUT_US;
 use super::super::super::cell::commands::Var;
+use super::super::super::{CONFIG, MIN_FIS_TIMEOUT_US};
 use crate::storage::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, Fenced, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
@@ -29,10 +29,11 @@ use crate::storage::{
 /// The variable of the driver's I/O timeout, in microseconds: the one the driver's fault cases read.
 pub(crate) const TIMEOUT: &str = "KESTRIKE_FIS_TIMEOUT_US";
 
-/// The largest I/O timeout [`timeout`] admits, in microseconds: the cell's standing one. The driver takes any
-/// positive value and its tick conversion checks no range, so a larger value could start the driver with
-/// another timeout than the record states.
-pub(crate) const CEILING_US: u64 = 30_000_000;
+/// The largest I/O timeout [`timeout`] admits, in microseconds: the cell's standing one, read from the
+/// configuration that the cell's rig requests for every depth. The driver takes any positive value and its tick
+/// conversion checks no range, so a larger value could start the driver with another timeout than the record
+/// states.
+pub(crate) const CEILING_US: u64 = CONFIG.timeout_io_us;
 
 /// `timeout` reads [`TIMEOUT`] for a `start` and its owner. An unset or empty variable gives no timeout: a
 /// gated owner that was not given `late` then starts its driver through the device rig's own adapter, and one

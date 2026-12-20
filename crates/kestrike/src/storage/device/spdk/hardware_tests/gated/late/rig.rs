@@ -217,7 +217,11 @@ pub(crate) fn boot_micros() -> Micros {
 /// The adapter of a tenure under a timeout that keeps the counts: its drivers read the SPDK driver's own count of
 /// timeout reports and the boot clock.
 pub(crate) fn kept<'l>(start: Start, counts: Rc<Counts>) -> Kept<Start, SpdkDisk<'l>> {
-    // SAFETY: `SpdkDisk::timeouts` copies two counters of the driver's staging and changes nothing of its queue.
+    // SAFETY: `SpdkDisk::timeouts` copies the driver's count of timeout reports and the last `(qpair, command
+    // ID)` it reported out of the driver's staging, and the reader returns the count alone. The copy submits,
+    // picks, services, admits and stops nothing and neither moves nor replaces the driver, so the driver's queue
+    // and its stop state stand as they stood. Its one panic is for a driver whose slots are gone, and the slots
+    // live until the driver detaches, which consumes the driver.
     unsafe { Kept::over(start, boot_micros(), |disk| disk.timeouts().0, counts) }
 }
 

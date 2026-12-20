@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, content, key_bytes};
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -2494,12 +2494,20 @@ fn a_read_refused_at_its_integrity_check_takes_the_judged_error_form_behind_late
             ended(Fetched::Complete, late),
             (Outcome::Hit, Some((0, vec![7])))
         );
-        let (gapped, _) = ops::ended((Fetched::Complete, late), (false, false), vec![7]);
+        let whole = |(outcome, verified): (Outcome, Option<Verified>)| {
+            let verified = verified.map(|verified| (verified.version, verified.bytes));
+            (outcome, verified)
+        };
+        let gapped = ops::ended((Fetched::Complete, late), (false, false), vec![7]);
         let over = ops::ended((Fetched::Complete, late), (true, true), vec![7]);
-        assert_eq!(gapped, Outcome::Error);
         assert_eq!(
-            (over.0, over.1.map(|verified| verified.bytes)),
-            (Outcome::Error, Some(vec![])),
+            whole(gapped),
+            (Outcome::Error, None),
+            "a hit whose fragments came out of order stays a bare error, with no verified body"
+        );
+        assert_eq!(
+            whole(over),
+            (Outcome::Error, Some((0, vec![]))),
             "a hit past the caps keeps its judged-error form"
         );
     }

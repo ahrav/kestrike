@@ -1418,8 +1418,9 @@ fn recordless(start: u64, instant: Instant) -> String {
 /// none: the interrupted start's owner left no record, [`late::unstated`] names a reason, or the record is at
 /// odds with the start's open record or with itself, since it states another session than the open record's
 /// or more acts owed than acknowledged. The last two name a disagreement and an impossible count; a record
-/// that agrees with itself is read as the owner's. It returns `None`
-/// for a start that was armed with another instant or with none; [`unreached`] rules such a cycle whole.
+/// that agrees with itself is read as the owner's. It returns `None` for a start that was armed with another
+/// instant or with none: for such a cycle [`ruled`] asks [`unreached`] for the instant's precondition among its
+/// rules on the records, and holds the two counts of missed fills and the judgments apart from it.
 fn unrecorded(interrupted: &Interrupted) -> Option<String> {
     if interrupted.instant() != Some(Instant::Late) {
         return None;
