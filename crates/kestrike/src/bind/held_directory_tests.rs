@@ -577,6 +577,93 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
 }
 
 #[test]
+fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    use std::io::Read;
+
+    use super::held_directory::PINNED;
+    let mut seen = Vec::new();
+    for pinned_fifo in [true, false] {
+        let dir = scratch("replaced");
+        let (record, other) = (dir.join("record"), dir.join("other"));
+        match pinned_fifo {
+            true => super::fixture::make_fifo(&record),
+            false => fs::write(&record, b"the pinned file").unwrap(),
+        }
+        fs::write(&other, b"the new file").unwrap();
+        let held = HeldDirectory::open(&dir).unwrap();
+        let (from, to) = (other.clone(), record.clone());
+        PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
+        let mut opened = None;
+        let new_opened = super::fixture::data_opened(&other, || {
+            opened = Some(held.regular(OsStr::new("record"), false));
+        });
+        let read = opened
+            .unwrap()
+            .map_err(|error| error.kind())
+            .map(|mut file| {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+        let named = fs::read(&record).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((pinned_fifo, read, new_opened, named));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                Err(ErrorKind::InvalidData),
+                false,
+                b"the new file".to_vec()
+            ),
+            (
+                false,
+                Ok(b"the pinned file".to_vec()),
+                false,
+                b"the new file".to_vec()
+            ),
+        ],
+        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+    );
+}
+
+#[test]
+fn a_reopen_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
+    use super::held_directory::{INTERRUPTED, PINNED};
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for write in [false, true] {
+        for (scripted, answer) in [
+            (0, Ok(())),
+            (8, Ok(())),
+            (9, interrupted),
+            (12, interrupted),
+        ] {
+            let dir = scratch("interrupted-reopen");
+            fs::write(dir.join("record"), b"kept").unwrap();
+            let held = HeldDirectory::open(&dir).unwrap();
+            PINNED.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+            let opened = held
+                .regular(OsStr::new("record"), write)
+                .map(drop)
+                .map_err(|error| (error.kind(), error.raw_os_error()));
+            let made = scripted - INTERRUPTED.replace(0);
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((write, scripted, opened, made));
+            expected.push((write, scripted, answer, scripted.min(9)));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(a write open, the reopen's attempts scripted to end with EINTR, the open's answer, the interrupted \
+         attempts the reopen made)"
+    );
+}
+
+#[test]
 fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_errors() {
     use super::mappings::Mappings;
     let dir = scratch("regular");
@@ -628,7 +715,7 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             }
             _ => super::fixture::data_opened(&at, &mut act),
         };
-        seen.push((name, write, opened && name != "record", answers));
+        seen.push((name, write, opened, answers));
     }
     fs::remove_dir_all(&dir).unwrap();
     let all = |answer: Result<(), &str>, write: bool| {
@@ -641,8 +728,8 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
     assert_eq!(
         seen,
         [
-            ("record", false, false, all(Ok(()), false)),
-            ("record", true, false, all(Ok(()), true)),
+            ("record", false, true, all(Ok(()), false)),
+            ("record", true, true, all(Ok(()), true)),
             ("absent", false, false, all(Err("NotFound"), false)),
             ("link", false, false, all(Err("FilesystemLoop"), false)),
             ("directory", false, false, all(Err("InvalidData"), false)),
@@ -651,6 +738,6 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             ("fifo", true, false, all(Err("InvalidData"), true)),
             ("socket", false, false, all(Err("InvalidData"), false)),
         ],
-        "(the entry, a write open, a data open of a special file, each reader's answer)"
+        "(the entry, a write open, a data open of the entry, each reader's answer)"
     );
 }
