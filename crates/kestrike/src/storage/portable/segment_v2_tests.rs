@@ -650,19 +650,68 @@ fn scratch_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 /// The directory a case of this file writes in by name admits this user alone, and each directory from the root down to it is one that the suite's check of a scratch base admits, so no other account can lead such a write elsewhere. The mode's assertion reads the nine access bits: a directory made under a base with the set-group bit takes that bit, which grants no account access.
+///
+/// The case judges both by inputs of its own and by none of its runner's: it runs its body in two children of the test executable, each under a file-creation mask of zero, so a directory asked at another mode than 0o700 keeps that mode. The first child's temporary directory is one the case made for others to write, which the check refuses: a `scratch_dir` that took the temporary directory unchecked would stand in it. There the body passes on a directory under another, checked base, or, on a host that gives no fallback base, on `scratch_dir`'s refusal to make one. The second child's temporary directory is the checked base itself, where a directory is made on every host.
 #[test]
 fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
-    let dir = scratch_dir("segment-v2-own");
-    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-    std::fs::remove_dir(&dir).unwrap();
-    assert_eq!(mode, 0o700, "{}", dir.display());
-    let base = dir.parent().unwrap();
-    assert_eq!(
-        crate::scratch::checked(base, crate::bind::fixture::euid()).as_deref(),
-        Ok(base)
+    const CASE: &str = "storage::portable::segment_v2_tests::a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base";
+    /// Set for the child whose temporary directory the check refuses.
+    const REFUSED: &str = "KESTRIKE_SEGMENT_V2_REFUSED_TEMPORARY_DIRECTORY";
+    let euid = crate::bind::fixture::euid();
+    if is_child(CASE) {
+        report(&entered(CASE));
+        let dir = match std::panic::catch_unwind(|| scratch_dir("segment-v2-own")) {
+            Ok(dir) => dir,
+            Err(refusal) => {
+                let said = refusal.downcast_ref::<String>().map_or("", String::as_str);
+                assert!(
+                    std::env::var_os(REFUSED).is_some() && said.starts_with("scratch base "),
+                    "no directory is made only where the temporary directory is refused: {said}"
+                );
+                return;
+            }
+        };
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(mode, 0o700, "{}", dir.display());
+        let base = dir.parent().unwrap();
+        assert_eq!(crate::scratch::checked(base, euid).as_deref(), Ok(base));
+        return;
+    }
+    let base = crate::bind::fixture::temp_base();
+    let refused = crate::scratch::own_dir(&base, "segment-v2-refused", 0o700);
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(
+        crate::scratch::checked(&refused, euid).is_err(),
+        "premise: the check refuses a directory that others can write: {}",
+        refused.display()
     );
+    let under = |temporary: &std::path::Path, marker: &[(&str, &str)]| {
+        let shell = ["-c", r#"umask 0 && exec "$@""#, "sh"];
+        let temporary = temporary.to_str().expect("the scratch base is UTF-8");
+        let env: Vec<(&str, &str)> = [("TMPDIR", temporary)]
+            .into_iter()
+            .chain(marker.iter().copied())
+            .collect();
+        ExactChild::spawn_under("sh", &shell, CASE, &env)
+            .expect("the child starts")
+            .finish(Instant::now() + Duration::from_secs(60))
+    };
+    let outcomes = [
+        (
+            "a refused temporary directory",
+            under(&refused, &[(REFUSED, "1")]),
+        ),
+        ("the checked base", under(&base, &[])),
+    ];
+    let _ = std::fs::remove_dir_all(&refused);
+    for (temporary, outcome) in outcomes {
+        assert!(credited(CASE, &outcome), "under {temporary}: {outcome:?}");
+    }
 }
 
 fn production_reading_of_a_fresh_segment() -> Reading {
