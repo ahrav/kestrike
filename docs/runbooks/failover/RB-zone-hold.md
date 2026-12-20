@@ -114,9 +114,9 @@ hold.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
   clear comes first: the hold stays set while that read finds a run that has recorded neither completion nor
   rollback, nor its abandonment. A restore that writes `false` over a set that the reads do not rule out as
-  admitted is a clear as well, and the same read comes first: while it finds such a run, instead write the
-  previous content with `zone_hold` `true` at a version above both and stop. A run that relies on an inherited
-  hold records its rollback as its end, in its Evidence under this step.
+  admitted is a clear as well, and the same read comes first: while it finds such a run, or cannot show that
+  there is none, instead write the previous content with `zone_hold` `true` at a version above both and stop.
+  A run that relies on an inherited hold records its rollback as its end, in its Evidence under this step.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
