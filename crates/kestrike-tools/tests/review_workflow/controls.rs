@@ -1124,6 +1124,7 @@ fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
     let token = format!("{file}          GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}\n");
     let locale = "          export LC_ALL=C\n";
     let second = format!("{locale}          jq . \"$RUNNER_TEMP/claude-execution-output.json\"\n");
+    let quoted = format!("{locale}          : \"\n          # $(jq . \"$file\")\n          \"\n");
     let error_type = r#"error_type=\(($error // $retry.error) | word)""#;
     let call = "the body names jq once, in a call whose error text it discards";
     let reads = "the fields the program reads by name";
@@ -1140,6 +1141,7 @@ fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
             (&[(" 2>/dev/null) && [ -n", ") && [ -n")], call),
             (&[(" && [ -n \"$line\" ]; then", "; then")], call),
             (&[(locale, &second)], call),
+            (&[(locale, &quoted)], call),
             (&[("$r.num_turns | count", "$r.stop_reason | word")], reads),
             (&[("{0,63}", "{0,6300}")], filters),
             (

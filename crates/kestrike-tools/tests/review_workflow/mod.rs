@@ -1666,7 +1666,11 @@ fn the_class_of_a_failed_model_call_is_printed_from_checked_scalar_values_alone(
 
 fn failed_class(workflow: &Workflow) {
     let step = workflow.step_named("Class of a failed model call");
-    let body = commands(&step);
+    let body = after_run(&step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
     // jq's error text can quote a value of the file, and jq exits 0 with no output on an empty file.
     let call = compiled(
         r#"\n {12}if line=\$\(jq -r '([^']*)' "\$file" 2>/dev/null\) && \[ -n "\$line" \]; then\n {14}class="execution_file=read \$line"\n"#,
