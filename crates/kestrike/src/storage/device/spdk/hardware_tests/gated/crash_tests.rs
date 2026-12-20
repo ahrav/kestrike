@@ -2661,8 +2661,22 @@ fn a_check_whose_report_is_no_object_behind_the_standing_check_exits_1_and_leave
 fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_and_another_writer_s_staging_file_stays()
  {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use crate::bind::LINKED;
     use std::os::unix::fs::MetadataExt;
     const OTHER: &[u8] = b"another writer's report\n";
+    /// The first link callback that finds `staging` present simulates a competing writer replacing that entry
+    /// with [`OTHER`]. A callback that finds `staging` absent arms the next link.
+    fn taken_behind_the_link(staging: PathBuf, planted: Rc<Cell<Option<(u64, u64)>>>) {
+        LINKED.set(Some(Box::new(move || {
+            if !staging.exists() {
+                return taken_behind_the_link(staging, planted);
+            }
+            std::fs::remove_file(&staging).unwrap();
+            std::fs::write(&staging, OTHER).unwrap();
+            let meta = std::fs::metadata(&staging).unwrap();
+            planted.set(Some((meta.dev(), meta.ino())));
+        })));
+    }
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let name = record_name("check", 2);
@@ -2673,18 +2687,12 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
         let begun = Rc::new(Cell::new(0));
         let checked = check_behind(exercise, || {
             *standing.borrow_mut() = state::read(dir, &name).unwrap();
-            let (staging, planted, begun) =
-                (staging.clone(), Rc::clone(&planted), Rc::clone(&begun));
-            // Another writer takes the staging name between the rewrite's file sync and its rename.
-            let observe = move |step: RecordStep| match planted.get() {
-                None if step == RecordStep::FileSync && staging.exists() => {
-                    std::fs::remove_file(&staging).unwrap();
-                    std::fs::write(&staging, OTHER).unwrap();
-                    let meta = std::fs::metadata(&staging).unwrap();
-                    planted.set(Some((meta.dev(), meta.ino())));
+            taken_behind_the_link(staging.clone(), Rc::clone(&planted));
+            let (planted, begun) = (Rc::clone(&planted), Rc::clone(&begun));
+            let observe = move |step: RecordStep| {
+                if planted.get().is_some() && step == RecordStep::Create {
+                    begun.set(begun.get() + 1);
                 }
-                Some(_) if step == RecordStep::Create => begun.set(begun.get() + 1),
-                _ => {}
             };
             SCRIPT.set(Some(Script {
                 outcomes: Vec::new(),
@@ -2693,6 +2701,7 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
             }));
         });
         drop(SCRIPT.take());
+        drop(LINKED.take());
         let entry = std::fs::metadata(&staging).ok();
         let entry = entry.map(|meta| (meta.dev(), meta.ino()));
         let left = (

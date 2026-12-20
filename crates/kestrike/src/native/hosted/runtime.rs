@@ -46,7 +46,7 @@ use super::config::{Charged, Config, ConfigError};
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
-use super::trust::{outside_proc, owned, private, trust};
+use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
@@ -99,7 +99,7 @@ pub enum Failure {
 /// Why a start gave no runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, or because the mappings record another host's or another boot's devices. The start may be corrected and tried again in this process.
+    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
     /// The process already started a runtime, running or stopped, or a start is under way; the call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
@@ -146,7 +146,7 @@ pub struct StopReport {
 
 /// One started hosted client: the one owner of its polling thread, not `Clone`. Dropping it stops it as [`stop`](Self::stop) does and discards the report: a service that wants to read the report calls `stop`.
 ///
-/// Where a stop, the drop's among them, leaves its release held, the process keeps the memory of the held stage and of every stage behind it for its life, and where the port's stop stays unproven the supervisor holds the polling thread and the stop with it. Which hold binds the process turns on the port's stop, as the stop's report answers it: proven where the registration accepted the port's proof, in a release that ran to its end or one held behind the registration's undo. A release held with that stop unproven, at a pool or at the undo among them, and a stop the supervisor holds, leave memory the device may still reach: the process and that memory are to stay alive until the host or the device is confirmed contained from outside, and neither the return of a call nor the drop of a handle is that confirmation. A release held behind the port's proven stop, at the port's close or a later stage, leaves the device stopped: its memory stays for the life of the process, and the process may end. The drop discards the report that tells the two apart.
+/// Where a stop, the drop's among them, leaves its release held, the process keeps the memory of the held stage and of every stage behind it for its life, and where the port's stop stays unproven the supervisor holds the polling thread and the stop with it. Which hold binds the process turns on the port's stop, as the stop's report answers it: proven where the registration accepted the port's proof, in a release that ran to its end or one held behind the registration's undo. A release held at the undo itself reads as unproven whether or not the registration accepted the proof ahead of the hold, as where the teardown watchdog's thread cannot start or the unregistration refuses: the report errs to the safe side on purpose. A release held with that stop unproven, at a pool or at the undo among them, and a stop the supervisor holds, leave memory the device may still reach: the process and that memory are to stay alive until the host or the device is confirmed contained from outside, and neither the return of a call nor the drop of a handle is that confirmation. A release held behind the port's proven stop, at the port's close or a later stage, leaves the device stopped: its memory stays for the life of the process, and the process may end. The drop discards the report that tells the two apart.
 ///
 /// # A process that ends with no stop
 ///
@@ -213,11 +213,8 @@ impl Runtime {
         let thread = self.thread.take()?;
         self.shell.lock.close();
         Some(thread.join().map(|release| {
-            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: the port's stop is proven where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse.
-            let proven = match &release {
-                Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
-                Err(held) => held.ran.contains(&ReleaseStage::Undo),
-            };
+            // A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: only a release that shows the port's stop proven lets the stop end the requests.
+            let proven = proven(&release);
             if proven {
                 self.shell.lock.stop();
             }
@@ -233,6 +230,14 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         // The drop takes the stop's path; a panic of the polling thread stays with that thread.
         let _ = self.end();
+    }
+}
+
+/// Whether `release` shows the port's stop proven, which is where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse. The stop's report and the client program's read of a held release both ask this, so the reading has one copy.
+pub(super) fn proven(release: &Release<Infallible>) -> bool {
+    match release {
+        Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
+        Err(held) => held.ran.contains(&ReleaseStage::Undo),
     }
 }
 
@@ -333,11 +338,11 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded, and the inventory decoded to a client's, [`client_inventory`], ahead of the rig's return and so of every stage. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, or where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -370,6 +375,9 @@ where
     }
     let mappings =
         mappings.map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
+    // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
+    client_inventory(&mappings)
+        .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
     Ok(Rig {
         stages,
         platform,

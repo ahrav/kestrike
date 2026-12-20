@@ -168,8 +168,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "695eeefea877c8e0bc675a8a9e42ae6ee71e41f761b6c58d5accf46bb0ec1855";
-const ENTRIES_SHA256: &str = "42c0734b945544e200aab8925a49241c8f22b0f56506bb12e307a4a6eadfb160";
+const REGISTRY_SHA256: &str = "bf61a99097a9a63dccbe5c12b2e9fa8076a46b3b2bfa354b7175f4d58dd3f294";
+const ENTRIES_SHA256: &str = "6ab44d29490a60c4158ecc01928fbb8e58125d243e02bb49351b086a8f06d5fa";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -182,7 +182,7 @@ const LOSS_CHECK: (&str, &str) = (
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "a45957d2c5bfbbb1ddefe84420747f90a1b9571e2835f46b405fdb5eb57540f4";
+const RECORDED_SHA256: &str = "80a9e78ecedcf2830c4cefcceb8d336b09e518e6c7c02b3028cd4aa0b5126997";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -3880,8 +3880,8 @@ fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
     assert_eq!(fixture.cases.len(), 2722);
     assert_eq!(rostered(&fixture), Ok(()));
     let recorded_shard_1 = Held::Digest {
-        bytes: 47_841,
-        sha256: "811493bc6491f209dce7d0541da9e0dd52478a00117f7938a6ed624028acb0cb".into(),
+        bytes: 47_848,
+        sha256: "6d892202eab9f8d808c3f00bf6cb528b927b390eef0b614888e2d983fd82e1b4".into(),
     };
     assert!(MOVED.contains(&"shard_1_lists_its_cases"));
     for (shard, row) in ["shard_0_lists_its_cases", "shard_1_lists_its_cases"]

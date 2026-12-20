@@ -25,8 +25,9 @@ use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
-use crate::bind::OwnerLock;
+use super::trust::client_inventory;
 use crate::bind::fixture::Live;
+use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
@@ -1490,8 +1491,8 @@ fn put(
     completion
 }
 
-/// A get of `key` waited for to its completion, with its instants in order. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
-fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
+/// A get of `key` waited for to its completion, with the instant its submit was entered at and its deadline. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
+fn waited(handle: &Handle, key: [u8; 32]) -> (Completion, u64, u64) {
     let deadline_us = handle.now_us() + FAR_US;
     let began = Instant::now();
     let submitted = loop {
@@ -1503,8 +1504,23 @@ fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
         thread::yield_now();
     };
     let completion = done(handle.wait(submitted.ticket));
-    in_order(&completion, submitted.attempted_us, deadline_us);
+    (completion, submitted.attempted_us, deadline_us)
+}
+
+/// [`waited`] with the completion's instants in order.
+fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
+    let (completion, attempted_us, deadline_us) = waited(handle, key);
+    in_order(&completion, attempted_us, deadline_us);
     completion
+}
+
+/// Waits until the link's session serves: the start awaited no session, so this waits, by gets of a key nothing holds that `read` waits for, until the owner answers one.
+fn session_opens(handle: &Handle, read: impl Fn(&Handle, [u8; 32]) -> Completion) {
+    let began = Instant::now();
+    while read(handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
+        assert!(began.elapsed() < PROMPT, "the session opens");
+        thread::sleep(Duration::from_micros(200));
+    }
 }
 
 /// A runtime over the simulated link whose session serves: the start awaited no session, so the case waits here, by gets of a key nothing holds, until the owner answers one.
@@ -1520,11 +1536,7 @@ fn link_up_over(
     custody: Custody,
 ) -> Runtime {
     let runtime = link_start(config, plant, gate, custody).expect("the link starts");
-    let (handle, began) = (runtime.handle(), Instant::now());
-    while fetched(&handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
-        assert!(began.elapsed() < PROMPT, "the session opens");
-        thread::sleep(Duration::from_micros(200));
-    }
+    session_opens(&runtime.handle(), fetched);
     runtime
 }
 
@@ -2217,16 +2229,20 @@ fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_
     stopped_get(&history, Some(Plant::DriverKept));
 }
 
-/// A miss over the link under `plant`: its completion's instants are judged by [`in_order`].
+/// A miss over the link under `plant`. The gets that wait for the session are read by their outcome alone, so a planted defect that stands from the start decides nothing there; the get of `KEY` is then read as `Missing` with an admission, and only then are its completion's instants judged by [`in_order`].
 fn timed_miss(plant: Option<Plant>) {
     let gate = Arc::default();
-    let runtime = link_up(plant, &gate, Custody::Lent);
-    let missed = fetched(&runtime.handle(), KEY);
+    let started = link_start(link_config(), plant, &gate, Custody::Lent);
+    let runtime = started.expect("the link starts");
+    let handle = runtime.handle();
+    session_opens(&handle, |handle, key| waited(handle, key).0);
+    let (missed, attempted_us, deadline_us) = waited(&handle, KEY);
     assert_eq!(missed.outcome(), Outcome::Missing);
     assert!(
         missed.admitted_us().is_some(),
         "the engine admitted the get"
     );
+    in_order(&missed, attempted_us, deadline_us);
     drop(missed);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
@@ -2992,6 +3008,66 @@ fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
 
     let runtime = scene.public(bound.config()).0;
     let runtime = runtime.expect("the file with its mode closed starts in the same process");
+    let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, bringup_tests::UP);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+}
+
+/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
+///
+/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, and one that refuses every inventory.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_stage() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("role");
+    let scene = Scripted::new();
+    let entry = bound.root.join("mappings");
+    let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
+    let interface = "the inventory records no network interface";
+    let alone = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let neither = Mappings {
+        nvme: None,
+        ..alone.clone()
+    };
+    assert_eq!(client_inventory(&neither), Err(interface.to_owned()));
+    let refused = |what: &str, line: &str| match scene.public(bound.config()).0.err() {
+        Some(StartError::Config(ConfigError::Mappings(cause))) => {
+            assert_eq!(cause, format!("{entry:?}: {line}"), "{what}");
+        }
+        other => panic!("{what}: refused as the configuration's: {other:?}"),
+    };
+    let written = mappings(true).write(&entry);
+    written.expect("the case writes an owner's inventory");
+    refused("a controller beside the interface", controller);
+    let written = alone.write(&entry);
+    written.expect("the case writes a controller's inventory");
+    refused("a controller alone", &format!("{controller}; {interface}"));
+    let client = mappings(false);
+    client.write(&entry).expect("the case's own inventory");
+    let text = std::fs::read_to_string(&entry).expect("the case's own inventory");
+    let kept = text.lines().filter(|line| !line.starts_with("eni."));
+    let bytes: String = kept.map(|line| format!("{line}\n")).collect();
+    std::fs::write(&entry, bytes).expect("the case's own entry");
+    refused("neither device", "Format(\"device\")");
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
+    );
+    assert!(!bound.held(), "a refused start gives its lock back");
+
+    client.write(&entry).expect("the case's own inventory");
+    let runtime = scene.public(bound.config()).0;
+    let runtime = runtime.expect("the client's inventory starts in the same process");
     let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
     assert_eq!(stages, bringup_tests::UP);
     let release = runtime.stop().release.expect("the release ran to its end");

@@ -38,7 +38,10 @@
 //! the bind (`docs/runbooks/failover/RB-bind-volume.md`) has the read
 //! that shows no other process has the lock file open. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
-//! `mappings` entry. Only root and the process's user may own or be able to
+//! `mappings` entry: a client's inventory, which records that ENI and no
+//! storage controller. A start refuses mappings that record a controller,
+//! as the inventory of an owner's bind does, and mappings that record no
+//! ENI, with exit 1 and ahead of its first count. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. An owner that reads
@@ -227,7 +230,7 @@
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
-//! error stream; for a start that ran, the `END` line and the `end` record
+//! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
@@ -283,6 +286,20 @@
 //! reaches no journal. Under the unit that park ends at the
 //! service manager's stop timeout; a `start-fail`, which runs under no
 //! unit, parks until it is killed.
+//!
+//! A start whose release held from the port's attach on with the port's stop
+//! unproven, which is every such hold at or ahead of the registration's
+//! undo, publishes its `end` record first, with `held` naming the stage,
+//! and then parks the same way in place of exiting at 1: the device may
+//! still reach memory that release kept. That holds for a `serve`'s
+//! stop and for a start refused at or behind the port's attach, a
+//! `start-fail` among them, which parks until it is killed. The start
+//! prints no `END` line and none of the lines behind the record. The
+//! parked process keeps its locks, so a `check` beside it answers
+//! `check:running`; `check:release` is the answer once that process has
+//! ended. A release held behind the proven stop, at the port's close or
+//! a later stage, and one of a start refused ahead of the port's attach,
+//! end the start at 1 as before.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
