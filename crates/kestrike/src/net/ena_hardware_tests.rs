@@ -370,7 +370,7 @@ pub(super) fn now_us(start: Instant) -> u64 {
 /// What every role starts its dataplane with: the pools on 2 MiB pages of
 /// node 0, this host's base `port` and its `peers`, on a host the no-IOMMU
 /// allowlist admits.
-fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
+pub(super) fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
     DataplaneConfig {
         arena: BufferConfig {
             hugepage: HugepageSize::TwoMiB,

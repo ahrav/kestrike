@@ -51,10 +51,10 @@ fn filled() -> Vec<String> {
 
 /// The status of a service that ran every step of [`SEED`] with one put of [`CYCLE`] and `gets` gets from `threads` threads, each as it passes: the pairs by their fact.
 fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
-    let put = reading(100, SEED + CYCLE, 30_000);
+    let (filled, put) = (filled(), reading(100, SEED + CYCLE, 30_000));
     let mut counted = BTreeMap::new();
     for get in 0..gets as usize {
-        *counted.entry(filled()[get % 4].clone()).or_insert(0) += 1;
+        *counted.entry(filled[get % 4].clone()).or_insert(0) += 1;
     }
     let counted: Vec<String> = (counted.iter())
         .map(|(reading, count)| format!("{reading}:{count}"))
@@ -65,7 +65,7 @@ fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
             format!("1.{SEED}:Published,2.{SEED}:Published,3.{SEED}:Published,4.{SEED}:Published"),
         ),
         ("put", format!("100.{}:Published", SEED + CYCLE)),
-        ("get", format!("{},{put}", filled().join(","))),
+        ("get", format!("{},{put}", filled.join(","))),
         ("miss", "Missing".to_owned()),
         (
             "concurrent",
@@ -81,6 +81,10 @@ fn line(status: &BTreeMap<&'static str, String>) -> String {
 }
 
 /// THE SEED GIVES EVERY BYTE: the fill set of a seed is four objects of the stated body lengths, numbered from 1 at the seed's generation, a put's object is numbered from 100 by its place at the seed plus its cycle, and the absent object is number 255; each key is the generator's first 32 bytes and each object the bytes behind them, 48 of metadata and the body. No two objects of a seed share a key, another seed gives other keys, and a fact's name gives its object back.
+#[cfg_attr(
+    miri,
+    ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
+)]
 #[test]
 fn a_seed_gives_each_object_its_key_and_its_bytes_through_the_content_generator() {
     let fill = Object::fill(SEED);
@@ -179,6 +183,10 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
 }
 
 /// `check requests` over a scripted status: a status in which every fact holds gives no code, and each planted fault gives the code of its fact, the first in the facts' order where two fail. The wrong digest, the missing put and the short thread count are the three the exercise names; a status of another seed fails at its first fact.
+#[cfg_attr(
+    miri,
+    ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
+)]
 #[test]
 fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     let whole = status(4, 100);
