@@ -2,13 +2,16 @@
 //! order, has its step in [`BREAKS`] with the change that made it and its migration.
 //!
 //! LANDED-PARENT: [`LANDED`] equals `FormatSet::current()` at the parent commit of the last change to the table.
+//!
+//! STATUS-STEPS: the breaks of `Status` in [`BREAKS`] are the steps of `report::status::SCHEMA` from 1 to this
+//! build's value, one version each, in that order.
 
 use super::*;
 
 /// A family's variant name, its read range and its write range.
 type Row = (&'static str, (u32, u32), (u32, u32));
 
-const LANDED: [Row; 21] = [
+const LANDED: &[Row] = &[
     ("ShardRecord", (2, 4), (2, 4)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
@@ -88,27 +91,22 @@ fn versions((_, reads, writes): &Row) -> Versions {
     }
 }
 
-pub(super) fn landed() -> FormatSet {
-    let rows = Family::ALL.map(|family| {
-        let name = format!("{family:?}");
-        let row = LANDED.iter().find(|(landed, ..)| *landed == name);
-        versions(row.unwrap_or_else(|| panic!("LANDED holds no row for {name}")))
-    });
-    FormatSet::new(rows).expect("each row of LANDED reads the versions it writes")
-}
-
 fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
     let current = FormatSet::current();
-    let telemetry = |name: &str| {
-        (breaks.iter())
-            .any(|each| each.family == name && matches!(each.migration, Migration::Telemetry(_)))
-    };
     let mut failures = Vec::new();
     for row in landed {
         let name = row.0;
+        let last = row.2.1;
         let Some(family) = named(name) else {
-            if !telemetry(name) {
-                failures.push(format!("{name} left the table with no recorded break"));
+            let recorded = (breaks.iter()).any(|each| {
+                each.family == name
+                    && each.step.1 == last
+                    && matches!(each.migration, Migration::Telemetry(_))
+            });
+            if !recorded {
+                failures.push(format!(
+                    "{name} left the table at {last} with no telemetry break that ends there"
+                ));
             }
             continue;
         };
@@ -123,7 +121,7 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
         };
         let refused =
             compatible(&before, &current).is_err() || compatible(&current, &before).is_err();
-        let step = (row.2.1, current.versions(family).writes.1);
+        let step = (last, current.versions(family).writes.1);
         let recorded = (breaks.iter()).any(|each| {
             each.family == name && each.step == step && matches!(each.migration, Migration::Owed(_))
         });
@@ -154,21 +152,54 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
             )),
             _ => {}
         }
+        let (Migration::Telemetry(text) | Migration::Owed(text)) = each.migration;
+        if text.trim().is_empty() {
+            failures.push(format!(
+                "{family} {} to {} ({change}) names no migration",
+                step.0, step.1
+            ));
+        }
     }
     failures
 }
 
-fn with_row(name: &str, version: u32) -> Vec<Row> {
-    let mut rows = LANDED.to_vec();
-    let row = rows.iter_mut().find(|row| row.0 == name).unwrap();
-    (row.1, row.2) = ((version, version), (version, version));
+fn with_row(name: &'static str, version: u32) -> Vec<Row> {
+    let mut rows: Vec<Row> = (LANDED.iter().copied())
+        .filter(|row| row.0 != name)
+        .collect();
+    rows.push((name, (version, version), (version, version)));
     rows
 }
 
 #[test]
 fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks() {
-    assert_eq!(unrecorded(&LANDED, &BREAKS), Vec::<String>::new());
+    assert_eq!(unrecorded(LANDED, &BREAKS), Vec::<String>::new());
     assert!(named("Status").is_none());
+}
+
+#[test]
+fn the_status_breaks_are_the_steps_of_the_status_schema_up_to_the_one_this_build_seals() {
+    let steps: Vec<(u32, u32)> = (BREAKS.iter())
+        .filter(|each| each.family == "Status")
+        .map(|each| each.step)
+        .collect();
+    let sealed = u32::from(crate::failover::report::status::SCHEMA);
+    let expected: Vec<(u32, u32)> = (1..sealed).map(|from| (from, from + 1)).collect();
+    assert_eq!(steps, expected);
+}
+
+#[test]
+fn a_break_that_names_no_migration_is_reported() {
+    let mut blank = BREAKS.to_vec();
+    blank[0].migration = Migration::Owed(" ");
+    blank[2].migration = Migration::Telemetry("");
+    assert_eq!(
+        unrecorded(LANDED, &blank),
+        [
+            "Mappings 3 to 4 (bind-by-kind) names no migration",
+            "Status 2 to 3 (status-lsn-budget) names no migration"
+        ]
+    );
 }
 
 #[test]
@@ -193,26 +224,32 @@ fn a_refused_step_with_no_recorded_break_is_reported() {
 
 #[test]
 fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no_row() {
+    let sealed = with_row("Status", 3);
+    assert_eq!(unrecorded(&sealed, &BREAKS), [""; 0]);
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "Status")
         .collect();
     assert_eq!(
-        unrecorded(&LANDED, &without),
-        ["Status left the table with no recorded break"]
+        unrecorded(&sealed, &without),
+        ["Status left the table at 3 with no telemetry break that ends there"]
+    );
+    assert_eq!(
+        unrecorded(&with_row("Status", 4), &BREAKS),
+        ["Status left the table at 4 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
-    listed[2].family = "Report";
+    listed[1].family = "Report";
     assert_eq!(
-        unrecorded(&LANDED, &listed),
+        unrecorded(&sealed, &listed),
         [
-            "Report stands in the table beside its break 2 to 3 (status-lsn-budget), whose migration holds for \
-          operator telemetry alone"
+            "Report stands in the table beside its break 1 to 2 (status-foreign-volume-count), whose migration \
+             holds for operator telemetry alone"
         ]
     );
     let mut owed = BREAKS.to_vec();
     owed[0].family = "Mapping";
     assert_eq!(
-        unrecorded(&LANDED, &owed),
+        unrecorded(&sealed, &owed),
         ["Mapping names no family of the table in its break 3 to 4 (bind-by-kind)"]
     );
 }

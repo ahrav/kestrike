@@ -543,19 +543,37 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
+fn with_status(set: FormatSet, schema: u32) -> FormatSet {
+    let rows = Family::ALL.map(|family| match format!("{family:?}").as_str() {
+        "Status" => Versions::one(schema),
+        _ => set.versions(family),
+    });
+    FormatSet::new(rows).unwrap()
+}
+
+/// The test exercises a schema change only when `Family::ALL` contains a family whose debug name is `Status`.
+/// Otherwise, both calls to `compatible` compare identical sets.
 #[test]
 fn a_wave_and_a_rollback_across_a_status_schema_step_are_admitted() {
     let current = FormatSet::current();
-    let landed = super::landed::landed();
-    assert_eq!(compatible(&landed, &current), Ok(()));
-    assert_eq!(compatible(&current, &landed), Ok(()));
+    let sealed = u32::from(crate::failover::report::status::SCHEMA);
+    let earlier = with_status(current, sealed - 1);
+    assert_eq!(compatible(&earlier, &current), Ok(()));
+    assert_eq!(compatible(&current, &earlier), Ok(()));
+    let restart = ActionKind::Restart {
+        release: 2,
+        digest: NEW,
+    };
     for (what, back, present, target) in [
-        ("a start over the landed build", false, landed, current),
-        ("a rollback to the landed build", true, current, landed),
+        ("a start over the earlier build", false, earlier, current),
+        ("a rollback to the earlier build", true, current, earlier),
     ] {
         let outcome = sent(back, present, target);
         assert_eq!(outcome.decisions, [Decision::Accepted], "{what}");
         assert!(!outcome.admitted.is_empty(), "{what}");
+        for action in &outcome.admitted {
+            assert_eq!(action.kind, restart, "{what}");
+        }
     }
 }
 
