@@ -1,5 +1,3 @@
-//! The baseline executor's overlay installs `volume_form.start.rs` as `volume_form.rs` in the start commit's tree.
-
 use super::super::cell::shape::Values;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{CpuSet, Storage, VolumeConfig};
