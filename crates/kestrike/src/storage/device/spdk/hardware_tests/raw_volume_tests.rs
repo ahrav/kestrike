@@ -4212,7 +4212,9 @@ fn paged_rig<'d, 'a>(
 }
 
 /// PAGE: a reading that gives no page is one line with its reason in words, and the next reading is asked as
-/// any other. The driver's submit that is refused, here for want of memory, code -12; a page command that
+/// any other. Each reading is taken through the run's own `reading`, which hands the lines on from a driver
+/// that still runs and refuses none of them. The driver's submit that is refused, here for want of memory,
+/// code -12; a page command that
 /// completes with another status than success, here the invalid field's, the status word `0x0004`; a page
 /// that opens with other bytes than the magic, here with zeros; and a page whose reads' histogram names 65
 /// bins, one more than a page holds. The reading behind them returns the fixture's page under the driver's
@@ -4237,7 +4239,8 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
     };
     let mut read = |at: &str, script: &dyn Fn(&mut Script)| {
         SCRIPT.with_borrow_mut(script);
-        rig.page(&mut pages, at, &clock)
+        let lines = rig.reading(&mut pages, ("read", at), &clock);
+        lines.unwrap_or_else(|refused| panic!("a reading on a running driver: {refused}"))
     };
     let failed =
         |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
