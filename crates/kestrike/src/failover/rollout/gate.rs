@@ -968,8 +968,9 @@ struct Admitted {
     latched: Latched,
 }
 
-/// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner
-///   took the request before any successor record.
+/// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited on an entry
+///   of the shard whose withdrawal reads the planned cause, so the owner withdrew for the plan. A withdrawal of
+///   its tenure for another cause sets the same labels on a pending request and is no such reading.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -4146,13 +4147,15 @@ fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     Some((report.writer.boot, report.sequence))
 }
 
-/// Whether the action host's fresh report holds the action's exit as withdrawn, waiting or exited.
+/// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as
+/// withdrawn, waiting or exited and the planned cause as that entry's withdrawal.
 fn handled(action: &Action, observation: &Observation<'_>) -> bool {
     let Some(report) = observation.report(action.host) else {
         return false;
     };
     (report.entries.iter()).any(|entry| {
         entry.shard == action.shard.0
+            && entry.withdrawal == Some(crate::failover::report::Withdrawal::Planned)
             && entry.exit.is_some_and(|exit| {
                 exit.operation == action.id
                     && matches!(

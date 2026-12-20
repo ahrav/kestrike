@@ -401,8 +401,8 @@ impl World {
     }
 
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
-    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it, where the target's
-    /// entry reports the completed lineage recovery of that bump.
+    /// the exit exited behind its planned withdrawal, writes the transfer's tenure, and its target's own bump one
+    /// above it, where the target's entry reports the completed lineage recovery of that bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
         let (serving, bumps, kind) = match action.kind {
@@ -412,6 +412,7 @@ impl World {
                 left.role = None;
                 left.serving = None;
                 left.exit = exit(action.id, ExitStatus::Exited);
+                left.withdrawal = Some(Withdrawal::Planned);
                 self.departed.push((action.host, left));
                 (target, 2, Some(RecoveryKind::Lineage))
             }

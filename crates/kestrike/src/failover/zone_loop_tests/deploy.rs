@@ -48,7 +48,7 @@ use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
-    Restart, Resume, VolumeEntry,
+    Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
 use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
@@ -3607,15 +3607,21 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
             .unreleased()
             .count()
     };
-    let withdrawn = Some(Exit {
-        operation,
-        status: ExitStatus::Withdrawn,
-    });
+    // The owner withdrew for the plan: its entry of the shard holds the planned cause beside the exit's label.
+    let withdrawn = |owned: &mut VolumeEntry| {
+        if owned.shard == before.shard {
+            owned.withdrawal = Some(Withdrawal::Planned);
+            owned.exit = Some(Exit {
+                operation,
+                status: ExitStatus::Withdrawn,
+            });
+        }
+    };
     let census = super::actuate::census_of(cell.store());
     let survey = turn(&mut cell, None);
     assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     for _ in 0..3 {
-        let survey = turn(&mut cell, withdrawn);
+        let survey = turn_as(&mut cell, withdrawn);
         assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     }
     assert_eq!(super::actuate::census_of(cell.store()), census);

@@ -2100,8 +2100,8 @@ fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_
 /// The gate keeps the lineage reading where it comes ahead of the owner's exit. Host 1's report is not fresh on the
 /// tick that reads its target at the count of the target's own bump after a completed lineage recovery, so that
 /// tick holds the lineage fact alone and releases nothing. The target then restarts one attempt higher, and a
-/// fresh report of host 1 shows the action's exit `exited` for the first time: the transfer is released on that
-/// tick, on a record and an entry that show no lineage recovery.
+/// fresh report of host 1 shows the action's exit `exited` beside its planned withdrawal for the first time: the
+/// transfer is released on that tick, on a record and an entry that show no lineage recovery.
 #[test]
 fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart};
@@ -2127,6 +2127,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
     left.role = None;
     left.serving = None;
     left.exit = exit(action.id, ExitStatus::Exited);
+    left.withdrawal = Some(Withdrawal::Planned);
     world.departed.push((host(1), left));
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     served_by_target(&mut world, admitted, 3, Some(Restart));
@@ -4008,28 +4009,70 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
     assert_eq!(admitted_pairs(&outcome), [(1, 5)]);
 }
 
+/// Each row completes the handoff of shard 1 under operation 7 and reads one tick past the window, where the record
+/// names the target at the count of its own bump behind a completed lineage recovery and a standby is enrolled
+/// again, so the owner's reported exit is the one reading the release waits on. The departed owner's entry of the
+/// shard holds the row's operation and label beside the row's cause. The last two rows put the planned cause on a
+/// second entry of the same report for the shard: behind the label's entry on another volume, and ahead of it on
+/// the record's volume, with the label's entry on the other. Each row runs twice: its first tick behind
+/// the admission reads the serving owner's entry with the request `received`, then `draining`. A label at or past
+/// the withdrawal releases the transfer only beside the planned cause on its own entry. Under any other cause,
+/// under none and under the planned cause of another entry the action keeps its slot, and no row halts the gate.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
-    let cases: [(&str, u8, ExitStatus, usize); 6] = [
-        ("another operation's exit", 9, ExitStatus::Exited, 1),
-        ("the request received", 7, ExitStatus::Received, 1),
-        ("the owner draining", 7, ExitStatus::Draining, 1),
-        ("withdrawn", 7, ExitStatus::Withdrawn, 0),
-        ("waiting", 7, ExitStatus::Waiting, 0),
-        ("exited", 7, ExitStatus::Exited, 0),
+    use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
+    use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
+    let [planned, flipped, unverified, unheld, held, report] =
+        [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
+    let [ahead, behind] = [true, false].map(Some);
+    let cases = [
+        ("another operation's exit", 9, Exited, planned, None, 1),
+        ("the request received", 7, Received, planned, None, 1),
+        ("the owner draining", 7, Draining, planned, None, 1),
+        ("withdrawn", 7, Withdrawn, planned, None, 0),
+        ("waiting", 7, Waiting, planned, None, 0),
+        ("exited", 7, Exited, planned, None, 0),
+        ("deposed by a changed record", 7, Exited, flipped, None, 1),
+        ("a lapsed deferral", 7, Withdrawn, unverified, None, 1),
+        ("a hold with no holder", 7, Waiting, unheld, None, 1),
+        ("a hold under a recorded holder", 7, Waiting, held, None, 1),
+        ("a retirement trigger", 7, Withdrawn, report, None, 1),
+        ("no cause", 7, Exited, None, None, 1),
+        ("planned on an entry behind", 7, Exited, None, behind, 1),
+        ("planned on an entry ahead", 7, Exited, None, ahead, 1),
     ];
-    for (name, id, status, unreleased) in cases {
-        let mut world = World::new();
-        let mut gate = gate();
-        let command = handoff(&world, 1, 7);
-        let first = tick(&mut gate, &mut world, vec![command]);
-        world.later(20);
-        world.complete(&first.admitted[0]);
-        world.departed[0].1.exit = exit(operation(id), status);
-        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
-        tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(gate.unreleased().count(), unreleased, "{name}");
+    let mut read = Vec::new();
+    let mut expected = Vec::new();
+    for first in [Received, Draining] {
+        for (name, id, status, cause, beside, unreleased) in cases {
+            let mut world = World::new();
+            let mut gate = gate();
+            let command = handoff(&world, 1, 7);
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(1);
+            world.entry(1).exit = exit(action.id, first);
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(20);
+            world.complete(&action);
+            let left = &mut world.departed[0].1;
+            (left.exit, left.withdrawal) = (exit(operation(id), status), cause);
+            if let Some(ahead) = beside {
+                let mut other = VolumeEntry {
+                    exit: None,
+                    withdrawal: planned,
+                    ..*left
+                };
+                let moved = if ahead { left } else { &mut other };
+                moved.volume = volume("vol-0f");
+                world.departed.insert(usize::from(!ahead), (host(1), other));
+            }
+            world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+            tick(&mut gate, &mut world, Vec::new());
+            read.push((name, first, gate.unreleased().count(), gate.halt()));
+            expected.push((name, first, unreleased, None));
+        }
     }
+    assert_eq!(read, expected);
 }
 
 #[test]
@@ -4673,6 +4716,7 @@ fn a_transfer_keeps_its_owner_s_reported_exit_once_the_owner_stops_reporting_it(
     let action = first.admitted[0];
     world.later(1);
     world.entry(1).exit = exit(action.id, ExitStatus::Withdrawn);
+    world.entry(1).withdrawal = Some(Withdrawal::Planned);
     tick(&mut gate, &mut world, Vec::new());
     assert_eq!(gate.unreleased().count(), 1);
     world.later(20);
