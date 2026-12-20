@@ -13,14 +13,24 @@ use std::path::{Path, PathBuf};
 
 use super::Host;
 use super::held_directory::HeldDirectory;
+use super::host::device_number;
 use super::identity::{Mount, beneath_root, records, unescaped};
+
+/// `Seen::of` substitutes these values for the matching directory's mount observations.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct StandIn {
+    pub(super) mount: u64,
+    pub(super) device: u64,
+    pub(super) mount_root: bool,
+}
 
 #[cfg(test)]
 pub(super) struct StandInMounts {
-    /// `table()` uses this text in place of the calling thread's mount table.
-    pub(super) table: String,
-    /// `Seen::of` uses the first `(mount, device)` pair keyed by the directory's `(dev, ino)`.
-    pub(super) seen: Vec<((u64, u64), (u64, u64))>,
+    /// `table()` returns this text in place of the calling thread's mount table, and a read error for `None`.
+    pub(super) table: Option<String>,
+    /// `Seen::of` uses the first stand-in keyed by the directory's `(dev, ino)`.
+    pub(super) seen: Vec<((u64, u64), StandIn)>,
 }
 
 #[cfg(test)]
@@ -34,7 +44,7 @@ fn table() -> io::Result<String> {
     if let Some(table) =
         STAND_IN_MOUNTS.with_borrow(|mounts| mounts.as_ref().map(|mounts| mounts.table.clone()))
     {
-        return Ok(table);
+        return table.ok_or_else(|| io::Error::other("the mount table is unreadable"));
     }
     Host::system().mount_table()
 }
@@ -44,10 +54,7 @@ fn malformed() -> io::Error {
 }
 
 fn device(record: &Mount<'_>) -> io::Result<(u32, u32)> {
-    let numbers = record.device.split_once(':');
-    let numbers =
-        numbers.and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
-    numbers.ok_or_else(malformed)
+    device_number(record.device).ok_or_else(malformed)
 }
 
 /// # Errors
@@ -64,24 +71,27 @@ struct Seen<'d> {
     directory: &'d HeldDirectory,
     mount: u64,
     device: u64,
+    mount_root: bool,
 }
 
 impl<'d> Seen<'d> {
     fn of(directory: &'d HeldDirectory) -> io::Result<Self> {
-        let place = directory.place()?;
+        let (place, mount_root) = directory.mounted()?;
         let (mount, device) = (place.mount, place.dev);
         #[cfg(test)]
-        let (mount, device) = STAND_IN_MOUNTS
+        let (mount, device, mount_root) = STAND_IN_MOUNTS
             .with_borrow(|mounts| {
                 let seen = mounts.as_ref()?.seen.iter();
                 let mut seen = seen.filter(|(at, _)| *at == (place.dev, place.ino));
-                seen.next().map(|(_, seen)| *seen)
+                let seen = seen.next().map(|(_, seen)| *seen)?;
+                Some((seen.mount, seen.device, seen.mount_root))
             })
-            .unwrap_or((mount, device));
+            .unwrap_or((mount, device, mount_root));
         Ok(Self {
             directory,
             mount,
             device,
+            mount_root,
         })
     }
 
@@ -95,17 +105,11 @@ impl<'d> Seen<'d> {
     /// # Errors
     ///
     /// `located` propagates errors from `self.named()`, [`device`], and [`root`]. It also returns `Other` for a
-    /// malformed mount-point escape. It returns an error of kind `Other` when `table` omits or repeats the
-    /// directory's mount ID and when the directory's path lies outside its mount point.
+    /// malformed mount-point escape. It returns `Other` when `table` omits the directory's mount ID and when
+    /// the directory's path lies outside its mount point.
     fn located(&self, table: &[Mount<'_>]) -> io::Result<((u32, u32), PathBuf)> {
-        let mut shown = table.iter().filter(|record| record.id == self.mount);
-        let shown = match (shown.next(), shown.next()) {
-            (Some(shown), None) => shown,
-            (None, _) => return Err(io::Error::other("the mount table omits the mount")),
-            (Some(_), Some(_)) => {
-                return Err(io::Error::other("the mount table repeats the mount"));
-            }
-        };
+        let shown = table.iter().find(|record| record.id == self.mount);
+        let shown = shown.ok_or_else(|| io::Error::other("the mount table omits the mount"))?;
         let point = unescaped(shown.at).ok_or_else(malformed)?;
         let named = self.named()?;
         let below = named
@@ -119,10 +123,11 @@ impl<'d> Seen<'d> {
 /// through a mount at or below the root's path.
 ///
 /// For a root and a directory on the same device, `backed` tests containment by path when their mount IDs
-/// match and by filesystem location when they differ. For each record of the mount table whose mount point
-/// lies at or below the root's path, it compares the record's device with the device of the directory's own
-/// record. When the devices match, `backed` returns `true` if the directory's filesystem location starts with
-/// the record's root.
+/// match and by filesystem location when they differ. A root on another device that is the root of its mount
+/// must have its own record in the table. `backed` then scans every record of the mount table whose mount
+/// point lies at or below the root's path, including records whose mount points later mounts cover, and
+/// compares the record's device with the device of the directory's own record. When the devices match,
+/// `backed` returns `true` if the directory's filesystem location starts with the record's root.
 ///
 /// `backed` skips roots that return `NotFound`. After processing all root opens, `backed` reads the mount
 /// table if at least one root opened.
@@ -131,7 +136,8 @@ impl<'d> Seen<'d> {
 ///
 /// `backed` propagates errors from `table()`, from `HeldDirectory::open` (except `NotFound`), from [`device`]
 /// and [`root`], and from [`Seen`] for `directory` and for each opened root. `backed` returns `Other` if
-/// `records` fails to parse the table or `unescaped` fails to decode a mount point during the scan.
+/// `records` fails to parse the table, if two records of the table carry one mount ID, or if `unescaped`
+/// fails to decode a mount point during the scan.
 pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<bool> {
     let own = Seen::of(directory)?;
     let mut opened = Vec::with_capacity(roots.len());
@@ -148,6 +154,11 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
     let table = table()?;
     let table: Option<Vec<Mount<'_>>> = records(&table).collect();
     let table = table.ok_or_else(malformed)?;
+    let mut ids: Vec<u64> = table.iter().map(|record| record.id).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(io::Error::other("the mount table repeats a mount ID"));
+    }
     let located = OnceCell::new();
     let own_located = || match located.get() {
         Some(located) => Ok(located),
@@ -157,6 +168,9 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
         let root = Seen::of(root)?;
         let named = root.named()?;
         let within = if root.device != own.device {
+            if root.mount_root {
+                root.located(&table)?;
+            }
             false
         } else if root.mount == own.mount {
             own.named()?.starts_with(&named)

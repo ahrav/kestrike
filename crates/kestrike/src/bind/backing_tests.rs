@@ -9,11 +9,11 @@ use std::path::Path;
 use super::OwnerLock;
 use super::authority::backed_volatile;
 use super::authority_tests::{VolatileRoot, detour};
-use super::backing::{STAND_IN_MOUNTS, StandInMounts};
+use super::backing::{STAND_IN_MOUNTS, StandIn, StandInMounts};
 use crate::failover::admission::AdmissionError;
 
-/// A directory's device and inode, then the mount ID and the device the stand-in gives it.
-type Shown = ((u64, u64), (u64, u64));
+/// A directory's device and inode, then the stand-in for its mount observations.
+type Shown = ((u64, u64), StandIn);
 
 /// Dropping `Mounts` clears the calling thread's stand-in mount table.
 #[must_use]
@@ -21,6 +21,14 @@ struct Mounts(PhantomData<*const ()>);
 
 impl Mounts {
     fn shown(table: String, seen: &[Shown]) -> Self {
+        Self::stand_in(Some(table), seen)
+    }
+
+    fn unread(seen: &[Shown]) -> Self {
+        Self::stand_in(None, seen)
+    }
+
+    fn stand_in(table: Option<String>, seen: &[Shown]) -> Self {
         assert!(
             STAND_IN_MOUNTS.with_borrow(Option::is_none),
             "a thread holds one stand-in mount table at a time"
@@ -42,7 +50,19 @@ impl Drop for Mounts {
 
 fn shown_as(path: &Path, mount: u64, device: u64) -> Shown {
     let meta = fs::metadata(path).unwrap();
-    ((meta.dev(), meta.ino()), (mount, device))
+    let mount_root = false;
+    let seen = StandIn {
+        mount,
+        device,
+        mount_root,
+    };
+    ((meta.dev(), meta.ino()), seen)
+}
+
+fn mounted_as(path: &Path, mount: u64, device: u64) -> Shown {
+    let (at, seen) = shown_as(path, mount, device);
+    let mount_root = true;
+    (at, StandIn { mount_root, ..seen })
 }
 
 fn record(id: u64, root: &str, at: &Path) -> String {
@@ -131,6 +151,17 @@ fn both_gates_refuse_a_state_directory_that_its_mount_places_at_or_below_a_volat
             table("/persist/run", "/persist/runner", &point),
             on(DEVICE),
             false,
+        ),
+        (
+            "a bind mount from below a root whose own mount point lies above it, in a table with no mount \
+             point at or below the root",
+            format!(
+                "{real}{}{}",
+                record(root_id, "/", &scratch.base),
+                record(state_id, "/volatile/kestrike", &point)
+            ),
+            on(DEVICE),
+            true,
         ),
         (
             "another device, in a table with no record of the directory's mount and no mount point at or \
@@ -312,6 +343,8 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     let lock = OwnerLock::acquire(&state).unwrap();
     let roots = scratch.named();
     let (real, state_id, first) = real_table();
+    let other = scratch.base.join("var/run");
+    fs::create_dir_all(&other).unwrap();
     let read = || {
         (
             backed_volatile(lock.directory()).map_err(|error| error.to_string()),
@@ -321,11 +354,12 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     };
     let control = read();
     let mounted = [
+        ("0:65", "/", volatile.clone()),
         ("0:61", "/", volatile.join("user/1000")),
         ("0:62", "/", volatile.join("lock")),
         ("8:17", "/shown", volatile.join("media")),
         ("0:4", "net:[4026531840]", volatile.join("netns/one")),
-        ("0:65", "/", volatile.clone()),
+        ("8:33", "/shown/state", volatile.join("deep")),
         ("0:63", "/", scratch.base.join("volatile-beside")),
     ];
     let mounted: String = (mounted.iter().zip(first..))
@@ -333,7 +367,12 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
         .collect();
     let own = |device: &str, root: &str| record_on(device, state_id, root, &point);
     let beside = |own: &str| format!("{real}{mounted}{own}");
+    let (aside, above) = (first + 10, first + 11);
+    let disjoint = record_on("8:49", aside, "/other", &volatile.join("one"));
+    let covering = record_on("8:49", above, "/shown", &volatile.join("two"));
     let malformed = "the mount table is malformed";
+    let repeated = "the mount table repeats a mount ID";
+    let omitted = "the mount table omits the mount";
     let rows = [
         (
             "a bind of a subdirectory of the tmpfs mounted at user/1000 below the root",
@@ -351,6 +390,11 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             Ok(false),
         ),
         (
+            "on a device whose minor number a mount below the root carries under another major number",
+            beside(&own("8:61", "/kestrike")),
+            Ok(false),
+        ),
+        (
             "on the device of a mount below the root, below the root that mount shows",
             beside(&own("8:17", "/shown/kestrike")),
             Ok(true),
@@ -359,6 +403,45 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             "on the device of a mount below the root, beside the root that mount shows",
             beside(&own("8:17", "/shown-beside")),
             Ok(false),
+        ),
+        (
+            "on the device of a mount below the root that shows the directory itself",
+            beside(&own("8:33", "/shown")),
+            Ok(true),
+        ),
+        (
+            "a bind of the tmpfs mounted at lock below the root, which a later mount covers there",
+            beside(&format!(
+                "{}{}",
+                record_on("8:50", first + 12, "/", &volatile.join("lock")),
+                own("0:62", "/")
+            )),
+            Ok(true),
+        ),
+        (
+            "two mounts of one device below the root, the one beside the directory listed first",
+            beside(&format!(
+                "{disjoint}{covering}{}",
+                own("8:49", "/shown/kestrike")
+            )),
+            Ok(true),
+        ),
+        (
+            "two mounts of one device below the root, the one beside the directory listed second",
+            beside(&format!(
+                "{covering}{disjoint}{}",
+                own("8:49", "/shown/kestrike")
+            )),
+            Ok(true),
+        ),
+        (
+            "a mount beside the directory below the first root and a mount above it below the second root",
+            beside(&format!(
+                "{disjoint}{}{}",
+                record_on("8:49", above, "/shown", &other.join("held")),
+                own("8:49", "/shown/kestrike")
+            )),
+            Ok(true),
         ),
         (
             "a bind from the file system mounted at the root, whose descriptor device differs from the root's",
@@ -403,20 +486,38 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
         (
             "mounts at and below the root, in a table with no record of the directory's mount",
             beside(""),
-            Err("the mount table omits the mount"),
+            Err(omitted),
         ),
         (
             "mounts at and below the root, in a table with two records of the directory's mount",
             beside(&own("8:1", "/kestrike").repeat(2)),
-            Err("the mount table repeats the mount"),
+            Err(repeated),
         ),
         (
-            "no mount point at or below the root, in a table with no record of the directory's mount",
-            real.clone(),
-            Ok(false),
+            "a mount ID that two records below the root carry",
+            beside(&format!(
+                "{}{}",
+                record_on("0:70", first + 1, "/", &volatile.join("user/1001")),
+                own("8:1", "/kestrike")
+            )),
+            Err(repeated),
+        ),
+        (
+            "a root that is the root of its mount, in a table with no record of that mount",
+            format!("{real}{}", own("8:1", "/kestrike")),
+            Err(omitted),
+        ),
+        (
+            "a root that is the root of its mount, in an empty table",
+            String::new(),
+            Err(omitted),
         ),
     ];
-    let shown = [shown_as(&state, state_id, DEVICE)];
+    let shown = [
+        mounted_as(&volatile, first, libc::makedev(0, 65)),
+        shown_as(&other, first + 9, libc::makedev(0, 66)),
+        shown_as(&state, state_id, DEVICE),
+    ];
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
     for (row, table, reading) in rows {
         let mounts = Mounts::shown(table, &shown);
@@ -431,12 +532,6 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     drop(roots);
     drop(lock);
     drop(live);
-    assert_ne!(
-        fs::metadata(&volatile).unwrap().dev(),
-        DEVICE,
-        "the premise: the root's descriptor device differs from the state directory's stand-in, so the root's \
-         own mount decides no row"
-    );
     assert_eq!(
         control,
         (Ok(false), Ok(owner), Ok(owner)),
@@ -445,5 +540,53 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     assert_eq!(
         seen, wanted,
         "(the state directory's mount record, (the held directory's reading, the path's gate, the lock's gate))"
+    );
+}
+
+#[test]
+fn both_gates_refuse_where_the_read_of_the_mount_table_fails() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("srv/kestrike");
+    let volatile = scratch.base.join("volatile");
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let roots = scratch.named();
+    let (_, root_id, state_id) = real_table();
+    let shown = [
+        shown_as(&volatile, root_id, DEVICE + 1),
+        shown_as(&state, state_id, DEVICE),
+    ];
+    let read = || {
+        (
+            backed_volatile(lock.directory()).map_err(|error| error.to_string()),
+            super::authority_directory(&state),
+            lock.check_authority_directory(),
+        )
+    };
+    let mounts = Mounts::shown(String::new(), &shown);
+    let empty = read();
+    drop(mounts);
+    let mounts = Mounts::unread(&shown);
+    let unread = read();
+    drop(mounts);
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        empty,
+        (Ok(false), Ok(owner), Ok(owner)),
+        "the control, a table that reads as empty under a root on another device that is no mount's root: \
+         (the reading, the path's gate, the lock's gate)"
+    );
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        unread,
+        (
+            Err("the mount table is unreadable".to_owned()),
+            refused,
+            refused
+        ),
+        "a table whose read fails, under the same stand-ins: (the reading, the path's gate, the lock's gate)"
     );
 }

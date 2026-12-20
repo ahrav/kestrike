@@ -50,6 +50,10 @@ impl Place {
     ///
     /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
     pub(crate) fn of(held: &File) -> io::Result<Self> {
+        Self::read(&Self::record(held)?)
+    }
+
+    fn record(held: &File) -> io::Result<libc::statx> {
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
         // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
@@ -74,7 +78,7 @@ impl Place {
             found.stx_mask &= !UNREPORTED.get();
             found
         };
-        Self::read(&found)
+        Ok(found)
     }
 
     pub(super) fn read(found: &libc::statx) -> io::Result<Self> {
@@ -86,6 +90,17 @@ impl Place {
             dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
             ino: found.stx_ino,
         })
+    }
+
+    /// # Errors
+    ///
+    /// `mount_root` returns `Unsupported` when `found` omits the mount-root attribute from its attribute mask.
+    pub(super) fn mount_root(found: &libc::statx) -> io::Result<bool> {
+        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).map_err(io::Error::other)?;
+        if found.stx_attributes_mask & root == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(found.stx_attributes & root != 0)
     }
 }
 
@@ -278,6 +293,18 @@ impl HeldDirectory {
     /// inode.
     pub(crate) fn place(&self) -> io::Result<Place> {
         Place::of(&self.0)
+    }
+
+    /// `mounted` returns the directory's [`Place`] and whether the directory is the root of its mount, both
+    /// from one `statx` record.
+    ///
+    /// # Errors
+    ///
+    /// `mounted` returns the errors of [`place`](Self::place), and `Unsupported` when the kernel's answer omits
+    /// the mount-root attribute.
+    pub(crate) fn mounted(&self) -> io::Result<(Place, bool)> {
+        let found = Place::record(&self.0)?;
+        Ok((Place::read(&found)?, Place::mount_root(&found)?))
     }
 
     /// # Errors
