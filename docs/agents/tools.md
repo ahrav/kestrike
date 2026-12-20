@@ -2930,7 +2930,9 @@ leaves the answer to a `waitid` that keeps the child unreaped, and a `waitid` th
 fails sends no SIGKILL at that look. The tool reaps that child once
 the start returns it. One deadline, 10 seconds behind the first SIGKILL, bounds the wait for the
 child's end, with `--group` the scans of `/proc` for a running member of its group, which keep the
-ended child unreaped, and the reap, with a last scan at the deadline; past it the tool writes 125. A process ID that
+ended child unreaped, and the reap, with a last scan at the deadline; past it the tool writes 125.
+With `--group`, where the SIGKILL of the group fails, the tool takes no scan: the group's members
+are unknown, so it waits for the child's reap inside that deadline and writes 125. A process ID that
 the tool read and could not open a descriptor on stays with it for the next try. Its answer is 128 plus
 the number of the signal that stopped the start, also where the child had ended
 ahead of that SIGKILL, and 125 where the start does not return within 10
@@ -2975,14 +2977,36 @@ signal;
 the kernel signals one member, so a member under credentials that the tool may not signal takes
 none. A scan finds such a member while it runs. Where it starts a process behind a scan's listing
 and ends ahead of that scan's check of it, an empty scan shows no end of the group; the same holds
-for the SIGKILL and the scans behind a stop during the start. A scan counts only where the last
-entry at `/proc` of the tool's mount table is a procfs whose `hidepid` option, where it has one,
-reads `0`, `off`, `1` or `noaccess`: a procfs mounted with `2`, `invisible`, `4` or `ptraceable`
-can leave a member out of its listing,
-so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. By the
+for the SIGKILL and the scans behind a stop during the start. A scan counts only where the tool's
+mount table, `/proc/self/mountinfo`, passes these tests; each scan that fails one is a failed scan of
+the rule above, so under such a table the drain gives the group its 60 seconds and its SIGKILL and
+writes 125, with the refusal in its line:
+
+- The tool reads the table by its bytes and takes 1 MiB at most. A table that holds more, one that
+  the tool cannot open or read, one that ends inside an entry and one with an entry that does not
+  parse fail the scan. An NFS mount whose `fsc=` or `clientaddr=` value holds a line feed leaves
+  such an entry.
+- Each scan asks `statx` for the mount ID of the `/proc` it lists, and a `statx` that fails fails the
+  scan. The tool judges one entry at `/proc`: the one with that mount ID, or, where `statx` reports
+  no mount ID, the one that is the parent of no other entry at `/proc`, since a mount made or moved
+  over `/proc` has the mount under it as its parent. A table with no such entry, or with two, fails
+  the scan.
+- The judged entry is a procfs whose `hidepid` option, where it has one, reads `0`, `off`, `1` or
+  `noaccess`: a procfs mounted with `2`, `invisible`, `4` or `ptraceable` can leave a member out of
+  its listing.
+- An entry at `/proc` or under `/proc/` that is not UTF-8 in its mount point, its source or its
+  options fails the scan. The tool reads every other entry by its bytes, whatever they are.
+- A mount at or below the directory of a process, `/proc/<digits>`, fails the scan, since it can
+  hide that process's record. A mount elsewhere under `/proc`, as at `/proc/sys/fs/binfmt_misc`,
+  passes.
+
+By the
 kernel's source, under `1` or `noaccess` the listing holds every process of the PID namespace and
 the read of a record that the mount refuses fails with `EPERM`. A scan that fails at a member's
-record is a failed scan of the rule above. The tool reads its mount table ahead of each scan's
+record is a failed scan of the rule above. A member's record that is missing is read as that
+member's exit only where the kernel agrees: behind a read that fails with `ENOENT` or `ESRCH` the
+scan asks `getpgid` for the ID again, an ID that then names no process or another group counts as
+no member, and one that still names the group fails the scan. The tool reads its mount table ahead of each scan's
 listing, and a mount, an unmount or a change of the options at `/proc` between that read and the
 listing is outside the check. The case of that mount runs a tool that may read every
 record of its namespace, and no case runs a member whose record the mount refuses. The two paths where the tool cannot
@@ -3030,8 +3054,11 @@ also where a startup file defines a function named `echo` or disables that built
 line the script sets SIGPIPE and SIGXFSZ to ignored, and it sends Bash's own message of a failed
 write to the null device. A stop signal that arrives while the write waits, as on a full pipe, ends
 the write and runs its trap; one that arrives ahead of the write's system call leaves the write
-waiting. The answer's form and the order of
-125, a signal's code and the command's status are the tool's, and the script holds no rule on either.
+waiting. The answer's form is the tool's, and the script holds no rule on it. The order of 125, a
+signal's code and the command's status is the tool's as well, and the script's one rule on it is the
+stop traps' rule above: a trap exits with the last line of the status end that is not empty, or with
+the answer that the script read ahead of it where no such line comes, and with its own code where
+that answer is 0 or missing.
 The script itself signals no process and waits for no process ID: the stop goes to the supervisor
 through the tool's process descriptor, and the script's wait ends at the tool's answer or
 at the end of the status pipe, which the script reads as 125 with
@@ -3523,7 +3550,9 @@ that finds the child unreaped, so the ID names the child's group, and a reading 
 signals. The pass over `/proc` for the group's other members runs only where the `NStgid` line of
 `/proc/self/status` holds the tool's one ID (`own_view` of the same file). The pass asks `getpgid` for
 the process group of a listed ID and reads the `stat` record of an ID the kernel places in the
-command's group, so the record of a process outside the group fails no pass. A pass that fails counts as
+command's group, so the record of a process outside the group fails no pass. Where that record is
+missing, the pass asks `getpgid` for the ID once more: an ID that then names no process or another
+group has left, and one that the kernel still places in the group fails the pass. A pass that fails counts as
 a member that runs, and the wait then lasts its 30 seconds and the tool says so. Behind the `KILL` a
 pass that fails or finds a running member holds the wait for its 10 seconds, and the tool says so and
 exits 125. Every wait reads the
