@@ -70,6 +70,29 @@ impl Case {
         assert!(read, "the command wrote no process ID to {name}");
         pid.unwrap_or_default()
     }
+
+    /// `logged` decodes the case's `err` log as UTF-8, substituting U+FFFD for each invalid
+    /// sequence. A log that cannot be read fails the case.
+    fn logged(&self) -> String {
+        let path = self.path("err");
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|error| panic!("the log {} cannot be read: {error}", path.display()));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+#[test]
+fn a_log_keeps_its_lines_beside_a_byte_that_is_no_utf_8() {
+    let case = Case::new();
+    fs::write(case.path("err"), b"before\n\xff\nbehind\n").expect("the log is written");
+    assert_eq!(case.logged(), "before\n\u{fffd}\nbehind\n");
+}
+
+#[test]
+#[should_panic(expected = "cannot be read")]
+fn a_log_that_cannot_be_read_fails_its_case() {
+    let case = Case::new();
+    case.logged();
 }
 
 fn within(bound: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -463,7 +486,7 @@ fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_l
         }
         let line = hold.line_within(PROMPT);
         drop(lease);
-        let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+        let log = case.logged();
         let answer = if leg == "group" { 143 } else { 125 };
         assert_eq!(line, Some(format!("{answer}\n")), "{leg}: {log}");
         hold.stop();
@@ -653,10 +676,7 @@ fn refused(ends: [RawFd; 2]) -> (Option<ExitStatus>, String) {
         let _ = tool.kill();
         let _ = within(REAP, || !matches!(tool.try_wait(), Ok(None)));
     }
-    (
-        status,
-        fs::read_to_string(case.path("err")).unwrap_or_default(),
-    )
+    (status, case.logged())
 }
 
 #[test]
@@ -1048,7 +1068,7 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     let line = hold.line_within(REAP + PROMPT);
     drop(lease);
     let gone = state(init).is_none_or(|state| state == b'Z');
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         held,
         "premise: the namespace's init {init} outlives the group's SIGKILL"
@@ -1154,7 +1174,7 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
     hold.stop();
     let line = hold.line_within((ESCALATE + PROMPT).saturating_sub(began.elapsed()));
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the wait for sh"),
         "premise: the wait fails behind the close of the stop end: {log}"
@@ -1196,7 +1216,7 @@ fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_t
     let runs = state(leader).is_some_and(|state| state != b'Z');
     let held = lease.breaking();
     drop(lease);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
         runs && held,
@@ -1374,7 +1394,7 @@ fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
     let early = hold.answered_now();
     drop(lease);
     let line = hold.line_within(REAP + PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(!early, "premise: the start held its child in execve: {log}");
     assert_eq!(line.as_deref(), Some("125\n"), "the child {child}: {log}");
     let gone = state(child).is_none_or(|state| state == b'Z');
@@ -1405,7 +1425,7 @@ fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
     hold.stop();
     let line = hold.line_within(PROMPT);
     drop(lease);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{log}");
     let failed = format!(
         "reach-measure: the SIGKILL of the group of {} ({leader}) failed: ",
@@ -1430,7 +1450,7 @@ fn a_last_poll_of_the_grant_that_fails_starts_no_command_and_reads_125() {
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), polls_with_a_timeout_fail);
     let line = hold.line_within(PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{log}");
     assert!(
         !pid.exists(),
@@ -1451,7 +1471,7 @@ fn a_status_end_that_takes_no_line_feed_starts_no_command_and_ends_the_tool_with
     let mut hold = Hold::ungranted(&case, &words, false, err.into(), status_writes_fail);
     let closed = hold.hung_up_within(PROMPT);
     let read = hold.read_within(PROMPT, |_| false);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         closed,
         "the tool holds a status end that takes no byte: {log}"
@@ -1514,7 +1534,7 @@ fn a_direct_child_that_ends_by_its_own_sigkill_behind_a_failed_one_reads_the_sto
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the SIGKILL of sh failed"),
         "premise: the tool's SIGKILL fails: {log}"
@@ -1702,7 +1722,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_behind_its_execve_and_ahead_of_th
     let early = hold.answered_now();
     let resumed = starter.resumed();
     let answer = hold.line_within(REAP + PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         ended && !early && resumed,
         "premise: the tool's SIGKILL ends the child {child} ahead of the start's return: \
@@ -1731,7 +1751,7 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
     let line = hold.line_within(REAP + PROMPT);
     let took = began.elapsed();
     let released = traced.released();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(released, "premise: the tracer reaps its tracee {child}");
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
@@ -1798,7 +1818,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     );
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let gone = state(child).is_none_or(|state| state == b'Z');
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("0\n"), "{log}");
     assert!(gone, "the child {child} runs at the status line: {log}");
     hold.stop();
@@ -1819,14 +1839,14 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
         calls_fail(command, &failing);
     });
     let written = within(PROMPT, || pid.exists());
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(written, "premise: the command starts: {log}");
     let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the wait for sh"),
         "premise: the wait on the process descriptor fails: {log}"
@@ -1888,7 +1908,7 @@ fn drained_under(option: &str) -> Option<(Option<String>, Duration, String, Opti
     let took = began.elapsed();
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     Some((line, took, log, code))
 }
 
@@ -1985,7 +2005,7 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     let took = began.elapsed();
     holder.signal(libc::SIGCONT);
     drop(lease);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         killed && released,
         "premise: the tracer holds the leader's end: {log}"
