@@ -313,6 +313,19 @@ fn both_gates_refuse_where_the_mount_table_gives_no_single_record_of_a_mount_the
             false,
         ),
         (
+            "the record of the root's mount written twice with the same bytes",
+            format!("{real}{root}{root}{own}"),
+            true,
+        ),
+        (
+            "two records of the root's mount that differ",
+            format!(
+                "{real}{root}{}{own}",
+                record(root_id, "/persist/other", &volatile)
+            ),
+            false,
+        ),
+        (
             "a record that does not parse",
             format!("{real}{root}{own}{state_id} 1 0:1\n"),
             false,
