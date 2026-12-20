@@ -563,6 +563,83 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// The session policy's two values through the start, at their bounds. A backoff ceiling at the client's opening time starts, and one microsecond below it is refused naming `backoff_ceiling_us`. A silence floor at the larger retry interval of fetch and upload starts, with each of the two the larger in turn, and one microsecond below it is refused naming `silence_floor_us`. A bootstrap retry time of zero, and bootstrap values whose opening time passes the range of a count of microseconds, are each refused naming `clients.bootstrap_retry_us`, with the ceiling at its largest value. Each refusal is the configuration's, with no stage called and no start spent, so a corrected value starts in the same process; and each value the checks admit starts, so the driver's build, which runs the policy's bound again behind the stages, refuses none of them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_session_policy_s_values_start_at_their_bounds_and_are_refused_outside_them_ahead_of_any_stage()
+ {
+    let starts = |change: fn(&mut Config)| {
+        let scene = Scripted::new();
+        let mut admitted = config();
+        change(&mut admitted);
+        let runtime = scene.start(admitted, None, None);
+        let runtime =
+            runtime.expect("a value at its bound starts, and the driver's build takes it");
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    };
+    let refused = |change: fn(&mut Config)| {
+        let scene = Scripted::new();
+        let mut outside = config();
+        change(&mut outside);
+        let error = match scene.start(outside, None, None).err() {
+            Some(StartError::Config(error)) => error,
+            other => panic!("the value is refused as a configuration: {other:?}"),
+        };
+        let reached = scene.reached.load(Ordering::SeqCst);
+        assert_eq!(reached, 0, "no stage ran: {error:?}");
+        let corrected = scene.start(config(), None, None);
+        let runtime = corrected.expect("the corrected value starts in the same process");
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+        error
+    };
+    /// The opening time of a configuration's one client, by the cases' own count.
+    fn open_us(config: &Config) -> u64 {
+        config_tests::open_us(&config.clients[0])
+    }
+    starts(|config| config.backoff_ceiling_us = open_us(config));
+    let low = refused(|config| config.backoff_ceiling_us = open_us(config) - 1);
+    assert_eq!(low, ConfigError::BackoffCeiling);
+    assert_eq!(low.field(), "backoff_ceiling_us");
+    // The floor's bound is the larger of the two retry intervals: the fetch's first, then the upload's.
+    starts(|config| {
+        config.clients[0].fetch.retry_us += 1;
+        config.silence_floor_us = config.clients[0].fetch.retry_us;
+    });
+    starts(|config| {
+        config.clients[0].upload.retry_us += 1;
+        config.silence_floor_us = config.clients[0].upload.retry_us;
+    });
+    let below_fetch = refused(|config| {
+        config.clients[0].fetch.retry_us += 1;
+        config.silence_floor_us = config.clients[0].fetch.retry_us - 1;
+    });
+    let below_upload = refused(|config| {
+        config.clients[0].upload.retry_us += 1;
+        config.silence_floor_us = config.clients[0].upload.retry_us - 1;
+    });
+    for low in [below_fetch, below_upload] {
+        assert_eq!(low, ConfigError::SilenceFloor);
+        assert_eq!(low.field(), "silence_floor_us");
+    }
+    // No ceiling covers an opening of no length or one past the range: the refusal names the client's bootstrap value.
+    let zero = refused(|config| {
+        config.clients[0].bootstrap_retry_us = 0;
+        config.backoff_ceiling_us = u64::MAX;
+    });
+    let past = refused(|config| {
+        config.clients[0].bootstrap_attempts = u32::MAX;
+        config.clients[0].bootstrap_retry_us = u64::MAX;
+        config.backoff_ceiling_us = u64::MAX;
+    });
+    for uncovered in [zero, past] {
+        assert_eq!(uncovered, ConfigError::BootstrapRetry);
+        assert_eq!(uncovered.field(), "clients.bootstrap_retry_us");
+    }
+}
+
 /// A configuration whose one client has `batch`, with a reserve and a receive pool that hold every batch the row's cases try, so the endpoint's own check of the batch against the reserve passes and the row on the batch alone decides.
 fn batched(batch: u32) -> Config {
     let mut config = config();

@@ -75,10 +75,20 @@ pub(super) fn config() -> Config {
         metadata_cap: 64,
         body_cap: 16_384,
         idle_sleep_us: 5_000,
-        // The session policy the driver's build admits for [`client`]: four opening times, and the retry interval of its fetch and its upload.
-        backoff_ceiling_us: 4 * (u64::from(CONFIRM_REPEATS) + 3) * 2_000_000,
-        silence_floor_us: 2_000_000,
+        // The session policy the driver's build admits for [`client`]: four opening times, and the larger retry interval of its fetch and its upload.
+        backoff_ceiling_us: 4 * open_us(&client()),
+        silence_floor_us: retry_us(&client()),
     }
+}
+
+/// The opening time of `client`, in microseconds: its bootstrap resends and one more, each one retry time apart. The cases' own count of the time a fixture's backoff ceiling stands at or below; the configuration's checks ask the session policy's bound and form no such product.
+pub(super) fn open_us(client: &ClientConfig) -> u64 {
+    (u64::from(client.bootstrap_attempts) + 1) * client.bootstrap_retry_us
+}
+
+/// The larger retry interval of `client`'s fetch and upload, in microseconds: the cases' own read of the value a fixture's silence floor stands at or below.
+pub(super) fn retry_us(client: &ClientConfig) -> u64 {
+    client.fetch.retry_us.max(client.upload.retry_us)
 }
 
 /// One bound of the configuration: a change that breaks it, and the field its refusal names.
@@ -218,6 +228,29 @@ pub(super) const ROWS: &[Row] = &[
         bound: "bootstrap resends at the engine's CONFIRM repeats",
         field: "clients.bootstrap_attempts",
         change: |config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS,
+    },
+    Row {
+        bound: "a bootstrap retry of no time, so an opening of no length",
+        field: "clients.bootstrap_retry_us",
+        change: |config| config.clients[0].bootstrap_retry_us = 0,
+    },
+    Row {
+        bound: "an opening time past u64",
+        field: "clients.bootstrap_retry_us",
+        change: |config| {
+            config.clients[0].bootstrap_attempts = u32::MAX;
+            config.clients[0].bootstrap_retry_us = u64::MAX;
+        },
+    },
+    Row {
+        bound: "a backoff ceiling one microsecond below the opening time",
+        field: "backoff_ceiling_us",
+        change: |config| config.backoff_ceiling_us = open_us(&config.clients[0]) - 1,
+    },
+    Row {
+        bound: "a silence floor one microsecond below the larger retry interval",
+        field: "silence_floor_us",
+        change: |config| config.silence_floor_us = retry_us(&config.clients[0]) - 1,
     },
     Row {
         bound: "fewer entries than request slots",

@@ -62,6 +62,17 @@ pub struct SessionPolicy {
     pub silence_floor_us: u64,
 }
 
+impl SessionPolicy {
+    /// Judges these two values for a driver whose client runs under `client`, by the bounds' own check, and keeps nothing of the bounds. A caller that refuses a configuration ahead of the driver's build calls this and copies no bound; the build runs the same check again.
+    ///
+    /// # Errors
+    ///
+    /// As the bounds' check refuses: `BackoffCeiling`, then `SilenceFloor`.
+    pub(crate) fn check(&self, client: &ClientConfig) -> Result<(), DriverError> {
+        Bounds::new(*self, client).map(drop)
+    }
+}
+
 /// A policy's values checked against its client's timing, with the opening time they give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::net) struct Bounds {

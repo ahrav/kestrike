@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
@@ -21,7 +21,7 @@ use super::super::ena::holds_frame;
 use super::super::mempool::mbuf_room;
 use super::lock::WAITER_BYTES;
 use crate::net::driver::table::{RECORD_BYTES, Table};
-use crate::net::driver::{INVALIDATED_INBOX, Limits};
+use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, SessionPolicy};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
     FRAGMENT_LEN, FetchLadderError, PacketPoolError, ValidEndpointConfig,
@@ -171,9 +171,11 @@ pub struct Config {
     ///
     /// A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it turns within the smaller of 100 microseconds, [`OUTSTANDING_PERIOD_US`](super::OUTSTANDING_PERIOD_US), and this value, so every reply is read up to that much late, beside the kernel's timer slack. And the value itself bounds how late an idle runtime services its device.
     pub idle_sleep_us: u64,
-    /// The session policy's backoff ceiling, in microseconds: the most an opening of a session waits behind a failed one. The runtime passes it to the request driver as given; the driver's build holds it at or above the client's opening time, `(bootstrap_attempts + 1) × bootstrap_retry_us`.
+    /// The session policy's backoff ceiling, in microseconds: the most an opening of a session waits behind a failed one. Refused below the client's opening time, its bootstrap resends and one more each `bootstrap_retry_us` apart; raising that interval raises the opening time, which the ceiling must cover.
     pub backoff_ceiling_us: u64,
-    /// The session policy's silence floor, in microseconds: the least time from the admission of a request that ended in silence to the opening that silence starts. The runtime passes it to the request driver as given; the driver's build holds it at or above the larger retry interval of the client's fetch and upload.
+    /// The session policy's silence floor, in microseconds: the least time from the admission of a request that ended in silence to the opening that silence starts. Refused below the larger retry interval of the client's fetch and upload, and by no other bound.
+    ///
+    /// A floor below the client's fetch ladder is taken. With it, one request's silence can open a session again sooner than a get in flight would itself have given up, so a put admitted into a short pause of the owner can cost the gets beside it. A service that wants its gets to ride out such a pause sets the floor at or above its fetch ladder; one that wants the session opened again sooner shortens the ladder with the floor. The ladder's length follows from the client's `fetch.retry_us` and `fetch.attempts` as the engine's fetch configuration states it: the wait before each resend, doubled up to the engine's cap of doublings, with one more wait behind the last resend. At the engine's two defaults it lasts 693 milliseconds.
     pub silence_floor_us: u64,
 }
 
@@ -223,6 +225,12 @@ pub enum ConfigError {
     FetchLadder(FetchLadderError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
     BootstrapAttempts,
+    /// The client's bootstrap timing gives an opening time, its bootstrap resends and one more each `bootstrap_retry_us` apart, that no backoff ceiling covers: zero, as a retry time of zero gives it, or past the range of a count of microseconds. An opening of no length would be abandoned in the turn that starts it. The session policy's own bound decides it, asked with the largest ceiling. It is corrected at the client's bootstrap values, since no value of `backoff_ceiling_us` admits it.
+    BootstrapRetry,
+    /// `backoff_ceiling_us` lies below the client's opening time, by the session policy's own bound. The request driver's build refuses the same value behind the bring-up's stages; this refusal comes ahead of any native step.
+    BackoffCeiling,
+    /// `silence_floor_us` lies below the larger retry interval of the client's fetch and upload, by the session policy's own bound, which the request driver's build runs again behind the stages.
+    SilenceFloor,
     /// The arena holds no `ReadResponse` buffer a put can send from: no buffer of that kind, or buffers shorter than one fragment. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
     Sources,
     /// A packet pool's buffers have a room the native code refuses behind the reservation: their stride has no packet layout, the data room of that layout with the native headroom passes the room an mbuf holds, or, for the receive kind, the room holds no frame of the port's MTU. The native pool and the port's start refuse the same strides at their own stages; this refusal comes ahead of any native step, from their own predicates.
@@ -263,6 +271,9 @@ impl ConfigError {
             Self::FetchLadder(FetchLadderError::RetryUs { .. }) => "clients.fetch.retry_us",
             Self::FetchLadder(FetchLadderError::Attempts { .. }) => "clients.fetch.attempts",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
+            Self::BootstrapRetry => "clients.bootstrap_retry_us",
+            Self::BackoffCeiling => "backoff_ceiling_us",
+            Self::SilenceFloor => "silence_floor_us",
             Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
             Self::Entries | Self::EntryBytes(_) => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
@@ -320,6 +331,14 @@ impl Config {
         Limits {
             metadata_cap: self.metadata_cap,
             body_cap: self.body_cap,
+        }
+    }
+
+    /// The session policy the runtime passes its request driver: the configuration's two values, each as given. The checks judge this value, so the policy a start validates is the one its driver is built with.
+    pub(crate) fn policy(&self) -> SessionPolicy {
+        SessionPolicy {
+            backoff_ceiling_us: self.backoff_ceiling_us,
+            silence_floor_us: self.silence_floor_us,
         }
     }
 
@@ -382,6 +401,23 @@ impl Config {
         (client.fetch.check_ladder()).map_err(ConfigError::FetchLadder)?;
         if client.bootstrap_attempts <= CONFIRM_REPEATS {
             return Err(ConfigError::BootstrapAttempts);
+        }
+        // CALLED, NOT COPIED: the session policy's own bound judges the two values the runtime passes its driver, the check the driver's build runs again behind the stages.
+        let policy = self.policy();
+        match policy.check(&client) {
+            Ok(()) => {}
+            Err(DriverError::SilenceFloor) => return Err(ConfigError::SilenceFloor),
+            Err(_) => {
+                // The bound refuses a ceiling below the opening time, and an opening time that is zero or past its range under every ceiling. The same bound, asked with the largest ceiling, tells the two apart, so this module forms no opening time of its own.
+                let widest = SessionPolicy {
+                    backoff_ceiling_us: u64::MAX,
+                    ..policy
+                };
+                return Err(match widest.check(&client) {
+                    Err(DriverError::BackoffCeiling) => ConfigError::BootstrapRetry,
+                    _ => ConfigError::BackoffCeiling,
+                });
+            }
         }
         // A put sends from a `ReadResponse` buffer of one fragment or more, the bound the engine's own source slots hold a buffer to behind the stages.
         let sources = arena.pool(PoolKind::ReadResponse);

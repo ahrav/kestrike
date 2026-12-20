@@ -36,9 +36,7 @@ use super::handle::{Handle, Shell};
 use super::lock::Report;
 use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
-use crate::net::driver::{
-    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, SessionPolicy,
-};
+use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
 use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
@@ -59,7 +57,7 @@ pub enum Stage {
     Dataplane(bringup::Stage),
     /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
-    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The client's batch and its session caps' ranges are refused ahead of every stage, by the configuration's checks.
+    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
 }
 
@@ -340,9 +338,9 @@ fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartE
     Ok(Rig::public(stages, mappings, guard))
 }
 
-/// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`.
+/// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.
 ///
-/// The checks of `config` run first, on the calling thread, and charge the completion table's buffers to the start's budget; the table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch and its session caps' ranges are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
+/// The checks of `config` run first, on the calling thread, and charge the completion table's buffers to the start's budget; the table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
@@ -707,11 +705,8 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             limits: config.limits(),
             slots: &[&[0]],
             key_function: one_slot,
-            // The session policy is the configuration's own two values, passed on as given.
-            policy: SessionPolicy {
-                backoff_ceiling_us: config.backoff_ceiling_us,
-                silence_floor_us: config.silence_floor_us,
-            },
+            // The session policy is the configuration's own two values, which its checks judged ahead of every stage.
+            policy: config.policy(),
         },
         DriverMemory {
             receive: parts.view,
