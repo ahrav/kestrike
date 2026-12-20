@@ -60,7 +60,7 @@ pub struct SuffixReport {
     pub superseded: Vec<Identity>,
     /// The payload units of the superseded entries, the sum over each one's extents. Each extent lies inside the
     /// payload area, since a replay admits an insert only where it fits the reader's limits, so the sum counts an
-    /// entry as the slot reader's final unit rule counts a kept one. A later replay counts these units again once no
+    /// entry as the slot reader's final unit rule counts a kept one. A later replay may recount these units once no
     /// unexcluded entry supersedes their entries, so the warm install adds them to the units it hands the tenure's
     /// suffix log (`SuffixLog::omits`).
     pub superseded_units: u64,

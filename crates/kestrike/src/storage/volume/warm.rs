@@ -1172,7 +1172,7 @@ pub(super) struct Warm {
     payload: usize,
     omitted: u64,
     /// The units the installs hand to the tenure's suffix log (`SuffixLog::omits`). The stage starts the sum at the
-    /// units of the entries the load found superseded, the slot's and the suffix's, since a later load counts them
+    /// units of the entries the load found superseded, the slot's and the suffix's, as a later load may count them
     /// again once no unexcluded suffix entry supersedes their entries, and each landed conversion adds the units of
     /// the entries it omitted. The count `omitted` holds the conversions' entries alone.
     omitted_units: u64,

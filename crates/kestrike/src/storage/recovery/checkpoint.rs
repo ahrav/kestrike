@@ -996,7 +996,7 @@ pub struct SlotLoad {
     /// The slot's entries a suffix entry superseded.
     pub slot_superseded: u64,
     /// The in-bounds units of those superseded entries, as the final unit rule counts a kept entry's. A later load
-    /// counts them again once no unexcluded suffix entry supersedes their entries, so the warm install starts the
+    /// may count them again if no unexcluded suffix entry supersedes their entries, so the warm install starts the
     /// units it hands the tenure's suffix log from them (`SuffixLog::omits`). The entries a record excluded and the
     /// withheld entries add no unit here.
     pub slot_superseded_units: u64,

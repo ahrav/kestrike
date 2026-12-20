@@ -40,7 +40,7 @@
 //!   names and the tenure's warm load left out of its membership, in two sums. One is of the entries its conversion
 //!   omitted, whose units the conversion leaves free. The other is of the entries its replay found superseded, which
 //!   never reach the conversion: the checkpoint's, which the load's classification drops, and the suffix's, which
-//!   the replay's resolution drops. The log charges both because a later replay may keep them: it keeps an omitted
+//!   the replay's resolution drops. The log charges both because a later replay may keep them: it may keep an omitted
 //!   entry as it stands, and a superseded one once no unexcluded suffix entry supersedes it, as behind a recorded
 //!   removal of the entry that superseded it. Before conversion the reader's final unit rule, when reached, refuses
 //!   `Units` on a surviving
@@ -50,17 +50,19 @@
 //!   rebuilds none of the entries the load left out; a tenure whose log gets no such update keeps them until it
 //!   ends. The unit bound reaches a recorded fill publication alone: no removal and no invalidation is refused under
 //!   it. It can refuse only a tenure whose omitted units are positive, and among those one whose conversion omitted
-//!   nothing and whose load found an entry superseded. The superseded units are charged whole from the tenure's
+//!   nothing and whose load found an entry superseded. The superseded units enter the charge whole before the tenure's
 //!   first recorded fill, neither netted against the units of the entry that supersedes theirs nor held back until
-//!   that entry is removed: no removal is refused, and a removal can return an entry of more units than it frees.
+//!   that entry is removed: no removal is refused by this check, and on replay a removal can return an entry
+//!   of more units than it frees.
 //!   So while the superseding entry stands unexcluded in the stored record, such a tenure can refuse a fill that a
 //!   later load of its record would have held, until the omitted units return to zero as above or the tenure ends.
 //!   Where the superseding entry is itself one the load left out, omitted by the conversion or superseded in its
-//!   turn, no record of the tenure excludes it: each of the entries is charged whole, though they named one range
+//!   turn, no record of the tenure excludes it: each of the entries is charged whole, even if they named one range
 //!   of units in turn, and stays charged until the omitted units return to zero. The reader's final rule holds the
 //!   kept entries alone, so a load can install with membership units and omitted units that together pass the
-//!   capacity, as over a record whose writer ran no such charge; the tenure then refuses every recorded fill, a
-//!   refill of equal units among them, until the omitted units return to zero. A tenure that inherits can so
+//!   capacity, as over a record whose writer ran no such charge; the open log's unit check, if reached, then refuses
+//!   recorded fills whose projected sum still exceeds capacity or overflows, an immediate member refill of equal
+//!   counted units among them, until the omitted units return to zero. A tenure that inherits can so
 //!   refuse a fill that its allocator could place. The comparison stands ahead of the
 //!   publication's suffix record, its index publication and its acknowledgment; the payload's writes and the bind of
 //!   the slot's record come before it, and a refused fill returns its claims as every refused publication does.
@@ -367,7 +369,7 @@ impl SuffixLog {
         self.omitted_units = units;
     }
 
-    /// Whether the units a replay of the stored record could rebuild, after a recorded fill publication that leaves
+    /// Whether the projected units, at the open log's unit check with a positive charge for a recorded fill leaving
     /// a membership of `units()` units, pass `capacity`, the unit capacity of the pool: its payload units less its
     /// reserve, the bound a warm load's final rule holds the units of its set to. Those units are `units()` and the
     /// omitted units ([`omits`](Self::omits)), the units of the entries the tenure's warm load omitted or found

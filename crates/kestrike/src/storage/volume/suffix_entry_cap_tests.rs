@@ -4427,11 +4427,12 @@ fn judge_superseded_charge(tenure: &Tenure, units: u64, which: &str) {
 }
 
 /// A tenure whose load found an entry superseded that an earlier tenure's load omitted refuses, ahead of its
-/// acknowledgement, a fill that would take a later load of its record past the unit capacity once the fill that
+/// acknowledgement, a recorded fill that reaches the open log's unit check with positive omitted units and would
+/// take the projected sum past the unit capacity once the fill that
 /// superseded the entry is removed, and the last successor loads warm and serves every judged key. The load's
 /// classification drops the entry with the fate `Superseded` ahead of the conversion, so the conversion omits
 /// nothing; the units of the dropped entry start the sum that the load's install hands to the tenure's suffix log,
-/// and the unit bound charges them from the tenure's first recorded fill.
+/// and they enter the charge whole before the tenure's first recorded fill.
 ///
 /// The first tenure publishes a checkpoint of 49 fills of one unit each. The second loads under a coverage that
 /// holds key 1, omits that entry and acknowledges the fill of key 50 into the unit the entry names. A load of that
@@ -4447,7 +4448,8 @@ fn judge_superseded_charge(tenure: &Tenure, units: u64, which: &str) {
 /// against the capacity of 64. The fifth tenure is handed the keys as they stand behind the fourth, without key
 /// 50: its load ends `Open`, its conversion omits key 1's entry again, and it serves every judged key. In this
 /// history the removal and the fill fall in the tenure whose load found the entry superseded. Where the removal
-/// falls in an earlier tenure than the fill, the later tenure's own conversion sees the entry again, omits it and
+/// falls in an earlier tenure than the fill, the later tenure's own conversion may see and omit the entry;
+/// when handed its units, the log
 /// charges it.
 #[test]
 fn a_successor_that_found_an_omitted_entry_superseded_refuses_a_fill_that_takes_the_next_load_past_the_unit_capacity()
@@ -4824,7 +4826,7 @@ fn standing_superseder() -> Capacity {
 
 /// The negative control of the superseded units, second form, which is the stated cost of the charge: where no
 /// record named the earlier entry and the fill that superseded it stands, the tenure refuses a fill that a later
-/// load would have held. The charge is the whole units of the superseded entry, taken from the tenure's first
+/// load would have held. The charge is the whole units of the superseded entry, taken before the tenure's first
 /// recorded fill and not netted against the superseding member's units, so it refuses here a fill that brings
 /// the members alone to the capacity.
 ///

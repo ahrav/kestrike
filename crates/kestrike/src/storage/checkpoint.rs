@@ -897,7 +897,8 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
 /// success of an own write that does not name it settles the set, as a Publish of the tenure does; the set takes no
 /// fence again, also where a later reservation names that slot, and a set whose tenure started over no named
 /// checkpoint fences none. While the fence stands, the checkpoint the load read, whose
-/// replay rebuilds the entries the load omitted or found superseded, may be the one a later load reads, so a read
+/// replay may rebuild entries the load omitted, or those it found superseded if no unexcluded suffix entry still
+/// supersedes them, may be the one a later load reads, so a read
 /// returns no unit, whatever session its record's checkpoint carries.
 fn replaced(possible: &PossiblyNamed, record: &ShardRecord) -> bool {
     record.checkpoint.is_some() && possible.fenced.is_none()
