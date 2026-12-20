@@ -1536,9 +1536,11 @@ pub(crate) struct HostLog {
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
 }
 
-/// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
-/// field printed here is part of every run's digest, and the host run's digest test edits each printed field in
-/// turn: a field this impl stops printing fails its case there.
+/// The derived form less [`HostLog::dropped_targets`], [`HostLog::stale_refusals`] and
+/// [`HostLog::deposed_unopened`]: no report line and no digest reads the three, and a report's equality, which a
+/// replay is compared by, covers them. A report's hash line reads the report's `Debug` form, so a field printed
+/// here is part of every run's digest, and the host run's digest test edits each printed field in turn: a field
+/// this impl stops printing fails its case there.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
