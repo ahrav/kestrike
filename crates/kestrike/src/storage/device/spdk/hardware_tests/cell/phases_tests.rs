@@ -4196,17 +4196,19 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
     assert!(rig.stepped.iter().any(within));
 }
 
+/// Each build form pins a separate SHA-256 digest for its ungated run's samples.
 #[test]
-fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
+fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    assert_eq!(
-        digest,
-        "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90"
-    );
+    let sealed = Cell::new("93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90");
+    super::binding::head_form! {
+        sealed.set("33d1446af359def12a082d01a9394fc8799921c9be6cf1c3721e56ed3f1dda7e");
+    }
+    assert_eq!(digest, sealed.get());
 }
 
-/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the SHA-256 of those newline-terminated samples.
+/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the start form's SHA-256 of those newline-terminated samples.
 const UNGATED_AHEAD: (usize, &str) = (
     82,
     "3278492e6c04f59615158710d7c0315c447cf9b692847d1b2fc4f11ab205c45e",
@@ -4240,7 +4242,7 @@ fill 6 1048576 acked
 fill 7 1048576 acked
 {"phase":"refill","end_us":N}"#;
 
-/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`.
+/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`. Each build form pins a separate SHA-256 digest for the lines through the restart's opening line.
 #[test]
 fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let (ran, _) = ran(&plan(), &Scratch::new());
@@ -4248,7 +4250,11 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let feeds = text.match_indices('\n').map(|(at, _)| at + 1);
     let (ahead, behind) = text.split_at(feeds.take(UNGATED_AHEAD.0).last().unwrap());
     assert_eq!(ahead.matches('\n').count(), UNGATED_AHEAD.0);
-    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), UNGATED_AHEAD.1);
+    let sealed = Cell::new(UNGATED_AHEAD.1);
+    super::binding::head_form! {
+        sealed.set("9fd01b22cc77b6a23ffe690f081f5787eb2f662f75579d4292b1fcb820aa1ed8");
+    }
+    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), sealed.get());
     let opening: Value = serde_json::from_str(ahead.lines().last().unwrap()).unwrap();
     assert_eq!(opening["phase"], "restart");
     let command_us = opening["command_us"].as_u64().unwrap();

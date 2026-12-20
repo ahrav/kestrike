@@ -256,7 +256,23 @@ pub(super) fn device(seed: u64) -> (SimDisk, SimControl) {
 }
 
 fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
-    attached(SimConfig {
+    attached(sim_config(seed, capacity))
+}
+
+/// The disk uses [`device`]'s configuration and reports the supplied `facts` at attach time.
+pub(super) fn device_reporting(
+    seed: u64,
+    facts: crate::storage::AttachFacts,
+) -> (SimDisk, SimControl) {
+    crate::storage::device::sim::sim_attached(
+        sim_config(seed, CAPACITY),
+        crate::storage::device::sim::media(CAPACITY),
+        facts,
+    )
+}
+
+fn sim_config(seed: u64, capacity: u64) -> SimConfig {
+    SimConfig {
         seed,
         capacity,
         queue_depth: u32::from(DEPTH),
@@ -264,7 +280,7 @@ fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: crate::storage::device::sim::SCRIPT,
-    })
+    }
 }
 
 pub(super) fn attach<'s, 'a>(
@@ -299,7 +315,17 @@ fn attach_under<'s, 'a>(
     tick: TickConfig,
     authority: crate::storage::ServingAuthority,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let (disk, control) = device(7);
+    attach_over(storage, arena, tick, authority, device(7))
+}
+
+pub(super) fn attach_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+    authority: crate::storage::ServingAuthority,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (disk, control) = device;
     let mut budget = EngineBudget::new(1 << 24);
     let mut volume = Volume::attach(
         storage,
@@ -510,6 +536,37 @@ pub(super) fn write<'a>(
     let before = volume.write_progress(set).expect("live").submitted_units;
     volume.write_at(set, buffer, offset)?;
     Ok((volume.write_progress(set).expect("live").submitted_units - before) * IO_UNIT as u32)
+}
+
+/// Index `i` follows submission order: `reservations[i]` keeps the extent for `sets[i]` reserved, and `tokens[i]` identifies its write command.
+pub(super) struct OneUnitWrites<'s> {
+    pub(super) reservations: Vec<ExtentReservation<'s, TestPlatform>>,
+    pub(super) sets: Vec<WriteSet>,
+    pub(super) tokens: Vec<CommandToken>,
+}
+
+pub(super) fn one_unit_writes<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut TestVolume<'s, 'a>,
+    arena: &'a BufferArena<TestPlatform>,
+    control: &SimControl,
+    count: u32,
+) -> OneUnitWrites<'s> {
+    let mut writes = OneUnitWrites {
+        reservations: Vec::new(),
+        sets: Vec::new(),
+        tokens: Vec::new(),
+    };
+    for _ in 0..count {
+        let (reservation, set) = write_set(storage, volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let written = write(volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
+        writes.reservations.push(reservation);
+        writes.sets.push(set);
+        writes.tokens.push(last_submitted(control));
+    }
+    writes
 }
 
 pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
@@ -2569,11 +2626,7 @@ fn refused_for_room<'a>(
     buffer
 }
 
-/// WRITE-ROOM: with no metadata command staged, writes hold every slot of the write share,
-/// `depth - read_commands - metadata_commands`, and the metadata slot, then
-/// refuse the next write `TableFull` with its buffer back and the set
-/// unchanged, while the table still has the read share free. A set with
-/// nothing outstanding is refused the same way before its right is installed.
+/// When the metadata and read slots are idle, writes can fill the write share (`depth - read_commands - metadata_commands`) plus the metadata slot and one of the two read slots. The other slot stays available for a read. The volume refuses the next write with `Refusal::TableFull { abandoned: 0 }`, returns the original buffer, and leaves the set unchanged. For a set with nothing outstanding, the volume refuses the write before installing the set's right.
 #[test]
 fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let storage = storage(2);
@@ -2582,8 +2635,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_share(), u32::from(DEPTH) - 3);
     assert_eq!(
         volume.write_room(),
-        u32::from(DEPTH) - 2,
-        "the write share and the unclaimed metadata slot"
+        u32::from(DEPTH) - 1,
+        "the write share, the unclaimed metadata slot and the lent read slot"
     );
     let staged = volume.report().metadata_submitted;
     let (_first, set) = write_set(&storage, &mut volume, 13);
@@ -2592,15 +2645,13 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         let written = write(&mut volume, set, buffer, offset * 4).map_err(|(_, refusal)| refusal);
         assert_eq!(written, Ok(BUFFER), "a free table slot");
     }
-    let mut others = Vec::new();
-    // Two read commands leave the writes `DEPTH - 2` slots while no metadata command claims its slot.
-    for _ in 3..DEPTH - 2 {
-        let (reservation, other) = write_set(&storage, &mut volume, 1);
-        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
-        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
-        others.push(reservation);
-    }
+    let _others = one_unit_writes(
+        &storage,
+        &mut volume,
+        &arena,
+        &control,
+        u32::from(DEPTH) - 1 - 3,
+    );
     let before = volume.write_progress(set).expect("live");
     assert_eq!(
         before.outstanding_units, 12,
@@ -2609,7 +2660,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0, "the writes hold the whole room");
     assert_eq!(
         volume.table_report().pending,
-        u32::from(DEPTH) - 2,
+        u32::from(DEPTH) - 1,
         "every write is pending"
     );
     let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
@@ -2620,8 +2671,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0);
     assert_eq!(
         volume.table_report().free_slots,
-        2,
-        "the read share stays free"
+        1,
+        "one read slot stays free"
     );
 
     // The refusal precedes the install of a set's right: a set with nothing outstanding gets the same
@@ -2644,7 +2695,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     assert_eq!(
         control.accepted(Operation::Write),
-        usize::from(DEPTH) - 2,
+        usize::from(DEPTH) - 1,
         "the device holds the writes that filled the room and no other"
     );
     assert_eq!(
@@ -2688,7 +2739,11 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     for token in &held {
         control.hold(*token);
     }
-    assert_eq!(volume.write_room(), 0, "the writes hold the metadata slot");
+    assert_eq!(
+        volume.write_room(),
+        1,
+        "the writes hold the metadata slot and the read share lends one more"
+    );
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         super::placement_tests::default_prefix_layout(),
@@ -2744,11 +2799,9 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
     assert_eq!(
         volume.write_room(),
-        1,
-        "the ended command returns its slot to the writes"
+        2,
+        "the ended command returns its slot to the writes and the read share lends again"
     );
-    // The write with one slot of room is accepted, installs its set's right, reaches the device and
-    // takes the room's last slot.
     let writes = control.accepted(Operation::Write);
     let table = volume.table_report();
     assert_eq!(
@@ -2769,8 +2822,8 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     );
     assert_eq!(
         volume.write_room(),
-        0,
-        "the write takes the room's last slot"
+        1,
+        "the write takes one slot of the room"
     );
     let accepted = volume.write_progress(late).expect("live");
     assert_eq!(

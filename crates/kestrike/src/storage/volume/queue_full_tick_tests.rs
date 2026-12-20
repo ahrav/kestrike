@@ -1,6 +1,6 @@
 //! A read whose kept grant's submit found no room, for its next command or for a command
-//! ahead, waits in the waiting set, and a tick submits from that set only while reads hold fewer than
-//! `read_commands` table slots, stopping at the first submit refused as full.
+//! ahead, waits in the waiting set, and a tick submits from that set only while the read share has a
+//! free slot, stopping at the first submit refused as full.
 //!
 //! Every test runs one scene on a volume without read-ahead (`storage_shared`), whose read share of three
 //! table slots and submit burst of eight never bound the scene's three reads. Each read names a record of

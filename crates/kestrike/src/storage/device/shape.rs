@@ -62,7 +62,7 @@ impl AttachShape {
     /// - `buffer_bytes` matches [`EXTENT_CHARGE_LIMIT`] (256 KiB), so one buffer holds a whole extent and one table
     ///   command of at most 256 KiB reads or writes it.
     /// - `read_ops`, 8: one read operation record for each live read.
-    /// - `read_commands`, 8: one table slot for each live read, whose one extent takes one command.
+    /// - `read_commands`, 8: each single-extent read needs one table slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
     /// - `metadata_commands`, 1: the least attach admits.
     /// - `table_depth`, 16: eight read slots, one metadata slot, two reservation slots (the minimum
