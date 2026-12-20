@@ -267,7 +267,8 @@ fn kill_group(group: u32) {
 
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
 /// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` kills the
-/// whole group and panics.
+/// whole group and panics. A group signal that is not sent leaves the group's other members running;
+/// the leader ends either way, by the helper's kill of the leader it holds.
 ///
 /// `finish` signals the group only while it holds the group's leader unreaped: an ended process
 /// that no wait has taken keeps its number, so the number names the call's group and no other. An
