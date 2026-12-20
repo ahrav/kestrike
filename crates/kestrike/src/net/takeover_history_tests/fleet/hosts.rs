@@ -6512,8 +6512,9 @@ pub(crate) fn moved_in_stall(
 /// nominated period, each refused `Stale`, and credits each refusal from the period's own row ([`Consumed`]): the
 /// shard's periods and its stale rows pair in order, and each period ran on the host of its stale row in that row's
 /// round, ended `Stopped`, issued no reservation command and no write of the shard record, read a record a
-/// restart's bump wrote, and consumed a nomination, addressed to its host for the shard and standing on the list of
-/// addresses, whose target names the record ahead of that bump.
+/// restart's bump wrote, and consumed a nomination, addressed to its host for the shard, standing on the list of
+/// addresses and sent no later than the round the period ended in, whose target names the record ahead of that
+/// bump.
 fn refused_stale(report: &super::Report, shard: u32) -> bool {
     use crate::failover::flip;
     use crate::failover::retire::Target;
@@ -6538,13 +6539,14 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
             && attempt.commands.is_empty();
         stopped
             && attempt.consumed.is_some_and(|consumed| {
-                let (_, addressed, of, target) = consumed.nomination;
+                let (sent, addressed, of, target) = consumed.nomination;
                 let behind_bump = versions.windows(2).any(|edge| {
                     flip::bumped(&edge[0]).ok() == Some(edge[1])
                         && Target::of(&edge[0]) == target
                         && consumed.read.map(|read| Target::of(&read)) == Some(Target::of(&edge[1]))
                 });
                 (addressed, of) == (host, shard)
+                    && sent <= attempt.round
                     && log.addressed_witnesses.contains(&consumed.nomination)
                     && consumed.wrote.is_none()
                     && behind_bump

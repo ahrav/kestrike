@@ -263,6 +263,15 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         r.hosts.addressed_witnesses.remove(0);
     });
     assert_eq!(unlisted, missing(hosts::STALE_NOMINATIONS));
+    // The consumed nomination was sent no later than the round its period ended in: one dated behind the refused
+    // period, on the row and on the list of addresses alike, reads the witness missing.
+    let late_send = altered(&served, |r| {
+        let behind = r.hosts.takeovers[0].round + 1;
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.nomination.0 = behind;
+        r.hosts.addressed_witnesses[0] = consumed.nomination;
+    });
+    assert_eq!(late_send, missing(hosts::STALE_NOMINATIONS));
     let taken = passing(&Config::impaired_reread(1));
     let unnamed = altered(&taken, |r| r.hosts.addressed_witnesses.clear());
     assert_eq!(unnamed, missing(hosts::CURRENT_TAKEOVER));
