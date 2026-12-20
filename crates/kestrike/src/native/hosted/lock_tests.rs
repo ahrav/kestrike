@@ -413,7 +413,23 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
 /// A REFUSED REPORT COMES BACK WHOLE, over two entries whose live keys the polling side transposed: each terminal reported under the other request's key is refused for the buffer it carries and comes back with that buffer, and reported under its own key each ends its own request, both entries retire, and both are lent again with the buffers they were started with.
 #[test]
 fn two_terminals_under_each_other_s_live_keys_come_back_and_each_entry_serves_again() {
-    let lock = lock(2);
+    transposed_terminals_come_back(LIMITS);
+}
+
+/// The same over entries of one byte, the least room a start's table has, with the byte in the body's limit and in the metadata's: two buffers of one byte stand at two places, so each terminal reported under the other request's live key is refused and handed back whole, as at sixteen bytes.
+#[test]
+fn at_one_byte_of_room_two_terminals_under_each_other_s_live_keys_come_back() {
+    for (metadata_cap, body_cap) in [(0, 1), (1, 0)] {
+        transposed_terminals_come_back(Limits {
+            metadata_cap,
+            body_cap,
+        });
+    }
+}
+
+/// Two requests of a table of `limits` driven in one turn, their terminals reported under each other's live keys and then under their own.
+fn transposed_terminals_come_back(limits: Limits) {
+    let lock: Lock = Arc::new(Shared::new(Table::new(2, limits), Monotonic::start()));
     let tickets = [5, 6].map(|marker| get(&lock, marker, FAR_US).unwrap());
     let mut work = Vec::new();
     let (now_us, _) = lock.drain(&mut work);

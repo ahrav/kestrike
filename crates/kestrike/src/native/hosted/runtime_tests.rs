@@ -640,6 +640,23 @@ fn the_session_policy_s_values_start_at_their_bounds_and_are_refused_outside_the
     }
 }
 
+/// One byte of room in either byte limit starts: a table whose entries hold one byte, in the body's limit alone or in the metadata's alone, passes the checks and the start over the scripted stages, and stops. Both limits at zero are refused ahead of any stage, among the configuration's rows.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn one_byte_of_room_in_either_byte_limit_starts() {
+    for caps in [(0, 1), (1, 0)] {
+        let scene = Scripted::new();
+        let mut least = config();
+        (least.metadata_cap, least.body_cap) = caps;
+        let runtime = scene.start(least, None, None);
+        let runtime = runtime.unwrap_or_else(|error| panic!("limits of {caps:?} start: {error:?}"));
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    }
+}
+
 /// A configuration whose one client has `batch`, with a reserve and a receive pool that hold every batch the row's cases try, so the endpoint's own check of the batch against the reserve passes and the row on the batch alone decides.
 fn batched(batch: u32) -> Config {
     let mut config = config();

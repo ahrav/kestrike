@@ -253,6 +253,11 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.silence_floor_us = retry_us(&config.clients[0]) - 1,
     },
     Row {
+        bound: "both byte limits at zero, so entries whose buffers hold no byte",
+        field: "body_cap",
+        change: |config| (config.metadata_cap, config.body_cap) = (0, 0),
+    },
+    Row {
         bound: "fewer entries than request slots",
         field: "entries",
         change: |config| config.entries = config.clients[0].caps.slots - 1,
@@ -836,7 +841,35 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
 }
 
-/// The debit is what the allocator is asked: at the fixture's count, with both caps zero and with the fixture's caps, the bytes the table's build and its lock's request on this thread equal the budget's use behind the checks. Between two counts of entries at both caps zero the two builds' requests differ by the fixed bytes of the entries between them, a record and a waiter for each. The one block a runtime and its handles share for each start is no entry's and is not built here.
+/// The two byte limits are refused at zero together and at no other value: both at zero are refused as the entries' room, naming `body_cap`, and one byte in the body's limit alone or in the metadata's alone passes. The refusal stands in its place among the checks: both limits zero with fewer entries than request slots read the room's refusal, which comes first, and both zero with a packet buffer whose room the native code refuses read that buffer's refusal, which comes ahead of the room's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn both_byte_limits_at_zero_are_refused_together_and_one_byte_in_either_passes() {
+    let limited = |caps: (u32, u32)| {
+        let mut config = config();
+        (config.metadata_cap, config.body_cap) = caps;
+        config
+    };
+    let refused = limited((0, 0)).validate().err();
+    assert_eq!(refused, Some(ConfigError::EntryRoom));
+    assert_eq!(ConfigError::EntryRoom.field(), "body_cap");
+    for caps in [(0, 1), (1, 0)] {
+        let taken = limited(caps).validate();
+        assert!(taken.is_ok(), "limits of {caps:?}: {:?}", taken.err());
+    }
+    let mut few = limited((0, 0));
+    few.entries = few.clients[0].caps.slots - 1;
+    assert_eq!(few.validate().err(), Some(ConfigError::EntryRoom));
+    let mut wide = limited((0, 0));
+    resize(&mut wide, PoolKind::PacketHeader, 128 << 10);
+    let header = ConfigError::PacketRoom(PoolKind::PacketHeader);
+    assert_eq!(wide.validate().err(), Some(header));
+}
+
+/// The debit is what the allocator is asked: at the fixture's count, with one byte of room in the body's limit alone and with the fixture's caps, the bytes the table's build and its lock's request on this thread equal the budget's use behind the checks. Between two counts of entries at one byte of room the two builds' requests differ by what the entries between them take: a record, a waiter and a buffer of that room for each. The one block a runtime and its handles share for each start is no entry's and is not built here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -844,38 +877,55 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
 #[test]
 fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for() {
     let fixture = config();
-    for caps in [(0, 0), (fixture.metadata_cap, fixture.body_cap)] {
+    for caps in [(0, 1), (fixture.metadata_cap, fixture.body_cap)] {
         let mut config = config();
         (config.metadata_cap, config.body_cap) = caps;
         let valid = config.validate().expect("the configuration is valid");
         let (requested, charged) = built_bytes(valid);
         assert_eq!(requested, charged.budget.used(), "caps {caps:?}");
     }
-    let requested = |entries: u32| {
+    let sized = |entries: u32| {
         let mut config = config();
-        (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 0);
-        built_bytes(config.validate().expect("the configuration is valid")).0
+        (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 1);
+        config
+    };
+    let requested = |entries: u32| {
+        built_bytes(
+            sized(entries)
+                .validate()
+                .expect("the configuration is valid"),
+        )
+        .0
     };
     let (few, many) = (fixture.entries, 2 * fixture.entries + 1);
+    let grown = (many - few) as usize * (RECORD_BYTES + WAITER_BYTES)
+        + (entry_bytes(&sized(many)) - entry_bytes(&sized(few)));
     assert_eq!(
         requested(many) - requested(few),
-        (many - few) as usize * (RECORD_BYTES + WAITER_BYTES),
-        "the builds' requests grow by one record and one waiter an entry"
+        grown,
+        "the builds' requests grow by one record, one waiter and one buffer an entry"
     );
 }
 
-/// The largest count of entries with both caps zero is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' fixed bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused, a figure that no count of entries scales.
+/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shortage() {
+fn the_largest_count_of_entries_is_refused_for_its_room_at_no_byte_and_as_the_budget_s_shortage_at_one()
+ {
+    let mut roomless = config();
+    (roomless.entries, roomless.metadata_cap, roomless.body_cap) = (u32::MAX, 0, 0);
+    let (refused, heap_of_no_room) = refusal_and_its_heap(roomless);
+    assert_eq!(refused, ConfigError::EntryRoom);
+    assert_eq!(refused.field(), "body_cap");
     let mut largest = config();
-    (largest.entries, largest.metadata_cap, largest.body_cap) = (u32::MAX, 0, 0);
+    (largest.entries, largest.metadata_cap, largest.body_cap) = (u32::MAX, 0, 1);
     let limit = largest.dataplane.engine_bytes;
-    let needed = (largest.entries as usize).checked_mul(RECORD_BYTES + WAITER_BYTES);
-    let needed = needed.expect("the fixed bytes of the largest count can be formed");
+    let fixed = (largest.entries as usize).checked_mul(RECORD_BYTES + WAITER_BYTES);
+    let needed = fixed.and_then(|fixed| fixed.checked_add(entry_bytes(&largest)));
+    let needed = needed.expect("the bytes of the largest count can be formed");
     assert!(needed > limit, "and they pass the fixture's budget");
     let (refused, heap) = refusal_and_its_heap(largest);
     let exceeded = EngineBudgetExceeded {
@@ -890,16 +940,20 @@ fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shorta
     assert_eq!(refused, short_of(exceeded));
     assert_eq!(refused.field(), "dataplane.engine_bytes");
     let mut few = config();
-    (few.metadata_cap, few.body_cap) = (0, 0);
-    few.dataplane.engine_bytes = fixed_bytes(&few) - 1;
+    (few.metadata_cap, few.body_cap) = (0, 1);
+    few.dataplane.engine_bytes = fixed_bytes(&few) + entry_bytes(&few) - 1;
     let (_, heap_of_few) = refusal_and_its_heap(few);
     assert_eq!(
         heap, heap_of_few,
         "a refused call asks the allocator for the same bytes at every count of entries"
     );
+    assert_eq!(
+        heap_of_no_room, heap_of_few,
+        "and the refusal of no room asks for no byte more, ahead of the debit"
+    );
 }
 
-/// The entries' fixed bytes at the bound, with both caps zero: a budget of exactly a record and a waiter for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. Behind an earlier charge the bound is what the budget has left.
+/// The entries' bytes at the bound, with one byte of room in the body's limit alone: a budget of exactly a record, a waiter and that buffer for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. The fixed term alone, at a room of zero, is held on the debit called directly, which judges no room: behind an earlier charge the bound is what the budget has left.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -907,31 +961,31 @@ fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shorta
 #[test]
 fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_with_nothing_built() {
     let mut config = config();
-    (config.metadata_cap, config.body_cap) = (0, 0);
-    let fixed = fixed_bytes(&config);
+    (config.metadata_cap, config.body_cap) = (0, 1);
+    let debit = fixed_bytes(&config) + entry_bytes(&config);
     let mut exact = config.clone();
-    exact.dataplane.engine_bytes = fixed;
+    exact.dataplane.engine_bytes = debit;
     let before = crate::instrument::allocated_bytes();
     let valid = exact.validate();
     let heap_of_a_pass = crate::instrument::allocated_bytes() - before;
-    let valid = valid.expect("fixed bytes equal to the budget pass");
+    let valid = valid.expect("a debit equal to the budget passes");
     let (requested, charged) = built_bytes(valid);
     assert_eq!(
         (charged.budget.used(), charged.budget.limit()),
-        (fixed, fixed)
+        (debit, debit)
     );
-    assert_eq!(requested, fixed, "the table and its lock");
+    assert_eq!(requested, debit, "the table and its lock");
     let mut short = config.clone();
-    short.dataplane.engine_bytes = fixed - 1;
+    short.dataplane.engine_bytes = debit - 1;
     let (refused, heap) = refusal_and_its_heap(short);
     let short_of = |exceeded| ConfigError::EngineBytes {
         exceeded,
         part: "entries",
     };
     let exceeded = EngineBudgetExceeded {
-        limit: fixed - 1,
+        limit: debit - 1,
         used: 0,
-        requested: fixed,
+        requested: debit,
     };
     assert_eq!(refused, short_of(exceeded));
     assert_eq!(refused.field(), "dataplane.engine_bytes");
@@ -939,6 +993,9 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
         heap, heap_of_a_pass,
         "a refused call allocates what the checks of a passing one do, and nothing of the table or its lock"
     );
+    // The fixed term alone: the debit, called directly, charges a room of zero a record and a waiter an entry.
+    (config.metadata_cap, config.body_cap) = (0, 0);
+    let fixed = fixed_bytes(&config);
     let prior = 4_096;
     let mut budget = EngineBudget::new(prior + fixed);
     budget.charge(prior).expect("the earlier charge fits");

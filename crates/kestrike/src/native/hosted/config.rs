@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
@@ -164,7 +164,7 @@ pub struct Config {
     pub clients: Vec<ClientConfig>,
     /// Requests the handle holds at once: the entries of the completion table, and of the driver's.
     pub entries: u32,
-    /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both.
+    /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both. One of the two may be zero; both zero are refused, naming `body_cap`, since an entry's buffer then holds no byte.
     pub metadata_cap: u32,
     pub body_cap: u32,
     /// The longest the polling thread sleeps between two turns while it holds no request, in microseconds: the period at which an idle runtime services its device. The service writes it, since the configuration has no default value, and zero is the product's value: the polling thread then holds one core and never sleeps, the form in which the product's latency is measured.
@@ -235,6 +235,8 @@ pub enum ConfigError {
     Sources,
     /// A packet pool's buffers have a room the native code refuses behind the reservation: their stride has no packet layout, the data room of that layout with the native headroom passes the room an mbuf holds, or, for the receive kind, the room holds no frame of the port's MTU. The native pool and the port's start refuse the same strides at their own stages; this refusal comes ahead of any native step, from their own predicates.
     PacketRoom(PoolKind),
+    /// Both byte limits are zero, so an entry's buffer would hold no byte. One of the two limits may be zero. The completion table tells an entry's buffer from another's by its place, and buffers of no byte share one place, so a table of such entries could take one request's terminal for another's. The refusal names `body_cap`, the limit a put or a get most often needs, for both limits: giving either of them one byte corrects it, and each entry then owns a buffer of that byte, which the start charges.
+    EntryRoom,
     /// Fewer entries than the client's request slots.
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
@@ -275,6 +277,7 @@ impl ConfigError {
             Self::BackoffCeiling => "backoff_ceiling_us",
             Self::SilenceFloor => "silence_floor_us",
             Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
+            Self::EntryRoom => "body_cap",
             Self::Entries | Self::EntryBytes(_) => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
         }
@@ -431,6 +434,10 @@ impl Config {
             if !room.is_some_and(framed) {
                 return Err(ConfigError::PacketRoom(kind));
             }
+        }
+        // ONE BUFFER, ONE PLACE: the completion table tells an entry's buffer from another's by its place, which buffers of no byte share, so one of the two limits gives every entry a byte.
+        if self.metadata_cap == 0 && self.body_cap == 0 {
+            return Err(ConfigError::EntryRoom);
         }
         if self.entries < client.caps.slots {
             return Err(ConfigError::Entries);

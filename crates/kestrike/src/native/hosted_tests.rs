@@ -969,7 +969,10 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let checked = roomy.hosted().validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
     let entries = charged.budget.used();
-    assert!(entries > 0, "the one entry's fixed bytes are charged");
+    assert!(
+        entries > 0,
+        "the one entry's fixed bytes and its buffer of one byte are charged"
+    );
     let (kind, start) = start_with(
         "serve",
         &state,

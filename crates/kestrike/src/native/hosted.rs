@@ -301,7 +301,8 @@ const KEY: [u8; 32] = [0; 32];
 const KEY_EPOCH: u32 = 0;
 /// The request slots of the program's own client, and with them the
 /// entries of its table: the least a hosted client starts with. The table's
-/// two caps are zero, so its buffers charge the words' budget nothing.
+/// metadata cap is zero and its body cap one byte, the least an entry's
+/// buffer holds, so its one buffer charges the words' budget one byte.
 const SLOTS: u32 = 1;
 /// The retry time of the program's own client for its uploads and its
 /// handshake, in microseconds. Its resends reach the silent transport alone.
@@ -453,9 +454,10 @@ impl Start {
     /// own values for what the words do not give: its principal, key and
     /// epoch, one engine client of one request slot and a batch of one, whose
     /// fetch ladder is the engine's two defaults by name, a table of that one
-    /// entry with both caps zero, [`TURN`] as the period of the polling
-    /// thread's idle turns, and the program's own session policy. The words'
-    /// budget is the limit of the start's one budget.
+    /// entry with a metadata cap of zero and a body cap of one byte, [`TURN`]
+    /// as the period of the polling thread's idle turns, and the program's
+    /// own session policy. The words' budget is the limit of the start's one
+    /// budget.
     pub(crate) fn hosted(&self) -> Config {
         let client = ClientConfig {
             endpoint: 0,
@@ -501,7 +503,7 @@ impl Start {
             clients: vec![client],
             entries: SLOTS,
             metadata_cap: 0,
-            body_cap: 0,
+            body_cap: 1,
             idle_sleep_us: u64::try_from(TURN.as_micros()).unwrap_or(u64::MAX),
             backoff_ceiling_us: BACKOFF_CEILING_US,
             silence_floor_us: SILENCE_FLOOR_US,
