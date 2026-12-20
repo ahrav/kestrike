@@ -2444,14 +2444,30 @@ fn a_bound_standby_attach_before_its_enrollment_keeps_the_restart() {
     );
 }
 
-/// A standby whose attach the volume record ended keeps its recorded pair: when it holds at Report #1 the owner's
-/// restart takes the lineage arm, bumps `E` once, preempts that pair's key and reaches FB at the bumped tenure with
-/// no flip, so the loss of the holder's host retires no volume (ENDED-NEVER-RETIRES).
+/// A format-2 detach preserves the standby's recorded pair. When that pair holds at Report #1, the owner's restart
+/// holds with `RecordedHolder`, returns `None` for the flip, and preserves the shard record: the holder's host has no
+/// live attach and no fence mark.
 #[test]
-fn a_holder_recorded_for_an_ended_attach_is_preempted_by_the_lineage_arm() {
+fn a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm() {
     let mut detached = with_standby();
     detached.push(EventKind::Detach, standby_host(), ERA);
-    preempts_the_standby_through_the_arm(detached);
+    let store = self::store(shard_record(4), detached);
+    let before = crate::storage::store_tests::stored(&store);
+    let mut card = Card::new();
+    card.entries = vec![
+        Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        },
+        holder(standby_pair(), 2),
+    ];
+    let held = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!((held.check, held.flip), (Check::RecordedHolder, None));
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(crate::storage::store_tests::stored(&store), before);
 }
 
 /// Runs the owner's restart over `volume` with `standby_pair()` holding at Report #1, and asserts that it takes the
@@ -3685,9 +3701,8 @@ fn a_host_attached_again_after_its_entry_went_restarts() {
 
 /// A holder under a dropped ended key at Report #1 refuses `NotHolding(ForeignHolder)` with the flip, as an unrecorded
 /// holder does, and stops at Report #1 with no bump. A pair still recorded for a format-3 ended entry that holds is a
-/// recorded pair of another host, which the lineage arm preempts as the takeover preempts an ended predecessor's
-/// recorded pair (SUPERSEDED-TENURE-PREEMPT): after its own bump the restart preempts that entry's key and reaches the
-/// fencing boundary, and the pair stays among the ended pairs the tenure carries.
+/// recorded pair of another host with neither a live attach nor a fence mark, so the restart holds at Report #1 with
+/// `RecordedHolder`, returns `None` for the flip, and preserves the shard record.
 #[test]
 fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
     let (dropped, late) = with_ended_late();
@@ -3704,7 +3719,11 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
             crate::failover::records::Registration::Ended,
             Some((Check::NotHolding(NotSole::ForeignHolder), flip)),
         ),
-        (kept, crate::failover::records::Registration::Recorded, None),
+        (
+            kept,
+            crate::failover::records::Registration::Recorded,
+            Some((Check::RecordedHolder, None)),
+        ),
     ] {
         assert_eq!(record.registrant(&late), class);
         let store = store(shard_record(4), record);

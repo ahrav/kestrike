@@ -153,7 +153,11 @@ use crate::storage::page_coverage::FenceRefused;
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
 
-type StepOne = (Read<ShardRecord>, Read<VolumeRecord>, (u32, InstanceId));
+type StepOne = (
+    Read<ShardRecord>,
+    Read<VolumeRecord>,
+    Option<(u32, InstanceId)>,
+);
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -364,6 +368,7 @@ impl<'a> Takeover<'a> {
             volume.value(),
         );
         let own = own.map_err(|local| before(Check::Local(local)))?;
+        let mark = mark.ok_or_else(|| before(Check::Unfenced))?;
         // The attach entry step 2's record enrolls the own pair for, which every later volume read judges.
         let pin = (
             own,
@@ -515,7 +520,6 @@ impl<'a> Takeover<'a> {
         let mark = volume.value().deposed(self.target.owner);
         #[cfg(test)]
         let mark = mark.or_else(tests::unfenced);
-        let mark = mark.ok_or(Check::Unfenced)?;
         Ok((shard, volume, mark))
     }
 

@@ -1304,16 +1304,23 @@ fn a_standby_bound_through_the_directory_to_the_owner_s_instance_takes_no_fence(
 #[test]
 fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
     use crate::failover::report::RecoveryCheck;
-    for outcome in [RecoveryOutcome::Refused, RecoveryOutcome::Running] {
+    let attempts = [
+        (RecoveryOutcome::Refused, Some(RecoveryCheck::Local), false),
+        (RecoveryOutcome::Refused, None, false),
+        (
+            RecoveryOutcome::Refused,
+            Some(RecoveryCheck::Unfenced),
+            true,
+        ),
+        (RecoveryOutcome::Running, None, true),
+    ];
+    for (outcome, check, fences) in attempts {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let mut outcomes = Vec::new();
         for _ in 0..40 {
             let mut entry = nomination(&cell, FRESH_US);
-            entry.recovery.outcome = Some(outcome);
-            if outcome == RecoveryOutcome::Refused {
-                entry.recovery.check = Some(RecoveryCheck::Local);
-            }
+            (entry.recovery.outcome, entry.recovery.check) = (Some(outcome), check);
             let survey = cell.survey_of(|number| match number == standby.get() {
                 true => vec![entry],
                 false => Vec::new(),
@@ -1321,11 +1328,10 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
             outcomes.extend(cell.actuate(&survey));
             cell.after_actuate();
         }
-        let fences = outcome == RecoveryOutcome::Running;
         assert_eq!(
             outcomes.iter().any(advanced_end(owner)),
             fences,
-            "{outcome:?}: {outcomes:?}"
+            "{outcome:?} {check:?}: {outcomes:?}"
         );
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
