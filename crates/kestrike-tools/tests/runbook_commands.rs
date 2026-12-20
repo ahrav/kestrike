@@ -333,7 +333,7 @@ const FIXTURE: &str = r"# RB-fixture
 
 ### Step 1: Read
 
-- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect ./image` or `kestrike-inspect image.img`.
+- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect images/golden` or `kestrike-inspect image.img`.
 
 ### Step 2: Read again
 
