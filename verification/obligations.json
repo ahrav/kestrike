@@ -644,6 +644,107 @@
       "reference": "the lane case behind the lab step of the workspace lane, which builds the owner binary under the step's environment, requires exit status 2 and the lab line as the first line of its standard error, and requires Cargo's failure status and the build's own error line, which ends with the guard's message, as the first error the build states, of three builds of the owner binary's package: with the marker unset and the cfg in RUSTFLAGS, with the marker unset and the cfg in CARGO_ENCODED_RUSTFLAGS, and with the marker empty; the tools crate's cases of the lab step hold the step's text and the lane case's and run the lane case's runner over stand-in commands, and no record cites the lane case; the cited cases read source text and compile nothing, and a pass judges names by their letters in the files the rule reads: it leaves unjudged a setter outside those files, a build script that assembles the text of a directive, and an environment that carries both the cfg and the marker, which the guard passes"
     },
     {
+      "id": "a-lab-items-compile-under-the-lab-cfg-alone",
+      "property": "P1; P13; HOST-GATE; lab-items",
+      "transition": "a change to a lab item the owner binary reaches beside the gates' lab constructors (the file store's client lab_client in soak/store.rs, the configured listing LabListing in host/config.rs, the provision lab_provision and the value LabProvision it returns, whose methods write the provision and reset a cycle's records, in host/provision.rs, the SIGTERM guard LabStop in net/serving.rs, the lab clock lab_clock and its provider LabClock in storage/portable/scripted.rs), to the lab door host/lab.rs or its declaration in host/mod.rs, to the declaration of the fixture clock's module in storage/portable/mod.rs, to the attribute of the assignment's signer in failover/assignment.rs, or to any Rust source the closed-gates rule reads that names one of those items",
+      "invariant": "each lab item the owner binary reaches beside the gates' lab constructors is left out of what a build without the lab cfg compiles of the file that declares it, so no default build can name it; each lab item, Config::listing and each impl of the listing, of the stop guard, of the provider and of the value the provision returns stands under #[cfg(kestrike_lab)] as its one cfg attribute, and such an impl holds no cfg attribute, and the body of none of those declarations holds an inner cfg or cfg_attr attribute; a declaring file holds no macro_rules!, and none of those declarations stands inside a macro's input, where the macro applies or drops an attribute; among the Rust sources the rule reads, an item's name stands in its declaring file, in the lab door host/lab.rs, in the rule's own file and in sources of the owner binary alone; the door holds pub use items alone and re-exports the listed names but the lab clock's private provider and the value the provision returns, and no other, each under its own name, and host/mod.rs declares it once, out of line, under #[cfg(kestrike_lab)] as its one attribute; storage/portable/mod.rs declares the fixture clock's module once, out of line, under #[cfg(any(test, feature = \"measure\", kestrike_lab))] as its one attribute, and what a build with neither test nor the feature measure compiles of that module's file names neither ScriptedClock nor ClockScript, holds no module and no include!, implements the clock trait for the lab clock's provider alone and holds the provider's two trait methods and lab_clock as its only functions, with lab_clock its one public item, the provider's name spelled four times (its declaration, its two implementations, its construction in lab_clock), Self nowhere and lab_clock named once, so a default build compiles no provider of that module, the one provider of that module in a lab build without the feature measure is the lab clock, and lab_clock is the one item that hands it out; the assignment's signer, which the provision calls, is left out of what a build with neither test nor the lab cfg compiles of failover/assignment.rs, so no default build signs an assignment; and each fn sign of that file is declared pub(crate) fn sign, so the signer's visibility is the kernel crate's and a lab build's binary signs through the provision alone",
+      "job": "workspace",
+      "tests": [
+        "gates_closed_tests::no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg"
+      ],
+      "controls": [
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/net/serving.rs: a build without kestrike_lab compiles LabStop"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build without kestrike_lab compiles lab_clock"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build without kestrike_lab compiles LabClock"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles the fixture's ScriptedClock"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another provider than the lab clock's"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", kestrike_lab)) as its one attribute"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/mod.rs names the lab item LabListing, outside its file, the lab door and the owner binary"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles lab_provision"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles LabProvision"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/failover/assignment.rs: the assignment's signer is declared otherwise than pub(crate) fn sign"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/net/serving.rs holds `macro_rules!`, whose expansion the rule does not read"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone"
+        }
+      ],
+      "reference": "the rule's lab-door clause reads the tokens of each declaring file with every item, field, variant, arm or parameter under a cfg attribute that holds only under the lab cfg left out, and of the fixture's file with each one under a cfg that holds in no build with neither test nor the feature measure left out, each range ending inside the list or block that holds its attribute, a range that passes a `|` outside its own brackets kept whole, since it can be a closure's last parameter with the closure's body, a range that meets its first braced group outside brackets while a `<` against a name stands open kept whole, since the `<` can be a comparison ahead of a later field's block, a range whose tokens outside its own brackets hold a `>` that closes no `<` of the range kept whole, since behind a blank it can close the generic list that holds the attribute, and an item whose where clause ends at a comma left out through its body, the clause read by its keyword, which a raw identifier r#where is not, and no body taken from behind the close of that list or block; each control plants one opening in a copy of the tree's files and the rule returns that one finding: an item without its cfg attribute or under cfg(any(test, kestrike_lab)); an item without its attribute directly behind a list whose last field stands under the stripped cfg; a second provider, alone and behind such a list; a child module of the fixture's file; a second function that constructs the provider and one that calls lab_clock; a module declared with no attribute, under a wider one, with its attribute in a comment, under a second cfg attribute, under a path attribute or beside an inline declaration of the same name; in the door a further re-export, a use without pub and a re-export under another name; an item's name in another library file; a cfg(test) last parameter of a closure above a body with a module and above one that constructs the provider, and a lab-only one above a body that names the listing; a child module under cfg(any(test, kestrike_lab)); an include! and an import of core::include under another name, and the word include in a macro's input, in a parenthesized, a bracketed and a braced one and in its first, a middle and its last place; Self in a method of the provider; a crate-visible constant that holds lab_clock and one whose closure calls it; a private function, a public type and a private static of the provider's type, which change the set of functions, the count of public items and the count of the provider's spellings alone; a door without one of its re-exports; lab_clock under a stacked second cfg, under all(kestrike_lab, ..) and under a cfg_attr, an impl of the provider and of the stop guard under a narrower cfg, a method of the stop guard under a cfg of its own, the listing's constructor under all(kestrike_lab, ..) and a listing with no impl; a field named r#where under the stripped cfg above a module in the fixture's file and above the listing in its declaring file, a match arm that binds r#where above a block arm with a module, and a where clause that ends at a comma in a macro's input above a module; a macro_rules! in the stop guard's file and in the fixture's, and the stop guard's declaration and lab_clock inside a macro's input; a field of a struct expression under the stripped cfg whose value ends in a `<` against a name, above a block field with a module in the fixture's file and above one that names the listing in its declaring file; a last generic parameter under the stripped cfg with a blank ahead of the list's closer, above a braced field list and above a tuple's, each with a module in a constant expression; an inner cfg and an inner cfg_attr in the stop guard's impl, an inner cfg in a method of that impl, in lab_clock and in the listing's constructor, and an inner cfg_attr in lab_client; and the signer under a widened attribute, with its attribute on another item, or declared pub fn; 157 rows in all, and gates_closed_tests::each_admitted_form_leaves_the_rule_without_a_finding holds ten forms the rule admits; the lab step of the workspace lane compiles the items with warnings denied, runs the owner binary's lab cases over them and runs the kernel crate's documentation cases that hold the compile_fail blocks of the lab client, of the stop guard and of the lab door, which no record cites; LIMITS: the clause judges names in source text, so an item reached under another name that a macro or an alias gives it passes, and a provider that a macro of another file writes into the fixture's file passes, and so does a module or a provider under a stripped cfg inside the input of a macro of another file, which the reading leaves out as if the macro applied the attribute; the signer's clause reads the one name sign in the one file failover/assignment.rs, so a signer under another name or in another file passes; a stripped statement or constant that holds a closure, an alternative of a pattern, a bitwise or, a greater-than comparison or a right shift outside brackets is kept, so it fails the clause, and so does a stripped item whose header holds a braced const argument; the check counts spellings and no construction, so a type annotation of the provider fails it; in the tree as it stands the door is the one path to the items of crate-private modules alone, since the listing stands in the public module host::config and its constructor is a method of the configuration, so a lab build can name the listing beside the door; the clause reads spelled names and the door's contents, so a public glob re-export of soak::store, net::serving, storage::portable::scripted or host::lab, or a wider visibility of soak::store or net::serving, gives an item a second public path and passes; a pass shows that no build without the lab cfg compiles an item, and nothing of what a lab item does"
+    },
+    {
       "id": "a-lab-qualification-admits-a-lab-host-alone",
       "property": "lab-only-qualification; HOST-GATE; STANDBY-GATE",
       "transition": "a change to the lab constructors HostGate::lab and StandbyGate::lab, to the documentation that names them, or to a file that names the lab cfg kestrike_lab or can set a cfg for a build: a source of crates/kestrike or crates/kestrike-aws, their tests and build scripts, the kernel crate's fuzz package, a manifest, a Cargo configuration file, a workflow, a hook, a script, a unit file or a source of crates/sim-host",
@@ -9905,6 +10006,28 @@
         }
       ],
       "reference": "gated-checker-and-warm-kill; the cases of gated::commands_tests"
+    },
+    {
+      "id": "gated-hold-keeps-or-lands-the-named-write-and-the-held-unit-reads-as-its-hold-requires",
+      "property": "p8-held-unit; p5-line-behind-sync",
+      "transition": "device kinds: ebs, through the simulated disk alone; no cell run is part of this record. The cycle's first tenure of the cache's own owner (gated::owner::tenure over the simulated rig, under the test build's gates) runs recorded under one of the nine named states of the write path, with the recording wrapper inside its driver's cap and the hold of that state armed over the layout the owner sizes, over a medium that reads other than zero in the payload area; a state of a fill is reached by the cell's fill of the cases' pattern through the cell's channel, and a state of the open by the open itself. The wrapper takes the first write of the tenure that the state names, by the layout's regions and the writes stated ahead of it (the write at the activation record's unit; the first or the second write into the root area; the tenure's first payload write; the first payload write that starts below the one before it; the first write into the delta region behind a payload write), reads the write's range through the inner driver into the write's own buffer, digests what stood there by pieces of 4096 bytes and puts the write's bytes back. A -write state keeps the write from the driver; a -landed state passes it on behind its line and withholds its completion once the driver gives one that states a whole transfer. Once the hold stands the wrapper appends the hold's line to cell-writes, replaces cell-trip in one synced act, the cell's publish, and calls its park; the record is latched from the hold's line on. The park of a case notes what it finds, raises the tenure's stop and returns; a unit's park does not return. The cycle's second start then takes its bind step through the gated start's owner object (gated::commands::Worded): its reading replays cell-writes, takes cell-trip only as the hold of the tenure the record's header states and beside the record's last line, which states the same hold, reads the unit's pieces behind the record's through a double of the kernel's block node over a copy of the medium, and states in the report what each read gave and the class each piece read as. The gated check's printing (gated::check::judged) then derives the classes again from those reads and the trip record it finds and holds the report's line to them",
+      "invariant": "HELD-UNIT: each of the nine states holds its own write, kept or landed as its name says; at the park the trip record stands behind the hold's line, which is the record's last line, and behind the park the devices accept no command, the medium changes in no byte and the record gains no line; a kept write has no line in the record and the device holds what the read at the hold gave, and a landed write is the record's last write with no completion's line and the device holds its bytes. Behind the interruption the second start arms nothing and reads the unit: a kept unit that reads whole as it stood and a landed unit that reads whole as its write's pass, and the check prints ok true beside a passing verdict of the cell's; the unit's other image and a torn unit read check:held-unit, piece by piece and never as one unit of another length, and a cycle that held no unit reads check:held-unit. A unit of two pieces passes only where both read as its hold requires: one old and one new piece are a torn unit, a unit whose two images are one in every piece reads check:held-unit, and a completed write lost outside the unit reads check:completed-write ahead of the unit's code. Among ten writes of a tenure each state holds the one its name states, by its place in their order. A trip record of another tenure, one that states another hold than the record's last line, an entry that is no trip record, a report's unit with no trip record standing and a report whose stated classes are not what its kept reads give read check:reading; a line behind a hold's line and a held range past the exercise's bytes refuse the record. An arming that ends with no hold (a read at the hold that the driver refuses or the device fails, a landed write the driver refuses, a landed write's completion that states no whole transfer) leaves its line and no trip record, calls no park, and the tenure runs on with every write passed on. Of the two states whose hold stands in the cycle's first start, the second start behind root-slot-write opens cold, which the cell's judgment passes, and the second start behind activation-write is refused with the code local and the reason Retained, the retained refusal that the cache's fresh sequence lays ahead of its activation write, which the cell's rules read as the failed rule open and which does not stand in a state directory that holds none of that cycle's entries. LIMITS: the regions are those of the layout the owner sizes for the shape and the pattern, which is the tenure's where the cycle began at a wipe; the other image of a kept unit is planted as bytes of the case's own, with their digests stated in the trip record as the write's, since a kept write's bytes never leave the wrapper; the kernel's node is a double over a copy of the simulated medium; the interruption is a park that returns into a tenure whose stop is raised, in one process; the lines HELD and INSTANT and the commands that print them are no part of this record, and no run on a cell is cited here",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::hardware_tests::gated::reading_tests::each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires",
+        "storage::device::spdk::hardware_tests::gated::reading_tests::a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last",
+        "storage::device::spdk::hardware_tests::gated::reading_tests::each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check",
+        "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
+        "storage::device::spdk::hardware_tests::gated::reading_tests::a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires",
+        "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::hardware_tests::gated::reading_tests::a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit",
+          "violation": "check:held-unit"
+        }
+      ],
+      "reference": "the gated guide's sections on the hold and the trip record, on the reading and on check; the cases of gated::reading_tests and gated::hold_tests"
     },
     {
       "id": "gated-reading-holds-each-completed-write-to-its-bytes-ahead-of-the-next-start-s-writes",
