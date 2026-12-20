@@ -1494,3 +1494,80 @@ fn a_last_summary_or_depth_line_with_other_blanks_between_its_words_is_refused()
         );
     }
 }
+
+const COUNTS: &str = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+const FIRST: &str = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+
+fn stray(invariant: bool) -> Case {
+    let property = Some("held".to_owned());
+    Case::try_from(CaseFields {
+        invariant: property.clone().filter(|_| invariant),
+        temporal: property.filter(|_| !invariant),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap()
+}
+
+fn traced(case: &Case, states: &str) -> Result<Option<Value>, Refused> {
+    let invariant = case.fields().invariant.is_some();
+    let error = if invariant { INVARIANT } else { TEMPORAL };
+    let log = format!("[violation] Found an issue\n{error}\n{states}");
+    let failing = Value::Integer(Integer::from(1u64));
+    let session = recorded_session();
+    let found = verdict(case, &log, &failing, Ok(false), Ok(None), None, &session);
+    found.map(|facts| facts.get("trace").cloned())
+}
+
+fn length(states: u64) -> Result<Option<Value>, Refused> {
+    Ok(Some(Value::Integer(Integer::from(states))))
+}
+
+fn empty(state: u64) -> Result<Option<Value>, Refused> {
+    Err(Refused::Mismatch(format!(
+        "stray: the trace's state {state} holds no state under its header"
+    )))
+}
+
+#[test]
+fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
+    let case = stray(true);
+    let rest = "states generated, 7 distinct states found, 0 states left on queue.";
+    for report in [
+        "9 states generated, x distinct\n".to_owned(),
+        format!("9\t{rest}\n"),
+        "[violation] Found an issue\n".to_owned(),
+        "[ok] No violation found\n".to_owned(),
+        format!("Progress(3) at 2026-01-01 00:00:00: 9 {rest}\n"),
+        "Trace exploration spec path: ./stray_TTrace_1.tla\n".to_owned(),
+        "The coverage statistics at 2026-01-01 00:00:00\n".to_owned(),
+        "<step line 4, col 3 to line 6, col 9 of module session>: 1:2\n".to_owned(),
+        "End of statistics.\n".to_owned(),
+        "The depth of the complete state graph search is 2.\n".to_owned(),
+    ] {
+        let judged = |state: &str| {
+            traced(
+                &case,
+                &format!("{FIRST}State 2: <step>\n{state}{report}{COUNTS}"),
+            )
+        };
+        assert_eq!(judged(""), empty(2), "{report}");
+        assert_eq!(judged("/\\ x = 1\n"), length(2), "{report}");
+    }
+    for wrapped in [
+        format!("  9 {rest}\n"),
+        "  [ok] |-> TRUE ]\n".to_owned(),
+        "  [violation] |-> TRUE ]\n".to_owned(),
+        "  Error: |-> 1 ]\n".to_owned(),
+        "  Progress(3) |-> 1 ]\n".to_owned(),
+        "  Trace exploration spec path: 1 ]\n".to_owned(),
+        "  <step line 4, col 3 to line 6, col 9 of module session>: 1:2\n".to_owned(),
+    ] {
+        let states = format!("{FIRST}State 2: <step>\n{wrapped}{COUNTS}");
+        assert_eq!(traced(&case, &states), length(2), "{wrapped}");
+    }
+    for inline in ["State 2: x = 1\n", "State 2: <<1, 2>>\n"] {
+        let states = format!("{FIRST}{inline}[violation] Found an issue\n{COUNTS}");
+        assert_eq!(traced(&case, &states), length(2), "{inline}");
+    }
+}
