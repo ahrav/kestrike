@@ -24,7 +24,17 @@
 //! [`volume_state`] treats the shard record as the authority on which volume is active. The reconciler writes a
 //! volume record's retired state after the flip commits, so a volume record showing active while the shard record
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
+//!
+//! HOLD-UNDER-NAMED-SHARD: a volume has one owner, so [`volume_state`] refuses a volume record that names another
+//! shard than the shard record's (`reconcile::foreign`), in every state and whether or not the shard record names
+//! the volume. These judge a holder's volume by `volume_state`: the owner's poll, the spare and fresh checks, step
+//! 1 of the restart, the takeover and the single-reach sequences, and the host's role read.
+//! So none of them starts or goes on over a volume that another shard's record
+//! owns, whatever write left the shard record naming it. A record that names no shard passes: a shard's first
+//! volume names none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`), so a name that lands
+//! on a record during a tenure refuses at the owner's next poll that reads both records.
 
+use super::reconcile::foreign;
 use super::records::{
     ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
     TenureBinding, VolumeId, VolumeRecord, VolumeState,
@@ -393,6 +403,9 @@ pub enum VolumeMismatch {
     ActiveElsewhere,
     /// The shard record names the volume active while its record shows it retired or deleted.
     RetiredNamedActive,
+    /// The volume record names another shard than the shard record's: the volume is that shard's, whatever its
+    /// state and whether or not this shard record names it (HOLD-UNDER-NAMED-SHARD).
+    ForeignShard,
 }
 
 /// The state of `volume` under `shard`: active when the shard record names it, otherwise the volume record's state.
@@ -400,10 +413,15 @@ pub enum VolumeMismatch {
 /// # Errors
 ///
 /// A [`VolumeMismatch`] when the two records contradict each other; a caller refuses every command to the volume.
+/// [`VolumeMismatch::ForeignShard`] comes ahead of the two others: a volume of another shard has no state under
+/// this one.
 pub fn volume_state(
     shard: &ShardRecord,
     volume: &VolumeRecord,
 ) -> Result<VolumeState, VolumeMismatch> {
+    if foreign(volume, shard.shard) {
+        return Err(VolumeMismatch::ForeignShard);
+    }
     let named = shard.active == volume.volume;
     match volume.state {
         VolumeState::Active if !named => Err(VolumeMismatch::ActiveElsewhere),
@@ -457,6 +475,59 @@ mod tests {
             .unwrap();
         crate::failover::takeover::tests::rewrite(&store, |_| single);
         store
+    }
+
+    /// HOLD-UNDER-NAMED-SHARD: `volume_state` refuses a volume record that names another shard in every state,
+    /// for the volume the shard record names active and for one it does not, ahead of the two other mismatches.
+    /// The same record with no shard named, as a shard's first volume has it, and with the shard record's own shard
+    /// named reads as the two records alone decide: active where the shard record names it and its record is short
+    /// of retired, `RetiredNamedActive` where it names a retired or deleted one, `ActiveElsewhere` for an active
+    /// record it does not name, and otherwise the record's own state.
+    #[test]
+    fn a_volume_record_that_names_another_shard_is_refused_in_every_state_and_role() {
+        use VolumeState::{Active, Deleted, Fresh, Provisioning, Retired};
+        let shard = record();
+        let another = Shard::new(shard.shard.get() + 1).unwrap();
+        let spare = shard.spare.unwrap().0;
+        let rows = [
+            (shard.active, Provisioning, Ok(Active)),
+            (shard.active, Fresh, Ok(Active)),
+            (shard.active, Active, Ok(Active)),
+            (
+                shard.active,
+                Retired,
+                Err(VolumeMismatch::RetiredNamedActive),
+            ),
+            (
+                shard.active,
+                Deleted,
+                Err(VolumeMismatch::RetiredNamedActive),
+            ),
+            (spare, Provisioning, Ok(Provisioning)),
+            (spare, Fresh, Ok(Fresh)),
+            (spare, Active, Err(VolumeMismatch::ActiveElsewhere)),
+            (spare, Retired, Ok(Retired)),
+            (spare, Deleted, Ok(Deleted)),
+        ];
+        for (volume, state, by_the_two_records) in rows {
+            let held = |named| VolumeRecord {
+                volume,
+                shard: named,
+                ..crate::failover::poll_tests::volume(state, shard.owner)
+            };
+            for own in [None, Some(shard.shard)] {
+                assert_eq!(
+                    volume_state(&shard, &held(own)),
+                    by_the_two_records,
+                    "{volume:?} {state:?} naming {own:?}"
+                );
+            }
+            assert_eq!(
+                volume_state(&shard, &held(Some(another))),
+                Err(VolumeMismatch::ForeignShard),
+                "{volume:?} {state:?}"
+            );
+        }
     }
 
     /// Three reconcilers each read the shard record and then flip it, in every interleaving of the reads and flips:

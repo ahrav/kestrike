@@ -2313,3 +2313,41 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
         }
     }
 }
+
+/// HOLD-UNDER-NAMED-SHARD at the role read, over one volume that A, C and B attach. Where its record names another
+/// shard, the read returns `Retired` for the owner at `E = 0` and at `E > 0`, for the record's standby and for an
+/// attached host the record names in no role, so the host runs no sequence and its wait enrolls nothing on that
+/// volume. Where the record names no shard, as a shard's first volume has it, or its own shard, each host reads the
+/// role the shard record gives it. Each read is the volume read followed by the shard read.
+#[test]
+fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let named = ShardRecord {
+        standby: Some(c_host()),
+        ..shard_record(4)
+    };
+    let standby = Role::Standby {
+        target: Target::of(&named),
+    };
+    let cases = [
+        (shard_record(0), owner_host(), Role::Fresh),
+        (shard_record(4), owner_host(), Role::Restart),
+        (named, c_host(), standby),
+        (named, b_host(), Role::Unnamed),
+    ];
+    for stamp in [None, Some(shard()), Some(another)] {
+        for (record, host, by_the_shard_record) in cases {
+            let held = VolumeRecord {
+                shard: stamp,
+                ..with_c_and_b()
+            };
+            let expected = match stamp == Some(another) {
+                true => Role::Retired,
+                false => by_the_shard_record,
+            };
+            let (read, calls) = traced_role(&store(record, held), &holder_of(host));
+            assert_eq!(read, Ok(expected), "naming {stamp:?}: {host:?} {record:?}");
+            assert_eq!(calls, two_reads(), "naming {stamp:?}: {host:?}");
+        }
+    }
+}

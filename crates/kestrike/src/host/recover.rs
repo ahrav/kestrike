@@ -90,6 +90,8 @@ pub enum Role {
     Unnamed,
     /// The volume is retired: its record shows retired or deleted, or shows active while the shard record names
     /// another active volume (`flip::volume_state`). This takes precedence over the shard record's host assignments.
+    /// A volume whose record names another shard than the shard record's reads `Retired` as well: it is that shard's
+    /// volume, and this host issues it no command (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     Retired,
 }
 
@@ -187,13 +189,18 @@ pub fn survey<S: Store, L: WatermarkLog>(
     Ok((role, volume.into_value(), record.into_value()))
 }
 
-/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments.
+/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments, and so does a
+/// volume whose record names another shard.
 fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role {
     match volume_state(shard, volume) {
         Ok(VolumeState::Active) => {}
         Ok(VolumeState::Provisioning | VolumeState::Fresh) => return Role::Unnamed,
         Ok(VolumeState::Retired | VolumeState::Deleted)
-        | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
+        | Err(
+            VolumeMismatch::ActiveElsewhere
+            | VolumeMismatch::RetiredNamedActive
+            | VolumeMismatch::ForeignShard,
+        ) => {
             return Role::Retired;
         }
     }
