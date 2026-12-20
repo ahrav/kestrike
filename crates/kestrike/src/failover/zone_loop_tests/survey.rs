@@ -1587,6 +1587,38 @@ fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_un
     }
 }
 
+/// A host whose last accepted report holds the final entry of a hold on a collided or metadata-failed load, for the
+/// shard's active volume, is barred from neither a standby's place nor a replacement, as a host with no such entry
+/// is not. Host 12 is the candidate the plan reserves for shard 1, and the owner takes the replacement of its own
+/// shard. A held entry of any other kind in that host's report bars it from each: the reservation and the
+/// replacement go to another host.
+#[test]
+fn a_host_that_reports_a_held_load_s_entry_with_no_refusal_is_barred_from_no_place() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    let device = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;
+    let reserved = |entry: Option<VolumeEntry>| {
+        let mut scene = Scene::standby_needs(1);
+        scene.reports.get_mut(&12).unwrap().entries.extend(entry);
+        reserves(&scene.plan())
+    };
+    let replaced = |entry: Option<VolumeEntry>| {
+        let mut scene = Scene::standby_needs(1);
+        created_receipt(&mut scene.shards[0]);
+        scene.reports.get_mut(&OWNER).unwrap().entries.extend(entry);
+        replace_host(&scene.plan(), 1).unwrap()
+    };
+    assert_eq!(reserved(None), [(1, 12)]);
+    assert_ne!(reserved(Some(device)), [(1, 12)], "a device hold");
+    assert_eq!(replaced(None), Some(host(OWNER)));
+    assert_ne!(replaced(Some(device)), Some(host(OWNER)), "a device hold");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let held = held_unrefused(&device, ending);
+        assert_eq!(reserved(Some(held)), [(1, 12)], "{ending:?}");
+        assert_eq!(replaced(Some(held)), Some(host(OWNER)), "{ending:?}");
+    }
+}
+
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
 /// slot and counts as one in-flight unit. The hold blocks `Attach` in `Recorded` and `Designate` in `Enrolled`.
 #[test]
