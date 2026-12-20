@@ -383,7 +383,8 @@ fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_result
         fs::write(join.shard(0).join("quint.exit"), "124\n").expect("the exit is written");
     };
     type Ends<'a> = &'a dyn Fn(&Join);
-    let rows: [(&str, Ends<'_>, usize, (Code, &str, &str)); 4] = [
+    type Row<'a> = (&'a str, Ends<'a>, usize, (Code, &'a str, &'a str));
+    let rows: [Row<'_>; 4] = [
         (
             "the first shard refused a case, by its own results",
             &fails,
