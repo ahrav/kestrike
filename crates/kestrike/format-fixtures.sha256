@@ -21,3 +21,5 @@ d35f14b0da34edf6f185fbb75f9b8148135ec0fb4d155817ec40264bd6e13f35  src/storage/re
 7ad745d730465713c13eb5c1a7b38380eac70d0e29f9471b1ee08bf9c1c97a3b  src/storage/recovery/fixtures/root-sealed-1.block
 82779813c5e53e600b12b915253bf71320084d78b10df4599e4bf04ddb3dab72  src/storage/recovery/fixtures/checkpoint-sealed-1.slot
 71a533a0196aac9b6170cbbd41458c548337415061c8d2af0605e7f926086f7b  src/storage/recovery/fixtures/delta-sealed-1.blocks
+fb73fc455c7b832058cf7e6ff170a7083ad5afbbbb91812e30c8db28e3e8f257  src/storage/store/fixtures/watermark-v2.marks
+e14945f1d060f37e68008a4bd4e9013692acafc8a80df43bb293724726ac0e21  src/storage/store/fixtures/watermark-v3.marks

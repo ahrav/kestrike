@@ -37,11 +37,12 @@ use super::store_tests::fresh_directory;
 const LEDGER: &str = "format-fixtures.sha256";
 
 /// The directories whose files the ledger lists, relative to the crate.
-const COVERED: [&str; 4] = [
+const COVERED: [&str; 5] = [
     "src/storage/record/fixtures",
     "src/sim/fixtures",
     "src/storage/recovery/fixtures",
     "src/failover/fixtures",
+    "src/storage/store/fixtures",
 ];
 
 /// Checks `ledger` against `files`, each a crate-relative path with its bytes.
