@@ -232,8 +232,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   pending (`Restart=always` leaves the unit `activating` between two runs). A unit that read `inactive`, `failed`
   or `deactivating` stays as it was: it ran nothing for this step to stop. On a detected entry there is none: the
   name points at the table after the event, and the unit stays stopped. A run that this rollback starts prints
-  `status_schema=<n>` once the store table is open, ahead of its first status line, so the journal shows at
-  that line that the run opened the table.
+  `status_schema=<n>` ahead of the status line of the first tick whose sealed status it published, so the
+  journal shows at that line that the run opened the table and published a sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Where this
   step's rollback ran: its time, and each unit it started or left as it was. That record ends the hold that

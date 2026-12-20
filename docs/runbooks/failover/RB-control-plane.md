@@ -64,11 +64,13 @@
   across a restart makes a verifier refuse the run's statuses,
   [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line,
   read the schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of
-  the unit's running invocation, which each run prints once ahead of its first status line
+  the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
+  sealed status it published
   (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
   and `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. Each start of the unit is one invocation, so
   the match leaves out a line that an earlier run printed, a run of another build among them. Where the match
-  prints no line, the running build prints none or the journal has dropped it: record the schema as unread.
+  prints no line, the run has published no sealed status, the running build prints none or the journal has
+  dropped it: record the schema as unread.
   A service started on another
   build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
@@ -465,7 +467,8 @@
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
     restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines.
 - **Expected invariant:** the service reloads the recorded watermark before its first request, prints its
-  `status_schema=<n>` line once the store table is open, and prints a line per
+  `status_schema=<n>` line ahead of the status line of the first tick whose sealed status it published, and
+  prints a line per
   tick.
 - **Timeout:** two tick periods (`tick_us`, default 10 s).
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status

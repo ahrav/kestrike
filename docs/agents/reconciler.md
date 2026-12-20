@@ -29,13 +29,14 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   such as a file system root's `lost+found`.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
-  client over it, prints one line `status_schema=<n>` on standard output,
-  the schema of every status the run seals
-  ([The sealed status's schema](#the-sealed-statuss-schema)), and starts a
+  client over it and starts a
   tick at most once per `tick_us`. Each tick
   rereads the directory file, surveys the zone with `ZoneLoop::tick`,
   replaces the status files in the state directory and then prints one
-  status line on standard output ([Status output](#status-output)).
+  status line on standard output ([Status output](#status-output)). Ahead
+  of the status line of the first tick whose sealed status it published,
+  the run prints one line `status_schema=<n>`, the schema of that status
+  ([The sealed status's schema](#the-sealed-statuss-schema)).
   SIGTERM or SIGINT ends the run after the tick in progress with exit 0; a
   stop that arrives before a tick starts ends the run before that tick. A
   tick after which the store client reads withdrawn ends it with exit 3. A
@@ -479,8 +480,9 @@ every schema, and the `format` of `status.json` numbers that document
 alone.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
-on standard output, behind the open of the store table and ahead of its
-first status line. Under the unit the line stands in the journal, so a
+on standard output, ahead of the status line of the first tick whose
+sealed status it published. A run that ends before it publishes a sealed
+status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
 is private to the service's user:
 `journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
@@ -489,8 +491,7 @@ service's line alone and leaves out the line of an earlier run, a run of
 another build among them. Where the match prints no line, read the schema
 from `status.sealed` with the `od` command above: a build whose `run`
 prints no such line leaves none, and the journal can drop the line of a
-long run. A run that ends before the store table opens prints no such line
-and seals no status.
+long run.
 
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at

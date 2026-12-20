@@ -1164,6 +1164,13 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        assert!(!stdout.contains("tick="), "{stdout}");
+        assert!(
+            !scratch.path().join("state").join("status.sealed").exists(),
+            "the run sealed no status"
+        );
+        assert!(!stdout.contains("status_schema="), "{stdout}");
     }
 }
 
