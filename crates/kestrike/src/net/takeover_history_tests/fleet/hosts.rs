@@ -4510,7 +4510,10 @@ impl<'c> Fleet<'c> {
     /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
     ///
     /// A turn keeps each run's publication order: its `Starting` status, then a held status its incarnation
-    /// handed over, then the status the fleet made for the run this turn.
+    /// handed over, then the status the fleet made for the run this turn. One order differs: where a run's
+    /// publication stopped and its held final status arrives in the turn, the `Withdrawn` status the fleet makes
+    /// for that run stands for the statuses that stopped ahead of that last word, so it comes first and the turn
+    /// ends on the held status.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
