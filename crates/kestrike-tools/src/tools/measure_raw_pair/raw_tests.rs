@@ -81,11 +81,25 @@ pub(crate) fn tape_sha256(workload: &Workload, seed: u64) -> String {
     sha256::hex(&bytes)
 }
 
-/// A row as an accepted file holds it, for the cases of the modules that read an accepted file.
+/// A row as an accepted file holds it, for the cases of the modules that read an accepted file: one that
+/// started at its intended send, so its span is its latency.
 pub(crate) fn sample(end_us: u64, latency_us: u64, class: u8, above: bool, ok: bool) -> Sample {
+    started(end_us - latency_us, end_us, latency_us, (class, above, ok))
+}
+
+/// A row as an accepted file holds it that started at `start_us`, at or behind its intended send, and ended at
+/// `end_us`, `latency_us` behind that send.
+pub(crate) fn started(
+    start_us: u64,
+    end_us: u64,
+    latency_us: u64,
+    (class, above, ok): (u8, bool, bool),
+) -> Sample {
     Sample {
         end_us,
         latency_us,
+        span_us: u32::try_from(end_us - start_us)
+            .expect("a row lasts no longer than a stamp holds"),
         class,
         above,
         ok,
@@ -515,11 +529,15 @@ fn the_reader_takes_the_fixture_files_of_the_tape() {
         let expected = Sample {
             end_us: BEGIN_US + latency,
             latency_us: latency,
+            span_us: latency as u32 - 2,
             class: 1,
             above: false,
             ok: true,
         };
-        assert_eq!(open[0], expected, "1000 + 1000 * 1, and 100 + 2000 * 1");
+        assert_eq!(
+            open[0], expected,
+            "1000 + 1000 * 1, and 100 + 2000 * 1, from a start 2 behind the intended send"
+        );
         assert_eq!(
             (raw.open(), raw.rate(false), raw.rate(true)),
             (&raw.parts[0], &raw.parts[2], &raw.parts[4])

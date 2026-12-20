@@ -89,7 +89,8 @@
 //!
 //! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. A part
 //! keeps the longest such wait of its rows, a row's start less its intended send, which the record states for an
-//! open part. An accepted file keeps 24 bytes a row: 768 MiB for a part of `bounds::COUNT_MAX` rows.
+//! open part. An accepted file keeps 24 bytes a row, its start among them as the microseconds of its span: 768
+//! MiB for a part of `bounds::COUNT_MAX` rows.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -224,7 +225,8 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// One row: its end, its latency from its intended send, its class, its operation and whether its outcome is
+/// One row: its end, its latency from its intended send, its span from its start, its class, its operation
+/// and whether its outcome is
 /// `ok`. `above` names the operation: `false` for a read or a hit, `true` for a write or a fill. In the open
 /// part that is the side of the row's tape key against the population; a rate part holds one operation, over
 /// keys of the population.
@@ -232,10 +234,14 @@ impl std::error::Error for Refused {}
 pub struct Sample {
     end_us: u64,
     latency_us: u64,
+    span_us: u32,
     class: u8,
     above: bool,
     ok: bool,
 }
+
+// The figure the module's text and the tool's usage state for the memory of an accepted file's rows.
+const _: () = assert!(size_of::<Sample>() == 24);
 
 impl Sample {
     pub fn end_us(&self) -> u64 {
@@ -245,6 +251,16 @@ impl Sample {
     /// `end_us - intended_us`.
     pub fn latency_us(&self) -> u64 {
         self.latency_us
+    }
+
+    /// `end_us - start_us`, at most [`SPAN_MAX_US`].
+    pub fn span_us(&self) -> u64 {
+        u64::from(self.span_us)
+    }
+
+    /// The row's start: its end less its span.
+    pub fn start_us(&self) -> u64 {
+        self.end_us - u64::from(self.span_us)
     }
 
     pub fn class(&self) -> u8 {
@@ -1576,12 +1592,12 @@ fn sample(
         _ => return Err(format!("holds the outcome {outcome:?}")),
     };
     let span_us = end - start;
-    if span_us > SPAN_MAX_US {
+    let Ok(span) = u32::try_from(span_us) else {
         let half = which.word();
         return Err(format!(
             "ends {span_us} microseconds behind its start, and the {half}'s row lasts {SPAN_MAX_US} at most"
         ));
-    }
+    };
     if which == Which::Wire && ok != (span_us < LOST_US) {
         let ruled = if ok { which.failed() } else { "ok" };
         return Err(format!(
@@ -1591,6 +1607,7 @@ fn sample(
     let sample = Sample {
         end_us: end,
         latency_us: end - intended,
+        span_us: span,
         class: expected.class,
         above: expected.above,
         ok,

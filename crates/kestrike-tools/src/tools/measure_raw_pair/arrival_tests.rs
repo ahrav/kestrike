@@ -1,0 +1,131 @@
+//! The cases of the arrival's form, on open parts made row by row: each form by the walk's rule, the tie at the
+//! microsecond of an end, the share's rounding, the rows each figure takes and the sentences word for word.
+
+use super::{IDLE_US, notes};
+use crate::tools::measure_raw_pair::raw::Sample;
+use crate::tools::measure_raw_pair::raw::tests::{part, started};
+
+/// The sentence that says what the figures are.
+const WHAT: &str = "arrival: the volume's open part by body size, an observation that enters no line and no record: beside is read from requests and not from commands, so a large hit counts as holding between two of its commands";
+
+/// A read of `class` that started `lag_us` behind its intended send and ended `ok`.
+fn read(start_us: u64, end_us: u64, lag_us: u64, class: u8) -> Sample {
+    started(
+        start_us,
+        end_us,
+        end_us - start_us + lag_us,
+        (class, false, true),
+    )
+}
+
+/// The sentences of an open part of `rows`, which stand in the order they started.
+fn stated(bodies: &[u64], rows: Vec<Sample>) -> Vec<String> {
+    let end_us = rows.iter().map(Sample::end_us).max().unwrap_or(1000);
+    notes(bodies, &part("open", 0, (1000, end_us), rows))
+}
+
+/// Twelve rows in the order they started, by the greatest end of the rows before each. The first read has no
+/// predecessor. The second starts 200 microseconds below the first's end: beside. The third starts at the
+/// microsecond of the second's end, which has ended by then: a gap of 0, short. The fourth starts 249 behind
+/// the third's end: short; the fifth 250 behind the fourth's: idle. A write follows, in flight from 2,900 to
+/// 3,900, and stands in no figure. Two reads start inside it, the second behind the first one's end at 3,100:
+/// both beside, since the write is the greatest end before them. A read that ended otherwise follows 300
+/// behind the write: it stands in no form's count, in the count of reads that ended otherwise and, as the
+/// latest end, ahead of the next read, which starts 100 behind it: short, where the write's end would give 500.
+/// The next read starts 550 behind that one: idle. The last row is the one read of the second body size, 700
+/// behind: idle, and not first. So the first size holds 3 beside (spans 300, 100 and 100), 3 short (200, 51
+/// and 50), 2 idle (350 and 300) and 1 first (400): its medians are 100, 51, 300 and 400 by nearest rank, and
+/// 2 idle of 8 known is 0.250. Its ten reads' lags are 0 to 8 and the 100 of the read that ended otherwise:
+/// the median is the fifth, 4, and the p99 and the greatest are 100; the write's lag of 1,000 stands in none.
+#[test]
+fn each_read_arrives_by_the_greatest_end_of_the_rows_before_it() {
+    assert_eq!(IDLE_US, 250);
+    let failed = started(4200, 4300, 200, (0, false, false));
+    let write = started(2900, 3900, 2000, (0, true, true));
+    let rows = vec![
+        read(1000, 1400, 0, 0),
+        read(1200, 1500, 1, 0),
+        read(1500, 1700, 2, 0),
+        read(1949, 2000, 3, 0),
+        read(2250, 2600, 4, 0),
+        write,
+        read(3000, 3100, 5, 0),
+        read(3500, 3600, 6, 0),
+        failed,
+        read(4400, 4450, 7, 0),
+        read(5000, 5300, 8, 0),
+        read(6000, 6900, 20, 1),
+    ];
+    let first = "arrival: 100 bytes: beside a request in flight 3 hits, median 100 us; behind a gap shorter than 250 microseconds with none in flight 3 hits, median 51 us; idle behind 250 microseconds or more with none in flight 2 hits, median 300 us; first or with an unknown predecessor 1 hits, median 400 us; idle share of the arrivals whose form is known 0.250; ended otherwise 1; lag of a start behind its intended time, median 4 us, p99 100 us, greatest 100 us";
+    let second = "arrival: 200 bytes: beside a request in flight 0 hits, median none; behind a gap shorter than 250 microseconds with none in flight 0 hits, median none; idle behind 250 microseconds or more with none in flight 1 hits, median 900 us; first or with an unknown predecessor 0 hits, median none; idle share of the arrivals whose form is known 1.000; ended otherwise 0; lag of a start behind its intended time, median 20 us, p99 20 us, greatest 20 us";
+    assert_eq!(stated(&[100, 200], rows), [WHAT, first, second]);
+}
+
+/// The figures of one body size, behind the size and its colon, of the sentence `at` of `sentences`.
+fn figures(sentences: &[String], at: usize) -> &str {
+    let sentence = sentences[at].strip_prefix("arrival: ");
+    let figures = sentence.and_then(|sentence| sentence.split_once(" bytes: "));
+    figures.expect("a sentence of a body size").1
+}
+
+/// The idle share is the idle reads over the reads whose form is known, rounded down to a thousandth: 2 idle
+/// of 3 known print 0.666 and 1 of 3 prints 0.333, the first read standing in neither count. A size whose one
+/// read is the part's first holds no arrival of a known form, and its share reads `none`. The classes of one
+/// body size are one size: the reads of the two classes of 100 bytes are counted together, in the sentence of
+/// their size, which stands once. A size with no read holds no figure. A part that opens with a write holds no
+/// first read: the read behind it has a predecessor.
+#[test]
+fn the_idle_share_rounds_down_and_the_classes_of_one_body_size_are_one_size() {
+    let thirds = |gap: u64, span: u64| {
+        let start_us = 3100 + gap;
+        let rows = vec![
+            read(1000, 1100, 0, 0),
+            read(2000, 2100, 0, 1),
+            read(3000, 3100, 0, 0),
+            read(start_us, start_us + span, 0, 1),
+        ];
+        stated(&[100, 100, 200], rows)
+    };
+    let (two, one) = (thirds(250, 100), thirds(249, 51));
+    assert_eq!((two.len(), one.len()), (3, 3), "one sentence for each size");
+    let share = |known: &str, idle: &str, short: &str| {
+        format!(
+            "beside a request in flight 0 hits, median none; behind a gap shorter than 250 microseconds with none in flight {short}; idle behind 250 microseconds or more with none in flight {idle}; first or with an unknown predecessor 1 hits, median 100 us; idle share of the arrivals whose form is known {known}; ended otherwise 0; lag of a start behind its intended time, median 0 us, p99 0 us, greatest 0 us"
+        )
+    };
+    let none = "0 hits, median none";
+    assert_eq!(
+        figures(&two, 1),
+        share("1.000", "3 hits, median 100 us", none)
+    );
+    // The fourth read starts 249 microseconds behind the third's end and lasts 51.
+    assert_eq!(
+        figures(&one, 1),
+        share("0.666", "2 hits, median 100 us", "1 hits, median 51 us")
+    );
+    let empty = "beside a request in flight 0 hits, median none; behind a gap shorter than 250 microseconds with none in flight 0 hits, median none; idle behind 250 microseconds or more with none in flight 0 hits, median none; first or with an unknown predecessor 0 hits, median none; idle share of the arrivals whose form is known none; ended otherwise 0; lag of a start behind its intended time, median none, p99 none, greatest none";
+    assert_eq!(figures(&two, 2), empty);
+    let third = vec![
+        read(1000, 1100, 0, 0),
+        read(1100, 1200, 0, 0),
+        read(1500, 1600, 0, 0),
+        read(1700, 1800, 0, 0),
+    ];
+    let third = stated(&[100], third);
+    assert!(
+        figures(&third, 1).contains("known 0.333;"),
+        "{}",
+        figures(&third, 1)
+    );
+    let lone = stated(&[100, 200], vec![read(1000, 1100, 0, 1)]);
+    let first = "first or with an unknown predecessor 1 hits, median 100 us; idle share of the arrivals whose form is known none;";
+    assert!(figures(&lone, 2).contains(first), "{}", figures(&lone, 2));
+    assert_eq!(figures(&lone, 1), empty);
+    let write = started(1000, 1100, 100, (0, true, true));
+    let behind = stated(&[100], vec![write, read(1050, 1200, 0, 0)]);
+    let beside = "beside a request in flight 1 hits, median 150 us;";
+    assert!(
+        figures(&behind, 1).starts_with(beside)
+            && figures(&behind, 1).contains("predecessor 0 hits")
+    );
+}

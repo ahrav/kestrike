@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
-use super::{NAME, derive, plan, record};
+use super::{NAME, arrival, derive, plan, record};
 use crate::measure::input;
 use crate::measure::workload::Workload;
 
@@ -114,6 +114,22 @@ slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
+Behind those sentences lines states on standard error the arrival's form of the volume's open part, one
+sentence that says what the figures are and one for each body size of the workload, the classes of one
+body size taken together. The part's rows are walked in the order they started, each against the greatest
+end of the rows before it: a read arrived beside a request in flight where it starts below that end, behind
+a gap shorter than 250 microseconds with none in flight where it starts fewer than 250 microseconds at or
+behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
+unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
+that did not end ok among them, and beside is read from requests and not from commands, so a large read
+counts as holding between two of its commands. For each form the sentence gives the count of the reads that
+ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
+the arrivals whose form is known as a decimal rounded down to a thousandth, the count of the reads that
+ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
+greatest value over the reads of either outcome; the record's lag_us also takes the writes and can stand
+above that greatest value. A figure that no row gives reads none. The figures are an observation: they
+enter no line and no record, and nothing compares them with another file's. They are ranked in lists of 16
+bytes for each read of the part, which can hold up to twice their rows while they grow.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -262,7 +278,8 @@ fn samples(path: &Path) -> io::Result<File> {
 }
 
 /// Reads the volume's and the wire's samples files against `workload` and derives the output, with the record
-/// where `record` asks for it.
+/// where `record` asks for it. The sentences end with the arrival's form of the volume's open part, which
+/// stands in no line and no record.
 ///
 /// # Errors
 ///
@@ -302,9 +319,11 @@ pub fn judged(
     // build.
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport);
+    let mut notes = verdict.notes().to_vec();
+    notes.extend(arrival::notes(workload.object_bytes(), device.open()));
     Ok(Output {
         lines: verdict.text(),
-        notes: verdict.notes().to_vec(),
+        notes,
         record: record.then(|| record::text(workload, &device, &transport)),
     })
 }
