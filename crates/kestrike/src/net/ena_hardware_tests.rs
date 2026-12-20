@@ -319,42 +319,37 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
 /// The hardware cases' record is a file no other user can write: in a
 /// state directory that passes the directory's rule, a `mappings` file with
 /// a write bit for its group or for others is refused and leaves the
-/// directory's lock with no holder, and the same file without the bit
-/// reads back. A fixture that read the file under no rule of owner and
-/// mode would return the record in both refused rows.
+/// directory's lock with no holder, and a file of mode 600 with the same
+/// record reads back with the lock kept. A fixture that read the file
+/// under no rule of owner and mode would return the record in both refused
+/// rows and keep their locks.
 #[test]
 fn the_fixture_refuses_a_mappings_file_another_user_can_write() {
     use crate::bind::mappings_tests::sample;
+    use std::io::ErrorKind::WouldBlock;
     use std::os::unix::fs::PermissionsExt;
-    let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
-    let file = state.join("mappings");
     let record = sample(None);
-    record.write(&file).unwrap();
-    let mode = |bits| {
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
-    };
     let live = crate::bind::fixture::Live::enter();
-    let refused = [0o620, 0o602].map(|bits| {
-        mode(bits);
-        let read = std::panic::catch_unwind(|| locked(&file, || {}).0);
-        (bits, read, OwnerLock::acquire(&state).map(drop))
-    });
-    drop(live);
-    mode(0o600);
-    let private = locked(&file, || {}).0;
-    std::fs::remove_dir_all(&state).unwrap();
-    for (bits, read, second) in refused {
-        assert!(
-            read.is_err(),
-            "a record of mode {bits:o} was read: {read:?}"
-        );
+    for (bits, admitted) in [(0o620, false), (0o602, false), (0o600, true)] {
+        let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        let file = state.join("mappings");
+        record.write(&file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
+        let read = std::panic::catch_unwind(|| locked(&file, || {}).0).ok();
+        let second = OwnerLock::acquire(&state).map(drop);
+        std::fs::remove_dir_all(&state).unwrap();
+        let expected = if admitted {
+            (Some(&record), Err(WouldBlock))
+        } else {
+            (None, Ok(()))
+        };
         assert_eq!(
-            second.map_err(|error| error.kind()),
-            Ok(()),
-            "mode {bits:o}: the directory's lock has no holder behind the refused read"
+            (read.as_ref(), second.map_err(|error| error.kind())),
+            expected,
+            "a `mappings` file of mode {bits:o}: the record read, and a second take of the lock"
         );
     }
-    assert_eq!(private, record, "the record reads back at mode 600");
+    drop(live);
 }
 
 /// Three distinct valid `mappings` records tell the fixture's read apart.
