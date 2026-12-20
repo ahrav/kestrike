@@ -820,6 +820,131 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A converting reload whose record is displaced tells a confirmed cleanup from one that failed. A path that
+/// stops naming the file the reload read while the record stages its file, renamed aside or replaced by another
+/// log's file, refuses the reload `NotFound`. With the writer's look at its staging name failing, and with its
+/// unlink failing, the error carries `DisplacedUncleared` with the kind of that failure. The record's name
+/// stands as it stood: still naming nothing, with the file read under its new name, or naming the other log's
+/// file with its bytes and its inode. The staged file stands whole with the marks the reload read. The sweep of
+/// the log's next open keeps that marked stage beside the absent log, the entry over which an open of the log
+/// is refused, and removes it beside the other log's file, which loads.
+#[test]
+fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener_keeps_the_marked_stage()
+ {
+    use std::io::ErrorKind::NotFound;
+    use std::os::fd::AsFd;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    use crate::bind::{CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, Unconfirmed};
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-uncleared", 0o700);
+    let [path, aside, other, staged] =
+        ["mark", "aside", "other", "mark.tmp"].map(|name| directory.join(name));
+    let mut theirs = Watermark::default();
+    let page = Key::Page(shard(9), 0);
+    assert_eq!(
+        theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    // Each case: the rename another writer makes at the record's create, and the call of the cleanup that fails.
+    for (case, seam) in [
+        ("renamed aside", "look"),
+        ("renamed aside", "unlink"),
+        ("replaced", "look"),
+        ("replaced", "unlink"),
+    ] {
+        put(&path, V3);
+        let (from, to) = match case {
+            "renamed aside" => (path.clone(), aside.clone()),
+            _ => {
+                FileLog::new(other.clone())
+                    .unwrap()
+                    .record(&theirs)
+                    .unwrap();
+                (other.clone(), path.clone())
+            }
+        };
+        let stood = (case == "replaced").then(|| inode(&other));
+        let mut done = false;
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Create && !done {
+                    std::fs::rename(&from, &to).unwrap();
+                    done = true;
+                }
+            }),
+        }));
+        let errno = match seam {
+            "look" => libc::EACCES,
+            _ => libc::EROFS,
+        };
+        match seam {
+            "look" => CLEANUP_LOOK_ERRNO.set(Some(errno)),
+            _ => CLEANUP_UNLINK_ERRNO.set(Some(errno)),
+        }
+        let refused = FileLog::new(path.clone()).unwrap().reload();
+        SCRIPT.set(None);
+        let unreached = (CLEANUP_LOOK_ERRNO.take(), CLEANUP_UNLINK_ERRNO.take());
+        assert_eq!(
+            unreached,
+            (None, None),
+            "{case}, {seam}: the cleanup reached the call"
+        );
+        let refused = refused
+            .map(drop)
+            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        let failed = std::io::Error::from_raw_os_error(errno).kind();
+        let uncleared = Some(Unconfirmed::DisplacedUncleared(failed));
+        assert_eq!(refused, Err((NotFound, uncleared)), "{case}, {seam}");
+        let named = std::fs::read(&path).ok();
+        match case {
+            "renamed aside" => {
+                let read = std::fs::read(&aside).unwrap() == V3;
+                assert_eq!((named, read), (None, true), "{case}, {seam}: the path");
+            }
+            _ => {
+                let bytes = named == theirs.encode().ok();
+                let same = Some(inode(&path)) == stood;
+                assert_eq!((bytes, same), (true, true), "{case}, {seam}: the path");
+            }
+        }
+        assert!(
+            std::fs::read(&staged).unwrap() == V2,
+            "{case}, {seam}: the staged file"
+        );
+        let held = std::fs::File::open(&directory).unwrap();
+        let next = FileLog::new(path.clone()).unwrap();
+        let kept: Vec<String> = next
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        match case {
+            "renamed aside" => {
+                assert!(
+                    matches!(&kept[..], [line] if line.starts_with("kept the staging entry \"mark.tmp\": ")
+                        && line.contains("does not load")),
+                    "{case}, {seam}: {kept:?}"
+                );
+                assert!(
+                    std::fs::read(&staged).unwrap() == V2,
+                    "{case}, {seam}: the kept stage"
+                );
+            }
+            _ => {
+                assert_eq!(kept, Vec::<String>::new(), "{case}, {seam}: the sweep");
+                assert!(!staged.exists(), "{case}, {seam}: the swept stage");
+            }
+        }
+        for name in [&path, &aside, &other, &staged] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. A
 /// load reads it whole, past format 2's 64 MiB. Its
 /// reload keeps every mark in a format 2 file of that slot count, and frees the file's bytes ahead of the record's

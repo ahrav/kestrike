@@ -928,9 +928,13 @@ impl WatermarkLog for FileLog {
     /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
     /// the path names another file than the one it wrote once the directory is synced. Its record makes its rename
     /// only where the path still names the file the reload read, looked at behind the new file's sync: a path that
-    /// names another file by then, or none, returns `NotFound` with that file as it stands and nothing staged.
+    /// names another file by then, or none, returns `NotFound` with that file as it stands.
     /// That look and the rename are two calls, so a file another writer renames over the path between them is
-    /// replaced, as by any record.
+    /// replaced, as by any record. Nothing is staged behind that `NotFound` where the writer's cleanup is
+    /// confirmed. Where the cleanup's look at the staging name or its unlink failed, the error carries the
+    /// writer's `DisplacedUncleared` with the kind of that failure: the staged file may stand, the sweep of the
+    /// log's next open keeps it while it holds marks and the log beside it does not load, and that open is
+    /// refused.
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
     /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
@@ -1005,8 +1009,11 @@ impl WatermarkLog for FileLog {
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
-/// with `read`, `NotFound`, with no rename made and nothing staged, where the path names another file than
-/// `read` or none; `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
+/// with `read`, `NotFound`, with no rename made, where the path names another file than `read` or none: nothing
+/// is staged where the error carries the writer's `Displaced`, and where it carries `DisplacedUncleared` the
+/// writer's cleanup failed and its staged file may stand, which the sweep of the log's next open
+/// ([`FileLog::swept`]) keeps while it holds marks and the log beside it does not load, and that open is
+/// refused; `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
 /// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
 /// otherwise.
@@ -1046,7 +1053,7 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::of(&error), error.kind()) {
-        (Some(Unconfirmed::Displaced), _) => return error,
+        (Some(Unconfirmed::Displaced | Unconfirmed::DisplacedUncleared(_)), _) => return error,
         (Some(Unconfirmed::Installed), _) => io::ErrorKind::NotFound,
         (_, io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => io::ErrorKind::Other,
         _ => return error,

@@ -417,9 +417,17 @@ pub(crate) enum Unconfirmed {
     /// `Other`.
     Installed,
     /// Ahead of the rename the record's name linked another file than the one the caller read there, or none.
-    /// The write made no rename and removed its staging file: the entry at the record's name stands as it
-    /// stood. Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
+    /// The write made no rename and nothing of it is staged: it unlinked its staging file, or found the staging
+    /// name linking nothing or another file than its own. The entry at the record's name stands as it stood.
+    /// Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
     Displaced,
+    /// The refusal of [`Displaced`](Self::Displaced) with its cleanup unconfirmed: the look at the staging name,
+    /// or the unlink of the staging file, failed with the kind this carries. The write made no rename and the
+    /// entry at the record's name stands as it stood, and the write's staging file may stand under the staging
+    /// name. A staged watermark that holds marks beside an absent log is kept by the sweep of the log's next
+    /// open, which is refused over it. Only [`Mappings::write_kept_over`] returns it, in an error of kind
+    /// `NotFound`.
+    DisplacedUncleared(io::ErrorKind),
 }
 
 impl Unconfirmed {
@@ -432,7 +440,7 @@ impl Unconfirmed {
         let kind = match self {
             Self::Staging => io::ErrorKind::InvalidData,
             Self::Installed => io::ErrorKind::Other,
-            Self::Displaced => io::ErrorKind::NotFound,
+            Self::Displaced | Self::DisplacedUncleared(_) => io::ErrorKind::NotFound,
         };
         io::Error::new(kind, self)
     }
@@ -444,6 +452,13 @@ impl std::fmt::Display for Unconfirmed {
             Self::Staging => "the staging name links another file than the one written",
             Self::Installed => "the record's name links another file than the one written",
             Self::Displaced => "the record's name links another file than the one read, or none",
+            Self::DisplacedUncleared(failed) => {
+                return write!(
+                    f,
+                    "the record's name links another file than the one read, or none, and the write's staging \
+                     file may stand: its cleanup failed ({failed})"
+                );
+            }
         })
     }
 }
@@ -484,6 +499,12 @@ thread_local! {
     /// A case sets `MODE_KEPT` for the next private write on this thread: the change of its unnamed staging
     /// file's mode returns success and changes nothing, as on a file system that takes no mode.
     pub(crate) static MODE_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case scripts the errno of the next look at the staging name that the cleanup behind a refused
+    /// publication makes on this thread: the look fails with it ahead of the call.
+    pub(crate) static CLEANUP_LOOK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
+    /// thread: the unlink fails with it ahead of the call, so the staging file stands.
+    pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The record directory's file system must support `O_TMPFILE`.
@@ -939,9 +960,13 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// Beside the errors of [`write_private`](Self::write_private), an error of kind `NotFound` that carries
-    /// [`Unconfirmed::Displaced`] where, behind the staging file's sync, the record's name links another file
-    /// than `read` or links none. The write then makes no rename and unlinks its staging file.
+    /// Beside the errors of [`write_private`](Self::write_private), an error of kind `NotFound` where, behind the
+    /// staging file's sync, the record's name links another file than `read` or links none. The write then
+    /// makes no rename. The error carries [`Unconfirmed::Displaced`] where nothing of the write is staged: it
+    /// unlinked its staging file, or found the staging name linking that file no longer. It carries
+    /// [`Unconfirmed::DisplacedUncleared`], with the kind of the failure, where the look at the staging name or
+    /// the unlink failed: the staging file may then stand, and the sweep of the watermark log's next open keeps
+    /// a staged file that holds marks beside an absent log, over which that open is refused.
     pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
         Self::kept(path, bytes, true, Some(read))
     }
@@ -993,7 +1018,9 @@ impl Mappings {
     /// [`check_record_name`] refuses. With `private`, it returns the error of the change of mode or of the read
     /// behind it, and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
     /// and no rename made. With `read`, it returns an error that carries [`Unconfirmed::Displaced`]
-    /// where `name` links another file than `read` or none, with no rename made and its staging file unlinked.
+    /// where `name` links another file than `read` or none, with no rename made and nothing staged, and one that
+    /// carries [`Unconfirmed::DisplacedUncleared`] where the cleanup behind that refusal failed, with no rename
+    /// made and its staging file left where it stands.
     fn installed_in(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -1007,7 +1034,10 @@ impl Mappings {
     /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for both forms of
     /// the record write. A failure ahead of a completed rename, a create-only rename's refusal of a taken name
     /// among them, leaves the record's name as it stood and unlinks the staging file where the staging name
-    /// still links it. With `read`, the rename runs only where `name` links that file.
+    /// still links it ([`unstaged`](Self::unstaged)). With `read`, the rename runs only where `name` links that
+    /// file. A cleanup that fails changes one refusal alone: [`Unconfirmed::Displaced`] becomes
+    /// [`Unconfirmed::DisplacedUncleared`] with the kind of the cleanup's failure, and every other error
+    /// returns as it is, with the staging file left where it stands.
     pub(super) fn published_in(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -1062,12 +1092,43 @@ impl Mappings {
             Err(error) => Err(error),
         };
         if let Err(error) = renamed {
-            if directory.links(&staging, &file).is_ok_and(|own| own) {
-                let _ = directory.unlink(&staging);
-            }
-            return Err(error);
+            let cleared = Self::unstaged(directory, &staging, &file);
+            return Err(match (Unconfirmed::of(&error), cleared) {
+                (Some(Unconfirmed::Displaced), Err(failed)) => {
+                    Unconfirmed::DisplacedUncleared(failed.kind()).error()
+                }
+                _ => error,
+            });
         }
         Ok(file)
+    }
+
+    /// The cleanup behind a refused publication: unlinks the staging file where `staging` still links `file`.
+    /// `Ok` is a confirmed cleanup, with nothing of the write staged: the unlink returned, or the staging name
+    /// links nothing or another file, by the look or by an unlink that found no entry.
+    ///
+    /// # Errors
+    ///
+    /// Any other error of the look or of the unlink: the staging file may stand.
+    fn unstaged(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
+        let absent = |error: io::Error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        };
+        #[cfg(test)]
+        if let Some(errno) = CLEANUP_LOOK_ERRNO.take() {
+            return absent(io::Error::from_raw_os_error(errno));
+        }
+        match directory.links(staging, file) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => return absent(error),
+        }
+        #[cfg(test)]
+        if let Some(errno) = CLEANUP_UNLINK_ERRNO.take() {
+            return absent(io::Error::from_raw_os_error(errno));
+        }
+        directory.unlink(staging).or_else(absent)
     }
 
     /// A link error can follow a successful link. `linked` treats the link as made when `staging` names `file`.
