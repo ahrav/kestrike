@@ -5371,3 +5371,38 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     };
     assert_eq!(built(&unread, Some(load), completed), None);
 }
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
+}

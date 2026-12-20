@@ -369,8 +369,10 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let enrolled = match skips {
                 true => Ok(()),
                 false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |read| {
-                        (read.value().enrolled(target).is_some())
+                    |held| {
+                        let (held, owner) = (held.value(), read.value().owner);
+                        let deposing = held.ended(owner) && held.deposed(owner).is_none();
+                        (held.enrolled(target).is_some() && !deposing)
                             .then_some(())
                             .ok_or(StoreError::Stale(crate::failover::retire::Stale::Target))
                     },
