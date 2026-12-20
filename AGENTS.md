@@ -523,6 +523,10 @@ Before you link the hosted client into a service, or change a file under
 `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
 read `docs/agents/hosted-client.md`.
 
+Before you link the C interface into a program, or change a file of
+`crates/kestrike-c/` or under `crates/kestrike/src/native/hosted/boundary/`,
+read `docs/agents/c-interface.md`.
+
 ## Agent skills
 
 ### Work tracking

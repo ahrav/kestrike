@@ -15,23 +15,91 @@
 //! linkers, so that it stays mapped until its process exits. The crate's
 //! test targets hold no case on another target.
 //!
-//! [`kestrike_version`] is the one exported call.
+//! This file holds the exported items alone, one for each call that
+//! `include/kestrike.h` declares. An item's body is one call of the
+//! boundary's guard around one function of the cache crate's module
+//! `native::hosted::boundary`, which holds the records, the checks and
+//! the tables; an item holds no logic of its own, and a panic inside its
+//! call returns the guard's value and crosses no C frame. The header states
+//! each call's contract, and the function behind an item what it reads and
+//! writes.
 
-// rustc links a dependency's archives into a shared library only where the
-// library names the dependency. This import is that name: without it the
-// library still links and holds no native layer, and the load test's read
-// of the constructors fails.
-use kestrike as _;
+use kestrike::native::hosted::boundary;
 
-/// The generation of the interface's ABI that this library implements.
-const ABI_GENERATION: u32 = 1;
-
-/// Returns the generation of the interface's ABI, 1.
+/// Returns the generation of the interface's ABI, 1, or 0, a number no
+/// generation holds, where the call panicked.
 ///
-/// In C: `uint32_t kestrike_version(void)`. The call takes nothing, reads no
-/// state and cannot unwind, so a program may make it at any time and from
-/// any thread.
+/// In C: `uint32_t kestrike_version(void)`. The call takes nothing and reads
+/// no state, so a program may make it at any time and from any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn kestrike_version() -> u32 {
-    ABI_GENERATION
+    boundary::guarded(boundary::version)
+}
+
+/// Starts the process's hosted client.
+///
+/// # Safety
+///
+/// The contract of [`boundary::start`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_start(
+    config: *const boundary::Config,
+    result: *mut boundary::StartResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::start(config, result) })
+}
+
+/// Stops a runtime and writes what the stop left.
+///
+/// # Safety
+///
+/// The contract of [`boundary::stop`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_stop(
+    runtime: boundary::RuntimeToken,
+    report: *mut boundary::StopReport,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::stop(runtime, report) })
+}
+
+/// Writes the token of a runtime's handle.
+///
+/// # Safety
+///
+/// The contract of [`boundary::handle`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_handle(
+    runtime: boundary::RuntimeToken,
+    handle: *mut boundary::HandleToken,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::handle(runtime, handle) })
+}
+
+/// Writes the time on a runtime's clock.
+///
+/// # Safety
+///
+/// The contract of [`boundary::now_us`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_now_us(handle: boundary::HandleToken, now_us: *mut u64) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::now_us(handle, now_us) })
+}
+
+/// Writes one snapshot of a runtime's counters.
+///
+/// # Safety
+///
+/// The contract of [`boundary::counters`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_counters(
+    handle: boundary::HandleToken,
+    size: u32,
+    record: *mut boundary::CountersRecord,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::counters(handle, size, record) })
 }
