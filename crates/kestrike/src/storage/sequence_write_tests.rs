@@ -1318,3 +1318,82 @@ fn a_full_extent_fill_over_a_131_072_grant_writes_131_072_and_126_976_bytes_the_
     assert_eq!(63 * IO_UNIT, 126_976 + 131_072);
     assert_eq!((read, bytes), (ReadStatus::Complete, true));
 }
+
+#[test]
+fn a_full_extent_fill_cut_between_its_two_commands_over_a_131_072_grant_publishes_nothing() {
+    let storage = storage();
+    let arena = super::volume_fixture::pools_on(
+        TestPlatform::heap(4096),
+        (4, GRANT),
+        (4, GRANT),
+        super::volume_fixture::maintenance_len(),
+    );
+    let mut dev = Device::granting(&storage, &arena, (GRANT, 8));
+    let payload = bytes(EXTENT_PAYLOAD as usize, 0x3232);
+    let mut fill = reserve(&storage, &key(0x32), &payload);
+    dev.control.set_capture_bound(1 << 16);
+    dev.control.clear_capture();
+    let mut out = Vec::with_capacity(16);
+    let (mut taken, mut submitted) = (0, Vec::new());
+    for _ in 0..4096 {
+        if taken == payload.len() {
+            break;
+        }
+        let piece = &payload[taken..(taken + BUFFER as usize).min(payload.len())];
+        let before = dev.volume.report().writes_submitted;
+        match fill.receive(&mut dev.volume, piece, &mut ample_io()) {
+            Ok(n) => taken += n,
+            Err(ReceiveError::TableFull | ReceiveError::PoolExhausted) => {}
+            Err(error) => panic!("receive refused {error:?}"),
+        }
+        let new = (dev.volume.report().writes_submitted - before) as usize;
+        let tokens = writes(&dev);
+        for token in &tokens[tokens.len() - new..] {
+            if submitted.len() == 1 {
+                dev.control.hold(*token);
+            }
+            submitted.push(*token);
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    for _ in 0..8 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    let events = dev.control.events();
+    let moved = |wanted: CommandToken| -> usize {
+        (events.iter())
+            .filter_map(|event| match event {
+                Event::Executed { token, len, .. } if *token == wanted => Some(*len),
+                _ => None,
+            })
+            .sum()
+    };
+    let [tail, header] = submitted[..] else {
+        panic!("premise: the fill submitted two commands: {submitted:?}");
+    };
+    let executed = (moved(tail), moved(header));
+    let ready = fill.is_ready(&dev.volume);
+    let published = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .map(|_| ());
+    let media = dev.control.shared_media();
+    let _cut = dev.control.cut(0x32);
+    std::mem::forget(dev);
+    let reopened = storage_with(1);
+    let buffers = arena_with(4, 4);
+    let again = Device::over(&reopened, &buffers, media);
+    let mut reader = reopened.register().unwrap();
+    let found = lookup(&mut reader, &key(0x32), RETRIES).map(|_| ());
+    drop(reader);
+    drop(again);
+    assert_eq!(
+        executed,
+        (126_976, 0),
+        "the tail segment landed and the header segment did not"
+    );
+    assert!(!ready, "a fill short of its header segment is not ready");
+    assert_eq!(published, Err(FillPublishError::Incomplete));
+    assert_eq!(found, Err(super::lookup::LookupError::Missing));
+}

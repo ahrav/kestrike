@@ -1,14 +1,14 @@
 //! These tests read a full extent using the `AttachShape` selected for a grant below 262,144 bytes.
 
-use super::super::device::sim::{Event, Mode, SimConfig, SimControl, StatusForm};
-use super::super::device::{IO_UNIT, Operation, SECTOR};
-use super::super::ledger::EngineBudget;
-use super::super::volume_fixture::{attached, bootstrap, pools_on, step};
-use super::volume_tests::{
+use crate::storage::device::sim::{Event, Mode, SimConfig, SimControl, StatusForm};
+use crate::storage::device::{IO_UNIT, Operation, SECTOR};
+use crate::storage::ledger::EngineBudget;
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::volume::volume_tests::{
     CAPACITY, CHUNK, Record, SESSION, TICK, TestVolume, place, record, storage_for_shape,
 };
-use super::{ReadEvent, ReadStatus, Volume};
-use crate::storage::test_platform::TestPlatform;
+use crate::storage::volume::{ReadEvent, ReadStatus, Volume};
+use crate::storage::volume_fixture::{attached, bootstrap, pools_on, step};
 use crate::storage::{AttachShape, BufferArena, Storage};
 
 const FULL: u64 = 254_464;

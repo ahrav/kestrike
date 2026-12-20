@@ -105,8 +105,6 @@ mod generation_tests;
 #[cfg(test)]
 mod grant_exhausted_tests;
 #[cfg(test)]
-mod grant_shape_tests;
-#[cfg(test)]
 mod grant_tests;
 #[cfg(test)]
 mod handoff_span_tests;
