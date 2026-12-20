@@ -513,13 +513,13 @@ pub fn replay<F: Into<Fetch>>(
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
-pub fn patch<F: Into<Fetch>>(
+pub fn patch(
     write: BlockWrite,
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
     ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> F,
+    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> Fetch,
 ) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch), LoadRefusal> {
     let (entries, levels, mut report) = records(
         write,

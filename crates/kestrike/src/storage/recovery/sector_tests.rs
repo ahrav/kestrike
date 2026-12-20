@@ -477,7 +477,7 @@ fn replay_through(
         &[suffix],
         |lsn, unit| {
             unit.copy_from_slice(&block(lsn));
-            true
+            true.into()
         },
     )
     .unwrap();

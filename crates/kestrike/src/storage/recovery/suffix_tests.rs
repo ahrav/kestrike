@@ -1017,7 +1017,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             (&layout(blocks), &super::delta_replay_tests::limits()),
             cut,
             &chain,
-            |lsn, unit| region.read(lsn, unit),
+            |lsn, unit| region.read(lsn, unit).into(),
         )
         .unwrap();
         let kept =
