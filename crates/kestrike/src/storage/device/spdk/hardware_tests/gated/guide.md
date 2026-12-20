@@ -396,9 +396,12 @@ states no whole transfer, and where the driver stops ahead of that completion or
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
 each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
 completion passes on. A command submitted under the token of a write whose submit unwound, the held write's
-or another's, latches the record, as a line that does not sync does: the driver may hold that write, and
+or another's, and whose completion the wrapper has not handed on latches the record, as a line that does
+not sync does: the driver may hold that write, and
 the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
-that command ahead of the device, and the tenure does not count as served. A write
+that command ahead of the device, and the tenure does not count as served. Where the driver took such a
+write and gives its completion ahead of any reuse, the wrapper states the completion and hands it on, and
+a later submit under the token is an ordinary one. A write
 that passes on behind a read at the hold that failed is submitted as it came and takes its own status from
 the device, which the wrapper hands on unchanged. A status of the read at the hold, a deposing one among
 them, does not latch the record: what the device answers the write reaches the owner by that write's

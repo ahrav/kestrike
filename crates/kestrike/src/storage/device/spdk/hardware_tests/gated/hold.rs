@@ -80,7 +80,10 @@
 //!   ([`HoldAt::reused`]): that entry is of a write whose submit unwound, which the driver may hold (I10)
 //!   and whose line the record keeps with no terminal, so a replay still admits that write's bytes at its
 //!   pieces. The wrapper refuses the command ahead of the device, and the tenure ends as a failure by the
-//!   record's latch. A write whose token is not submitted again stays as it is, with no terminal.
+//!   record's latch. A write whose submit unwound and whose token is not submitted again keeps its
+//!   entry: where the driver took it and later gives its completion, the wrapper states that completion
+//!   and hands it on, and the write's line has its terminal; a submit under the token behind that is
+//!   an ordinary one.
 //!   A write's submit that unwinds in the driver ahead of the hold's write voids the arming: the driver may
 //!   hold that write, the hold's count of the writes ahead of its own cannot place it, and the write the
 //!   hold would take then passes on behind the arming's line.
