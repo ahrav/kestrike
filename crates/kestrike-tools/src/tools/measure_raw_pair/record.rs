@@ -14,12 +14,19 @@
 //! a latency can be a wait ahead of the row's start: the raw case's own lateness and, where the device's queue
 //! or the transport's slots had no room for the row, the time until they had. The form holds no stamp that
 //! tells the two apart. A part's `begin_us` and `end_us` are the file's own: each file's stamps count
-//! microseconds on its own case's clock and compare with stamps of the same file alone.
+//! microseconds on its own case's clock and compare with stamps of the same file alone. Each rate part of the
+//! wire holds, under `lost_share`, the share of its slot time that its lost exchanges held inside its first
+//! `saturation_s`, as `derive::lost_slots` takes the two: the part's depth times that span, and for each lost
+//! row the wire case's loss time from its start, cut at the span's end. The share is a number of three
+//! decimals, rounded up to a thousandth, so a share above the twentieth a throughput line allows never reads
+//! at it. The two parts at depth 1 hold the member as the two at depth `concurrency` do, though no line reads
+//! theirs, and no part of the volume holds it.
 //!
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
 //! two files' rates at depth `concurrency`; the counts by record size that the bound on a throughput line reads,
-//! of the rows a rate part started inside its span, stand in no member, and a line that the bound withholds is
-//! named with those counts on standard error alone. A latency line is a quantile of sums, which the volume's quantiles
+//! of the rows a rate part started inside its span, stand in no member, and a line that a bound withholds is
+//! named with its counts, or with the lost and the allowed slot time, on standard error alone. A latency
+//! line is a quantile of sums, which the volume's quantiles
 //! and the wire's medians give only where the line counts one record size: the large object's line is its reads'
 //! p99 plus the median of its hits, the two figures under `large`, which take the rows of every class of the
 //! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
@@ -28,7 +35,7 @@
 
 use std::fmt::Write;
 
-use super::derive::{by_class, large, latencies, placed, ranked, rate};
+use super::derive::{by_class, large, latencies, lost_slots, placed, ranked, rate};
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
@@ -113,6 +120,19 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
     text
 }
 
+/// The share of the slot time of the wire's rate `part` that its lost exchanges held, of the two figures
+/// [`lost_slots`] gives over `window_us`, as a JSON number of three decimals rounded up to a thousandth.
+///
+/// # Panics
+///
+/// If the part has no slot time: a rate part of an accepted file has a depth of 1 or more, and a workload a
+/// `saturation_s` of 1 or more.
+fn lost_share(part: &Part, window_us: u64) -> String {
+    let (lost, slots) = lost_slots(part, window_us);
+    let share = (lost * 1000).div_ceil(slots);
+    format!("{}.{:03}", share / 1000, share % 1000)
+}
+
 /// One file's member of the record.
 fn file(raw: &Raw, workload: &Workload) -> String {
     let which = raw.which();
@@ -144,6 +164,9 @@ fn file(raw: &Raw, workload: &Workload) -> String {
         if at == 0 {
             write!(text, ",\"lag_us\":{}", part.start_lag_us())
                 .expect("a string takes every write");
+        } else if which == Which::Wire {
+            let share = lost_share(part, saturation_us(workload));
+            write!(text, ",\"lost_share\":{share}").expect("a string takes every write");
         }
         write!(text, ",\"ops\":{{{}}}}}", ops.join(",")).expect("a string takes every write");
         parts.push(text);

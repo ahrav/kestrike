@@ -5,7 +5,7 @@
   {"case": "each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked",
    "hand": "judged",
    "words": ["report-forged", "stale-serving", "need-fresh", "owner-attach-ended", "host-silent",
-             "budget-generation", "self-suspect-zone", "report-schema"]},
+             "budget-generation", "budget-lsn", "self-suspect-zone", "report-schema"]},
   {"case": "each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked",
    "hand": "unjudged",
    "words": ["wave-halted"]},
