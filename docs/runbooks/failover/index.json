@@ -776,6 +776,11 @@
      "path": "crates/kestrike/src/failover/zone_loop/mod.rs",
      "symbol": "pub fn tick",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/verdict.rs",
+     "symbol": "pub fn report",
+     "sha256": null
     }
    ],
    "alarms": [

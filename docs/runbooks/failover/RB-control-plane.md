@@ -108,7 +108,9 @@
   rule the Required access row names for it; where that rule is not at hand, leave the run out, and the step's
   other reads stand without it. The command builds the volume listing with the service's constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
-  deadline for both. It calls the listing once and prints the result on standard output. The run is not the
+  deadline for both. It calls the listing once and prints the result on standard output, the first line and
+  the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`). The run is
+  not the
   unit's own read. The unit keeps the `pages`, the zone name and the `loss_ticks` it loaded at its start, and it
   may sign with credentials it holds; a run holds none at its start and reads them from the instance's metadata
   service inside its one read. The wait of at most 500 ms bounds each credential refresh and not that read,
