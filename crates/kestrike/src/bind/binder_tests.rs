@@ -25,7 +25,7 @@ use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
-use super::wc::WcError;
+use super::wc::{WcError, WcManifest};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
     allow_no_iommu: true,
@@ -871,6 +871,71 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
     ));
 }
 
+/// A mappings record survives a reboot that returns the controller to `nvme`. The record's old boot ID makes
+/// `release` return `Mappings(Boot)`, and the record's presence makes `bind` return `AlreadyBound`; both leave
+/// the driver files and the record's bytes unchanged. A second owner's `bind` of the controller, given the first
+/// owner's directory, returns `OtherOwner`. The first owner's `bind` succeeds after the record's file is removed.
+#[test]
+fn a_record_of_an_earlier_boot_refuses_its_release_its_bind_and_another_owner_s_bind_until_it_is_removed()
+ {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let written = fs::read(&record).unwrap();
+    // `release` simulates the reboot's return of the controller to `nvme`.
+    binder.release(&[]).unwrap();
+    fs::write(&record, &written).unwrap();
+    fixture.file(
+        "proc/sys/kernel/random/boot_id",
+        "6f2a9a1c-0000-4000-8000-000000000002\n",
+    );
+    assert_eq!(
+        observed(&fixture, BDF).0.as_deref(),
+        Some("nvme"),
+        "premise: the controller is on its kernel driver"
+    );
+    let writes = binder.kernel.writes.borrow().len();
+    for run in 0..2 {
+        let released = binder.release(&[]);
+        assert!(
+            matches!(released, Err(BindError::Mappings(MappingsError::Boot))),
+            "release {run}: {released:?}"
+        );
+        let bound = bind_volume(&binder, VOLUME, ALLOWLISTED);
+        assert!(
+            matches!(bound, Err(BindError::AlreadyBound { .. })),
+            "bind {run}: {bound:?}"
+        );
+    }
+    let other = Binder {
+        state_dir: fixture.root.join("owner-2"),
+        ..new_binder(&fixture)
+    };
+    fs::create_dir_all(&other.state_dir).unwrap();
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let others = [fixture.state_dir()];
+    let refused = other.bind(&BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &others,
+    });
+    assert!(
+        matches!(
+            &refused,
+            Err(BindError::OtherOwner { bdf, state_dir }) if bdf == BDF && *state_dir == others[0]
+        ),
+        "another owner's bind: {refused:?}"
+    );
+    assert!(untouched(&other));
+    assert_eq!(binder.kernel.writes.borrow().len(), writes);
+    assert_eq!(fs::read(&record).unwrap(), written);
+    fs::remove_file(&record).unwrap();
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+}
+
 pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
 
@@ -1348,6 +1413,56 @@ fn the_write_combining_check_gates_the_bind() {
             "no module or driver-table write: {path}"
         );
     }
+}
+
+/// `WcManifest::parse` accepts a module file path that holds `;`, and `check_wc` passes for that manifest.
+/// `Mappings::write_in` returns `InvalidInput` for a module list entry that holds `;`, so `bind` fails at its
+/// `mappings` step before writing to the driver or creating the record.
+#[test]
+fn a_manifest_its_reader_takes_and_the_module_check_passes_is_refused_at_the_record_s_write() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let mut manifest = Fixture::manifest_of(&fixture.host);
+    let approved = fixture.host.under_root(&manifest.modules[0].file);
+    let moved = Path::new("/lib/modules/a;b/vfio-pci.ko");
+    let placed = fixture.host.under_root(moved);
+    fs::create_dir_all(placed.parent().unwrap()).unwrap();
+    fs::copy(approved, placed).unwrap();
+    manifest.modules[0].file = moved.to_owned();
+    let text = format!(
+        "kernel={}\nconfig_sha256={}\npatch={}\nmodule={}\n",
+        manifest.kernel,
+        manifest.config_sha256,
+        manifest.patch,
+        manifest.modules[0].format()
+    );
+    assert_eq!(
+        WcManifest::parse(&text).as_ref(),
+        Ok(&manifest),
+        "premise: the manifest's reader takes the text"
+    );
+    assert_eq!(
+        fixture.host.check_wc(&manifest),
+        Ok(()),
+        "premise: the kernel and the module pass their check"
+    );
+    let refused = binder.bind(&BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    });
+    assert!(
+        matches!(
+            &refused,
+            Err(BindError::Step { step: "mappings", error: Some(error), .. })
+                if error.kind() == io::ErrorKind::InvalidInput
+        ),
+        "{refused:?}"
+    );
+    assert!(untouched(&binder));
+    assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
 /// A failed network step during release keeps the record while the controller's restore still runs, and a retry completes once the step succeeds.
