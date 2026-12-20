@@ -1465,6 +1465,14 @@ fn unrecorded(interrupted: &Interrupted) -> Option<String> {
 /// record that holds no `acked` names no unanswered read and no unacknowledged refill. For a record whose three
 /// late members read nothing the sums are those of the paragraph above.
 ///
+/// Each hit with exact bytes takes one refill, which the owner acknowledges or leaves with no acknowledgment.
+/// So for a record that holds `acked`, that count and the keys of `unacked` number the exact hits. They number
+/// one fewer only where the pass ended at a refill's own error, behind its last exact hit: such a record names
+/// no key with other bytes, counts no key read beyond its exact hits, misses and unanswered reads, and does
+/// not state every one of a positive count of ranges covered. The sum is a consistency of the tally: it names
+/// no extent that a refill covered. A pass takes the owner's count of covered ranges only behind a refill that
+/// the owner acknowledged, so such a record states a range covered only beside an acknowledged refill.
+///
 /// # Errors
 ///
 /// `written` returns an error that states the counts for a record outside those, a sum that passes `u64`
@@ -1509,6 +1517,26 @@ fn written(reused: &Reused) -> Result<(), String> {
              pass ends at the refill that covers its last range",
             reused.ranges, reused.read
         ));
+    }
+    if let Some(acked) = reused.acked {
+        let refilled = acked.checked_add(unacked as u64);
+        let ended_at_a_refill = other == 0
+            && judged == Some(reused.read)
+            && !whole
+            && refilled.and_then(|refilled| refilled.checked_add(1)) == Some(exact);
+        if refilled != Some(exact) && !ended_at_a_refill {
+            return Err(format!(
+                "the reuse record counts {acked} refills acknowledged and {unacked} left unacknowledged \
+                 beside {exact} hits with exact bytes, which no reuse writes"
+            ));
+        }
+        if reused.covered > 0 && acked == 0 {
+            return Err(format!(
+                "the reuse record states {} ranges covered beside no refill acknowledged, which no reuse \
+                 writes",
+                reused.covered
+            ));
+        }
     }
     Ok(())
 }
