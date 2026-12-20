@@ -328,7 +328,8 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
 /// with a slash and a file name with a dot.
 /// Step 2 names an absent word and two misspelled ones in code spans and an absent word in a fenced block
 /// under a subheading of the step, beside a command of a program that is none of this repository's. Step 3
-/// names, for the inspector, a word that the campaign launcher lists and the inspector does not.
+/// names, for the inspector, a word that the campaign launcher lists and the inspector does not. Behind a
+/// heading above the steps' level, which ends the last step, the runbook names an absent word once more.
 const FIXTURE: &str = r"# RB-fixture
 
 ### Step 1: Read
@@ -348,12 +349,16 @@ kestrike-inspect image-scan {image}
 ### Step 3: Read by another program's word
 
 - **Action:** run `kestrike-inspect sweep-status`, a word that `campaign sweep-status` takes.
+
+## After the steps
+
+The record names `kestrike-inspect image-scan` as the command that ran.
 ";
 
 /// Control: a fixture runbook that names absent words is refused by the step and the line of each, a
 /// misspelled word among them, a word under a subheading of its step, and a word that another program lists:
-/// a command is held to the words of the program it names. The same runbook passes once the inspector lists
-/// each word.
+/// a command is held to the words of the program it names. A word behind a heading that ends the last step
+/// is refused by its line alone. The same runbook passes once the inspector lists each word.
 #[test]
 fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     let found = read(
@@ -369,21 +374,23 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
         ("kestrike-inspect", "image-scan"),
         ("kestrike-inspect", "sweep-status"),
         ("campaign", "sweep-status"),
+        ("kestrike-inspect", "image-scan"),
     ];
     assert_eq!(found.commands, owned(&names));
-    let refusal = |step: u32, line: usize, word: &str| {
+    let refusal = |place: &str, line: usize, word: &str| {
         format!(
-            "RB-fixture.md step {step}, line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
+            "RB-fixture.md{place} line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
         )
     };
     assert_eq!(
         found.unlisted,
         [
-            refusal(2, 9, "clock-prob"),
-            refusal(2, 9, "clock_probe"),
-            refusal(2, 9, "Clock-probe"),
-            refusal(2, 14, "image-scan"),
-            refusal(3, 19, "sweep-status"),
+            refusal(" step 2,", 9, "clock-prob"),
+            refusal(" step 2,", 9, "clock_probe"),
+            refusal(" step 2,", 9, "Clock-probe"),
+            refusal(" step 2,", 14, "image-scan"),
+            refusal(" step 3,", 19, "sweep-status"),
+            refusal("", 23, "image-scan"),
         ]
     );
     let all = fixture_programs(&names.map(|(_, word)| word));

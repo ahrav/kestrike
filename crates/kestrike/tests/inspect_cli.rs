@@ -587,9 +587,9 @@ mod clock_probe {
 
     /// A refused command line ends 2 with one sentence and the word's usage on standard error and nothing on
     /// standard output: each word that has no default left out, an unknown argument, a word with no value, each
-    /// of the seven words given twice, a count that is no decimal or lies one past the range of its word,
-    /// another scale, a width of zero and a word that is not UTF-8. The usage is the whole of the line behind
-    /// the sentence and names the seven words as the command line takes them.
+    /// of the seven words given twice, a count that is no decimal, is empty or lies one past the range of its
+    /// word, another scale, a width of zero and a word that is not UTF-8. The usage is the whole of the line
+    /// behind the sentence and names the seven words as the command line takes them.
     #[test]
     fn a_missing_word_ends_2_with_the_word_s_usage_and_no_report() {
         let fixture = Fixture::new("words");
@@ -637,6 +637,7 @@ mod clock_probe {
                 "--read-attempts needs a decimal count",
             ),
             ("--wait-ms", "-1", "--wait-ms needs a decimal count"),
+            ("--wait-ms", "", "--wait-ms needs a decimal count"),
             (
                 "--read-attempts",
                 "4294967296",
