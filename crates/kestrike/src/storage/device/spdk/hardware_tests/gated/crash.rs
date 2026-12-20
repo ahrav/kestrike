@@ -2746,10 +2746,292 @@ where
     i32::from(!cuts.is_empty())
 }
 
+/// `Waiting` stands for the cycle's units inside the standing stop's wait. It lists them as they are and stops
+/// none: an owner whose device is lost ends by itself, so the wait for a unit that the stop asked to end is the
+/// wait for that end, and `stop` answers that it ended no unit. The stop asks whether a unit was launched over
+/// the state directory it holds, and `Waiting` answers with the read of the units it wraps.
+struct Waiting<U>(U);
+
+impl<U: Units> Units for Waiting<U> {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.0.active(prefix, limit_us)
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+        Ok(Stopped::Absent)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.0.launched_over(unit, state, limit_us)
+    }
+}
+
+/// `awaited` reads for the loss record of the start `at` names until it stands or `limit_s` seconds have passed
+/// on `clock`. It reads the clock behind each read of the record, so a record that a read first finds at or past
+/// the limit is no record of this watch, and each sleep it asks for is no longer than the time the limit leaves.
+/// A clock that reads nothing behind a read of the record ends the watch with `None`, as the limit does, also
+/// where that read found the record.
+///
+/// # Errors
+///
+/// `awaited` returns the refusal of the record and, at the watch's start alone, of the clock.
+fn awaited(
+    (dir, base, ordinal): At<'_>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
+) -> Result<Option<Lost>, String> {
+    let limit_us = window(clock, limit_s)?;
+    loop {
+        let record = Lost::read(dir, base, ordinal)?;
+        let Some(now) = clock().filter(|now| *now < limit_us) else {
+            return Ok(None);
+        };
+        if record.is_some() {
+            return Ok(record);
+        }
+        std::thread::sleep(WATCH.min(Duration::from_micros(limit_us - now)));
+    }
+}
+
+/// The words of the custody mark that stands in the cycle's state directory: the words of each refusal of
+/// `marked`, as for a stop mark of this boot and for a mark or a boot id that is malformed, or an unreadable boot
+/// id on a host that takes custody early. `None` where no mark stands and where the mark is another boot's.
+fn standing_mark(base: &Base, (boot, no_iommu): (Option<&str>, bool)) -> Option<String> {
+    match marked(&base.state, boot.unwrap_or("")) {
+        Err(mark) => Some(mark),
+        Ok(()) if boot.is_none() && no_iommu => Some("the host's boot id is unreadable".to_owned()),
+        Ok(()) => None,
+    }
+}
+
+/// `loss_command` runs `loss` as `kill_command` runs `kill`: behind the guard of the exercise's other commands,
+/// over the state directory it opens once and reads each record through, with the binder of a stop read ahead
+/// of the lifecycle lock, where a refusal is a usage error, and under that lock, where `loss_run` asks for it.
+/// Its release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
+/// into the buffer that `loss_run` prints behind its `MARK` line. Its watch for the record lasts the seconds of
+/// `KESTRIKE_CELL_LOSS_LIMIT_S`, which [`instants::loss_limit_s`] reads.
+pub(crate) fn loss_command(var: Var<'_>) -> i32 {
+    let host = Host::system();
+    let caller = (own_euid(), &host);
+    let stop =
+        |base: &Base| commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()));
+    let read = Reader(var).stop_base().and_then(|base| {
+        commands::ruled(&base, 0, caller)?;
+        let held = commands::state_opened(&base.state, 0)?;
+        let state = commands::pinned(&held);
+        let base = Base { state, ..base };
+        stop(&base)?;
+        Ok((base, held, instants::loss_limit_s(var)?))
+    });
+    let (base, held, limit_s) = match read {
+        Ok(read) => read,
+        Err(why) => return usage(&why),
+    };
+    let boot = host.instance_and_boot().map(|(_, boot)| boot);
+    let custody = (boot.as_deref(), no_iommu_allowed());
+    let own = || {
+        let binder = stop(&base)?;
+        Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
+            let reads = (
+                super::super::cell::measure::kernel_read,
+                super::super::cell::measure::unrecorded_read,
+            );
+            let timed: Clock<'_> = (&mut clock_us, limit);
+            let settled = commands::settled_on(&*binder, serial, None, timed, reads);
+            commands::released_by(settled, line)
+        })
+    };
+    let units = Systemd::new(base.limit_s);
+    let watch: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit_s);
+    loss_run(&base, &held, units, watch, own, custody, &mut Printed)
+}
+
+/// `loss_run` watches for the loss record of the cycle's last start for `limit_s` seconds on `clock`, prints it
+/// under `LOSS`, and then runs the standing stop's parts over units that it leaves to end by themselves
+/// ([`Waiting`]), in the order `kill_run` runs them: the stop's lifecycle lock ([`commands::alone`]); under that
+/// lock `own`, which returns the release of the command's kind, and one read of the identity record; then the
+/// stop's wait for each unit's end, its release and its final scan of the start history
+/// ([`commands::stopped`]). Behind the release and under the lock it reads the custody mark as
+/// [`standing_mark`] reads it, and behind the lock it prints `MARK` with those words, null where no mark stands
+/// and where the mark is another boot's, and then the `RELEASE` line that the release left in its buffer. It
+/// reads the state directory through `held`.
+///
+/// It takes the wait's result apart from the release's answer. The standing stop's own exit reads 1 behind a
+/// refused release, a standing mark and a start with no clean end record, each of which a loss leaves, so
+/// `loss_run` reads no exit of it: the wait succeeded where the stop's last listing showed no live unit inside
+/// its limit, the final scan admits the start history and the release's settle step admitted no other directory
+/// than `held`'s, and it failed otherwise, with the stop's own words.
+///
+/// It exits 2, ahead of its watch, where the scan of the start history fails or finds no start, where the last
+/// start was not armed with `loss`, where that start's armed record is refused and where its start record is
+/// refused as the standing stop reads it (`started` of the cell). It exits 1 with no line where no loss record
+/// stands inside the limit, where the record is refused, and where the last start holds no accepted open of
+/// the record's session, as [`accepted_opens`] lists the cycle's opens, so that `loss` relays no record that
+/// `check` refuses for its open. It exits 0 where its three lines are printed, the wait succeeded, the stop
+/// reached its release, and the start whose record is printed is still the cycle's last under the stop's lock,
+/// read ahead of the wait. It exits 1 otherwise, with each reason told: a later start, which gets no wait, no
+/// `MARK` and no release; a wait that failed, also on a start history that the standing stop refuses in its
+/// final scan, behind the release and so behind all three lines; a stop that ended ahead of its release; or a
+/// line that could not be printed. A mark that stands and what the release answers leave exit 0 as it is:
+/// behind a device that is gone the driver's stop is unproven, so the owner parts with its mark standing and
+/// the release is refused.
+///
+/// Where `own` refuses under the lock it exits 2 there, behind its `LOSS` line, as the standing stop does. Where
+/// the identity record does not read, `loss_run` names no device: it runs the stop's wait ([`ended`]), prints
+/// no `MARK` and calls no release, and exits as the standing stop's run does there: 2, or 1 where the wait
+/// failed or a custody mark stands ([`commands::custody_exit`]).
+pub(crate) fn loss_run<U: Units, R>(
+    base: &Base,
+    held: &std::fs::File,
+    units: U,
+    (clock, limit_s): (&mut dyn FnMut() -> Option<u64>, u64),
+    own: impl FnOnce() -> Result<R, String>,
+    custody: (Option<&str>, bool),
+    out: &mut dyn Write,
+) -> i32
+where
+    R: FnOnce(&str, u64, &mut Vec<u8>) -> commands::Freed,
+{
+    use super::super::cell::exercise::{identity_serial, started};
+    use std::os::unix::fs::MetadataExt;
+    let base = &Base {
+        state: commands::pinned(held),
+        ..base.clone()
+    };
+    let dir = base.state.as_path();
+    let state = match held.metadata() {
+        Ok(meta) => (meta.dev(), meta.ino()),
+        Err(error) => {
+            return failed(&format!("{}: {:?}", Reader::name("STATE"), error.kind()));
+        }
+    };
+    let armed = last_start(dir)
+        .map_err(|error| format!("the state directory: {:?}", error.kind()))
+        .and_then(|last| Ok((last, Armed::read(dir, base, last)?)));
+    let last = match armed {
+        Ok((last, Some(armed))) if last > 0 && armed.instant == Instant::Loss => last,
+        Ok(_) => {
+            let name = Reader::name(instants::INSTANT);
+            return usage(&format!("{name}: the last start was not armed with loss"));
+        }
+        Err(why) => return usage(&why),
+    };
+    // The record of the start whose loss this command relays, as the standing stop reads it under its lock.
+    if let Err(why) = started(dir, last, base) {
+        return usage(&format!("the record of start {last}: {why}"));
+    }
+    let record = match awaited((dir, base, last), &mut *clock, limit_s) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return failed(&format!(
+                "the owner of start {last} recorded no loss inside {limit_s} s"
+            ));
+        }
+        Err(why) => return failed(&why),
+    };
+    // The record is relayed only for a start whose open was accepted under the record's own session, the open
+    // that `check` holds the same record to.
+    let opens = accepted_opens(dir, base, last);
+    match opens.map(|opens| opens.into_iter().find(|(ordinal, _)| *ordinal == last)) {
+        Ok(Some((_, session))) if session == record.session => {}
+        Ok(Some(_)) => {
+            let name = record_name("loss", last);
+            return failed(&format!(
+                "{name} names another session than the open of its start"
+            ));
+        }
+        Ok(None) => {
+            return failed(&format!(
+                "start {last} left a loss record and no accepted open"
+            ));
+        }
+        Err(why) => return failed(&why),
+    }
+    let lined = tagged(&mut &mut *out, "LOSS", instants::line(&record).trim_end());
+    let _said = super::super::cell::said::Deferred::begin();
+    let (ran, released) = (Cell::new(false), RefCell::new(Vec::new()));
+    let mut waiting = Waiting(units);
+    let (cycle, waited) = match commands::alone(base, clock) {
+        Err(why) => (None, Err(why)),
+        // Under the lifecycle lock and ahead of the wait: a later start gets no wait, no mark and no release of
+        // this command.
+        Ok(cycle) => match last_start(dir) {
+            Ok(later) if later == last => {
+                let release = match own() {
+                    Ok(release) => release,
+                    Err(why) => return usage(&why),
+                };
+                let serial = match identity_serial(dir, base) {
+                    Ok(serial) => serial,
+                    Err(why) => {
+                        // No device to name: the stop's wait runs, with no mark printed and no release called.
+                        let waited = window(clock, base.limit_s).and_then(|limit| {
+                            ended(base, state, &mut waiting, (&mut *clock, limit))
+                        });
+                        let exit = match waited {
+                            Ok(_) => usage(&why),
+                            Err(error) => failed(&format!("{why}; {error}")),
+                        };
+                        return commands::custody_exit(exit, dir, custody.0, custody.1);
+                    }
+                };
+                let noting = |limit: u64| {
+                    ran.set(true);
+                    release(&serial, limit, &mut released.borrow_mut())
+                };
+                let stopped = commands::stopped(base, state, &mut waiting, clock, noting);
+                (Some(cycle), stopped.map(drop))
+            }
+            Ok(later) => {
+                let behind = format!(
+                    "start {later} stands behind start {last}, whose loss record is printed"
+                );
+                (Some(cycle), Err(behind))
+            }
+            Err(error) => {
+                let unread = format!("the start history: {:?}", error.kind());
+                (Some(cycle), Err(unread))
+            }
+        },
+    };
+    let mark = ran.get().then(|| standing_mark(base, custody));
+    drop(cycle);
+    let mut lines = Vec::new();
+    let marked = mark.map_or(Ok(()), |mark| {
+        tagged(&mut lines, "MARK", &json!({"mark": mark}).to_string())
+    });
+    lines.extend(released.into_inner());
+    let written = marked
+        .and_then(|()| out.write_all(&lines))
+        .and_then(|()| out.flush());
+    let unsaid = lined.and(written).err();
+    let cuts = [
+        (waited.is_ok() && !ran.get()).then(|| "the stop ended ahead of its release".to_owned()),
+        waited.err(),
+        unsaid.map(|error| format!("standard output: {:?}", error.kind())),
+    ];
+    let cuts: Vec<String> = cuts.into_iter().flatten().collect();
+    for why in &cuts {
+        told(format_args!("{why}"));
+    }
+    i32::from(!cuts.is_empty())
+}
+
 #[test]
 #[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched and the KESTRIKE_CELL_* variables of the usage text"]
 fn kill() {
     commands::run(kill_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, an EBS volume that was detached by force while the owner that a gated start launched with the instant loss served on it, and the KESTRIKE_CELL_* variables of the usage text"]
+fn loss() {
+    commands::run(loss_command);
 }
 
 #[test]
