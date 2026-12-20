@@ -643,10 +643,6 @@ fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
 }
 
 /// The runtime's body debits the polling side's storage first of its charges. Over a link, a budget one byte short of that storage refuses the body at its memory stage with the budget's own refusal, uncharged and with nothing lent; a budget of exactly those bytes passes that debit, and the body then refuses at its next charge, the source slots'.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_stage() {
     let valid = link_config().validate();
@@ -772,10 +768,6 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
 }
 
 /// The drop of a runtime is a stop: ordinary code that lets the one owner go closes admission, runs the whole release behind the port's proven stop and ends a pending request `Stopped`, as [`Runtime::stop`] does, with the report discarded. A process that ends with no such code runs none of it.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped() {
     let scene = Scripted::new();
@@ -805,10 +797,6 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
 }
 
 /// What a service holds across a stop stays its own: a loan written ahead of the stop takes further bytes behind it, and its put is refused `Stopped` with the lend's time; a completion taken ahead of the stop still reads its object's bytes behind it, since the entry's buffer is process heap and no memory of the device's. Each returns its entry at its drop, and the gauge then reads zero.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_their_entries() {
     let gate: Arc<Gate> = Arc::default();
@@ -1212,10 +1200,6 @@ fn negative_control_source_slots_of_a_foreign_arena() {
 }
 
 /// What `entries_in_use` counts behind a proven stop and the polling thread's join: occupied entries, and not the values a service still holds. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, keep their entries for the life of the handle: the polling side took their buffers and published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`; with every completion taken and dropped the gauge reads four while the loan beside them is held, and three once it is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_stopped_runtime_s_handle_counts_occupied_entries_after_driven_requests_stop() {
     let gate: Arc<Gate> = Arc::default();
@@ -1445,10 +1429,6 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
 }
 
 /// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_serves_on() {
     let gate: Arc<Gate> = Arc::default();
@@ -1512,10 +1492,6 @@ fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_c
 }
 
 /// A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a caller that holds a completion a turn published reads engine counters that hold that turn. Over the link, behind each of 64 misses read through `wait`, the missing gets the engine's counters then show are at least those of the settled runtime ahead of the run and the misses the caller has had in hand since.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
 #[test]
 fn a_completion_in_hand_reads_counters_that_hold_its_turn() {
     let gate: Arc<Gate> = Arc::default();
@@ -1763,7 +1739,6 @@ fn allowed_cpus() -> String {
 }
 
 /// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case names its own CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once.
-#[cfg_attr(miri, ignore = "the case initializes the native environment")]
 #[test]
 fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names() {
     const ID: &str = "native::hosted::runtime_tests::the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names";
