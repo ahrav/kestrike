@@ -542,8 +542,10 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
     );
 }
 
-/// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. Its
-/// reload keeps every mark in a format 2 file of that slot count: the table here is filled past half, with
+/// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. A
+/// load reads it whole, past format 2's 64 MiB. Its
+/// reload keeps every mark in a format 2 file of that slot count, and frees the file's bytes ahead of the record's
+/// encoding: the table here is filled past half, with
 /// 524,288 marks, the fewest whose record, at two slots a mark, passes the most slots. That record is refused
 /// before it writes and leaves the file. The encoding of those marks, and of as many marks as a file has slots,
 /// holds a table of the most slots and decodes to them; one mark more is refused with `Length`.
@@ -557,6 +559,7 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
         body(entry, &mark, seen)
     });
     let source = format3(bodies, MOST);
+    let source_bytes = source.len();
     assert_eq!((source.len() as u64, LOAD_LIMIT), (128 << 20, 128 << 20));
     put(&path, &source);
     drop(source);
@@ -567,9 +570,31 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
     expected.marks.extend(marks);
 
     let mut log = FileLog::new(path.clone()).unwrap();
-    let reloaded = log.reload().map_err(|error| error.kind());
+    // A load reads the 128 MiB file whole. The bytes this thread holds at their most during it are the file, the
+    // marks and the decoder's slot map.
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let loaded = log.load().map_err(|error| error.kind());
+    let load_most = crate::instrument::peak_bytes().wrapping_sub(live);
     // A failed comparison prints the result's kind alone, not half a million marks.
+    assert!(loaded.as_ref() == Ok(&expected), "{:?}", loaded.err());
+    drop(loaded);
+    assert!(
+        load_most > source_bytes,
+        "a load holds the file: {load_most}"
+    );
+
+    // The reload decodes the same file and then lays out the 64 MiB it records. It holds the file's bytes no
+    // longer than the decode, so its most stands near the load's and not a record's encoding above it.
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let reloaded = log.reload().map_err(|error| error.kind());
+    let reload_most = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(reloaded.as_ref() == Ok(&expected), "{:?}", reloaded.err());
+    assert!(
+        reload_most < load_most + (16 << 20),
+        "a load held {load_most} bytes at its most and the reload {reload_most}"
+    );
     let converted = std::fs::read(&path).unwrap();
     assert_eq!(converted.len(), 64 << 20, "the source's slot count");
     assert_eq!(converted[..SLOT], header(2, MOST)[..]);

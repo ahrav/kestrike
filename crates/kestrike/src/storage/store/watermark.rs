@@ -875,7 +875,12 @@ impl WatermarkLog for FileLog {
                     capacity,
                 }
             }
-            false => written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?,
+            false => {
+                // The record reads the marks and the source's slot count alone. The file's bytes and the decoder's
+                // slot map end here, so they do not stand beside the encoding the record lays out.
+                drop((bytes, slots));
+                written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
+            }
         };
         if !names(&self.path, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
