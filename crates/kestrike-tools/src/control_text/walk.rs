@@ -151,8 +151,8 @@ pub(super) fn scopes_with(
     let mut scopes = Vec::new();
     for package in packages(top, crate_name)? {
         let source = package.join("src");
-        for (root, body) in crate_roots(&package)? {
-            let first = Input::Body(body, source.clone(), source.join(root));
+        for (root, body) in declared.roots(&package)?.iter() {
+            let first = Input::Body(body.clone(), source.clone(), source.join(root));
             for (text, opens_file) in marked(first, &names, declared, &mut |_| {})? {
                 scopes.push(Scope {
                     crate_name: package
@@ -190,22 +190,38 @@ struct Scanned {
     names: HashMap<String, Rc<[Child]>>,
 }
 
-/// The declarations of each name in each scope text, read once: a text's masked code and inline
-/// modules on its first lookup, and a name's declarations in it on that name's first lookup. An
-/// entry depends on the text and the name alone, so one value serves every walk of a caller.
+/// What the walks of one caller share, each read once: the declarations of each name in each
+/// scope text, with the text's masked code and inline modules on its first lookup and a name's
+/// declarations in it on that name's first lookup, and the roots of each package. A declaration
+/// entry depends on the text and the name alone, so one value serves every walk of a caller. A
+/// package's roots are read from its files, so one value serves the walks that read one
+/// unchanged tree.
 #[derive(Default)]
-pub(crate) struct Declared(HashMap<String, Scanned>);
+pub(crate) struct Declared {
+    scanned: HashMap<String, Scanned>,
+    roots: HashMap<PathBuf, Rc<[(&'static str, String)]>>,
+}
 
 impl Declared {
+    /// The [`crate_roots`] of `package`, read on the package's first lookup.
+    fn roots(&mut self, package: &Path) -> Result<Rc<[(&'static str, String)]>, PathError> {
+        if let Some(roots) = self.roots.get(package) {
+            return Ok(Rc::clone(roots));
+        }
+        let roots: Rc<[_]> = crate_roots(package)?.into();
+        self.roots.insert(package.to_owned(), Rc::clone(&roots));
+        Ok(roots)
+    }
+
     fn children(&mut self, body: &str, name: &str) -> Rc<[Child]> {
-        if !self.0.contains_key(body) {
+        if !self.scanned.contains_key(body) {
             let scanned = Scanned {
                 scan: Scan::new(body),
                 names: HashMap::new(),
             };
-            self.0.insert(body.to_owned(), scanned);
+            self.scanned.insert(body.to_owned(), scanned);
         }
-        let scanned = self.0.get_mut(body).expect("the text was just inserted");
+        let scanned = (self.scanned.get_mut(body)).expect("the text was just inserted");
         if let Some(children) = scanned.names.get(name) {
             return Rc::clone(children);
         }

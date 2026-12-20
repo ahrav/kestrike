@@ -84,9 +84,10 @@ fn places(scopes: &[Prepared], name: &str) -> Vec<(usize, Range<usize>)> {
 /// [`control_text`] selects. It keeps the scopes of each module path and package selector once
 /// it reads them, with each scope's masked code and inline module spans, so the ids of one
 /// module share one walk, and it keeps the definition it selects for an id, so the text and the
-/// expected panic text of one id come from one selection. The module path of an id is its text
-/// before the last `::`, and an id with no `::` has none, which differs from the empty path of
-/// an id that opens with `::`.
+/// expected panic text of one id come from one selection. Its walks share one [`Declared`], so
+/// each package's roots and each scope text's declarations are read once. The module path of an
+/// id is its text before the last `::`, and an id with no `::` has none, which differs from the
+/// empty path of an id that opens with `::`.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
