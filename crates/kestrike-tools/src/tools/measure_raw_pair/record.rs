@@ -38,6 +38,9 @@
 //! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
 //! of the 95 percent interval and the least and the greatest of a part's ten tenth rates stand on the printed
 //! lines alone, and the ten rates themselves are written nowhere.
+//!
+//! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
+//! commit and the digest of its patch set that both files met.
 
 use std::fmt::Write;
 
