@@ -59,7 +59,8 @@ use crate::failover::records::{
 };
 use crate::failover::report::{
     Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
+    held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -854,13 +855,17 @@ where
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, shard)) => {
                 let target = Target::of(&shard);
-                let marked =
-                    (target.attempts > 0 && volume.deposed(target.owner).is_some()).then(|| {
-                        Revalidated {
-                            shard: inputs.shard(),
-                            target,
-                            until_us: 0,
-                        }
+                let kept = recovery.takeover(now()).filter(|(part, at)| {
+                    part.outcome == Some(RecoveryOutcome::Refused) && *at == target
+                });
+                #[cfg(test)]
+                let kept = kept.filter(|_| !NO_RETRY.with(Cell::get));
+                let marked = kept
+                    .filter(|(_, target)| volume.deposed(target.owner).is_some())
+                    .map(|(_, target)| Revalidated {
+                        shard: inputs.shard(),
+                        target,
+                        until_us: 0,
                     });
                 let fresh = witness()
                     .filter(|fresh| marked.is_none_or(|marked| fresh.target == marked.target));
@@ -1341,4 +1346,27 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NO_RETRY: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct NoRetry;
+
+#[cfg(test)]
+impl NoRetry {
+    pub(crate) fn set() -> Self {
+        NO_RETRY.with(|planted| planted.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for NoRetry {
+    fn drop(&mut self) {
+        NO_RETRY.with(|planted| planted.set(false));
+    }
 }
