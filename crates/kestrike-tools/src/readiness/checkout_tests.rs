@@ -1393,3 +1393,102 @@ fn a_commit_git_refuses_is_refused_and_one_it_cannot_give_is_a_fault() {
         )
     );
 }
+
+/// `modified_files` returns what `git status` and `git ls-files -v` report at the tree's top, and
+/// `checkout_commit` what `git rev-parse HEAD` prints in the tree's `scripts` directory. Three
+/// states of a clone leave a tracked file with other bytes than its commit stores while both
+/// reports read as a clean checkout of that commit gives them: a replace ref for the commit, a
+/// filter that the clone's own attributes file names, and a file monitor hook that reports no
+/// change. With the replace ref deleted, and with the monitor unset, the same file is listed.
+#[test]
+fn a_tracked_file_that_a_replace_ref_a_filter_or_a_monitor_keeps_from_git_s_report_is_not_listed() {
+    let held = |root: &Path| fs::read(root.join("tracked.txt")).expect("the file is read");
+    let stored = |root: &Path| {
+        git(
+            root,
+            &[
+                "--no-replace-objects",
+                "cat-file",
+                "blob",
+                "HEAD:tracked.txt",
+            ],
+        )
+        .stdout
+    };
+    let id = |printed: Vec<u8>| {
+        String::from_utf8(printed)
+            .expect("an id is UTF-8")
+            .trim()
+            .to_owned()
+    };
+
+    let replaced = tree("checkout-replaced", &[b"tracked.txt"]);
+    let head = id(git(&replaced.0, &["rev-parse", "HEAD"]).stdout);
+    write(&replaced.0, b"tracked.txt", b"another commit's\n");
+    git(&replaced.0, &["add", "tracked.txt"]);
+    let other_tree = id(git(&replaced.0, &["write-tree"]).stdout);
+    let other = id(git(
+        &replaced.0,
+        &[
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.com",
+            "commit-tree",
+            &other_tree,
+            "-m",
+            "another tree",
+        ],
+    )
+    .stdout);
+    git(&replaced.0, &["replace", &head, &other]);
+    git(&replaced.0, &["reset", "--quiet", "--hard", &head]);
+    scripts(&replaced.0);
+    assert_eq!(held(&replaced.0), b"another commit's\n");
+    assert_eq!(stored(&replaced.0), b"committed\n");
+    assert_eq!(checkout_commit(&replaced.0, &environ()), Ok(head.clone()));
+    assert_eq!(read(&replaced.0), texts(&[]));
+    git(&replaced.0, &["replace", "-d", &head]);
+    assert_eq!(read(&replaced.0), texts(&["tracked.txt"]));
+
+    let filtered = tree("checkout-filtered", &[b"tracked.txt"]);
+    let info = filtered.0.join(".git").join("info");
+    fs::create_dir_all(&info).expect("the clone's info directory is made");
+    fs::write(info.join("attributes"), "tracked.txt filter=other\n")
+        .expect("the clone's attributes are written");
+    for (side, line) in [
+        (
+            "filter.other.smudge",
+            "cat >/dev/null; printf 'the filter wrote\\n'",
+        ),
+        (
+            "filter.other.clean",
+            "cat >/dev/null; printf 'committed\\n'",
+        ),
+    ] {
+        git(&filtered.0, &["config", side, line]);
+    }
+    fs::remove_file(filtered.0.join("tracked.txt")).expect("the file is removed");
+    git(
+        &filtered.0,
+        &["checkout", "--quiet", "HEAD", "--", "tracked.txt"],
+    );
+    assert_eq!(held(&filtered.0), b"the filter wrote\n");
+    assert_eq!(stored(&filtered.0), b"committed\n");
+    assert_eq!(read(&filtered.0), texts(&[]));
+
+    let watched = tree("checkout-watched", &[b"tracked.txt"]);
+    let hook = watched.0.join(".git").join("monitor");
+    script(&hook, "#!/bin/sh\nprintf 'token\\0'\n");
+    let hook = hook.to_str().expect("the scratch path is UTF-8");
+    git(&watched.0, &["config", "core.fsmonitor", hook]);
+    git(&watched.0, &["update-index", "--fsmonitor"]);
+    for _ in 0..2 {
+        git(&watched.0, &["status", "--porcelain"]);
+    }
+    write(&watched.0, b"tracked.txt", b"edited behind the monitor\n");
+    assert_eq!(stored(&watched.0), b"committed\n");
+    assert_eq!(read(&watched.0), texts(&[]));
+    git(&watched.0, &["config", "--unset", "core.fsmonitor"]);
+    assert_eq!(read(&watched.0), texts(&["tracked.txt"]));
+}
