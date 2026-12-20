@@ -1909,7 +1909,7 @@ fn a_check_that_passes_the_standing_lines_through_publishes_the_standing_bytes_b
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let name = record_name("check", 1);
-    // A report of this exercise and start that states no result, which no check of the start publishes.
+    // A report of this exercise and start that states no result: other bytes than a passing check's report.
     let plant = commands::check_report(exercise, 1, &Value::Null, 0);
     let (first, (filled, ((exit, out), stood), published, again), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
@@ -3462,8 +3462,8 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             super::crash::read_start(exercise, sampled, (session, true), handed).ok()
         };
         let other = sha256_of(b"the record of another launch");
-        let resampled = |launch: Option<&str>| {
-            super::crash::read_start(exercise, (2, launch), (None, false), &own).ok()
+        let resampled = |launch: Option<&str>, adopted: bool| {
+            super::crash::read_start(exercise, (2, launch), (None, adopted), &own).ok()
         };
         let mut rows = vec![
             ("no later start and no reply", read(None, &own), Some(2)),
@@ -3489,12 +3489,23 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             ),
             (
                 "no later start and the record of another launch at the sample",
-                resampled(Some(&other)),
+                resampled(Some(&other), false),
                 None,
             ),
             (
                 "no later start and no record at the sample where one stands now",
-                resampled(None),
+                resampled(None, false),
+                None,
+            ),
+            // An adopted owner changes neither witness of the last start: the handed report and the record.
+            (
+                "no later start behind a refused open and a handed report of another start",
+                adopted(Some(session + 4), &handed(3, &third)),
+                None,
+            ),
+            (
+                "no later start behind a refused open and the record of another launch at the sample",
+                resampled(Some(&other), true),
                 None,
             ),
         ];

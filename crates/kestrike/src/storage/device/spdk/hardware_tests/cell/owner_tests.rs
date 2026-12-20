@@ -5676,7 +5676,7 @@ fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, 
     assert_eq!(standing(dir), before, "{row}: behind the cleanup's refusal");
 }
 
-/// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device. Each entry stands in three directories: beside a live store and an owner file, with no live store, and with no owner file. The cleanup refuses the entry in each, so the admission ahead reads the kept name whatever else the directory holds.
+/// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device. Each entry stands in three directories: beside a live store and an owner file, with no live store, and with no owner file. The cleanup refuses the entry in each of the three, and so does the admission ahead.
 #[test]
 fn a_zeroing_refuses_a_kept_entry_its_cleanup_would_refuse_ahead_of_every_change() {
     let planted = foreign().into_iter().filter(|(_, _, mounted, _)| !mounted);
