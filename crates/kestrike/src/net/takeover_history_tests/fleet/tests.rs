@@ -4432,8 +4432,8 @@ fn a_fresh_activation_with_no_free_slot_of_its_owner_waits_for_one() {
 }
 
 /// A first fresh activation drops each status a wait published on the volume its replacement displaces. s3's volume
-/// is lost alone, and with the activation of its replacement due the cell's list of published statuses is empty:
-/// each wait of the lost volume ended with the status it published. The test then writes into the list the
+/// is lost alone. Just before the replacement's activation, `published` holds one entry: the status of s3's named
+/// standby on the lost volume. The test injects into `published` the
 /// `Standby` status a wait of H1, neither owner nor standby of s3, would have published on the lost volume, which
 /// every listed run reaches the activation without. Once the activation ran and the run settled, every status the
 /// cell keeps is of another volume.
@@ -4448,7 +4448,15 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
             fleet.cells[at].placement.volume,
         );
         assert_ne!(fleet.record_now(at).active, lost);
-        assert!(fleet.cells[at].published.borrow().is_empty());
+        let standby = fleet.topology.members[fleet.cells[at].placement.standby].host;
+        let held: Vec<_> = (fleet.cells[at].published.borrow().iter())
+            .map(|(of, status)| (*of, status.volume))
+            .collect();
+        assert_eq!(
+            held,
+            [(standby, lost)],
+            "the standby's wait on the lost volume"
+        );
         let waiter = 1;
         let placement = fleet.cells[at].placement;
         assert!(placement.owner != waiter && placement.standby != waiter);
@@ -4554,13 +4562,13 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         assert_eq!(
             attach.kind,
             EventKind::Ended,
-            "H3's entry, the holding owner's, reads ended at H0's nomination"
+            "H3's entry, the displaced owner's, reads ended by the flip's mark"
         );
         let closed = old.latest(other).map(|(_, event)| event.kind);
         assert_eq!(
             closed,
-            Some(EventKind::Detach),
-            "a Detach closes H3 behind its ended entry"
+            Some(EventKind::Ended),
+            "the flip's mark leaves H3's ended entry its latest event"
         );
         assert_eq!(
             new.latest(other),
@@ -4623,13 +4631,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         assert_eq!(
             attach.kind,
             EventKind::Ended,
-            "H3's entry, the holding owner's, reads ended at H0's nomination"
+            "H3's entry, the displaced owner's, reads ended by the flip's mark"
         );
         let closed = old.latest(other).map(|(_, event)| event.kind);
         assert_eq!(
             closed,
-            Some(EventKind::Detach),
-            "a Detach closes H3 behind its ended entry"
+            Some(EventKind::Ended),
+            "the flip's mark leaves H3's ended entry its latest event"
         );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
@@ -4895,8 +4903,9 @@ fn a_first_fresh_activation_ends_the_return_of_a_host_that_stopped_holding_its_c
                 return fleet.run_hosts(live, slots);
             }
             let lost = fleet.lose_host(live, other, hosts::Up::Down)?;
-            assert!(lost.is_empty(), "H3 holds no cell: {lost:?}");
-            fleet.held_at_stop.extend([(0, other), (at, other)]);
+            assert_eq!(lost, [at], "H3 holds s3's cell on the displaced volume");
+            assert_eq!(fleet.held_at_stop, [(at, other)]);
+            fleet.held_at_stop.push((0, other));
             fleet.activate_fresh(live, slots, at)?;
             assert_eq!(fleet.held_at_stop, [(0, other)]);
             fleet.held_at_stop.clear();

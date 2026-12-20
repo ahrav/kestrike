@@ -1773,7 +1773,8 @@ impl<'a> Zone<'a> {
     }
 
     /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
-    /// `record.active`.
+    /// `record.active`. ONE-FENCE: while the shard's replacement awaits its flip behind the loss fence
+    /// (`flip_awaits`), the plan defers the owner's `End` and `ReleaseAttach` and keeps its `Detach`.
     fn fences(&mut self, records: &ShardRecords) -> Option<Step> {
         let record = &records.record;
         let volume = &records.active;
@@ -1799,7 +1800,9 @@ impl<'a> Zone<'a> {
         let shared = reconcile::owner_shares_instance(volume, owner);
         let full =
             volume.events.len() >= MAX_EVENTS && volume.removable_gone(owner).next().is_none();
+        let awaits = flip_awaits(records);
         match event.kind {
+            EventKind::Attach if awaits => None,
             EventKind::Attach if deposes && shared => {
                 self.refused.push(Step::End { shard, host: owner });
                 None
@@ -1821,6 +1824,7 @@ impl<'a> Zone<'a> {
                 let host = owner;
                 match self.shows(records, event.instance?)? {
                     true => Some(Step::Detach { shard, host }),
+                    false if awaits => None,
                     false => Some(Step::ReleaseAttach { shard, host }),
                 }
             }
@@ -2356,6 +2360,18 @@ pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
         .spare
         .is_some_and(|(spare, _)| spare == created);
     (named && mark.volume == records.record.active).then_some(mark)
+}
+
+/// ONE-FENCE: whether the shard's replacement awaits its flip behind the loss fence: the pending receipt is unheld
+/// and in `Phase::Created` for the shard's named spare, or the receipt's fence mark stands (`marked`).
+pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
+    let spare = records.record.spare.map(|(volume, _)| volume);
+    let named =
+        |receipt: &&Receipt| spare.is_some_and(|spare| receipt.phase == Phase::Created(spare));
+    let unheld = pending(records)
+        .filter(named)
+        .is_some_and(|receipt| !receipt.held);
+    unheld || marked(records).is_some()
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

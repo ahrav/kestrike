@@ -419,12 +419,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        LostAlone => &[
-            "hold-device",
-            "owner-attach-ended",
-            "shard-silent",
-            "volume-lost",
-        ],
+        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
         Replace(cell)
             if matches!(
                 cell.boundary,
