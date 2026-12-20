@@ -6872,6 +6872,12 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (format!("EXTRA_CASES=(\"{entry} {HOSTED}:1')\n"), true),
+        (format!("TSAN_FILTERS+=(tag\\ --doc {HOSTED})\n"), true),
+        (format!("{step} tag\\ --doc {HOSTED}\n"), true),
+        (
+            format!("LABEL=tag\\ --doc cargo test -p kestrike --tests -- {HOSTED}\n"),
+            true,
+        ),
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);

@@ -3868,7 +3868,8 @@ static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// script's line, names a documentation case, which rustdoc builds from the library's sources and
 /// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
 /// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
-/// outside quotes, and plain words alone stand between it and the path, each character a blank,
+/// outside quotes, the blank ahead of it is not escaped by a backslash, and plain words alone
+/// stand between it and the path, each character a blank,
 /// a letter, a digit or one of `_:-.=/+,@`. The other is an entry of the lane's list of such
 /// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
 /// closing quote behind it. Both places err toward reading the path: a line that is refused
@@ -3883,6 +3884,7 @@ fn documented(code: &str, path: &regex::Match<'_>) -> bool {
     let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
     let filter = DOC_WORD.find(ahead).is_some_and(|word| {
         word.as_str().trim() == "--doc"
+            && !ahead[..word.start()].ends_with('\\')
             && shell_scan(&ahead[..word.start()]).1.is_none()
             && ahead[word.end()..].chars().all(plain)
     });
