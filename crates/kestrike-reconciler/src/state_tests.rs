@@ -259,3 +259,53 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
         "{settings:?}"
     );
 }
+
+/// `checked` names the cause of a watermark file the load refuses, and the run's exit text carries it: a file
+/// that is no watermark, a changed byte, and a file of another mode each read their own line. For a file of
+/// another format, the exit text tells the operator to keep the file and start a build that reads the header's
+/// format.
+#[test]
+fn the_exit_text_of_a_watermark_the_load_refuses_names_its_cause() {
+    use kestrike::storage::store::Unloaded;
+
+    let scratch = Scratch::new("unloaded");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let log = State::open(&path).unwrap().log().unwrap();
+    let text = |log: &super::Watermarks| {
+        (log.checked().err()).map(|error| crate::run::Exit::State(error).to_string())
+    };
+    assert_eq!(text(&log), None, "control: the recorded watermark");
+    let entry = path.join(WATERMARK);
+    let recorded = fs::read(&entry).unwrap();
+    let mut changed = recorded.clone();
+    changed[64] ^= 1;
+    let mut seen = Vec::new();
+    for (bytes, mode) in [
+        (&b"no watermark\n"[..], 0o600),
+        (&changed[..], 0o600),
+        (&recorded[..], 0o640),
+    ] {
+        fs::write(&entry, bytes).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(mode)).unwrap();
+        seen.push(text(&log).expect("the load refuses the file"));
+    }
+    assert_eq!(
+        seen,
+        [
+            "state directory: the watermark file's length or its header's slot count is none a watermark has",
+            "state directory: the watermark file's header or one of its slots fails its digest",
+            "state directory: the watermark file belongs to another user than this process's or has a mode \
+             other than 0600",
+        ]
+    );
+    let format = Unloaded::Format(7);
+    assert_eq!(
+        crate::run::Exit::State(StateError::Unloaded(Unloaded::Format(7))).to_string(),
+        format!(
+            "state directory: {format}; keep the file as it is, restore nothing, and start a build that reads \
+             format 7"
+        )
+    );
+    assert!(format.to_string().contains("names format 7"), "{format}");
+}

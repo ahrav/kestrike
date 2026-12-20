@@ -307,6 +307,30 @@ stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
 
+`run` loads `watermark` before it opens the store table. For a file it
+found and does not load, it exits 4 with a line `state directory: ...`
+that names the cause (`Unloaded` in
+`crates/kestrike/src/storage/store/watermark.rs`):
+
+- `header is whole and names format N`, beside the format this build reads:
+  the header passes its digest and names another format than this build's.
+  Keep the file as it is, restore nothing, run no `init`, and start a build
+  that reads format N; the line ends in that step.
+- `fails its digest`, for the header or a slot, `is none a watermark has`,
+  for the file's length or its header's slot count, and
+  `breaks the format's rules`, for a field under digests that pass: the bytes
+  are damaged, cut or another file's. Such a file is restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file)
+  states.
+- `belongs to another user than this process's or has a mode other than 0600`:
+  the load read no byte of the file. A copy made as another user, as
+  `sudo cp` makes one, reads this way.
+- `is no regular file`, beside the load's bound of 67108864 bytes and a
+  length that changed during the read.
+
+The reload that the store client makes once the table is open keeps the line
+`state directory: invalid data` for each of these causes.
+
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
 `watermark` with more than one hard link: it exits 4 with

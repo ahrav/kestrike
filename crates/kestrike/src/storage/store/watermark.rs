@@ -700,14 +700,46 @@ impl FileLog {
     }
 }
 
+impl FileLog {
+    /// Loads the log's file: a file of this process's user with mode 0600 and at most `LOAD_LIMIT` bytes that
+    /// [`Watermark::decode`] takes. [`WatermarkLog::load`] is this load.
+    ///
+    /// # Errors
+    ///
+    /// - [`Unloaded::Io`] for an open, a metadata read or a read that fails, `NotFound` for an absent file and
+    ///   `ELOOP` for a symbolic link among them.
+    /// - [`Unloaded::Entry`] for a directory or a special file, a file longer than `LOAD_LIMIT`, and a file whose
+    ///   length changed during the read.
+    /// - [`Unloaded::Private`] for a regular file of another user or of a mode other than 0600.
+    /// - [`Unloaded::Format`] for bytes whose header passes its digest and carries the watermark's magic with
+    ///   another format version than this build's, which the variant holds.
+    /// - [`Unloaded::Bytes`] for every other refusal of [`Watermark::decode`].
+    pub fn checked(&self) -> Result<Watermark, Unloaded> {
+        let owner = std::fs::metadata("/proc/self").map_err(Unloaded::Io)?.uid();
+        let mut shared = false;
+        let read = crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| {
+            shared = !private(meta, owner);
+            !shared
+        });
+        let bytes = read.map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData if shared => Unloaded::Private,
+            io::ErrorKind::InvalidData => Unloaded::Entry,
+            _ => Unloaded::Io(error),
+        })?;
+        Watermark::decode(&bytes).map_err(|error| match error {
+            // `decode` checks the header's digest and then its magic ahead of its version, so these two bytes are
+            // the version of a whole watermark header.
+            CodecError::Version => Unloaded::Format(u16::from_be_bytes([bytes[4], bytes[5]])),
+            error => Unloaded::Bytes(error),
+        })
+    }
+}
+
 impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600 and at most `LOAD_LIMIT` bytes; any other file
-    /// refuses with `InvalidData`.
+    /// refuses with `InvalidData`. The load is [`FileLog::checked`]'s, whose [`Unloaded`] names the cause.
     fn load(&self) -> io::Result<Watermark> {
-        let owner = std::fs::metadata("/proc/self")?.uid();
-        let bytes =
-            crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
-        Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+        self.checked().map_err(io::Error::from)
     }
 
     /// Refuses with `InvalidInput` an encoding longer than `LOAD_LIMIT`, which [`load`](Self::load) would
@@ -836,6 +868,64 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+/// Why [`FileLog::checked`] did not load the log's file. [`WatermarkLog::load`] returns the I/O error of
+/// [`Unloaded::Io`] as it is and `InvalidData` for every other cause.
+#[derive(Debug)]
+pub enum Unloaded {
+    /// The open, the metadata read or the read failed; `NotFound` is a log that holds no watermark.
+    Io(io::Error),
+    /// The entry is no regular file, holds more than `LOAD_LIMIT` bytes, or changed its length during the read.
+    Entry,
+    /// The file belongs to another user than this process's, or its mode is other than 0600.
+    Private,
+    /// The header passes its digest, carries the watermark's magic and names this format version, which is
+    /// another than the one this build reads and writes.
+    Format(u16),
+    /// [`Watermark::decode`] refused the bytes with this error, which is another than `Version`.
+    Bytes(CodecError),
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::Entry => write!(
+                f,
+                "the watermark entry is no regular file, holds more than {LOAD_LIMIT} bytes or changed its length \
+                 during the read"
+            ),
+            Self::Private => f.write_str(
+                "the watermark file belongs to another user than this process's or has a mode other than 0600",
+            ),
+            Self::Format(found) => write!(
+                f,
+                "the watermark file's header is whole and names format {found}, and this build reads format {FORMAT}"
+            ),
+            Self::Bytes(CodecError::Checksum) => {
+                f.write_str("the watermark file's header or one of its slots fails its digest")
+            }
+            Self::Bytes(CodecError::Length) => f.write_str(
+                "the watermark file's length or its header's slot count is none a watermark has",
+            ),
+            Self::Bytes(_) => f.write_str(
+                "the watermark file's header and slots pass their digests, and a field of them breaks the format's \
+                 rules",
+            ),
+        }
+    }
+}
+
+impl From<Unloaded> for io::Error {
+    /// The error [`WatermarkLog::load`] returns for this cause: the I/O error itself, or `InvalidData` with no
+    /// text of its own.
+    fn from(cause: Unloaded) -> Self {
+        match cause {
+            Unloaded::Io(error) => error,
+            _ => io::ErrorKind::InvalidData.into(),
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

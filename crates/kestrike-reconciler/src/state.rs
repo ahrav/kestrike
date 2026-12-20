@@ -20,7 +20,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
+use kestrike::storage::store::{FileLog, Key, Unloaded, Watermark, WatermarkLog};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -40,6 +40,8 @@ pub enum StateError {
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
+    /// [`Watermarks::checked`] returns this variant with the watermark log's cause other than an I/O error.
+    Unloaded(Unloaded),
     /// `init` found no `watermark` and an entry other than `watermark.tmp`.
     /// If `FileLog::swept` keeps any `watermark.tmp` entries, `State::open` returns `StateError::Staging(kept)` before
     /// `init` runs. A file of an earlier run and an entry that preceded the service, such as a file system root's
@@ -63,6 +65,11 @@ impl fmt::Display for StateError {
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
+            Self::Unloaded(cause @ Unloaded::Format(found)) => write!(
+                f,
+                "{cause}; keep the file as it is, restore nothing, and start a build that reads format {found}"
+            ),
+            Self::Unloaded(cause) => write!(f, "{cause}"),
             Self::Used => f.write_str(
                 "the directory holds no watermark and holds another entry, and `init` records the empty watermark \
                  only in an empty directory; restore the watermark of a directory that has run before, and give a \
@@ -246,6 +253,18 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
+    /// # Errors
+    ///
+    /// `checked` maps [`Unloaded::Io`] from [`FileLog::checked`] to [`StateError::Io`] and wraps each remaining
+    /// cause in [`StateError::Unloaded`].
+    pub fn checked(&self) -> Result<(), StateError> {
+        match self.log.checked() {
+            Ok(_) => Ok(()),
+            Err(Unloaded::Io(error)) => Err(StateError::Io(error)),
+            Err(cause) => Err(StateError::Unloaded(cause)),
+        }
+    }
+
     /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
     /// link.
     pub fn unshared(&self) -> Result<(), StateError> {

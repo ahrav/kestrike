@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -439,6 +439,14 @@
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
     nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
     and escalate to `{escalation_owner}` with the listing.
+  - 4 with `the watermark file's header is whole and names format`: `{state_dir}/watermark` holds a whole
+    header of another watermark format than the one this build reads (`StateError::Unloaded` in
+    `crates/kestrike-reconciler/src/state.rs`). The line names both formats. The header is whole, and
+    the file is the watermark to keep: restore nothing, run no `init`, and leave the entry `{state_dir}/watermark`
+    as it is. The binary the unit starts (`systemctl show -p ExecStart kestrike-reconciler`) reads another
+    format than the file holds, so a start of the unit as it stands ends the same way. The step that
+    puts a named build of the service in the unit's place on `{reconciler_host}`: `TBD - BLOCKS EXECUTION`.
+    Keep the unit stopped and escalate to `{escalation_owner}` with the line.
   - 4 with any other cause: read the cause in the journal's line `state directory: ...`. The directory
     failed a check, or a publish failed: repair the state directory as
     [the reconciler guide](../../agents/reconciler.md#state-directory) states, then start. The directory ran before

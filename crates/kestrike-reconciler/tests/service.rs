@@ -1046,7 +1046,11 @@ mod runs {
         let mut child = spawn(&scratch, "malformed");
         assert_eq!(exit_code(&mut child), Some(4));
         let (exit, calls) = calls(&scratch);
-        assert!(exit.as_str().unwrap().starts_with("State("), "{exit}");
+        assert_eq!(
+            exit,
+            json!("State(Unloaded(Bytes(Length)))"),
+            "the exit holds the cause of the file that is no watermark"
+        );
         assert!(calls.is_empty(), "{calls:?}");
     }
 
@@ -1073,7 +1077,7 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(4));
         let (exit, calls) = super::calls(&undecoded);
         assert!(
-            exit.as_str().unwrap().starts_with("State(Io("),
+            exit.as_str().unwrap().starts_with("State(Unloaded(Bytes("),
             "a watermark under two names that fails its decode exits with the decode's error: {exit}"
         );
         assert!(calls.is_empty(), "{calls:?}");

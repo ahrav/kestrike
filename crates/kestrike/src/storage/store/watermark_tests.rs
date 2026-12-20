@@ -766,3 +766,109 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
         "(the live log, the stage stands, the log stands)"
     );
 }
+
+/// [`FileLog::checked`] names the cause of each file the load refuses: a whole header of another format version
+/// with that version, a changed byte and a cut file by the decoder's error, a file of another mode, and an entry
+/// that is no regular file. For each of them [`WatermarkLog::load`] answers `InvalidData` with no text of its own,
+/// and for an absent file both answer `NotFound`.
+#[test]
+fn a_refused_log_file_names_its_cause_and_the_load_answers_its_kind_alone() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    use sha2::{Digest, Sha256};
+
+    use super::Unloaded;
+    use crate::failover::records::CodecError;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-unloaded", 0o700);
+    let path = directory.join("watermark");
+    let log = FileLog::new(path.clone()).unwrap();
+    let mark = marked(Key::Page(Shard::new(1).unwrap(), 0), 3);
+    let sound = mark.encode();
+    let put = |bytes: &[u8], mode: u32| {
+        std::fs::remove_file(&path).ok();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let bare = |log: &FileLog| {
+        let error = log.load().unwrap_err();
+        (error.kind(), error.get_ref().is_none())
+    };
+    let refused = (std::io::ErrorKind::InvalidData, true);
+
+    put(&sound, 0o600);
+    assert_eq!(
+        log.checked().ok(),
+        Some(mark.clone()),
+        "control: a sound file"
+    );
+    assert_eq!(log.load().ok(), Some(mark));
+
+    let later = super::WATERMARK_FORMAT + 1;
+    let mut unsealed = sound.clone();
+    unsealed[4..6].copy_from_slice(&later.to_be_bytes());
+    let mut other_format = unsealed.clone();
+    let digest = Sha256::digest(&other_format[..32]);
+    other_format[32..64].copy_from_slice(&digest);
+    put(&other_format, 0o600);
+    let cause = log.checked().unwrap_err();
+    assert!(
+        matches!(cause, Unloaded::Format(found) if found == later),
+        "{cause:?}"
+    );
+    let text = cause.to_string();
+    assert!(
+        text.contains(&format!("names format {later}"))
+            && text.contains(&format!("reads format {}", super::WATERMARK_FORMAT)),
+        "{text}"
+    );
+    assert_eq!(bare(&log), refused, "another format");
+
+    let mut slot = sound.clone();
+    slot[64 + 7] ^= 1;
+    let cut = &sound[..sound.len() - 64];
+    let digest = Unloaded::Bytes(CodecError::Checksum).to_string();
+    let length = Unloaded::Bytes(CodecError::Length).to_string();
+    for (case, bytes, expected) in [
+        (
+            "a version byte under the old digest",
+            &unsealed[..],
+            &digest,
+        ),
+        ("a changed slot byte", &slot[..], &digest),
+        ("a file cut by one slot", cut, &length),
+        ("an empty file", &[][..], &length),
+    ] {
+        put(bytes, 0o600);
+        let cause = log.checked().unwrap_err();
+        assert!(matches!(cause, Unloaded::Bytes(_)), "{case}: {cause:?}");
+        assert_eq!(&cause.to_string(), expected, "{case}");
+        assert_eq!(bare(&log), refused, "{case}");
+    }
+    assert_ne!(digest, length);
+
+    put(&sound, 0o640);
+    let cause = log.checked().unwrap_err();
+    assert!(matches!(cause, Unloaded::Private), "{cause:?}");
+    assert_eq!(bare(&log), refused, "a mode of 0640");
+
+    std::fs::remove_file(&path).unwrap();
+    let absent = log.checked().unwrap_err();
+    assert!(
+        matches!(&absent, Unloaded::Io(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "{absent:?}"
+    );
+    assert_eq!(log.load().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+    std::fs::create_dir(&path).unwrap();
+    let cause = log.checked().unwrap_err();
+    assert!(matches!(cause, Unloaded::Entry), "{cause:?}");
+    assert_eq!(bare(&log), refused, "a directory");
+    std::fs::remove_dir_all(&directory).unwrap();
+}

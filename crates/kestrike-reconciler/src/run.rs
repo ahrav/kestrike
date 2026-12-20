@@ -29,8 +29,8 @@ use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::LISTING_GAP_TICKS;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
+use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
-use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::config::Service;
 use crate::sources::{NoReports, Sources};
@@ -153,8 +153,8 @@ where
         Ok(log) => log,
         Err(error) => return Exit::State(error),
     };
-    if let Err(error) = log.load() {
-        return Exit::State(StateError::Io(error));
+    if let Err(error) = log.checked() {
+        return Exit::State(error);
     }
     if let Err(error) = log.unshared() {
         return Exit::State(error);
