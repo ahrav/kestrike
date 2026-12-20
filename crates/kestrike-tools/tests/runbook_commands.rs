@@ -261,13 +261,23 @@ fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs.iter().map(both).collect()
 }
 
-/// The image inspector as a fixture's one program, with `words` as the words its source lists.
-fn inspector(words: &[&str]) -> BTreeMap<String, Program> {
-    let program = Program {
-        source: "crates/kestrike/src/bin/kestrike-inspect/main.rs".to_owned(),
+/// The programs of a fixture: the image inspector, with `words` as the words its source lists, and the
+/// campaign launcher, whose source lists `sweep-status`.
+fn fixture_programs(words: &[&str]) -> BTreeMap<String, Program> {
+    let program = |source: &str, words: &[&str]| Program {
+        source: source.to_owned(),
         words: words.iter().map(|word| (*word).to_owned()).collect(),
     };
-    BTreeMap::from([("kestrike-inspect".to_owned(), program)])
+    BTreeMap::from([
+        (
+            "kestrike-inspect".to_owned(),
+            program("crates/kestrike/src/bin/kestrike-inspect/main.rs", words),
+        ),
+        (
+            "campaign".to_owned(),
+            program("crates/campaign-supervisor/src/main.rs", &["sweep-status"]),
+        ),
+    ])
 }
 
 /// Every command a committed failover runbook names is a word its program's source lists. The premises
@@ -313,14 +323,17 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
     }
 }
 
-/// A runbook of two steps. Step 1 names the listed word, and the image scan, which has no command word.
+/// A runbook of three steps. Step 1 names the listed word, and the inspector behind each text that stands in
+/// no command word's place: an option, a parameter in braces and one in angle brackets, a variable, a path
+/// with a slash and a file name with a dot.
 /// Step 2 names an absent word and two misspelled ones in code spans and an absent word in a fenced block
-/// under a subheading of the step, beside a command of a program that is none of this repository's.
+/// under a subheading of the step, beside a command of a program that is none of this repository's. Step 3
+/// names, for the inspector, a word that the campaign launcher lists and the inspector does not.
 const FIXTURE: &str = r"# RB-fixture
 
 ### Step 1: Read
 
-- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`.
+- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect ./image` or `kestrike-inspect image.img`.
 
 ### Step 2: Read again
 
@@ -331,37 +344,49 @@ const FIXTURE: &str = r"# RB-fixture
 ```sh
 kestrike-inspect image-scan {image}
 ```
+
+### Step 3: Read by another program's word
+
+- **Action:** run `kestrike-inspect sweep-status`, a word that `campaign sweep-status` takes.
 ";
 
 /// Control: a fixture runbook that names absent words is refused by the step and the line of each, a
-/// misspelled word among them and a word under a subheading of its step, and the same runbook passes once the
-/// program lists each word.
+/// misspelled word among them, a word under a subheading of its step, and a word that another program lists:
+/// a command is held to the words of the program it names. The same runbook passes once the inspector lists
+/// each word.
 #[test]
 fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
-    let found = read("RB-fixture.md", FIXTURE, &inspector(&["clock-probe"]));
+    let found = read(
+        "RB-fixture.md",
+        FIXTURE,
+        &fixture_programs(&["clock-probe"]),
+    );
     let names = [
         ("kestrike-inspect", "clock-probe"),
         ("kestrike-inspect", "clock-prob"),
         ("kestrike-inspect", "clock_probe"),
         ("kestrike-inspect", "Clock-probe"),
         ("kestrike-inspect", "image-scan"),
+        ("kestrike-inspect", "sweep-status"),
+        ("campaign", "sweep-status"),
     ];
     assert_eq!(found.commands, owned(&names));
-    let refusal = |line: usize, word: &str| {
+    let refusal = |step: u32, line: usize, word: &str| {
         format!(
-            "RB-fixture.md step 2, line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
+            "RB-fixture.md step {step}, line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
         )
     };
     assert_eq!(
         found.unlisted,
         [
-            refusal(9, "clock-prob"),
-            refusal(9, "clock_probe"),
-            refusal(9, "Clock-probe"),
-            refusal(14, "image-scan"),
+            refusal(2, 9, "clock-prob"),
+            refusal(2, 9, "clock_probe"),
+            refusal(2, 9, "Clock-probe"),
+            refusal(2, 14, "image-scan"),
+            refusal(3, 19, "sweep-status"),
         ]
     );
-    let all = inspector(&names.map(|(_, word)| word));
+    let all = fixture_programs(&names.map(|(_, word)| word));
     assert_eq!(
         read("RB-fixture.md", FIXTURE, &all),
         Read {

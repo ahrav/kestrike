@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -101,7 +102,8 @@ fn an_unordered_writer_s_reading_ends_1_beside_two_passing_reads() {
 }
 
 /// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
-/// snapshot or the marker device gave no equal marker, and each answer prints its own word.
+/// snapshot or the marker device gave no equal marker, and each answer prints its own word. The last row is an
+/// answer the reader never gives, an equal marker with no snapshot: it ends 1 by read 1 alone.
 #[test]
 fn a_failed_first_or_second_read_ends_1_whatever_the_reading() {
     for (snapshot, marker, first, second) in [
@@ -109,6 +111,7 @@ fn a_failed_first_or_second_read_ends_1_whatever_the_reading() {
         (false, MarkerRead::Unreadable, "unreadable", "unreadable"),
         (true, MarkerRead::Unreadable, "readable", "unreadable"),
         (true, MarkerRead::Mismatch, "readable", "mismatch"),
+        (false, MarkerRead::Equal, "unreadable", "equal"),
     ] {
         let (lines, status) = report(inputs(snapshot, marker), &once(trusted(1)), WIDTH);
         let expected = format!("read=1 {first}\nread=2 {second}\nread=3 trust=trusted ");
@@ -228,9 +231,10 @@ fn a_wait_with_no_passing_reading_ends_with_the_reading_taken_at_its_bound() {
 /// first included; each such run is late. Behind a pause that ends past the bound the run takes no further
 /// reading and stands on the one before.
 /// A reading that itself outlasts the bound is counted, and the run stands on the reading before it, though it
-/// is trusted inside the width. A first reading that ends past the bound, as behind a slow open, is the reading
-/// the run stands on: it is late, the report prints it with a waited time above the bound, and ends 1. At a
-/// bound of zero the same first reading stands and ends 0.
+/// is trusted inside the width. A first reading is timed at its end, so the case's first reading moves the clock
+/// itself: one that ends past the bound, as behind a slow open, is the reading the run stands on, it is late,
+/// the report prints it with a waited time above the bound, and ends 1; one that ends at the bound itself ended
+/// inside the wait and ends 0. At a bound of zero the first reading stands however late and ends 0.
 #[test]
 fn a_reading_that_ends_past_the_bound_is_no_verdict_inside_the_wait() {
     let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
@@ -273,15 +277,19 @@ fn a_reading_that_ends_past_the_bound_is_no_verdict_inside_the_wait() {
     );
     assert_eq!(report(PASSING, &outlasted, WIDTH).1, 1);
     let past = 2 * PAUSE + Duration::from_nanos(1);
-    let first = |bound: Duration| {
+    let first = |bound: Duration, ends: Duration| {
+        let clock = Cell::new(Duration::ZERO);
         take(
             &waiting(bound),
-            || trusted(WIDTH),
-            || past,
-            |_| panic!("a first reading at or past the bound is followed by no pause"),
+            || {
+                clock.set(ends);
+                trusted(WIDTH)
+            },
+            || clock.get(),
+            |_| panic!("a first reading that stands is followed by no pause"),
         )
     };
-    let late = first(2 * PAUSE);
+    let late = first(2 * PAUSE, past);
     assert_eq!(
         late,
         Taken {
@@ -297,7 +305,23 @@ fn a_reading_that_ends_past_the_bound_is_no_verdict_inside_the_wait() {
         "{lines}"
     );
     assert_eq!(status, 1);
-    let alone = first(Duration::ZERO);
+    let at = first(2 * PAUSE, 2 * PAUSE);
+    assert_eq!(
+        at,
+        Taken {
+            reading: trusted(WIDTH),
+            readings: 1,
+            waited: 2 * PAUSE,
+            late: false,
+        }
+    );
+    let (lines, status) = report(PASSING, &at, WIDTH);
+    assert!(
+        lines.ends_with(" width=inside readings=1 waited-ms=20\n"),
+        "{lines}"
+    );
+    assert_eq!(status, 0);
+    let alone = first(Duration::ZERO, past);
     assert!(!alone.late);
     assert_eq!(report(PASSING, &alone, WIDTH).1, 0);
 }
@@ -386,11 +410,27 @@ fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
     }
 }
 
+/// A report's bytes, which a case reads while the run that writes them is under way.
+struct Shared<'a>(&'a RefCell<Vec<u8>>);
+
+impl Write for Shared<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A run over two inputs that opened and give nothing waits to its bound on x86-64 and takes one reading on
 /// AArch64; over an input that did not open it takes one reading on x86-64 as well. `/dev/null` opens and gives
 /// no byte, so every reading is `Missing`, and no path under it opens; the clock is the case's own and only the
 /// pauses move it. The report holds the first line with the paths and the target's name, each read as the
-/// reader gave it, and the count of readings behind the pauses the run asked for.
+/// reader gave it, and the count of readings behind the pauses the run asked for. The first line is written
+/// ahead of the first reading and the three reads behind the last: at each sample of the run's clock, the first
+/// of which follows the first reading, the report holds the first line alone.
 #[test]
 fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
     let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
@@ -419,13 +459,17 @@ fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
         .unwrap();
         let clock = Cell::new(Duration::ZERO);
         let pauses = RefCell::new(Vec::new());
-        let mut out = Vec::new();
+        let out = RefCell::new(Vec::new());
+        let held = RefCell::new(Vec::new());
         let status = reported(
             &words,
             reader,
             arch,
-            &mut out,
-            || clock.get(),
+            &mut Shared(&out),
+            || {
+                held.borrow_mut().push(out.borrow().clone());
+                clock.get()
+            },
             |pause| {
                 clock.set(clock.get() + pause);
                 pauses.borrow_mut().push(pause);
@@ -434,10 +478,18 @@ fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
         .unwrap();
         assert_eq!(status, 1, "{arch} {marker}");
         assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
+        let first = format!(
+            "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\n"
+        );
+        let held = held.into_inner();
+        assert!(
+            !held.is_empty() && held.iter().all(|report| *report == first.as_bytes()),
+            "{arch} {marker}: the first line stands alone from the first reading to the last"
+        );
         assert_eq!(
-            String::from_utf8(out).unwrap(),
+            String::from_utf8(out.into_inner()).unwrap(),
             format!(
-                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\nread=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
+                "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
             )
         );
     }

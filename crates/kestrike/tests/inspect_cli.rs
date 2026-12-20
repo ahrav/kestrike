@@ -416,6 +416,12 @@ mod clock_probe {
 
     /// [`reads`] for a run whose `--wait-ms` was `wait_ms` in the place of the settings' zero.
     fn reads_waiting(fixture: &Fixture, output: &Output, ended: i32, wait_ms: &str) -> [String; 3] {
+        let paths = (fixture.segment(), fixture.marker());
+        reads_at((&paths.0, &paths.1), output, ended, wait_ms)
+    }
+
+    /// [`reads_waiting`] for a run that was given the segment and the marker device at `paths`.
+    fn reads_at(paths: (&Path, &Path), output: &Output, ended: i32, wait_ms: &str) -> [String; 3] {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
@@ -428,8 +434,8 @@ mod clock_probe {
             first,
             format!(
                 "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 wait-ms={wait_ms} arch={}",
-                fixture.segment(),
-                fixture.marker(),
+                paths.0,
+                paths.1,
                 std::env::consts::ARCH,
             )
         );
@@ -478,6 +484,8 @@ mod clock_probe {
     /// A whole segment with an equal marker, written before the program starts, passes reads 1 and 2 and every
     /// check of read 3 that stands ahead of the reader's floor. The snapshot was written before the reader's
     /// construction, so the one reading reads `NoWriterUpdate` and the run ends 1, on either architecture.
+    /// The two paths are taken as the OS names them: the same two files under names whose bytes are not UTF-8
+    /// read the same, and the first line names each path with those bytes escaped.
     #[test]
     fn a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor()
     {
@@ -485,13 +493,33 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let output = probe(&fixture, &settings());
+        let floor = [
+            "read=1 readable".to_owned(),
+            "read=2 equal".to_owned(),
+            untrusted("NoWriterUpdate"),
+        ];
+        assert_eq!(reads(&fixture, &output, 1), floor);
+        let named = |name: &[u8]| fixture.0.join(OsStr::from_bytes(name));
+        let (segment_path, marker_path) = (named(b"shm\xff0"), named(b"vmclock\xfe0"));
+        fs::rename(fixture.segment(), &segment_path).unwrap();
+        fs::rename(fixture.marker(), &marker_path).unwrap();
+        let output = launched(&fixture, |command| {
+            command
+                .arg("clock-probe")
+                .arg("--segment")
+                .arg(&segment_path)
+                .arg("--marker")
+                .arg(&marker_path)
+                .args(SETTINGS);
+        });
         assert_eq!(
-            reads(&fixture, &output, 1),
-            [
-                "read=1 readable".to_owned(),
-                "read=2 equal".to_owned(),
-                untrusted("NoWriterUpdate"),
-            ]
+            reads_at((&segment_path, &marker_path), &output, 1, "0"),
+            floor
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("/shm\\xFF0\" marker=") && stdout.contains("/vmclock\\xFE0\" scale="),
+            "the first line names each path's bytes exactly: {stdout}"
         );
     }
 
@@ -558,8 +586,10 @@ mod clock_probe {
     }
 
     /// A refused command line ends 2 with one sentence and the word's usage on standard error and nothing on
-    /// standard output: each word that has no default left out, an unknown argument, a word with no value or
-    /// given twice, a count that is no decimal, another scale, a width of zero and a word that is not UTF-8.
+    /// standard output: each word that has no default left out, an unknown argument, a word with no value, each
+    /// of the seven words given twice, a count that is no decimal or lies one past the range of its word,
+    /// another scale, a width of zero and a word that is not UTF-8. The usage is the whole of the line behind
+    /// the sentence and names the seven words as the command line takes them.
     #[test]
     fn a_missing_word_ends_2_with_the_word_s_usage_and_no_report() {
         let fixture = Fixture::new("words");
@@ -578,20 +608,27 @@ mod clock_probe {
                 "{words:?}: a refused run reports nothing"
             );
         };
+        let usage = "; give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>\n";
         for word in 0..SETTINGS.len() / 2 {
             let mut words = settings();
             let name = words.remove(2 * word);
             words.remove(2 * word);
-            let sentence = format!("{} is required; give clock-probe ", name.display());
+            let sentence = format!("{} is required{usage}", name.display());
             refused(&words, &sentence);
         }
-        let usage = "; give clock-probe ";
         for (more, sentence) in [
             (&["--bogus", "1"][..], "unknown argument --bogus"),
             (&["--segment"][..], "--segment needs a value"),
-            (&["--wait-ms", "0"][..], "--wait-ms is given twice"),
         ] {
             refused(&settings_with(more), &format!("{sentence}{usage}"));
+        }
+        let paths = [("--segment", "shm0"), ("--marker", "vmclock0")];
+        let settings_in_pairs = SETTINGS.chunks(2).map(|pair| (pair[0], pair[1]));
+        for (name, value) in settings_in_pairs.chain(paths) {
+            refused(
+                &settings_with(&[name, value]),
+                &format!("{name} is given twice{usage}"),
+            );
         }
         for (name, value, sentence) in [
             (
@@ -600,6 +637,16 @@ mod clock_probe {
                 "--read-attempts needs a decimal count",
             ),
             ("--wait-ms", "-1", "--wait-ms needs a decimal count"),
+            (
+                "--read-attempts",
+                "4294967296",
+                "--read-attempts needs a decimal count",
+            ),
+            (
+                "--wait-ms",
+                "18446744073709551616",
+                "--wait-ms needs a decimal count",
+            ),
             ("--scale", "tai", "--scale needs utc-smeared or utc-stepped"),
             (
                 "--max-uncertainty-ns",
@@ -787,20 +834,36 @@ mod clock_probe {
         }
     }
 
-    /// `clock-probe` is a command word as the first argument alone. Behind another argument it is the image
-    /// scan's unknown argument and ends 2 with the scan's usage.
+    /// `clock-probe` is a command word as the first argument alone, and by its whole text alone. Behind another
+    /// argument it is the image scan's unknown argument and ends 2 with the scan's usage. So is a first argument
+    /// that only starts with the word, one that differs from it by a character or by a letter's case, and the
+    /// word behind an option's dashes.
     #[test]
     fn clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument() {
-        let output = inspect(&[
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
-            "clock-probe".as_ref(),
-        ]);
-        assert_eq!(status(&output), Some(2));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "kestrike-inspect: unknown argument clock-probe; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
-        );
+        let unknown = |args: &[&str], named: &str| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            let output = inspect(&args);
+            assert_eq!(status(&output), Some(2), "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
+                ),
+                "{args:?}"
+            );
+            assert_eq!(output.stdout, b"", "{args:?}");
+        };
+        unknown(&["--chunk-len", "4096", "clock-probe"], "clock-probe");
+        for first in [
+            "clock-probes",
+            "clock-probe=",
+            "clock-prob",
+            "clock_probe",
+            "Clock-probe",
+            "--clock-probe",
+        ] {
+            unknown(&[first, "--wait-ms", "0"], first);
+        }
     }
 
     /// The directory's listing and each file's bytes are equal before and after a run that reports, a run that
