@@ -3256,13 +3256,232 @@ fn each_planted_opening_fails_its_own_clause() {
         (GATE, GUARD, &nested, UNDER),
         (GATE, GUARD, &decoyed, UNDER),
     ];
+    // The rows of the closed forms, a table of their own beside the two above: each plants one text that
+    // stands outside a form, or that a reading of the forms counts, and draws the one finding of its row. The
+    // last two rows plant in a gate type's field list, which clause 1 compares whole, and in the workspace's
+    // members, clause 3's finding that no row of the table above draws. A row that replaces text in the
+    // middle of a tree file takes its line from the place of that text in the tree's file.
+    const SCRIPT: &str = "crates/kestrike/build.rs";
+    const CONFIGURED: &str = ".cargo/config.toml";
+    const PUBLISHED: &str = "publish = false\n";
+    const QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(Held::Fixture)\n";
+    const LAB_BODY: &str = "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n";
+    const VERIFIED_DECLARED: &str = "pub struct AuthenticatedAssignment(Assignment);";
+    const STANDBY_QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(())\n";
+    const OPENED: &str = "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in HostGate::opened, which is no listed constructor";
+    const ALIASED: &str =
+        "clause 1: crates/kestrike/src/host/mod.rs constructs HostGate outside a function";
+    let below = |path: &str, text: &str, down: usize| {
+        let ahead = tree()[path].split(text).next().unwrap_or_default();
+        1 + ahead.matches('\n').count() + down
+    };
+    let open_value = format!(
+        "form M2: {AWS}:{}: a value open at its line's end",
+        below(AWS, PUBLISHED, 1)
+    );
+    let braced_header = format!(
+        "form R1: {GATE}:{}: a `{{` inside a group of an item's header",
+        below(GATE, QUALIFIED, 3)
+    );
+    let nested_item = format!(
+        "form R2: {GATE}:{}: `impl` inside a function's body",
+        below(GATE, LAB_BODY, 1)
+    );
+    let stripped_field = format!(
+        "form R5: {ASSIGNMENT}:{}: a `#` inside the field list of AuthenticatedAssignment",
+        below(ASSIGNMENT, VERIFIED_DECLARED, 0)
+    );
+    let escaped_value = format!("form M3: {AWS}:{}: a backslash", below(AWS, PUBLISHED, 1));
+    let numbered_field = format!(
+        "form R7: {RECONCILE}:{}: the tokens `0 :` in a brace form",
+        below(RECONCILE, STANDBY_QUALIFIED, 1)
+    );
+    let headed_key = format!(
+        "form M1: {AWS}:{}: a line that is neither a header nor a key with its value",
+        below(AWS, PUBLISHED, 1)
+    );
+    let outside: [(&str, &str, &str, &str); 25] = [
+        (
+            GATE,
+            "",
+            "use super::gate as union;\n\nimpl HostGate {\n    pub fn opened() -> Self {\n        union::HostGate(())\n    }\n}\n\n",
+            OPENED,
+        ),
+        (
+            HOST_MOD,
+            "",
+            "pub type Opened = <&'static gate::HostGate as core::ops::Deref>::Target;\n",
+            ALIASED,
+        ),
+        (
+            GATE,
+            "",
+            "impl HostGate\nwhere\n    same! { u8 }: Sized,\n{\n    pub fn opened() -> Self {\n        Self(())\n    }\n}\n\n",
+            "form R1: crates/kestrike/src/host/gate.rs:3: a `!` in an item's header",
+        ),
+        (
+            SCRIPT,
+            "",
+            "macro_rules! filed {\n    ($name:ident) => {\n        mod $name;\n    };\n}\nfiled!(flags);\n",
+            "form S1: crates/kestrike/build.rs:1: the word `macro_rules`",
+        ),
+        (
+            SCRIPT,
+            "",
+            "use std::include as taken;\ntaken!(\"flags.rs\");\n",
+            "form S2: crates/kestrike/build.rs:1: the word `include`",
+        ),
+        (
+            SCRIPT,
+            "",
+            "use std::include_str as text;\nconst FLAGS: &str = text!(\"flags.txt\");\n",
+            "form S2: crates/kestrike/build.rs:1: the word `include_str`",
+        ),
+        (
+            CONFIGURED,
+            "",
+            "[[include]]\npath = \"lab.toml\"\n",
+            "form K1: .cargo/config.toml:1: the letters `include`",
+        ),
+        (
+            AWS,
+            PUBLISHED,
+            "publish = false\nmetadata.note = [ # ]\n[0] ]\nbuild = \"lab.rs\"\n",
+            &open_value,
+        ),
+        (
+            HOST_MOD,
+            "",
+            "pub type Opened<const N: usize = { 0 }> = gate::HostGate;\n",
+            ALIASED,
+        ),
+        (
+            GATE,
+            QUALIFIED,
+            "    pub fn qualified() -> Self {\n        fn held() -> HostGate\n        where\n            core::array::IntoIter<u8, { 1 }>: Sized,\n        {\n            HostGate(Held::Fixture)\n        }\n        held()\n",
+            &braced_header,
+        ),
+        (
+            GATE,
+            LAB_BODY,
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n        impl HostGate {\n            pub const OPEN: Self = Self(());\n        }\n        Self::OPEN\n",
+            &nested_item,
+        ),
+        (
+            ASSIGNMENT,
+            VERIFIED_DECLARED,
+            "pub struct AuthenticatedAssignment(#[cfg(any())] Assignment);",
+            &stripped_field,
+        ),
+        (
+            AWS,
+            PUBLISHED,
+            "publish = false\nbuild = \"src/b\\u0075ild.rs\"\n",
+            &escaped_value,
+        ),
+        (
+            CONFIGURED,
+            "",
+            "\"incl\\u0075de\" = [\"lab.toml\"]\n",
+            "form K2: .cargo/config.toml:1: a backslash",
+        ),
+        (
+            CONFIGURED,
+            "",
+            "\u{feff}include = [\"lab.toml\"]\n",
+            "form K2: .cargo/config.toml:1: a byte order mark",
+        ),
+        (
+            GATE,
+            "",
+            "use core::include as taken;\ntaken!(\"open.rs\");\n",
+            "form R6: crates/kestrike/src/host/gate.rs:1: the word `include`",
+        ),
+        (
+            GATE,
+            "",
+            "fn spare() {\n    assert!(true);\n}\n\n",
+            "form R6: crates/kestrike/src/host/gate.rs:2: the macro invocation `assert!`",
+        ),
+        (
+            GATE,
+            "",
+            "const SPARE: &str = core::env!(\"X\");\n",
+            "form R6: crates/kestrike/src/host/gate.rs:1: the macro invocation `env!`",
+        ),
+        (
+            GATE,
+            "",
+            "use super::gate as r#struct;\n\npub const OPEN: HostGate = r#struct::HostGate(());\n\n",
+            "form R8: crates/kestrike/src/host/gate.rs:1: the raw identifier `r#struct`",
+        ),
+        (
+            GATE,
+            "",
+            "impl HostGate {\n    pub const OPEN: Self = r#impl::HostGate(());\n}\n\n",
+            "form R8: crates/kestrike/src/host/gate.rs:2: the raw identifier `r#impl`",
+        ),
+        (
+            RECONCILE,
+            STANDBY_QUALIFIED,
+            "    pub fn qualified() -> Self {\n        Self { 0: () }\n",
+            &numbered_field,
+        ),
+        (
+            SCRIPT,
+            "",
+            "mod flags {\n    pub const SET: &str = \"\";\n}\n",
+            "form S3: crates/kestrike/build.rs:1: the word `mod`",
+        ),
+        (
+            AWS,
+            PUBLISHED,
+            "publish = false\n[package] build = \"lab.rs\"\n",
+            &headed_key,
+        ),
+        (
+            RECONCILE,
+            "pub struct StandbyGate(());",
+            "pub struct StandbyGate(#[cfg(any())] ());",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs declares StandbyGate with another field list than the rule lists",
+        ),
+        (
+            "Cargo.toml",
+            "members = [\"crates/*\"]",
+            "members = [\"crates/*\", \"tools/*\"]",
+            r#"clause 3: Cargo.toml: workspace members ["crates/*", "tools/*"], where the guard reads ["crates/*"]"#,
+        ),
+    ];
     let mut files = tree().clone();
-    for (path, from, to, finding) in plants.into_iter().chain(marked) {
+    let mut passed = Vec::new();
+    for (path, from, to, finding) in plants.into_iter().chain(marked).chain(outside) {
         let original = files[path].clone();
+        assert!(original.contains(from), "{path}: {from}");
         files = edited(files, path, |text| text.replacen(from, to, 1));
-        assert_eq!(findings(&files), [finding], "{path}: {to}");
+        let drawn = findings(&files);
+        if drawn != [finding] {
+            passed.push(format!(
+                "{path}: {to}: drew {drawn:?}, where the row lists {finding:?}"
+            ));
+        }
         files.insert(path.to_owned(), original);
     }
+    assert_eq!(passed, [""; 0]);
+}
+
+/// A subject declared in a second file fails clause 1 twice, by the file that declares it and by the count of
+/// its declarations, so the planted table, whose rows draw one finding each, holds no row for it.
+#[test]
+fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
+    let second = |text: &str| format!("pub struct HostGate(());\n{text}");
+    let files = edited(tree().clone(), HOST_MOD, second);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/src/host/mod.rs declares HostGate outside its own file",
+            "clause 1: the sources hold 2 declarations of HostGate, where the rule reads one",
+        ]
+    );
 }
 
 /// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
@@ -3929,6 +4148,83 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
         "outside/reached.yml",
     ];
     cleared(&root, &made).unwrap();
+}
+
+/// The walk refuses what stands outside its closed form, each with one finding that names the entry: two sources
+/// whose names are no UTF-8 text and differ in those bytes alone, which a lossy key would make one file; a key
+/// that a merge meets a second time; a root written with a `/` at its end, behind which a link reads as the
+/// directory it names; and a root below a linked component, which reads as a directory of the checkout.
+#[test]
+fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    const TEST: &str = "crates/kestrike/tests/cli.rs";
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-forms", 0o700);
+    let made = [
+        "above/outside/kestrike/tests/cli.rs",
+        "slashed/outside/reached.yml",
+        "twice/crates/kestrike/tests/cli.rs",
+        "unnamed/crates/kestrike/tests/cli.rs",
+    ];
+    for name in made {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        placed(&path, "fn main() {}\n");
+    }
+    let (above, slashed) = (root.join("above"), root.join("slashed"));
+    let (twice, unnamed) = (root.join("twice"), root.join("unnamed"));
+    let tests = unnamed.join("crates/kestrike/tests");
+    let names: [&[u8]; 2] = [b"t\xfe.rs", b"t\xff.rs"];
+    let named = names.map(|name| tests.join(OsStr::from_bytes(name)));
+    for source in &named {
+        placed(source, "fn main() {}\n");
+    }
+    symlink(slashed.join("outside"), slashed.join("rooted")).unwrap();
+    symlink(above.join("outside"), above.join("crates")).unwrap();
+    let refusal = |walk: &mut dyn FnMut()| {
+        let ended = catch_unwind(AssertUnwindSafe(walk)).err()?;
+        ended.downcast_ref::<String>().cloned()
+    };
+    let mut seeded: Files = [(TEST.to_owned(), String::new())].into();
+    let rooted = slashed.join("rooted/");
+    let all = |_: &str| true;
+    let rows = [
+        (
+            refusal(&mut || beside(&unnamed, &mut Files::new())),
+            format!(
+                "form W1: {}: a name that is no UTF-8 text",
+                named[0].display()
+            ),
+        ),
+        (
+            refusal(&mut || beside(&twice, &mut seeded)),
+            format!("form W2: {TEST}: a key met twice"),
+        ),
+        (
+            refusal(&mut || texts(&slashed, &rooted, false, &all, &mut Files::new())),
+            format!("form W3: {}: a root that ends in `/`", rooted.display()),
+        ),
+        (
+            refusal(&mut || beside(&above, &mut Files::new())),
+            format!(
+                "form W3: {}: a symbolic link above a root",
+                above.join("crates").display()
+            ),
+        ),
+    ];
+    for source in &named {
+        fs::remove_file(source).unwrap();
+    }
+    fs::remove_file(slashed.join("rooted")).unwrap();
+    fs::remove_file(above.join("crates")).unwrap();
+    cleared(&root, &made).unwrap();
+    let passed: Vec<String> = (rows.iter())
+        .filter(|(drawn, finding)| drawn.as_ref() != Some(finding))
+        .map(|(drawn, finding)| format!("drew {drawn:?}, where the row lists {finding:?}"))
+        .collect();
+    assert_eq!(passed, [""; 0]);
 }
 
 /// The scanner reads a construction in the tuple form, in the brace form and through `Self`, with the function
