@@ -1060,5 +1060,6 @@ fn a_fill_of_several_extents_beside_two_gets_is_written_as_one_run_of_its_extent
     );
 }
 
+mod follow_tests;
 mod journal_tests;
 mod range_tests;
