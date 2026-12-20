@@ -104,7 +104,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     or others can write with no sticky bit, is exit 2.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
-    its runner wrote, and a join of shards as the run its shards name: the caller's\n\
+    its runner wrote, and a join of shards in the join's evidence directory, which holds each\n\
+    shard's own artifact in a directory under shards, as the lane's evidence artifact does,\n\
+    as the run its shards name: the caller's\n\
     environment holds GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or QUINT_HOST_RUN with neither of\n\
     them, as the lane's join held them, and with another run or none it is exit 2. row takes\n\
     no run from the saved receipt: with another run or none, a live and a mutant judgment\n\
