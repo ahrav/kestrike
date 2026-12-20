@@ -39,7 +39,7 @@ use std::{fs, io};
 
 use super::admit::{CATALOG, Checkout, INVENTORY, WORKFLOW, crashed};
 use super::command::{Judged, admission_refusals, judged};
-use super::contract::git_ended;
+use super::contract::{git_ended, untraced};
 use super::credit::Refused;
 use super::envelope::Executed;
 use super::evidence::named;
@@ -957,7 +957,12 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// record's targets, says so, and the run ends as incomplete with no receipt.
 /// Git reads the judged commit with replace refs off, so the commit's id binds the
 /// bytes judged, and with no work tree or index named in the environment, so the checkout it
-/// reads is the one judged. The detail is one line.
+/// reads is the one judged. The lane, the reading of a package's targets and a rerun start
+/// with each target of Git's second tracing that the caller leaves unset or empty set off,
+/// by [`untraced`], so a Git process that inherits them from one of the three writes no
+/// trace to a target of a Git configuration; a judge that the read-only path of `credit`
+/// starts holds this process's environment, and a Git process of such a judge writes its
+/// trace to a target that the caller's configuration names. The detail is one line.
 ///
 /// # Errors
 ///
@@ -1005,6 +1010,15 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let mut environ = environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    // A target of Git's second tracing that a Git configuration names, the caller's own, the
+    // system's or one below the caller's directory of configuration files, has each Git
+    // process that reads it append its trace to that file, as a trace variable does. The
+    // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for
+    // the tree's status and revision, start in this copy of the environment, which holds
+    // the three targets set off where the caller leaves them unset or empty: a Git process
+    // that inherits them writes no such trace. A judge that the read-only path of `credit`
+    // starts holds this process's environment and none of this copy.
+    untraced(&mut environ);
     // A caller's environment, a hook of Git among the callers, can name another repository,
     // work tree, index or object store than the checkout's own. The command's Git calls and
     // the children it starts in its own copy of the environment run without those variables:

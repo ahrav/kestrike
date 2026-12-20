@@ -1031,5 +1031,10 @@
   {"case": "a_committed_rollback_refused_move_and_a_later_colors_wait_end_at_the_progress_bound",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "3", "field": "Timeout"}],
-   "in": ["with a `Rollback` in place of a `Start`."]}
+   "in": ["with a `Rollback` in place of a `Start`."]},
+  {"case": "a_committed_rollback_names_the_status_schema_this_build_seals_and_the_one_the_gate_refuses_beside_it",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"after": "production caller reaches the create yet."}, {"before": "A rollback rewinds nothing"}, {"flat": true}],
+   "in": ["seals the reconciler status in schema 3 and declares that one version for the status",
+          "The gate refuses a rollback, and a wave, between it and a build that declares status schema 2, in either direction (`Family::Status`)"]}
 ]}
