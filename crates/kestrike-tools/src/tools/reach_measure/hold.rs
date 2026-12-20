@@ -34,7 +34,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -681,7 +681,8 @@ fn swept(pid: u32, name: &str, deadline: Instant) -> bool {
 fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     let own = std::process::id();
     loop {
-        let read = scanned(Path::new("/proc"), own, pid);
+        let procfs = i128::from(libc::PROC_SUPER_MAGIC);
+        let read = scanned(Path::new("/proc"), procfs, own, pid);
         if matches!(read, Ok(false)) {
             return Ok(());
         }
@@ -702,14 +703,14 @@ const TABLE: u64 = 1 << 20;
 
 /// `scanned` returns [`live`]'s result for `root`. The mount ID and the mount table that
 /// [`whole`] judges come through one descriptor of `root`, so both describe the directory that
-/// the one open reached.
+/// the one open reached. `kind` is the filesystem type that the table must stand on.
 ///
 /// # Errors
 ///
-/// `scanned` propagates the errors of [`Proc::opened`], [`Proc::mount`], [`whole`] and `live`.
-fn scanned(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
-    let proc = Proc::opened(root)?;
-    whole(&proc, proc.mount()?)?;
+/// `scanned` propagates the errors of [`Proc::opened`], [`whole`] and `live`.
+fn scanned(root: &Path, kind: i128, own: u32, leader: u32) -> io::Result<bool> {
+    let proc = Proc::opened(root, kind)?;
+    whole(&proc, proc.mount)?;
     live(root, own, leader)
 }
 
@@ -718,54 +719,103 @@ fn at(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
+/// `filesystem` returns the type that `fstatfs` reports for the filesystem of `file`.
+fn filesystem(file: &File) -> io::Result<i128> {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow
+    // of `file`.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the zeroed bytes are a valid `statfs`, which a `fstatfs` that returned 0 has
+    // filled.
+    Ok(i128::from(unsafe { found.assume_init() }.f_type))
+}
+
 /// `Proc` holds one descriptor of the directory `root`, the root of a procfs. `root` names that
-/// directory in each error.
+/// directory in each error. `mount` is the mount ID that `statx` reports for the descriptor, and
+/// `kind` is the filesystem type that the mount table must stand on.
 struct Proc<'a> {
     root: &'a Path,
     directory: File,
+    mount: u64,
+    kind: i128,
 }
 
 impl<'a> Proc<'a> {
     /// `O_NOFOLLOW` refuses a symbolic link at `root`, and `O_DIRECTORY` refuses each entry there
     /// that is no directory.
-    fn opened(root: &'a Path) -> io::Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// `opened` returns the error of the open with `root` named, and the errors of
+    /// [`identified`] for the answer of `statx` on the opened directory.
+    fn opened(root: &'a Path, kind: i128) -> io::Result<Self> {
         let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let opened = OpenOptions::new().read(true).custom_flags(flags).open(root);
         let directory = opened.map_err(|error| at(root, &error))?;
-        Ok(Self { root, directory })
+        let held = directory.as_raw_fd();
+        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+        let mount = identified(root, found)?;
+        Ok(Self {
+            root,
+            directory,
+            mount,
+            kind,
+        })
     }
 
-    /// `mount` returns the mount ID that `statx` reports for the held directory, as
-    /// [`identified`] reads it.
-    fn mount(&self) -> io::Result<u64> {
-        let held = self.directory.as_raw_fd();
-        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
-        identified(self.root, found)
+    /// `named` returns the path of the mount table below `root`.
+    fn named(&self) -> PathBuf {
+        self.root.join(OsStr::from_bytes(MOUNTS.to_bytes()))
     }
 
     /// `table` opens [`MOUNTS`] below the held directory. With `O_NONBLOCK`, the open of a FIFO
     /// returns while the FIFO has no writer. With `O_NOCTTY`, opening a terminal preserves the
-    /// process's controlling terminal.
+    /// process's controlling terminal. A file that a mount puts over the table's name stands on
+    /// another mount than the held directory, so `table` compares the two mount IDs.
     ///
     /// # Errors
     ///
-    /// `table` propagates open and metadata errors. It returns `InvalidData` when the
-    /// descriptor refers to a nonregular file.
+    /// `table` propagates open, metadata, `statx` and `fstatfs` errors. It returns `InvalidData`
+    /// when the descriptor refers to a nonregular file, to a file on another mount than `mount`
+    /// or to a file on a filesystem of another type than `kind`. Each error names the table.
     fn table(&self) -> io::Result<File> {
+        let name = self.named();
+        let refused = |reason: String| {
+            let text = format!("{}: {reason}", name.display());
+            io::Error::new(io::ErrorKind::InvalidData, text)
+        };
         let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
         // SAFETY: `openat` reads the NUL-terminated `MOUNTS` and takes the flags and the
         // descriptor of the held directory by value. `self` keeps that descriptor open across
         // the call.
         let opened = unsafe { libc::openat(self.directory.as_raw_fd(), MOUNTS.as_ptr(), flags) };
         if opened < 0 {
-            return Err(io::Error::last_os_error());
+            return Err(at(&name, &io::Error::last_os_error()));
         }
         // SAFETY: `opened` is the descriptor that `openat` just returned, and the file alone
         // owns it.
         let table = File::from(unsafe { OwnedFd::from_raw_fd(opened) });
-        if !table.metadata()?.is_file() {
-            let text = "the table is no regular file";
-            return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+        let read = table.metadata().map_err(|error| at(&name, &error))?;
+        if !read.is_file() {
+            return Err(refused("the table is no regular file".to_owned()));
+        }
+        let held = table.as_raw_fd();
+        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+        let on = identified(&name, found)?;
+        if on != self.mount {
+            let (root, mount) = (self.root.display(), self.mount);
+            return Err(refused(format!(
+                "the table stands on the mount {on}, and {root} on the mount {mount}"
+            )));
+        }
+        let kind = filesystem(&table).map_err(|error| at(&name, &error))?;
+        if kind != self.kind {
+            let needed = self.kind;
+            return Err(refused(format!(
+                "the table stands on a filesystem of type {kind:#x}, and a scan takes one of type {needed:#x}"
+            )));
         }
         Ok(table)
     }
@@ -834,16 +884,14 @@ impl<'a> Entry<'a> {
 /// `whole` validates the mount visibility of `proc` before [`scanned`] calls [`live`]. Each
 /// error names the mount table.
 fn whole(proc: &Proc<'_>, mount: u64) -> io::Result<()> {
-    let table = proc.root.join(OsStr::from_bytes(MOUNTS.to_bytes()));
-    let failed = |error: io::Error| at(&table, &error);
+    let table = proc.named();
     let refused = |reason: String| {
         let text = format!("{}: {reason}", table.display());
         io::Error::new(io::ErrorKind::InvalidData, text)
     };
     let mut bytes = Vec::new();
-    let opened = proc.table().map_err(failed)?;
-    let read = opened.take(TABLE + 1).read_to_end(&mut bytes);
-    read.map_err(failed)?;
+    let read = proc.table()?.take(TABLE + 1).read_to_end(&mut bytes);
+    read.map_err(|error| at(&table, &error))?;
     if bytes.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
         return Err(refused(format!("the table holds more than {TABLE} bytes")));
     }

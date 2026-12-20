@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Proc, ended_by, identified, scanned, whole};
+use super::{Proc, ended_by, filesystem, identified, scanned, whole};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 
@@ -28,9 +28,15 @@ fn planted(scratch: &Scratch, name: &str, table: &[u8]) -> PathBuf {
     root
 }
 
+/// `kind` returns the filesystem type of `root`. A scan of a root in the scratch directory
+/// takes it as the type that the root's table must stand on.
+fn kind(root: &Path) -> io::Result<i128> {
+    filesystem(&std::fs::File::open(root)?)
+}
+
 /// `whole_at` returns the answer of `whole` for the table that `root` holds.
 fn whole_at(root: &Path, mount: u64) -> io::Result<()> {
-    whole(&Proc::opened(root)?, mount)
+    whole(&Proc::opened(root, kind(root)?)?, mount)
 }
 
 fn judged(scratch: &Scratch, name: &str, lines: &[String], mount: u64) -> io::Result<()> {
@@ -399,11 +405,9 @@ fn a_mount_table_of_1_mib_is_read_and_one_byte_more_is_refused_for_its_length() 
 /// point) must equal `/proc`.
 #[test]
 fn the_mount_id_of_proc_is_the_first_field_of_one_entry_at_proc_in_the_mount_table() {
-    let proc = Proc::opened(Path::new("/proc")).expect("/proc opens");
-    let id = proc
-        .mount()
-        .expect("statx answers for /proc with a mount ID")
-        .to_string();
+    let procfs = i128::from(libc::PROC_SUPER_MAGIC);
+    let proc = Proc::opened(Path::new("/proc"), procfs).expect("/proc opens with a mount ID");
+    let id = proc.mount.to_string();
     let mut table = Vec::new();
     let mut opened = proc.table().expect("the mount table opens");
     opened
@@ -424,7 +428,7 @@ fn the_mount_id_of_proc_is_the_first_field_of_one_entry_at_proc_in_the_mount_tab
     );
     let scratch = Scratch::new("reach-hold-mount");
     let absent = scratch.0.join("absent");
-    let error = Proc::opened(&absent)
+    let error = Proc::opened(&absent, procfs)
         .err()
         .expect("a root that names no entry");
     assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
@@ -441,8 +445,8 @@ fn rooted(scratch: &Scratch, skew: u64) -> (PathBuf, u64) {
     let own = std::process::id();
     std::fs::write(root.join("self/status"), format!("NStgid:\t{own}\n"))
         .expect("the status is written");
-    let id = Proc::opened(&root)
-        .and_then(|proc| proc.mount())
+    let id = Proc::opened(&root, 0)
+        .map(|proc| proc.mount)
         .expect("statx answers for the root with a mount ID");
     let table = at_proc(id + skew, 25, "proc", "rw") + "\n";
     std::fs::write(root.join("self/mountinfo"), table).expect("the table is written");
@@ -450,17 +454,19 @@ fn rooted(scratch: &Scratch, skew: u64) -> (PathBuf, u64) {
 }
 
 /// `within` returns the answer of a scan of `root` for group 7, which a worker thread takes
-/// behind `first`, with each error as its kind and its text. It panics where the scan runs for
-/// 10 seconds.
+/// behind `first`, with each error as its kind and its text. The scan takes the type of the
+/// root's own filesystem as the type of its table. `within` panics where the scan runs for 10
+/// seconds.
 fn within(
     root: &Path,
     first: impl FnOnce() + Send + 'static,
 ) -> Result<bool, (io::ErrorKind, String)> {
+    let kind = kind(root).expect("premise: the type of the root's filesystem");
     let (root, own) = (root.to_owned(), std::process::id());
     let (sent, taken) = mpsc::channel();
     thread::spawn(move || {
         first();
-        let read = scanned(&root, own, 7);
+        let read = scanned(&root, kind, own, 7);
         let _ = sent.send(read.map_err(|error| (error.kind(), error.to_string())));
     });
     taken
@@ -515,6 +521,51 @@ fn a_scan_judges_the_row_at_proc_that_holds_the_mount_id_of_statx() {
     let (kind, text) = within(&root, || {}).expect_err("the row of the root's mount ID hides");
     assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
     assert!(text.contains("mounted with hidepid=invisible"), "{text}");
+}
+
+/// `self` of the root is a symbolic link to `/proc/self`, so the table that the scan opens
+/// below its root is the host's own, a regular file on another mount than the root, as a file
+/// is that a mount puts over the table's name.
+#[test]
+fn a_scan_is_refused_where_the_table_stands_on_another_mount_than_its_root() {
+    let scratch = Scratch::new("reach-hold-other");
+    let (root, id) = rooted(&scratch, 0);
+    std::fs::remove_dir_all(root.join("self")).expect("the directory is removed");
+    std::os::unix::fs::symlink("/proc/self", root.join("self")).expect("the link is made");
+    let (kind, text) = within(&root, || {}).expect_err("a table on another mount");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{text}");
+    let table = root.join("self/mountinfo");
+    let named = format!("{}: the table stands on the mount ", table.display());
+    assert!(text.starts_with(&named), "{text}");
+    let other = format!(", and {} on the mount {id}", root.display());
+    assert!(text.ends_with(&other), "{text}");
+}
+
+/// The root stands in the scratch directory, on a filesystem that is no procfs, as a regular
+/// file does that a mount puts over the table's name.
+#[test]
+fn a_scan_is_refused_where_the_table_stands_on_no_procfs() {
+    let scratch = Scratch::new("reach-hold-type");
+    let (root, _) = rooted(&scratch, 0);
+    let read = within(&root, || {});
+    assert_eq!(
+        read,
+        Ok(false),
+        "premise: the scan under the root's own type"
+    );
+    let procfs = i128::from(libc::PROC_SUPER_MAGIC);
+    let error = scanned(&root, procfs, std::process::id(), 7)
+        .expect_err("a table on a filesystem that is no procfs");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.contains("the table stands on a filesystem of type "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("and a scan takes one of type 0x9fa0"),
+        "{text}"
+    );
 }
 
 /// A blocking open of a FIFO waits for a writer, and this FIFO has none.

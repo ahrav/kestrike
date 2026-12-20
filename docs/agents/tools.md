@@ -2996,7 +2996,10 @@ writes 125, with the refusal in its line:
   the opened table, refuses one that is no regular file, and reads the table through that
   descriptor. The ID and the table so come from one directory, a FIFO at the table's name fails
   the scan where a blocking open would hold it, and a root that is a symbolic link or no
-  directory fails the scan.
+  directory fails the scan. The tool also asks `statx` for the mount ID of the opened table and
+  `fstatfs` for its filesystem type, and refuses a table on another mount than `/proc` and one
+  on a filesystem that is no procfs, so a file that a mount puts over the table's name fails
+  the scan.
 - A `statx` that fails fails the scan, and so does one that reports no mount ID. Kernels before
   Linux 5.8 report none, and a read of their mount table can omit the row behind a mount removed
   during the read, where the tests below need every row. Every group drain on such a kernel so
