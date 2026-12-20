@@ -3097,8 +3097,6 @@ fn report_types_appear_only_in_the_allowed_readers() {
     );
 }
 
-/// `status_readers` returns paths relative to `crates` for files outside `kestrike/src/failover/report/status/`
-/// that contain a `StatusReader` or `ReconcilerStatus` token.
 fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))
@@ -3109,7 +3107,9 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     sources
         .iter()
         .filter(|(path, text)| {
-            !path.starts_with("kestrike/src/failover/report/status/") && names_status(text)
+            !test_source(path)
+                && !path.starts_with("crates/kestrike/src/failover/report/status/")
+                && names_status(text)
         })
         .map(|(path, _)| path.clone())
         .collect()
@@ -3120,37 +3120,24 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// A comment and a longer identifier name neither type, a planted source that accepts a status fails the check, and
 /// the status module's own files are outside it. The check reads type names, so a source that holds a decoded
 /// status through an inferred type passes it.
-///
-/// The scan walks the `src` tree of every crate under the workspace's `crates` directory and names a source by its
-/// path from that directory.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut sources = Vec::new();
-    for entry in std::fs::read_dir(crates).unwrap() {
-        let package = entry.unwrap().path();
-        if package.join("Cargo.toml").is_file() {
-            let src = package.join("src");
-            assert!(src.is_dir(), "{}: no src directory", package.display());
-            crate::oracle::guard_tests::sources(crates, &src, &mut sources);
-        }
-    }
-    sources.retain(|(path, _)| !test_source(path));
-    let codec = "kestrike/src/failover/report/status/codec.rs";
+    let sources = crate::oracle::guard_tests::workspace();
+    let codec = "crates/kestrike/src/failover/report/status/codec.rs";
     assert!(
         sources
             .iter()
             .any(|(path, text)| path == codec && text.contains("pub struct StatusReader")),
         "the scan reads the file that defines the reader"
     );
-    let run = "kestrike-reconciler/src/run.rs";
-    for fleet in [run, "kestrike-aws/src/bin/kestrike-owner/main.rs"] {
+    let run = "crates/kestrike-reconciler/src/run.rs";
+    for fleet in [run, "crates/kestrike-aws/src/bin/kestrike-owner/main.rs"] {
         assert!(
             sources.iter().any(|(path, _)| path == fleet),
             "the scan reads {fleet}"
         );
     }
-    assert_eq!(status_readers(&sources), Vec::<String>::new());
+    assert_eq!(status_readers(sources), Vec::<String>::new());
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
@@ -3167,7 +3154,7 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         "fn zones(status: &ReconcilerStatus) -> usize { status.zones.len() }",
     ] {
         assert_eq!(status_readers(&[plant(reader)]), [run], "control: {reader}");
-        let elsewhere = "kestrike-aws/src/failover/report/status/codec.rs";
+        let elsewhere = "crates/kestrike-aws/src/failover/report/status/codec.rs";
         assert_eq!(
             status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
             [elsewhere],
