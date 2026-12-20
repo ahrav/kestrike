@@ -33,6 +33,10 @@ thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
     /// calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// [`Place::record`] clears the mount-root bit from the attribute mask of each answer it reads on the
+    /// calling thread for the file with this device and inode.
+    pub(crate) static ROOT_UNREPORTED: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
     /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
     /// A simulated attempt returns `EINTR` before the `openat` system call.
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -76,6 +80,15 @@ impl Place {
         let found = {
             let mut found = found;
             found.stx_mask &= !UNREPORTED.get();
+            let read = (
+                libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+                found.stx_ino,
+            );
+            if ROOT_UNREPORTED.get() == Some(read)
+                && let Ok(root) = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT)
+            {
+                found.stx_attributes_mask &= !root;
+            }
             found
         };
         Ok(found)

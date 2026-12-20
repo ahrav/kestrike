@@ -2,7 +2,9 @@
 //! bind mount, which only a privileged caller can place.
 
 use std::fs;
+use std::io;
 use std::marker::PhantomData;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -74,27 +76,27 @@ fn record_on(device: &str, id: u64, root: &str, at: &Path) -> String {
 }
 
 fn record_of(kind: &str, device: &str, id: u64, root: &str, at: &Path) -> String {
-    written(kind, device, id, &escaped(root), at)
+    written(kind, device, id, &escaped(root.as_bytes()), at)
 }
 
 /// `written` takes the root field as the record spells it, with its escapes.
 fn written(kind: &str, device: &str, id: u64, root: &str, at: &Path) -> String {
-    let at = escaped(at.to_str().unwrap());
+    let at = escaped(at.as_os_str().as_bytes());
     format!("{id} 1 {device} {root} {at} rw - {kind} none rw\n")
 }
 
-fn escaped(field: &str) -> String {
-    let mut text = String::with_capacity(field.len());
-    for character in field.chars() {
-        match character {
-            ' ' => text.push_str("\\040"),
-            '\t' => text.push_str("\\011"),
-            '\n' => text.push_str("\\012"),
-            '\\' => text.push_str("\\134"),
-            other => text.push(other),
+fn escaped(field: &[u8]) -> String {
+    let mut bytes = Vec::with_capacity(field.len());
+    for &byte in field {
+        match byte {
+            b' ' => bytes.extend_from_slice(b"\\040"),
+            b'\t' => bytes.extend_from_slice(b"\\011"),
+            b'\n' => bytes.extend_from_slice(b"\\012"),
+            b'\\' => bytes.extend_from_slice(b"\\134"),
+            other => bytes.push(other),
         }
     }
-    text
+    super::Host::escaped(bytes)
 }
 
 /// `real_table` returns the calling thread's mount table and the next two IDs above its maximum mount ID.
@@ -121,13 +123,14 @@ fn both_gates_refuse_a_state_directory_that_its_mount_places_at_or_below_a_volat
     let lock = OwnerLock::acquire(&state).unwrap();
     let roots = scratch.named();
     let (real, root_id, state_id) = real_table();
-    let gates = || {
+    let read = || {
         (
+            backed_volatile(lock.directory()).map_err(|error| error.to_string()),
             super::authority_directory(&state),
             lock.check_authority_directory(),
         )
     };
-    let control = gates();
+    let control = read();
     let table = |root: &str, own: &str, at: &Path| {
         let root = record(root_id, root, &volatile);
         format!("{real}{root}{}", record(state_id, own, at))
@@ -199,25 +202,64 @@ fn both_gates_refuse_a_state_directory_that_its_mount_places_at_or_below_a_volat
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
     for (row, table, shown, volatile) in rows {
         let mounts = Mounts::shown(table, &shown);
-        seen.push((row, gates()));
+        seen.push((row, read()));
         drop(mounts);
         let gate = match volatile {
             true => Err(AdmissionError::StateDirectory),
             false => Ok(owner),
         };
-        wanted.push((row, (gate, gate)));
+        wanted.push((row, (Ok(volatile), gate, gate)));
     }
     drop(roots);
     drop(lock);
     drop(live);
     assert_eq!(
         control,
-        (Ok(owner), Ok(owner)),
-        "the control on the thread's own mount table: (the path's gate, the lock's gate)"
+        (Ok(false), Ok(owner), Ok(owner)),
+        "the control on the thread's own mount table: (the held directory's reading, the path's gate, the \
+         lock's gate)"
     );
     assert_eq!(
         seen, wanted,
-        "(the state directory's mount, (the path's gate, the lock's gate))"
+        "(the state directory's mount, (the held directory's reading, the path's gate, the lock's gate))"
+    );
+}
+
+#[test]
+fn both_gates_refuse_where_statx_leaves_the_mount_root_attribute_of_a_root_unreported() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("srv/kestrike");
+    let volatile = fs::metadata(scratch.base.join("volatile")).unwrap();
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let roots = scratch.named();
+    let read = || {
+        (
+            backed_volatile(lock.directory()).map_err(|error| error.kind()),
+            super::authority_directory(&state),
+            lock.check_authority_directory(),
+        )
+    };
+    let control = read();
+    super::held_directory::ROOT_UNREPORTED.set(Some((volatile.dev(), volatile.ino())));
+    let unreported = read();
+    super::held_directory::ROOT_UNREPORTED.set(None);
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        control,
+        (Ok(false), Ok(owner), Ok(owner)),
+        "the control on the kernel's own answers: (the held directory's reading, the path's gate, the \
+         lock's gate)"
+    );
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        unreported,
+        (Err(io::ErrorKind::Unsupported), refused, refused),
+        "the root's answer without the mount-root bit in its attribute mask: (the reading, the path's \
+         gate, the lock's gate)"
     );
 }
 
