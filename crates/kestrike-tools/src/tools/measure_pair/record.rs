@@ -49,13 +49,22 @@
 //! rows, as `run::in_flight_most` counts it: a request counts from its start through its end
 //! and starts are applied ahead of ends at one stamp, so no run that wrote the file held
 //! more requests at once. `in_flight` and `in_flight_most` are the lower and the upper bound
-//! of the run's own count, which is exact where the two are equal; and, for the hit gate's form, its `slots`
+//! of the run's own count, which is exact where the two are equal; for a driver's file
+//! `in_flight_mean`, for each of its two closed-loop phases the mean count of requests in
+//! flight, the sum of each row's end less its start over the phase's span, as a number of at
+//! most three decimals rounded down, and `null` for a phase that spans no time: the mean a
+//! throughput row is held to, as `rows` states, which stands at or under the run's own count
+//! and so at or under `in_flight_most`; for a driver's file `debug_assertions`, the header's
+//! word on the driver's build, which is `true` for a rehearsal that gives no line; and, for
+//! the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object};
+use super::run::{
+    Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
+};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -153,15 +162,21 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         let counts = stages.iter();
         object(counts.map(|stage| (stage.word().to_owned(), count(*stage).to_string())))
     };
-    let rates = run
-        .spans
-        .iter()
-        .filter(|(stage, ..)| *stage != Stage::Steady);
-    let rates = rates.map(|&(stage, begin_us, end_us)| {
+    // The two closed-loop phases of a driver's file, each with its span in microseconds.
+    let closed = || {
+        let closed = run.spans.iter();
+        let closed = closed.filter(|(stage, ..)| *stage != Stage::Steady);
+        closed.map(|&(stage, begin_us, end_us)| (stage, u128::from(end_us - begin_us)))
+    };
+    let or_null = |figure: Option<String>| figure.unwrap_or("null".to_owned());
+    let rates = closed().map(|(stage, span)| {
         let rows = staged(stage).count() as u128 * 1_000_000;
-        let rate = rows.checked_div(u128::from(end_us - begin_us));
-        let rate = rate.map_or("null".to_owned(), |rate| rate.to_string());
-        (stage.word().to_owned(), rate)
+        let rate = rows.checked_div(span).map(|rate| rate.to_string());
+        (stage.word().to_owned(), or_null(rate))
+    });
+    let means = closed().map(|(stage, span)| {
+        let mean = thousandths(run.flown_us(stage), span);
+        (stage.word().to_owned(), or_null(mean))
     });
     let form = match run.form {
         Form::Driven { .. } => "2",
@@ -189,7 +204,7 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
         ("samples_sha256".to_owned(), quoted(samples_sha256)),
     ];
-    if let Form::Driven { name } = &run.form {
+    if let Form::Driven { name, .. } = &run.form {
         members.push(("run".to_owned(), quoted(name)));
         members.push(("members".to_owned(), numbered(&run.members)));
     }
@@ -211,7 +226,14 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         ("in_flight".to_owned(), by_stage(&flown)),
     ]);
     match run.form {
-        Form::Driven { .. } => members.push(("in_flight_most".to_owned(), by_stage(&most))),
+        Form::Driven {
+            debug_assertions, ..
+        } => {
+            members.push(("in_flight_most".to_owned(), by_stage(&most)));
+            members.push(("in_flight_mean".to_owned(), object(means)));
+            let built = debug_assertions.to_string();
+            members.push(("debug_assertions".to_owned(), built));
+        }
         Form::Gate { slots } => {
             members.push(("slots".to_owned(), slots.to_string()));
             members.push(("comparison".to_owned(), quoted(COMPARISON)));

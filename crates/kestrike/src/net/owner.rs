@@ -1750,6 +1750,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && self.volume.metadata_outcome() == crate::storage::MetadataOutcome::Open
     }
 
+    /// Whether the attach's warm load reached its deciding result with its account recorded; see
+    /// `Volume::warm_decided`.
+    #[cfg(test)]
+    pub(crate) fn warm_decided(&self) -> bool {
+        self.volume.warm_decided()
+    }
+
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
     #[cfg(test)]
     pub(crate) fn volume_bound(
@@ -1853,6 +1860,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn put_lends(&self) -> bool {
         self.put.lends()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn volume_write_room(&self) -> usize {
+        self.volume.write_room() as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_peer_share(&self) -> usize {
+        self.put.peer_share() as usize
     }
 
     #[cfg(test)]

@@ -1364,18 +1364,26 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 /// The start blocks on its own thread ahead of its fork, so no child reports an id and the cut
 /// has no process to signal. `launched` returns ten seconds behind the cut with an error that
 /// says the start stayed out.
+///
+/// The body runs in the role that `signalled_role` starts: this case, started again in a
+/// process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     use super::super::quint::{Cause, Failure};
     use std::sync::mpsc;
 
-    let scratch = Scratch::new("pool-late-start");
-    let quint = scratch.0.join("quint");
+    let Some(directory) = signalled_role(
+        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_START",
+    ) else {
+        return;
+    };
+    let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let ran = directory.join("ran");
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
-    let directory = scratch.0.clone();
     let set = move |command: &mut std::process::Command| {
         let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
@@ -1415,7 +1423,7 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
         "the start's thread stayed out behind its release"
     );
     assert!(
-        !scratch.0.join("ran").exists(),
+        !ran.exists(),
         "the start ran its program behind its worker's return"
     );
 }

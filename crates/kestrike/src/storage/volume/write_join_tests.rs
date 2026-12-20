@@ -266,7 +266,12 @@ fn negative_control_a_bound_past_the_join_lets_a_third_member_join_and_fails_the
 
 #[test]
 fn a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room() {
-    let storage = storage_changed(4, |volume| volume.write_join = JOIN).expect("valid");
+    // The room, the join and the refused segment take two sets more than the room: nine where the device lends its read share.
+    let storage = storage_changed(4, |volume| {
+        volume.write_join = JOIN;
+        volume.slot_count = 16;
+    })
+    .expect("valid");
     let arena = arena_with(4, 16);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let room = volume.write_room() as usize;

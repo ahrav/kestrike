@@ -11,17 +11,40 @@ fn splitmix(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The bytes the generator hands the buffer at once: 32 words of the stream.
+const BLOCK_BYTES: usize = 256;
+
+// A block is cut into words of eight bytes with no rest.
+const _: () = assert!(BLOCK_BYTES.is_multiple_of(8));
+
 /// Replaces `out` with the first `bytes` bytes of the stream of `key`. A buffer whose capacity is
 /// short of those bytes' words of eight bytes is grown to exactly the words, and a buffer that
 /// holds them is used as it stands.
+///
+/// The words are written into an array a block of 32 at a time and handed to the buffer block by
+/// block, the last block cut at the last word the bytes reach: the buffer's length moves once a
+/// block, and no capacity is checked between a block's words. The driver generates a fill's
+/// content, and the content of a hit that its comparison buffer does not hold already, between
+/// two client turns, so this loop stands inside every request in flight across it.
+///
+/// # Panics
+///
+/// Where the bytes' words pass the address width: the reservation then asks for more than a
+/// buffer holds, in every build.
 pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
     let first = splitmix(key);
+    let whole = bytes.checked_next_multiple_of(8).unwrap_or(usize::MAX);
     out.clear();
-    out.reserve_exact(bytes.next_multiple_of(8));
-    let mut word = 0;
-    while out.len() < bytes {
-        out.extend_from_slice(&splitmix(first.wrapping_add(word)).to_le_bytes());
-        word += 1;
+    out.reserve_exact(whole);
+    let mut block = [0u8; BLOCK_BYTES];
+    let mut word = 0u64;
+    while out.len() < whole {
+        for chunk in block.as_chunks_mut::<8>().0 {
+            *chunk = splitmix(first.wrapping_add(word)).to_le_bytes();
+            word += 1;
+        }
+        let taken = BLOCK_BYTES.min(whole - out.len());
+        out.extend_from_slice(&block[..taken]);
     }
     out.truncate(bytes);
 }

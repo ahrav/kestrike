@@ -275,7 +275,6 @@ pub(crate) struct Residuals {
 #[cfg(test)]
 impl Residuals {
     /// Each residual under the name the residual line prints it with, in the line's order.
-    #[cfg(test)]
     fn named(&self) -> [(&'static str, i64); 7] {
         [
             ("filling", self.filling),
@@ -866,7 +865,6 @@ pub(crate) struct Simulated<'a> {
 
 #[cfg(test)]
 impl<'a> Simulated<'a> {
-    #[cfg(test)]
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, fault: Fault) -> Self {
         Self {
             media: media(MEDIA),
@@ -880,7 +878,6 @@ impl<'a> Simulated<'a> {
 
 #[cfg(test)]
 impl<'a> Rig<'a> for Simulated<'a> {
-    #[cfg(test)]
     type Disk = super::super::super::device::sim::SimDisk;
 
     const PATIENCE: Patience = Patience::Polls(1 << 16);
@@ -904,7 +901,6 @@ impl<'a> Rig<'a> for Simulated<'a> {
         );
     }
 
-    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
         let written = self.damage.map(|damage| {
             let n = match damage {
