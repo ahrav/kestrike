@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-deploy-gates-format-table-holds-no-row-for-the-reconciler-status",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes with the deploy gate's format table. reconciler-status-codec-bounded-labelled-and-authenticated: the build's format table holds no row for the reconciler status, where it gave the status one version, so the deploy gate admits this build beside a build that seals another status schema, where it refused this build beside a build of status schema 2 with PresentReads and a Start and a Rollback beside such a build each read Refused(Incompatible). The record now states that the last landed build's table, a checked-in copy that holds the status at schema 3, is compatible with this build's in both orders in every family outside a written list of breaks, which holds the mappings step from 3 to 4 and the status steps from 1 to 2 and from 2 to 3, each with its migration, that a status step's migration holds only while the table holds no status row, and that a Start and a Rollback sent to a gate beside the last landed build each read Accepted with a restart admitted. The status reader's refusal of another schema by name is unchanged: the reconciler seals each status whole at its tick, no production code reads one, and the reader of a status is the operators' evaluator, built from the status contract of the build that seals it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "Its invariant states the new rule in the clause that begins \"and the build's format table holds no row for the status\". failover::rollout::tests::landed::the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks judges the checked-in copy of the last landed build's table against this build's under the list of breaks and fails where a family under a status step's migration stands in the table, and failover::rollout::tests::gate::a_wave_and_a_rollback_across_a_status_schema_step_are_admitted sends the Start and the Rollback through the gate."
+  }
+}
