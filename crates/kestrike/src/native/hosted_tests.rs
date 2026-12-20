@@ -26,8 +26,8 @@ use super::bringup::{Native, ReleaseStage, Stage};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Counts, Credential, Free, Given, Kind, Locked, PrincipalKey, START_WORDS, Start, Step, Stream,
+    Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -134,6 +134,16 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
         "/var/lib/kestrike/client/mappings",
         "--peer",
         peer,
+        "--principal",
+        "3089",
+        "--endpoint",
+        "14745601",
+        "--key-file",
+        "/var/lib/kestrike/client/principal.key",
+        "--slots",
+        "1",
+        "--idle-sleep-us",
+        "50000",
     ];
     let sizes = [
         "--page",
@@ -141,7 +151,7 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
         "--node",
         "0",
         "--reserve",
-        "2",
+        "4",
         "--descriptors",
         "6",
         "--batch",
@@ -194,6 +204,14 @@ fn start_over(
 
 fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).unwrap()
+}
+
+/// The credential the cases start under: a key no owner holds, at the key file's epoch.
+fn credential() -> Credential {
+    Credential {
+        key: PrincipalKey::from_bytes([0x6B; 32]),
+        epoch: crate::host::keys::EPOCH,
+    }
 }
 
 /// This process's user.
@@ -354,11 +372,12 @@ fn run_over(
     let given = Given {
         kind,
         words: start,
+        credential: &credential(),
         run: RUN,
         state,
         mappings: inventory,
     };
-    let ran = hosted_started(given, prepare, &read, |_| {
+    let ran = hosted_started(given, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
         ready
             .then_some(())
@@ -966,7 +985,7 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let state = scratch("budget");
     // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
-    let checked = roomy.hosted().validate();
+    let checked = roomy.hosted(&credential()).validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
     let entries = charged.budget.used();
     assert!(
@@ -1148,7 +1167,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
     assert_eq!(18_874_368 % 2_097_152, 0);
     assert_eq!(start.backing(), Some(9));
-    let valid = start.hosted().validate();
+    let valid = start.hosted(&credential()).validate();
     assert!(
         valid.is_ok(),
         "the unit's words start a hosted client: {valid:?}"
@@ -2295,6 +2314,7 @@ fn serve_over(
     let locked = Locked {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         mappings: &mappings(false),
         locks: (OwnerLock::acquire(state).unwrap(), None),
@@ -2913,6 +2933,7 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
         let locked = Locked {
             kind,
             words: &start,
+            credential: &credential(),
             run: RUN,
             mappings: &mappings(false),
             locks: (OwnerLock::acquire(&state).unwrap(), None),
@@ -2980,12 +3001,13 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
     let given = Given {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         state: &held(&state),
         mappings: &mappings(false),
     };
     let read = reader(scripted(&served_counts()));
-    let ran = hosted_started(given, prepare, &read, |_| {
+    let ran = hosted_started(given, prepare, &read, |_, _| {
         let began = Instant::now();
         while turns.load(Ordering::SeqCst) < 2 {
             assert!(began.elapsed() < DEADLINE, "the polling thread turns");
@@ -3141,12 +3163,13 @@ fn failed_under(budget: usize) -> String {
     let given = Given {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         state: &held(&state),
         mappings: &mappings(false),
     };
     let read = reader(|| free(10));
-    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_| Ok(()));
+    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
     failed

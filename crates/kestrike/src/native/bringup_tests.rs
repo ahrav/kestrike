@@ -1133,6 +1133,8 @@ fn bench(
             stages: process.stages,
             platform: TestPlatform::heap(4096),
             supervisor: process.supervisor,
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
+            wire: hosted::runtime::Wire::Silent,
             between,
             crossed,
         }
@@ -1144,7 +1146,7 @@ pub(super) fn hosted_started(
     given: Given<'_>,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
-    at_ready: impl FnOnce(&Record) -> Result<(), String>,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), String>,
 ) -> Ran {
     hosted::started(given, bench(prepare), counts, at_ready)
 }

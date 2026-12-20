@@ -1,0 +1,708 @@
+//! The request words of the program `kestrike-client`: the channel a served start listens on, the steps it runs through its runtime's public handle, and what a process apart reads of them.
+//!
+//! Invariants owned by this module:
+//!
+//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold.
+//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
+//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
+//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself.
+//! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` submits one put and then its gets, keeps their tickets, waits for no terminal, and hands them to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the end record is published, with each request's outcome, whether its admission was published, and the three counts the start took. Where the port's stop stays unproven the start's supervisor holds the polling thread, the stop does not return and no reply is sent: the asking word's bounded wait ends it nonzero.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use super::super::containment::read_frame;
+use super::{
+    Completion, Handle, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN, Taken, Ticket,
+    Words, count_of, lower, number,
+};
+
+/// The state directory's entry a served start listens at.
+pub(crate) const SOCKET: &str = "requests";
+/// The requests a served start's table holds at once, which bounds a step's threads and a loaded stop's gets.
+pub(crate) const ENTRIES: u32 = 8;
+/// The metadata bytes every object of the exercise opens with, and the caps of the served start's table: the fill set's largest object fits one entry.
+pub(crate) const METADATA: u32 = 48;
+pub(crate) const BODY_CAP: u32 = 1 << 18;
+/// The body lengths of the fill set, the objects numbered from 1.
+const FILL: [u32; 4] = [8_192, 15_743, 200_000, 241_011];
+/// The body length of the object a `put` publishes, and the numbers of such objects: a put's place in its cycle is added to the first.
+const PUT: u32 = 30_000;
+const PUT_FIRST: u8 = 100;
+const PUT_LAST: u8 = ABSENT - 1;
+/// The number of the object no step puts.
+const ABSENT: u8 = 255;
+/// The time to live every put asks, in milliseconds, and its cache version: a cycle begins on a wiped store.
+const TTL_MS: u32 = 3_600_000;
+const VERSION: u64 = 1;
+/// How long a step waits ahead of a request it submits again.
+const AGAIN: Duration = Duration::from_millis(1);
+/// How long a word waits for its reply beyond its step's limit: a loaded stop's reply stands behind the release and the end record.
+const BEYOND: Duration = Duration::from_secs(60);
+
+/// One object of the exercise: the content generator's number and generation, which give its key and its bytes, and its body's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Object {
+    number: u8,
+    generation: u32,
+    body: u32,
+}
+
+impl Object {
+    /// The fill set of `seed`.
+    pub(crate) fn fill(seed: u32) -> [Self; 4] {
+        let mut number = 0;
+        FILL.map(|body| {
+            number += 1;
+            Self {
+                number,
+                generation: seed,
+                body,
+            }
+        })
+    }
+
+    /// The object the `put` at `place` of `cycle` publishes; a request's words hold `place` below the absent object's number.
+    pub(crate) fn put(seed: u32, cycle: u32, place: u8) -> Self {
+        Self {
+            number: PUT_FIRST + place,
+            generation: seed.wrapping_add(cycle),
+            body: PUT,
+        }
+    }
+
+    /// The object whose key no step of `seed` puts.
+    pub(crate) fn absent(seed: u32) -> Self {
+        Self {
+            number: ABSENT,
+            generation: seed,
+            body: 0,
+        }
+    }
+
+    /// The object a fact names as `<number>.<generation>`; `None` for a name no step writes.
+    fn named(name: &str) -> Option<Self> {
+        let (number, generation) = name.split_once('.')?;
+        let (number, generation): (u8, u32) = (number.parse().ok()?, generation.parse().ok()?);
+        let body = match number {
+            1..=4 => FILL[usize::from(number) - 1],
+            PUT_FIRST..=PUT_LAST => PUT,
+            _ => return None,
+        };
+        let object = Self {
+            number,
+            generation,
+            body,
+        };
+        (object.name() == name).then_some(object)
+    }
+
+    fn name(self) -> String {
+        format!("{}.{}", self.number, self.generation)
+    }
+
+    /// THE SEED GIVES EVERY BYTE: the generator's first 32 bytes are the key.
+    pub(crate) fn key(self) -> [u8; 32] {
+        let mut key = [0; 32];
+        key.copy_from_slice(&crate::soak::content(self.number, self.generation, 32));
+        key
+    }
+
+    /// The object's bytes, metadata then body: the generator's bytes behind the key's.
+    pub(crate) fn bytes(self) -> Vec<u8> {
+        let len = 32 + METADATA as usize + self.body as usize;
+        crate::soak::content(self.number, self.generation, len).split_off(32)
+    }
+}
+
+/// The SHA-256 of `bytes` behind their metadata's length, as 64 hexadecimal digits: what a get's fact carries of the object it returned.
+fn digest(metadata_len: u32, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(metadata_len.to_be_bytes());
+    hash.update(bytes);
+    let digits = |byte: &u8| format!("{byte:02x}");
+    hash.finalize().iter().map(digits).collect()
+}
+
+/// One request word of the program, as the words of its step give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// Puts the fill set.
+    Fill { seed: u32, limit: Duration },
+    /// Puts one further object.
+    Put {
+        seed: u32,
+        cycle: u32,
+        place: u8,
+        limit: Duration,
+    },
+    /// Reads the fill set and each object a `put` of this service published.
+    Get { seed: u32, limit: Duration },
+    /// Reads the key no step puts.
+    Miss { seed: u32, limit: Duration },
+    /// `gets` gets of the fill set from `threads` threads, each with a clone of the handle.
+    Concurrent {
+        seed: u32,
+        threads: u32,
+        gets: u32,
+        limit: Duration,
+    },
+    /// The facts of the steps so far.
+    Status,
+    /// One put and then `gets` gets, and the stop behind their first sends.
+    LoadedStop { seed: u32, gets: u32, limit: Duration },
+}
+
+impl Ask {
+    /// The words `step` takes beside `--state`; `None` for a first word that names no request.
+    pub(crate) fn known(step: &str) -> Option<&'static [&'static str]> {
+        Some(match step {
+            "fill" | "get" | "miss" => &["--seed", "--limit-ms"],
+            "put" => &["--seed", "--cycle", "--place", "--limit-ms"],
+            "concurrent-gets" => &["--seed", "--threads", "--gets", "--limit-ms"],
+            "status" => &[],
+            "loaded-stop" => &["--seed", "--gets", "--limit-ms"],
+            _ => return None,
+        })
+    }
+
+    /// The request `step` names with `words`, which [`known`](Self::known) of `step` admitted.
+    ///
+    /// # Errors
+    ///
+    /// The word that is missing, repeated or outside its range, as a sentence.
+    pub(super) fn read(step: &str, words: &Words) -> Result<Self, String> {
+        let seed = || words.parsed("--seed", number::<u32>);
+        let positive = |count: &u32| *count > 0;
+        let limit = || {
+            let millis = |text: &str| number::<u64>(text).filter(|millis| *millis > 0);
+            (words.parsed("--limit-ms", millis)).map(Duration::from_millis)
+        };
+        Ok(match step {
+            "fill" => Self::Fill {
+                seed: seed()?,
+                limit: limit()?,
+            },
+            "put" => Self::Put {
+                seed: seed()?,
+                cycle: words.parsed("--cycle", number)?,
+                place: words.parsed("--place", |place| {
+                    number(place).filter(|place| *place <= PUT_LAST - PUT_FIRST)
+                })?,
+                limit: limit()?,
+            },
+            "get" => Self::Get {
+                seed: seed()?,
+                limit: limit()?,
+            },
+            "miss" => Self::Miss {
+                seed: seed()?,
+                limit: limit()?,
+            },
+            "concurrent-gets" => Self::Concurrent {
+                seed: seed()?,
+                threads: words.parsed("--threads", |threads| {
+                    number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
+                })?,
+                gets: words.parsed("--gets", |gets| number(gets).filter(positive))?,
+                limit: limit()?,
+            },
+            "loaded-stop" => Self::LoadedStop {
+                seed: seed()?,
+                gets: words.parsed("--gets", |gets| {
+                    number(gets).filter(|gets| (1..ENTRIES).contains(gets))
+                })?,
+                limit: limit()?,
+            },
+            _ => Self::Status,
+        })
+    }
+
+    /// The request a channel's `line` names: its step and the step's words, read as the command line's are.
+    fn of(line: &str) -> Result<Self, String> {
+        let mut words = line.split(' ').map(OsString::from);
+        let step = words.next().unwrap_or_default();
+        let step = step.to_str().unwrap_or_default();
+        let known = Self::known(step).ok_or_else(|| format!("{step:?} names no request"))?;
+        Self::read(step, &Words::read(words, known)?)
+    }
+
+    /// How long the asking word waits for its reply: the step's limit and [`BEYOND`].
+    pub(crate) fn wait(self) -> Duration {
+        let limit = match self {
+            Self::Fill { limit, .. }
+            | Self::Put { limit, .. }
+            | Self::Get { limit, .. }
+            | Self::Miss { limit, .. }
+            | Self::Concurrent { limit, .. }
+            | Self::LoadedStop { limit, .. } => limit,
+            Self::Status => Duration::ZERO,
+        };
+        limit.saturating_add(BEYOND)
+    }
+}
+
+/// The instant `limit` from now on `handle`'s clock: the deadline of each request of a step.
+fn deadline(handle: &Handle, limit: Duration) -> u64 {
+    let limit = u64::try_from(limit.as_micros()).unwrap_or(u64::MAX);
+    handle.now_us().saturating_add(limit)
+}
+
+/// How one request of a step ended: its completion, or the cause that refused its submit; `None` for a ticket that named no request.
+type Ended = Option<Result<Completion, Refusal>>;
+
+/// Submits a request through `submit` and waits for its completion. THE WORDS HOLD NO REQUEST LOGIC: a call the table refused `Busy` and a request that ended `OwnerUnavailable` did not start, and each is submitted again every [`AGAIN`] while that leaves time ahead of `deadline_us`.
+fn settled(
+    handle: &Handle,
+    deadline_us: u64,
+    mut submit: impl FnMut() -> Result<Submitted, Refused>,
+) -> Ended {
+    loop {
+        let ended = match submit() {
+            Ok(submitted) => match handle.wait(submitted.ticket) {
+                Taken::Done(completion) => Ok(completion),
+                // A wait answers no `Pending`, and a ticket this call alone holds names its request.
+                Taken::Pending | Taken::Gone => return None,
+            },
+            Err(refused) => Err(refused.cause),
+        };
+        let unstarted = match &ended {
+            Ok(completion) => completion.outcome() == Outcome::OwnerUnavailable,
+            Err(cause) => *cause == Refusal::Busy,
+        };
+        let again_us = u64::try_from(AGAIN.as_micros()).unwrap_or(u64::MAX);
+        if !unstarted || handle.now_us().saturating_add(again_us) >= deadline_us {
+            return Some(ended);
+        }
+        std::thread::sleep(AGAIN);
+    }
+}
+
+/// How `ended` reads in a fact: the outcome's name, `Refused` with the cause's name, or `Gone`.
+fn outcome(ended: &Ended) -> String {
+    match ended {
+        Some(Ok(completion)) => format!("{:?}", completion.outcome()),
+        Some(Err(cause)) => format!("Refused{cause:?}"),
+        None => "Gone".to_owned(),
+    }
+}
+
+/// Whether `ended` is a completion of `outcome`.
+fn is(ended: &Ended, outcome: Outcome) -> bool {
+    matches!(ended, Some(Ok(completion)) if completion.outcome() == outcome)
+}
+
+/// The microseconds from the call that submitted `ended`'s request to its end, on the runtime's clock; zero for a request with no completion.
+fn took(ended: &Ended) -> u64 {
+    match ended {
+        Some(Ok(completion)) => (completion.end_us()).saturating_sub(completion.attempted_us()),
+        _ => 0,
+    }
+}
+
+fn joined(parts: impl Iterator<Item = String>) -> String {
+    parts.collect::<Vec<_>>().join(",")
+}
+
+/// Lends an entry, writes `object` into it and submits its put.
+fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitted, Refused> {
+    let mut lent = handle.lend()?;
+    // An object that passes the entry's room is written in no part, and its put is then refused `Invalid` by its lengths' sum.
+    let _ = lent.write(&object.bytes());
+    let (key, now_us) = (object.key(), handle.now_us());
+    lent.put(
+        key,
+        VERSION,
+        METADATA,
+        object.body,
+        TTL_MS,
+        now_us,
+        deadline_us,
+    )
+}
+
+/// A get of `object`: whether it returned the object's exact bytes behind the object's metadata length, its fact, `<name>:<outcome>:<digest>` with `-` for a get that returned no object, and the microseconds it took.
+fn read(handle: &Handle, object: Object, deadline_us: u64) -> (bool, String, u64) {
+    let get = || handle.get(object.key(), handle.now_us(), deadline_us);
+    let ended = settled(handle, deadline_us, get);
+    let returned = match &ended {
+        Some(Ok(completion)) if completion.outcome() == Outcome::Complete => {
+            Some((completion.metadata_len(), completion.bytes()))
+        }
+        _ => None,
+    };
+    let exact = returned == Some((METADATA, object.bytes().as_slice()));
+    let digest = returned.map_or("-".to_owned(), |(metadata_len, bytes)| {
+        digest(metadata_len, bytes)
+    });
+    let fact = format!("{}:{}:{digest}", object.name(), outcome(&ended));
+    (exact, fact, took(&ended))
+}
+
+/// A step's reply: `ok` and `pairs` where the step passed, else `failed`, the code `check:` with `fact`, and `pairs`.
+fn reply(passed: bool, fact: &str, pairs: Record) -> String {
+    if passed {
+        return pairs.line("ok");
+    }
+    let mut failed = Record::default().with("code", format_args!("check:{fact}"));
+    failed.0.extend(pairs.0);
+    failed.line("failed")
+}
+
+/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order.
+#[derive(Default)]
+pub(crate) struct Service {
+    facts: BTreeMap<&'static str, String>,
+    published: Vec<Object>,
+}
+
+/// What the service does with a request: a reply at once, or the stop, with the loaded requests whose reply stands behind it.
+pub(crate) enum Answer {
+    Reply(String),
+    Stop(Loaded),
+}
+
+impl Service {
+    /// Records the puts of `fact` and returns their step's reply, which passes where each ended `Published`.
+    fn wrote(&mut self, fact: &'static str, puts: &[(Object, Ended)]) -> String {
+        let named = |(object, ended): &(Object, Ended)| {
+            format!("{}:{}", object.name(), outcome(ended))
+        };
+        let text = joined(puts.iter().map(named));
+        let us = joined(puts.iter().map(|(_, ended)| took(ended).to_string()));
+        let passed = puts.iter().all(|(_, ended)| is(ended, Outcome::Published));
+        let kept = self.facts.entry(fact).or_default();
+        // A cycle's puts stand in one fact, in their order; a fill stands as its last run left it.
+        if fact == "put" && !kept.is_empty() {
+            kept.push(',');
+            kept.push_str(&text);
+        } else {
+            kept.clone_from(&text);
+        }
+        reply(passed, fact, Record::default().with(fact, text).with("us", us))
+    }
+
+    /// Runs the step `ask` through `handle` and returns its reply, or the loaded requests of a stop. WHAT A STEP PASSES ON states which endings pass.
+    pub(crate) fn answer(&mut self, ask: Ask, handle: &Handle) -> Answer {
+        Answer::Reply(match ask {
+            Ask::Fill { seed, limit } => {
+                let deadline_us = deadline(handle, limit);
+                let put = |object| (object, settled(handle, deadline_us, || lend_put(handle, object, deadline_us)));
+                self.wrote("fill", &Object::fill(seed).map(put))
+            }
+            Ask::Put {
+                seed,
+                cycle,
+                place,
+                limit,
+            } => {
+                let (object, deadline_us) = (Object::put(seed, cycle, place), deadline(handle, limit));
+                let ended = settled(handle, deadline_us, || lend_put(handle, object, deadline_us));
+                if is(&ended, Outcome::Published) {
+                    self.published.push(object);
+                }
+                self.wrote("put", &[(object, ended)])
+            }
+            Ask::Get { seed, limit } => {
+                let deadline_us = deadline(handle, limit);
+                let objects = Object::fill(seed).into_iter().chain(self.published.iter().copied());
+                let reads: Vec<_> = objects.map(|object| read(handle, object, deadline_us)).collect();
+                let text = joined(reads.iter().map(|(_, fact, _)| fact.clone()));
+                let us = joined(reads.iter().map(|(.., us)| us.to_string()));
+                self.facts.insert("get", text.clone());
+                let passed = reads.iter().all(|(exact, ..)| *exact);
+                reply(passed, "get", Record::default().with("get", text).with("us", us))
+            }
+            Ask::Miss { seed, limit } => {
+                let (absent, deadline_us) = (Object::absent(seed), deadline(handle, limit));
+                let get = || handle.get(absent.key(), handle.now_us(), deadline_us);
+                let ended = settled(handle, deadline_us, get);
+                let text = outcome(&ended);
+                self.facts.insert("miss", text.clone());
+                let pairs = Record::default().with("miss", text).with("us", took(&ended));
+                reply(is(&ended, Outcome::Missing), "miss", pairs)
+            }
+            Ask::Concurrent {
+                seed,
+                threads,
+                gets,
+                limit,
+            } => self.concurrent(handle, seed, (threads, gets), limit),
+            Ask::Status => {
+                let status = Record::default();
+                let with = |status: Record, (fact, text): (&&str, &String)| status.with(*fact, text);
+                self.facts.iter().fold(status, with).line("ok")
+            }
+            Ask::LoadedStop { seed, gets, limit } => {
+                return Answer::Stop(Loaded::begin(handle, seed, gets, limit));
+            }
+        })
+    }
+
+    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes.
+    fn concurrent(
+        &mut self,
+        handle: &Handle,
+        seed: u32,
+        (threads, gets): (u32, u32),
+        limit: Duration,
+    ) -> String {
+        let (deadline_us, began) = (deadline(handle, limit), Instant::now());
+        let objects = Object::fill(seed);
+        let worker = |thread: u32| {
+            let handle = handle.clone();
+            move || {
+                let (mut exact, mut tally) = (0_u32, BTreeMap::new());
+                for get in (thread..gets).step_by(threads as usize) {
+                    let object = objects[get as usize % objects.len()];
+                    let (read_exact, fact, _) = read(&handle, object, deadline_us);
+                    exact += u32::from(read_exact);
+                    *tally.entry(fact).or_insert(0_u32) += 1;
+                }
+                (exact, tally)
+            }
+        };
+        let tallies: Vec<(u32, BTreeMap<String, u32>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|thread| scope.spawn(worker(thread)))
+                .collect();
+            // A thread that unwound made no get that counts.
+            let ended = |worker: std::thread::ScopedJoinHandle<'_, _>| worker.join();
+            (workers.into_iter().map(ended))
+                .map(Result::unwrap_or_default)
+                .collect()
+        });
+        let exact: u32 = tallies.iter().map(|(exact, _)| exact).sum();
+        let mut readings = BTreeMap::new();
+        for (fact, count) in tallies.iter().flat_map(|(_, tally)| tally) {
+            *readings.entry(fact.as_str()).or_insert(0_u32) += count;
+        }
+        let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
+        let text = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
+        self.facts.insert("concurrent", text.clone());
+        let us = began.elapsed().as_micros();
+        let pairs = Record::default().with("concurrent", text).with("us", us);
+        reply(exact == gets, "concurrent", pairs)
+    }
+}
+
+/// A loaded stop's requests, for the reply behind the stop: the handle that reads them, and the put's ticket and each get's, or the cause that refused its submit.
+pub(crate) struct Loaded {
+    handle: Handle,
+    put: Result<Ticket, Refusal>,
+    gets: Vec<Result<Ticket, Refusal>>,
+}
+
+impl Loaded {
+    /// Submits the load through `handle`: the put first, of the fill set's largest object of `seed`, then `gets` gets of the key that put is publishing. It keeps their tickets, waits for no terminal, and returns once the engine counted each get's first send, or at the step's limit: the engine counts a get where the transport took its first frame, and a finished turn publishes the count.
+    ///
+    /// Ahead of the load it waits for a session, by one get of the absent key: a request submitted while no session serves ends unsent, and that get ends otherwise only once an owner answered it.
+    fn begin(handle: &Handle, seed: u32, gets: u32, limit: Duration) -> Self {
+        let deadline_us = deadline(handle, limit);
+        let absent = Object::absent(seed);
+        let probe = || handle.get(absent.key(), handle.now_us(), deadline_us);
+        drop(settled(handle, deadline_us, probe));
+        let sent = || {
+            let fetch = handle.counters().fetch;
+            fetch.map_or(0, |fetch| fetch.first_sends.iter().sum::<u64>())
+        };
+        let before = sent();
+        let ticket = |submitted: Result<Submitted, Refused>| match submitted {
+            Ok(submitted) => Ok(submitted.ticket),
+            Err(refused) => Err(refused.cause),
+        };
+        let object = Object::fill(seed)[FILL.len() - 1];
+        let put = ticket(lend_put(handle, object, deadline_us));
+        let get = |_| ticket(handle.get(object.key(), handle.now_us(), deadline_us));
+        let gets: Vec<_> = (0..gets).map(get).collect();
+        let asked = gets.iter().filter(|get| get.is_ok()).count() as u64;
+        while sent() < before.saturating_add(asked) && handle.now_us() < deadline_us {
+            std::hint::spin_loop();
+        }
+        Self {
+            handle: handle.clone(),
+            put,
+            gets,
+        }
+    }
+
+    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds the put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ended `Stopped`, each get ended `Stopped` with its admission published, the second count is lower than the first, the third equals the first, and the record stands; the code names the first of these that does not hold, `put`, `get`, `held`, `freed` or `end`.
+    pub(crate) fn reply(self, end: &Record, ended: bool) -> String {
+        // Behind a proven stop every ticket answers, and a take removes its completion.
+        let fact = |ticket: &Result<Ticket, Refusal>| {
+            let (stopped, admitted, outcome) = match ticket.map(|ticket| self.handle.take(ticket)) {
+                Ok(Taken::Done(completion)) => (
+                    completion.outcome() == Outcome::Stopped,
+                    completion.admitted_us().is_some(),
+                    format!("{:?}", completion.outcome()),
+                ),
+                Ok(Taken::Pending) => (false, false, "Pending".to_owned()),
+                Ok(Taken::Gone) => (false, false, "Gone".to_owned()),
+                Err(cause) => (false, false, format!("Refused{cause:?}")),
+            };
+            let admission = if admitted { "admitted" } else { "unadmitted" };
+            (stopped, admitted, format!("{outcome}:{admission}"))
+        };
+        let put = fact(&self.put);
+        let gets: Vec<_> = self.gets.iter().map(fact).collect();
+        let count = |key: &str| {
+            let named = end.0.iter().find(|(name, _)| name == key);
+            named.map_or("unread", |(_, count)| count.as_str())
+        };
+        let (first, second, third) = (count("first"), count("second"), count("third"));
+        let read = |count: &str| count_of(count).flatten();
+        let held = (read(second).zip(read(first)))
+            .is_some_and(|(second, first)| lower(&second, &first));
+        let holds = [
+            ("put", put.0),
+            ("get", gets.iter().all(|get| get.0 && get.1)),
+            ("held", held),
+            ("freed", read(first).is_some() && first == third),
+            ("end", ended),
+        ];
+        let failed = holds.into_iter().find(|(_, holds)| !holds);
+        let pairs = Record::default()
+            .with("put", &put.2)
+            .with("gets", joined(gets.iter().map(|get| get.2.clone())))
+            .with("first", first)
+            .with("second", second)
+            .with("third", third);
+        reply(failed.is_none(), failed.map_or("", |(fact, _)| fact), pairs)
+    }
+}
+
+/// Binds the socket of the state directory `state`, sets it to its owner's use alone and makes its accepts return at once. The start removed an earlier start's socket with its records.
+///
+/// # Errors
+///
+/// The bind's error, as for a path longer than a socket's address holds, or the mode's.
+pub(crate) fn listening(state: &Path) -> std::io::Result<UnixListener> {
+    let socket = state.join(SOCKET);
+    let listener = UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// Writes `line` and its line feed to `stream`, each write within [`TOLD`].
+///
+/// # Errors
+///
+/// The error of a timeout the stream refused or of a write it did not take whole.
+pub(crate) fn told(mut stream: &UnixStream, line: &str) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(TOLD))?;
+    stream.write_all(format!("{line}\n").as_bytes())
+}
+
+/// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It returns `None` once `stopped` reads true between two connections, and a loaded stop's requests with the connection that awaits their reply once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit. A connection that sends no whole frame within [`TOLD`] gets no reply, and words the step's reader refuses get the code `check:words`.
+pub(crate) fn served(
+    listener: &UnixListener,
+    handle: &Handle,
+    stopped: impl Fn() -> bool,
+) -> Option<(Loaded, UnixStream)> {
+    let mut service = Service::default();
+    while !stopped() {
+        let Ok((stream, _)) = listener.accept() else {
+            // No connection waits, or one was lost ahead of its accept.
+            std::thread::park_timeout(TURN);
+            continue;
+        };
+        let mut frame = Vec::new();
+        let timed = stream.set_read_timeout(Some(TOLD)).is_ok();
+        if !timed || !read_frame(&mut BufReader::new(&stream), &mut frame) {
+            continue;
+        }
+        let line = String::from_utf8(frame).unwrap_or_default();
+        let answer = match Ask::of(line.trim_end_matches('\n')) {
+            Ok(ask) => service.answer(ask, handle),
+            Err(_) => Answer::Reply(reply(false, "words", Record::default())),
+        };
+        match answer {
+            // A reply its asker did not take is the asker's to miss.
+            Answer::Reply(line) => drop(told(&stream, &line)),
+            Answer::Stop(loaded) => return Some((loaded, stream)),
+        }
+    }
+    None
+}
+
+/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. Each read of the reply waits at most `wait`.
+///
+/// # Errors
+///
+/// Why no reply was read, as a line for the error stream: no service listens, the request did not go out, or no whole frame came back in time.
+pub(crate) fn asked(state: &Path, line: &str, wait: Duration) -> Result<String, String> {
+    let socket = state.join(SOCKET);
+    let stream = UnixStream::connect(&socket).map_err(|error| format!("{socket:?}: {error}"))?;
+    let sent = (stream.set_read_timeout(Some(wait))).and_then(|()| told(&stream, line));
+    sent.map_err(|error| format!("the request: {error}"))?;
+    let mut frame = Vec::new();
+    if !read_frame(&mut BufReader::new(&stream), &mut frame) {
+        return Err("the service sent no whole reply in time".to_owned());
+    }
+    frame.pop();
+    String::from_utf8(frame).map_err(|_| "the reply is no text".to_owned())
+}
+
+/// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the expected readings are formed here, from `seed` and `cycle`, and from nothing the service said.
+///
+/// The facts in order: `status`, a reply that reads `ok`; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object a `put` of this seed and cycle names; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+pub(crate) fn check(
+    status: Option<&str>,
+    seed: u32,
+    cycle: u32,
+    (threads, gets): (u32, u32),
+) -> Option<&'static str> {
+    let Some(pairs) = status.and_then(|line| line.strip_prefix("ok")) else {
+        return Some("check:status");
+    };
+    let facts: BTreeMap<&str, &str> = (pairs.split(' '))
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
+    let fill = Object::fill(seed);
+    let complete = |object: &Object| {
+        let read = digest(METADATA, &object.bytes());
+        format!("{}:Complete:{read}", object.name())
+    };
+    let filled: Vec<String> = fill.iter().map(complete).collect();
+    let published = |object: &Object| format!("{}:Published", object.name());
+    let put = |put: &str| {
+        let object = Object::named(put.strip_suffix(":Published")?)?;
+        let cycle_s = object.generation == seed.wrapping_add(cycle);
+        (object.number >= PUT_FIRST && cycle_s).then_some(object)
+    };
+    let puts: Option<Vec<Object>> =
+        (facts.get("put")).and_then(|puts| puts.split(',').map(put).collect());
+    let got = puts.as_ref().map(|puts| {
+        let puts = puts.iter().map(complete);
+        joined(filled.iter().cloned().chain(puts))
+    });
+    let mut readings = BTreeMap::new();
+    for get in 0..gets {
+        *readings.entry(filled[get as usize % filled.len()].as_str()).or_insert(0_u32) += 1;
+    }
+    let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
+    let concurrent = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
+    let reads = |fact: &str, expected: Option<&str>| {
+        expected.is_some() && facts.get(fact).copied() == expected
+    };
+    let holds = [
+        ("check:fill", reads("fill", Some(&joined(fill.iter().map(published))))),
+        ("check:put", puts.is_some()),
+        ("check:get", reads("get", got.as_deref())),
+        ("check:miss", reads("miss", Some("Missing"))),
+        ("check:concurrent", reads("concurrent", Some(&concurrent))),
+    ];
+    (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)
+}
+
+#[cfg(all(test, not(loom)))]
+#[path = "words_tests.rs"]
+mod tests;

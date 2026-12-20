@@ -9,7 +9,7 @@
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what it decided, so a caller that holds a completion a turn published reads counters that hold that turn, and never counters of a turn before it.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
-//! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
+//! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - ONE START IN A PROCESS: a second start whose configuration passes returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
@@ -278,12 +278,13 @@ pub(crate) struct Rig<S, P> {
     pub(crate) crossed: Box<dyn FnMut(BurstReport, Option<Tally>)>,
 }
 
-/// The transport a start's polling thread lends its driver. The choice is the rig's alone: [`Config`] has no field for it, and [`start`] builds the one rig whose wire is the port.
+/// The transport a start's polling thread lends its driver. The choice is the rig's alone: [`Config`] has no field for it, and every rig a build outside the cases holds names the port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wire {
-    /// The port's own transport, the burst the bring-up lends. The public start lends this one, always.
+    /// The port's own transport, the burst the bring-up lends. The public start and the client program lend this one, always.
     Port,
-    /// A transport no datagram crosses, [`Silent`], for a start that is to open no session on an owner: the client program's, which proves a host's lifecycle and serves no request, and the cases over the scripted stages, whose port has no device behind it.
+    /// A transport no datagram crosses, [`Silent`], for the cases over the scripted stages, whose port has no device behind it.
+    #[cfg(test)]
     Silent,
 }
 
@@ -443,10 +444,8 @@ where
                             served
                         }
                         // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver.
+                        #[cfg(test)]
                         Wire::Silent => {
-                            #[cfg(not(test))]
-                            let mut silent = Silent;
-                            #[cfg(test)]
                             let mut silent = Tallied::over(Silent);
                             let served = serve(
                                 charged,
@@ -458,7 +457,6 @@ where
                                 lent,
                                 between,
                             );
-                            #[cfg(test)]
                             crossed(burst.report(), Some(silent.tally));
                             served
                         }
@@ -571,10 +569,12 @@ fn one_slot(_: &[u8; 32], _: u32) -> u32 {
     0
 }
 
-/// A transport no datagram crosses: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline.
+/// A transport no datagram crosses: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline. It is compiled for the cases alone.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Silent;
 
+#[cfg(test)]
 impl<'a> Datagrams<'a> for Silent {
     fn receive<'p>(
         &mut self,

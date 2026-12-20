@@ -223,6 +223,8 @@ use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages}
 use super::dma::DmaPolicy;
 use super::watchdog::Supervisor;
 use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use crate::host::keys::PrincipalKeys;
+use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
@@ -242,6 +244,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
+mod words;
 
 pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
 pub use handle::{
@@ -253,10 +256,10 @@ pub use runtime::{
 use runtime::{Observer, Rig, Wire};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state, --mappings and --key-file take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535; --threads takes 1 to 8, --gets of loaded-stop 1 to 7 and --place 0 to 154";
 
 /// The refusal of a first word that names no step.
-const STEPS: &str = "the first word is serve, stop, start-fail or check";
+const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
@@ -290,36 +293,36 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
-/// The principal of the program's own client, with its key and the key's
-/// epoch. The words name none of the three, and the program needs none:
-/// its rig lends the client's driver a transport no datagram crosses, so
-/// this key signs no frame that leaves the process and is no credential.
-/// These values are the program's alone and no default of the library's
-/// configuration.
-const PRINCIPAL: u32 = 0;
-const KEY: [u8; 32] = [0; 32];
-const KEY_EPOCH: u32 = 0;
-/// The request slots of the program's own client, and with them the
-/// entries of its table: the least a hosted client starts with. The table's
-/// metadata cap is zero and its body cap one byte, the least an entry's
-/// buffer holds, so its one buffer charges the words' budget one byte.
-const SLOTS: u32 = 1;
-/// The retry time of the program's own client for its uploads and its
-/// handshake, in microseconds. Its resends reach the silent transport alone.
-const RETRY_US: u64 = 1_000_000;
-/// The session policy of the program's own client, in microseconds: the
-/// backoff ceiling at the client's opening time, its bootstrap resends
-/// and one more each [`RETRY_US`] apart, and the silence floor at
-/// [`RETRY_US`], the larger retry interval of its fetch and its upload.
-/// Its openings reach the silent transport alone.
-const BACKOFF_CEILING_US: u64 = (CONFIRM_REPEATS as u64 + 2) * RETRY_US;
-const SILENCE_FLOOR_US: u64 = RETRY_US;
+/// The window of the program's client: the fragments one request holds, in
+/// its session's caps and in its fetch core, whose boxes are the words'
+/// slots times this.
+const WINDOW: u32 = 4;
+/// The retry time of the program's client for its uploads and its
+/// handshake, in microseconds, and the resends of an upload's frame.
+const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+const UPLOAD_ATTEMPTS: u32 = 20;
+const BOOTSTRAP_RETRY_US: u64 = 5_000;
+/// The bootstrap resends of the program's client: the engine's CONFIRM
+/// repeats and two more, so an opening sends a fresh HELLO behind them.
+const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
+/// The session policy of the program's client, in microseconds: the
+/// backoff ceiling at four of the client's opening times, its bootstrap
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
+/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
+/// its upload.
+const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
+const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
 
 /// The words a start takes.
-pub(crate) const START_WORDS: [&str; 15] = [
+pub(crate) const START_WORDS: [&str; 20] = [
     "--state",
     "--mappings",
     "--peer",
+    "--principal",
+    "--endpoint",
+    "--key-file",
+    "--slots",
+    "--idle-sleep-us",
     "--pool",
     "--page",
     "--node",
@@ -385,17 +388,46 @@ pub(crate) enum Step {
     Check {
         state: PathBuf,
     },
+    /// A request word: `line`, the step and its words, goes to the service
+    /// that listens in `state`, and the step exits by the reply.
+    Ask {
+        state: PathBuf,
+        ask: words::Ask,
+        line: String,
+    },
+    /// `check requests`: the facts of the service that listens in `state`,
+    /// held to what `seed` and `cycle` give.
+    CheckRequests {
+        state: PathBuf,
+        seed: u32,
+        cycle: u32,
+        threads: u32,
+        gets: u32,
+    },
 }
 
 /// What a start's words give: the client's state directory, the mappings
-/// file, every field of the dataplane's configuration and the engine
-/// budget's limit.
+/// file, the client's identity, every field of the dataplane's
+/// configuration and the engine budget's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Start {
     pub state: PathBuf,
     /// The `mappings` file of the directory `kestrike-bind` wrote.
     pub mappings: PathBuf,
     pub peers: Vec<(Ipv4Addr, u16)>,
+    /// The principal the client authenticates as, and the one peer the key
+    /// file's loader is given.
+    pub principal: u32,
+    /// The owner endpoint's identifier, which every tag's domain names.
+    pub endpoint: u32,
+    /// The file that holds the principal's one line, in the owner's key-file
+    /// form.
+    pub key_file: PathBuf,
+    /// The client's request-slot cap, met against the owner's at bootstrap.
+    pub slots: u32,
+    /// The polling thread's idle sleep, in microseconds; zero is the
+    /// product's value.
+    pub idle_sleep_us: u64,
     pub pools: Vec<PoolSpec>,
     pub page: HugepageSize,
     pub nodes: NodeMask,
@@ -450,35 +482,39 @@ impl Start {
         }
     }
 
-    /// The hosted client's configuration of these words, with the program's
-    /// own values for what the words do not give: its principal, key and
-    /// epoch, one engine client of one request slot and a batch of one, whose
-    /// fetch ladder is the engine's two defaults by name, a table of that one
-    /// entry with a metadata cap of zero and a body cap of one byte, [`TURN`]
-    /// as the period of the polling thread's idle turns, and the program's
-    /// own session policy. The words' budget is the limit of the start's one
-    /// budget.
-    pub(crate) fn hosted(&self) -> Config {
+    /// The hosted client's configuration of these words under `credential`,
+    /// the key file's key and its epoch: the words' principal for the
+    /// runtime and for its one client, the words' endpoint and slots for
+    /// that client, and the program's own values for what the words do not
+    /// give. Those are a window of [`WINDOW`] fragments with as many fetch
+    /// boxes for each slot, the engine's two defaults by name for the fetch
+    /// ladder, the program's retry times, a batch of the dataplane's up to
+    /// the request driver's bound, a table of [`words::ENTRIES`] entries
+    /// whose caps hold the largest object of the request words' fill set,
+    /// and the program's own session policy. The words' budget is the limit
+    /// of the start's one budget.
+    pub(crate) fn hosted(&self, credential: &Credential) -> Config {
+        let batch = u32::try_from(self.batch).unwrap_or(u32::MAX);
         let client = ClientConfig {
-            endpoint: 0,
-            principal: PRINCIPAL,
+            endpoint: self.endpoint,
+            principal: self.principal,
             caps: Caps {
-                slots: SLOTS,
-                window: 1,
+                slots: self.slots,
+                window: WINDOW,
             },
             fetch: FetchConfig {
                 retry_us: FetchConfig::DEFAULT_RETRY_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
-                window: 1,
-                boxes: 1,
+                window: WINDOW,
+                boxes: self.slots.saturating_mul(WINDOW),
             },
             upload: UploadConfig {
-                retry_us: RETRY_US,
-                attempts: 1,
+                retry_us: UPLOAD_RETRY_US,
+                attempts: UPLOAD_ATTEMPTS,
             },
-            bootstrap_retry_us: RETRY_US,
-            bootstrap_attempts: CONFIRM_REPEATS + 1,
-            batch: 1,
+            bootstrap_retry_us: BOOTSTRAP_RETRY_US,
+            bootstrap_attempts: BOOTSTRAP_ATTEMPTS,
+            batch: batch.min(INVALIDATED_INBOX),
         };
         Config {
             dataplane: Dataplane {
@@ -497,18 +533,54 @@ impl Start {
                 engine_bytes: self.budget,
             },
             mappings: self.mappings.clone(),
-            principal: PRINCIPAL,
-            key: PrincipalKey::from_bytes(KEY),
-            key_epoch: KEY_EPOCH,
+            principal: self.principal,
+            key: credential.key.clone(),
+            key_epoch: credential.epoch,
             clients: vec![client],
-            entries: SLOTS,
-            metadata_cap: 0,
-            body_cap: 1,
-            idle_sleep_us: u64::try_from(TURN.as_micros()).unwrap_or(u64::MAX),
+            entries: words::ENTRIES.max(self.slots),
+            metadata_cap: words::METADATA,
+            body_cap: words::BODY_CAP,
+            idle_sleep_us: self.idle_sleep_us,
             backoff_ceiling_us: BACKOFF_CEILING_US,
             silence_floor_us: SILENCE_FLOOR_US,
         }
     }
+}
+
+/// The client's credential: the key of the words' principal and the key's
+/// epoch, as the key file's loader gave them.
+pub(crate) struct Credential {
+    pub(crate) key: PrincipalKey,
+    pub(crate) epoch: u32,
+}
+
+/// The credential of `words`: the key file's directory is held to the
+/// rule of the program's directories, and the file is read by the owner's
+/// own loader of principal keys with the words' principal as its one peer
+/// and no PUT grant, so the file holds that principal's line and no other.
+/// The key's epoch is the loader's. The credential is built from the
+/// loader's view by the configuration's one constructor.
+///
+/// # Errors
+///
+/// Why the words give no credential, as a line for the error stream. The
+/// loader's refusal names a principal or a line and holds no key text.
+pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
+    let refused = |refused: &dyn Display| format!("--key-file: {refused}");
+    let directory = words.key_file.parent();
+    let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
+    private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
+        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    keys.with_view(|view| {
+        let key = view.entries.first();
+        let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
+        let key = key.ok_or_else(|| refused(&"the loader's view holds no key"))?;
+        Ok(Credential {
+            key: PrincipalKey::from_bytes(key),
+            epoch: view.epoch,
+        })
+    })
 }
 
 /// The words behind a step's name: each option with its value, in order,
@@ -632,6 +704,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             state: words.path("--state")?,
             mappings,
             peers: words.each("--peer", peer)?,
+            principal: words.parsed("--principal", number)?,
+            endpoint: words.parsed("--endpoint", number)?,
+            key_file: words.path("--key-file")?,
+            slots: words.parsed("--slots", number)?,
+            idle_sleep_us: words.parsed("--idle-sleep-us", number)?,
             pools: words.each("--pool", pool)?,
             page: words.parsed("--page", |size| match size {
                 "2M" => Some(HugepageSize::TwoMiB),
@@ -657,6 +734,35 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
         return Ok(Step::Start(kind, start));
+    }
+    if let Some(known) = words::Ask::known(step) {
+        let words = Words::read(args, &[&["--state"], known].concat())?;
+        if words.rest.is_some() {
+            return Err(format!("{step} takes no words behind --"));
+        }
+        // ONE LINE EACH WAY: the request's line is the step and its own words, as given.
+        let own = words.options.iter().filter(|(name, _)| name != "--state");
+        let own = own.map(|(name, value)| format!(" {name} {}", value.to_string_lossy()));
+        return Ok(Step::Ask {
+            state: words.path("--state")?,
+            ask: words::Ask::read(step, &words)?,
+            line: format!("{step}{}", own.collect::<String>()),
+        });
+    }
+    let mut args = args.peekable();
+    if step == "check" && args.next_if(|word| word == "requests").is_some() {
+        let known = ["--state", "--seed", "--cycle", "--threads", "--gets"];
+        let words = Words::read(args, &known)?;
+        if words.rest.is_some() {
+            return Err("check takes no words behind --".to_owned());
+        }
+        return Ok(Step::CheckRequests {
+            state: words.path("--state")?,
+            seed: words.parsed("--seed", number)?,
+            cycle: words.parsed("--cycle", number)?,
+            threads: words.parsed("--threads", number)?,
+            gets: words.parsed("--gets", number)?,
+        });
     }
     let words = match step {
         "stop" | "check" => Words::read(args, &["--state"])?,
@@ -1286,24 +1392,27 @@ fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io:
 }
 
 /// What one start is given beside its stages: its kind, its words, the
-/// identity both its records hold, the state directory it holds open and
-/// the mappings read under their lock.
+/// credential their key file gave, the identity both its records hold, the
+/// state directory it holds open and the mappings read under their lock.
 #[derive(Clone, Copy)]
 pub(crate) struct Given<'a> {
     pub(crate) kind: Kind,
     pub(crate) words: &'a Start,
+    pub(crate) credential: &'a Credential,
     pub(crate) run: &'a str,
     pub(crate) state: &'a HeldDirectory,
     pub(crate) mappings: &'a Mappings,
 }
 
 /// What a start's polling thread builds for itself, on that thread: the
-/// bring-up's stages, the arena's platform and the supervisor. A case adds
-/// what it runs between two turns and what it reads where the body ends.
+/// bring-up's stages, the arena's platform, the supervisor and the
+/// transport its driver is lent. A case adds what it runs between two turns
+/// and what it reads where the body ends.
 pub(crate) struct Bench<S, P> {
     pub(crate) stages: S,
     pub(crate) platform: P,
     pub(crate) supervisor: Arc<dyn Supervisor>,
+    pub(crate) wire: Wire,
     #[cfg(test)]
     pub(crate) between: Box<dyn FnMut(u64)>,
     #[cfg(test)]
@@ -1341,11 +1450,13 @@ fn failed_at(refused: &StartError) -> String {
 
 /// One start of a hosted client over the stages `bench` builds on the
 /// start's polling thread: COUNTS around the start and its stop, then the
-/// end record. The client is the program's own, [`Start::hosted`], and its
-/// driver is lent the silent transport, so the start opens no session and
-/// sends nothing. `at_ready` gets the ready record of a `serve` that came
-/// up, once it is published, on the calling thread, and returns when the
-/// stop was asked for; its error says why ready went unreported. The
+/// end record. The client is the words' own, [`Start::hosted`] under the
+/// key file's credential, and its driver is lent the transport `bench`
+/// names, the port's for the process's native stages. `at_ready` gets the
+/// ready record of a `serve` that came up, once it is published, and a
+/// handle to the runtime's requests, on the calling thread, and returns
+/// when the stop was asked for; its error says why ready went unreported.
+/// The
 /// calling thread then stops the runtime, whose polling thread runs the
 /// one release path. SIGNAL: this writes no line on the error stream.
 /// What the start has to say, an unpublished ready record and an
@@ -1356,11 +1467,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
-    at_ready: impl FnOnce(&Record) -> Result<(), String>,
+    at_ready: impl FnOnce(&Record, &Handle) -> Result<(), String>,
 ) -> Ran {
     let Given {
         kind,
         words,
+        credential,
         run,
         state,
         mappings,
@@ -1383,7 +1495,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             supervisor: bench.supervisor,
             mappings,
             guard: None,
-            wire: Wire::Silent,
+            wire: bench.wire,
             observer: Box::new(probe),
             #[cfg(test)]
             between: bench.between,
@@ -1392,7 +1504,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         })
     };
     let mut unready = None;
-    let (ready, refused, release, times) = match runtime::start_over(words.hosted(), rig) {
+    let config = words.hosted(credential);
+    let (ready, refused, release, times) = match runtime::start_over(config, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
             let second = counted(second_count(&seen, counts).as_ref());
@@ -1409,7 +1522,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                     .timed(&times);
                 let ready = record
                     .publish(state, READY)
-                    .and_then(|()| at_ready(&record));
+                    .and_then(|()| at_ready(&record, &runtime.handle()));
                 unready = ready.as_ref().err().cloned();
                 ready.is_ok()
             };
@@ -1514,11 +1627,12 @@ pub(crate) fn notified(socket: &OsStr) -> std::io::Result<()> {
 pub(crate) type Locks = (OwnerLock, Option<OwnerLock>);
 
 /// What a guarded start is given beside its stages: its kind, its words,
-/// the identity both its records hold, the mappings read under their lock,
-/// and RECORDS' locks.
+/// the credential their key file gave, the identity both its records hold,
+/// the mappings read under their lock, and RECORDS' locks.
 pub(crate) struct Locked<'a> {
     pub(crate) kind: Kind,
     pub(crate) words: &'a Start,
+    pub(crate) credential: &'a Credential,
     pub(crate) run: &'a str,
     pub(crate) mappings: &'a Mappings,
     pub(crate) locks: Locks,
@@ -1568,6 +1682,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     let Locked {
         kind,
         words,
+        credential,
         run,
         mappings,
         locks,
@@ -1577,6 +1692,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     let given = Given {
         kind,
         words,
+        credential,
         run,
         state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
         mappings,
@@ -1584,14 +1700,18 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     let Streams { out, err } = streams;
     // The output stream, and `None` while the ready line's helper holds it.
     let mut out = Some(out);
-    let at_ready = |ready: &Record| {
+    // The requests of a loaded stop, with the connection that awaits their reply.
+    let mut loaded = None;
+    let at_ready = |ready: &Record, handle: &Handle| {
+        // The socket stands ahead of the ready line, so a word that follows the line finds its service.
+        let listener = words::listening(&words.state)
+            .map_err(|error| format!("ready went unreported: the requests' socket: {error}"))?;
         let line = format!("{}\n", ready.line("READY"));
         printed(&mut out, line, TOLD)
             .and_then(|()| notify.map_or(Ok(()), notified))
             .map_err(|error| format!("ready went unreported: {error}"))?;
-        while !Serving::requested() {
-            std::thread::park_timeout(TURN);
-        }
+        // The start serves its requests until the service manager's stop or a loaded stop.
+        loaded = words::served(&listener, handle, Serving::requested);
         Ok(())
     };
     let Ran {
@@ -1600,6 +1720,10 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         unsaid,
         native,
     } = started(given, bench, counts, at_ready);
+    // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded.
+    if let Some((loaded, asker)) = loaded {
+        let _ = words::told(&asker, &loaded.reply(&end, ok));
+    }
     // The status is the rule's; the lines repeat the record and its reasons for the unit's journal. SIGNAL: the environment's native log goes out with them, where the stages kept it off the error stream while the start held its port and its locks.
     let last = format!("{}\n", end.line("END"));
     let _ = within(SAID, move || {
@@ -1794,8 +1918,8 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
-    for name in [END, READY] {
+    // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended. The socket of an earlier start's requests goes with them.
+    for name in [END, READY, words::SOCKET] {
         Mappings::remove_in(state, OsStr::new(name))
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
@@ -1835,6 +1959,11 @@ pub(crate) fn native(
     counts: &Counts,
     streams: Streams,
 ) -> u8 {
+    // WORDS: the credential is read first, so a key file the loader refuses costs no lock, no record and no count.
+    let credential = match credential(words) {
+        Ok(credential) => credential,
+        Err(refused) => return failed(refused),
+    };
     let (locks, mappings, run) = match admitted(words, wait) {
         Ok(admitted) => admitted,
         Err(refused) => return failed(refused),
@@ -1842,6 +1971,7 @@ pub(crate) fn native(
     let locked = Locked {
         kind,
         words,
+        credential: &credential,
         run: run.trim(),
         mappings: &mappings,
         locks,
@@ -1850,13 +1980,14 @@ pub(crate) fn native(
 }
 
 /// What the polling thread of a start over the process's native stages
-/// builds for itself: [`native_stages`], the running host's platform and
-/// the parking supervisor.
+/// builds for itself: [`native_stages`], the running host's platform, the
+/// parking supervisor and the port's own transport for its driver.
 fn native_bench() -> Bench<Native, LinuxPlatform> {
     Bench {
         stages: native_stages(),
         platform: LinuxPlatform,
         supervisor: Arc::new(Parked),
+        wire: Wire::Port,
         #[cfg(test)]
         between: Box::new(|_| {}),
         #[cfg(test)]
@@ -1976,6 +2107,13 @@ pub(crate) fn check(
             }
         },
     };
+    result(reason)
+}
+
+/// The `RESULT` line of a check, with its line feed: `ok` true where
+/// `reason` is none, else false with `reason` as the code, and every other
+/// key of the cell's result line null.
+fn result(reason: Option<&str>) -> String {
     let ok = reason.is_none();
     let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
     format!(
@@ -2081,5 +2219,48 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 Err(error) => failed(format_args!("standard output: {error}")),
             }
         }
+        Step::Ask { state, ask, line } => {
+            let reply = admitted_state(&state)
+                .and_then(|()| words::asked(&state, &line, ask.wait()))
+                .and_then(|reply| said(&format!("{reply}\n")).map(|()| reply));
+            match reply {
+                // A word exits by its reply: 0 where the step passed.
+                Ok(reply) => u8::from(!reply.starts_with("ok")),
+                Err(refused) => failed(refused),
+            }
+        }
+        Step::CheckRequests {
+            state,
+            seed,
+            cycle,
+            threads,
+            gets,
+        } => {
+            // The check holds no lock: the service it reads is a start that is up.
+            let status = admitted_state(&state)
+                .and_then(|()| words::asked(&state, "status", TOLD))
+                .map_err(complain);
+            let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
+            match said(&result(reason)) {
+                Ok(()) => 0,
+                Err(refused) => failed(refused),
+            }
+        }
     }
+}
+
+/// Admits `state`, a request word's state directory, by the rule of the
+/// program's directories: the socket a word connects to is an entry of a
+/// directory no other user can change.
+fn admitted_state(state: &Path) -> Result<(), String> {
+    let admitted = trust().and_then(|trusted| private(&Host::system(), state, trusted));
+    admitted.map(drop).map_err(|refused| format!("--state: {refused}"))
+}
+
+/// Writes `line`, which ends with its line feed, on standard output and
+/// flushes it.
+fn said(line: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|error| format!("standard output: {error}"))
 }
