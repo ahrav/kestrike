@@ -150,7 +150,9 @@ whose line differs is refused by its path, with the first such line named and bo
 or, where FILE's line is longer than 1,024 bytes, more than a line of a plan holds, with that in
 its text's place;
 so is a file that lacks a line, whose last line ends with no line feed or that holds bytes
-behind the seventh line, and a header's run for which the workload file yields no plan. A plan
+behind the seventh line, and a header's run for which the workload file yields no plan, a run
+that begins with two hyphens among them, which measure-drive plan takes as no value of --run.
+A plan
 file that the read refuses, one above 1 MiB among them, is refused for that ahead of every line.
 A file
 refused for its plan prints no line and creates no record. The flag is optional, and beside the
@@ -461,7 +463,10 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
 /// name a driver's header states, and returns the SHA-256 of the file's bytes. The plan is
 /// built again from the workload reader's values and its digest of the file it read, the
 /// values `measure-drive plan` hands the plan's constructor, and its one text is compared
-/// with the file line by line. What this holds is the file it is given: a samples file states
+/// with the file line by line. A run that `measure-drive plan` does not take as the value of
+/// its `--run`, one that begins with two hyphens, yields no plan: the run is put to the
+/// reader of that word, [`input::flags`], so the command holds no plan that the producer
+/// does not print. What this holds is the file it is given: a samples file states
 /// no plan, so nothing here shows which plan file the driver read.
 ///
 /// # Errors
@@ -473,6 +478,12 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
 fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String> {
     let named = |reason: String| format!("{path:?}: {reason}");
     let handed = input::file(path, FILE_MAX_BYTES).map_err(named)?;
+    let unplanned =
+        |reason| format!("the workload file yields no plan for the run {run:?}: {reason}");
+    let word = ["--run", run].map(OsString::from);
+    let unworded = |reason| format!("measure-drive plan takes no such run: {reason}");
+    let admitted = input::flags(&word, ["--run"]).map_err(unworded);
+    admitted.map_err(|reason| named(unplanned(reason)))?;
     let yielded = Plan::new(
         run,
         workload.object_bytes(),
@@ -482,8 +493,6 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
         workload.saturation_s(),
         workload.sha256(),
     );
-    let unplanned =
-        |reason| format!("the workload file yields no plan for the run {run:?}: {reason}");
     let yielded = yielded.map_err(|reason| named(unplanned(reason)))?.text();
     let bare = |line: &[u8]| line.strip_suffix(b"\n").unwrap_or(line).len();
     let shown = |line: &[u8]| {

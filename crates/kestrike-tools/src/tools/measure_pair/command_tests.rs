@@ -1981,13 +1981,16 @@ fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
 /// shown. Each is refused alike with `--record` and without it, and a refused plan creates
 /// no record. A plan's path that holds no entry is refused by that path and creates no
 /// record. A
-/// header's run for which the workload file yields no plan is refused with the reason, and
+/// header's run for which the workload file yields no plan is refused with the reason: a run
+/// outside the form of a plan's run, and a run that begins with two hyphens, which
+/// `measure-drive plan` takes as no value of `--run`, beside a plan file that states that
+/// run; the second creates no record, and its samples file reads without `--plan`.
 /// `--plan` beside the hit gate's file is refused, since its cell runs no plan.
 ///
 /// The case rejects a command that holds a plan to its digest line alone, one that names
 /// the last line that differs, one that shows a line of any length, one that compares a
-/// plan's bytes only where a record is asked for, and one that reads a missing plan file as
-/// no plan.
+/// plan's bytes only where a record is asked for, one that reads a missing plan file as
+/// no plan, and one that holds a plan of a run that its producer refuses.
 #[test]
 fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_line() {
     let desk = Desk::new();
@@ -2081,6 +2084,30 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
     let unplanned = "the workload file yields no plan for the run \"a run\": run is not 1 to 64 \
                      bytes of lower-case letters, digits and hyphens";
     assert!(ended.err[0].ends_with(unplanned), "{:?}", ended.err);
+
+    let hyphened = desk.put(
+        "hyphened.txt",
+        &made.replace("run fixture\n", "run --fixture\n"),
+    );
+    let paths = [&hyphened, &record].map(|path| path.to_str().expect("UTF-8"));
+    let mut worded = driver.clone();
+    worded[0] = driver[0].replace("\"run\":\"fixture\"", "\"run\":\"--fixture\"");
+    assert_ne!(worded[0], driver[0]);
+    let ended = desk.lines(&worded, &["--plan", paths[0], "--record", paths[1]]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let unworded = format!(
+        "measure-pair: {hyphened:?}: the workload file yields no plan for the run \
+         \"--fixture\": measure-drive plan takes no such run: \"--run\" takes a value"
+    );
+    assert_eq!(ended.err, [unworded]);
+    let entry = fs::symlink_metadata(&record).expect_err("such a run creates no record");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    let alone = desk.lines(&worded, &[]);
+    assert_eq!(
+        alone.code, 0,
+        "without --plan the file reads: {:?}",
+        alone.err
+    );
     let ended = desk.lines(&gate(), &plan);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     let beside = "--plan stands beside the hit gate's file, whose cell runs no plan";
