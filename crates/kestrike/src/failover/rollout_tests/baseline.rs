@@ -1701,3 +1701,75 @@ fn a_record_of_the_carried_release_under_another_target_refuses_the_first_rebuil
         "behind the resume the gate carries no release, and the record is taken"
     );
 }
+
+#[test]
+fn a_record_of_the_carried_release_with_a_member_outside_its_colors_refuses_the_first_rebuild_of_a_reopen()
+ {
+    let (replaced, mut world) = halted_on_the_first_rollback();
+    let member = Member {
+        shard: shard(1),
+        owner: host(1),
+        complete: false,
+    };
+    let record = |release: u64, colors: Vec<(Color, Vec<Member>)>| {
+        Some(Members {
+            release,
+            target: NEW,
+            colors,
+            canary: None,
+        })
+    };
+    let outside = Color(3);
+    assert!(!release(1, NEW).colors.contains(&outside));
+    let mut reopened = Gate::succeeding(bounds(), &replaced);
+    let uncovered = record(1, vec![(outside, vec![member])]);
+    let refused = reopened.rebuild([], [], [], uncovered.clone(), world.now_us);
+    assert_eq!(
+        (refused, reopened.rebuilt(), reopened.members()),
+        (Err(RebuildError::Release(1)), false, None),
+        "the carried release's id stays bound to its descriptor's colors"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::Takeover));
+    let corrected = record(1, vec![(A, vec![member])]);
+    let taken = reopened.rebuild([], [], [], corrected.clone(), world.now_us);
+    assert_eq!(
+        (taken, reopened.rebuilt(), reopened.members()),
+        (Ok(()), true, corrected),
+        "the refused rebuild seeded nothing, so the gate's first rebuild takes the corrected record"
+    );
+    let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
+    assert_eq!(
+        (read(&copy), copy.decisions, copy.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the copy of the carried pair repeats over the corrected record"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::Takeover));
+    let mut emptied = Gate::succeeding(bounds(), &replaced);
+    let listed = record(1, vec![(A, vec![member]), (outside, Vec::new())]);
+    let taken = emptied.rebuild([], [], [], listed, world.now_us);
+    assert_eq!(
+        (taken, emptied.members()),
+        (Ok(()), record(1, vec![(A, vec![member])])),
+        "a color with no member binds nothing"
+    );
+    let mut other = Gate::succeeding(bounds(), &replaced);
+    let foreign = record(2, vec![(outside, vec![member])]);
+    let taken = other.rebuild([], [], [], foreign.clone(), world.now_us);
+    assert_eq!(
+        (taken, other.members(), other.halt()),
+        (Ok(()), foreign, Some(Reason::Takeover)),
+        "a record of another release id is taken under its own colors"
+    );
+    let mut resumed = Gate::succeeding(bounds(), &replaced);
+    let ahead = tick(&mut resumed, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (ahead.decisions, resumed.halt()),
+        (vec![Decision::Accepted], None)
+    );
+    let taken = resumed.rebuild([], [], [], uncovered.clone(), world.now_us);
+    assert_eq!(
+        (taken, resumed.members()),
+        (Ok(()), uncovered),
+        "behind the resume the gate carries no release, and the record is taken"
+    );
+}

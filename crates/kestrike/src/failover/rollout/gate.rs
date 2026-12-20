@@ -1140,7 +1140,7 @@ pub enum RebuildError {
     /// than [`Members::target`].
     /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns `Release` if a logged row restarts
     /// the carried release with a different target digest, or if the [`Members`] record a first rebuild
-    /// takes names that release under another target.
+    /// takes names that release under another target or holds a member under a color outside that release's colors.
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
@@ -1188,6 +1188,10 @@ fn retargeted_by(action: &Action, release: u64, digest: [u8; 32]) -> bool {
         } => other == release && built != digest,
         ActionKind::Transfer { .. } => false,
     }
+}
+
+fn uncovered_by(owed: &Members, colors: &[Color]) -> bool {
+    (owed.colors.iter()).any(|(color, members)| !members.is_empty() && !colors.contains(color))
 }
 
 /// Validates the controller's record of members for [`Gate::rebuild`] and returns it with each color that has a
@@ -1527,7 +1531,7 @@ impl Gate {
     /// toward a digest other than [`Members::target`].
     /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns [`RebuildError::Release`] if a
     /// logged row restarts the carried release toward a digest other than its target, or if the `members` that a
-    /// first rebuild takes name that release under another target.
+    /// first rebuild takes name that release under another target or hold a member under a color outside its colors.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
@@ -1581,11 +1585,15 @@ impl Gate {
         let mut members = staged_members(members)?;
         let canary = (members.as_mut()).and_then(|members| members.canary.take());
         let rows = self.staged(canary.filter(|_| !self.seeded), log, now_us)?;
-        // The record a first rebuild takes binds its release id to its target, as a row of the release does.
+        // The record a first rebuild takes binds its release id to its target, as a row of the release does. A
+        // member outside the held release's colors returns `RebuildError::Release`: only an unseeded gate takes
+        // `members`, and `start_head` refuses that release while its restored record holds such a member.
         let taken = members.as_ref().filter(|_| !self.seeded);
         let rebound = |owed: &&Members| {
+            let held = self.bound().filter(|held| held.id == owed.release);
             retargeted(&rows.0, owed.release, owed.target)
                 || self.rebinds(owed.release, owed.target)
+                || held.is_some_and(|held| uncovered_by(owed, &held.colors))
         };
         if let Some(owed) = taken.filter(rebound) {
             return Err(RebuildError::Release(owed.release));
@@ -2960,8 +2968,7 @@ impl Gate {
         let restored = (self.recovered.as_ref()).filter(|owed| owed.release == release.id);
         // A restored record counts its members complete by restarts toward its own target (HANDED).
         let retargets = restored.is_some_and(|owed| owed.target != release.target);
-        let uncovered = (restored.into_iter().flat_map(|owed| &owed.colors))
-            .any(|(color, members)| !members.is_empty() && !colors.contains(color));
+        let uncovered = restored.is_some_and(|owed| uncovered_by(owed, colors));
         if rebound || retargets || uncovered {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         }
