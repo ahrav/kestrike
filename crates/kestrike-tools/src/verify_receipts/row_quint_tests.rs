@@ -11,6 +11,7 @@
 //! one whose name holds its outcome's word, and one that the listing holds twice. A model `n`
 //! and the joined model hold a control of the first replacement each.
 
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,6 +19,7 @@ use std::path::Path;
 use super::super::admit::Checkout;
 use super::super::command::Judged;
 use super::super::credit::Refused;
+use super::super::credit_tests::{World, credited, honest, planted};
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
@@ -25,13 +27,15 @@ use super::super::quint_cases_tests::{case, listing, start, starts};
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as Worktree;
 use super::super::row_copy_tests::Temporary;
-use super::super::row_receipt::Outcome;
+use super::super::row_receipt::{Outcome, Receipt, placed_by, written};
+use super::super::row_workspace::Workspace;
 use super::{Quint, rejection};
 use crate::environ::{self, Environ};
 use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::quint_check::listing::listed_fields;
 use crate::temp_dir::make_temp_dir;
 
@@ -582,6 +586,22 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         &[],
         unbound,
     );
+    // An arm that names no refusal as a mismatch's passes none over by the receipt: under the
+    // workspace arm, which takes that default, the join that the Quint arm reports as a
+    // mismatch ends as the tool failure of its missing provenance. A judgment that passes the
+    // refusal over for every arm ends it as the mismatch.
+    let defaulted = ended_by_a_mismatch(receipt("completed", joined, ""));
+    let defaulted = verdict(&own, &Workspace, &defaulted, &[], false);
+    let defaulted = defaulted.unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    assert_eq!(
+        (
+            defaulted.outcome,
+            defaulted.detail.as_str(),
+            defaulted.said.as_str()
+        ),
+        unbound,
+        "an arm with the default passes no missing provenance over"
+    );
     let stopped = "the lane stopped at its limit";
     ends(
         "incomplete",
@@ -866,4 +886,118 @@ fn a_join_s_entries_are_tested_by_their_kind_and_the_least_shard_with_no_results
     let least = "the stored lane run states no revision in its shard a: it holds no regular file results.json there";
     assert!(refused.starts_with(least), "{refused}");
     assert!(!refused.contains("row-quint-entries"), "{refused}");
+}
+
+/// A first-shard mismatch from `credit` to a written receipt. The lane's receipt is shaped as
+/// the lane's judge derives it for a join that a mismatch ended in its first shard: a
+/// completed run whose selection is not credited and names the judge's reason, no execution,
+/// no line of tool provenance, and the join's `quint-shards.json` and `pins.txt` bound by the
+/// digests of the texts the judge writes where no shard passed, an empty object and an empty
+/// line. `credit` refuses that receipt by its selection, by the missing provenance, by the
+/// zero executions and, under the record, by its case with no `ok` outcome, in that order.
+/// The command's judgment of those refusals over that receipt is the record's mismatch under
+/// the Quint arm, with the case's refusal as its detail, and the receipt written for it holds
+/// that outcome and that detail in its key. Under an arm that passes nothing over, the same
+/// refusals end as the tool failure of the missing provenance, which leaves no receipt of a
+/// mismatch: so the mismatch rests on the arm's reading of the receipt and on the order of
+/// `credit`'s refusals together.
+#[test]
+fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
+    let world = World::new("row-quint-first-shard");
+    let (manifest, pins) = ("{}\n", "\n");
+    fs::write(world.evidence().join("quint-shards.json"), manifest).expect("the manifest");
+    fs::write(world.evidence().join("pins.txt"), pins).expect("the pins");
+    let digest = |text: &str| format!(r#""{}""#, hexdigest(text.as_bytes()));
+    let reason = "the runner exited 1: it refused q1 by its outcome: its outcome";
+    let (manifest, pins, reason) = (digest(manifest), digest(pins), format!(r#""{reason}""#));
+    let receipt = planted(
+        honest("quint", "null", "null"),
+        &[
+            ("inputs:quint-shards.json", &manifest),
+            ("inputs:pins.txt", &pins),
+            ("tool.provenance", "[]"),
+            ("selection.credited", "false"),
+            ("selection.reason", &reason),
+            ("executions", "0"),
+            ("executed", "[]"),
+        ],
+    );
+    let (records, refusals) = credited(&world, ("quint", None), &receipt, None, &Cell::new(0))
+        .expect("credit judges the receipt");
+    let codes: Vec<(&str, String)> = refusals
+        .iter()
+        .map(|refused| (refused.code, json::line(&refused.record)))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("selection-refused", "null".to_owned()),
+            ("missing-provenance", "null".to_owned()),
+            ("zero-executions", "null".to_owned()),
+            ("missing-result", r#""open""#.to_owned()),
+        ]
+    );
+    let lane = Judged {
+        records,
+        refusals,
+        receipt,
+        passed: Vec::new(),
+    };
+    let scratch = Scratch::new("row-quint-first-shard-run");
+    let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
+    let environ = Environ::new();
+    let judge = Judge {
+        row: "e-open-holds",
+        ..judge(Selection::Record("open"))
+    };
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], "Safe"],
+    );
+    let said = |fault: super::Fault| fault.reason().to_string();
+    let ended = verdict(&run, &Quint, &lane, &[], false).map_err(said);
+    let ended = ended.expect("the judgment ends");
+    let detail = "open: quint missing-result: q1 has no ok outcome";
+    assert_eq!(
+        (ended.outcome, ended.detail.as_str(), ended.said.as_str()),
+        (Outcome::Mismatch, detail, "")
+    );
+    let other = verdict(&run, &Workspace, &lane, &[], false).map_err(said);
+    let other = other.expect("the judgment ends");
+    assert_eq!(
+        (other.outcome, other.detail.as_str()),
+        (Outcome::Failure, "open: quint missing-provenance")
+    );
+    let place = scratch.0.join("r.json");
+    // Each directory above the place is read as the caller's alone, whoever owns the temporary
+    // directory of the host the case runs on.
+    let place = placed_by(&place, &[], &|_| Ok(Vec::new()));
+    let place = place.map_err(said).expect("the place");
+    let written = written(
+        &place,
+        &Receipt {
+            row: judge.row,
+            mode: "live",
+            command: &judge.words(),
+            inputs: &[],
+            outcome: ended.outcome,
+            detail: &ended.detail,
+            started: "2026-01-01T00:00:00Z",
+            seconds: 0.0,
+            commit: COMMIT,
+        },
+    );
+    written.map_err(said).expect("the receipt is written");
+    let text = fs::read_to_string(scratch.0.join("r.json")).expect("the receipt reads");
+    let Ok(Value::Object(receipt)) = json::parse(&text) else {
+        panic!("the receipt is an object: {text}");
+    };
+    let Some(Value::Object(key)) = receipt.get("key") else {
+        panic!("the receipt holds its key: {text}");
+    };
+    let held = |name: &str| key.get(name).map(json::line);
+    assert_eq!(held("outcome").as_deref(), Some(r#""mismatch""#));
+    assert_eq!(held("detail"), Some(format!(r#""{detail}""#)));
 }

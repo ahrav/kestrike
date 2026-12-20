@@ -1200,7 +1200,9 @@ type Stopped<'a> = (
 /// an absent member is no judged revision. With the judged revision in its results the run ends
 /// as the lane files alone end it, and so does a run that was stopped ahead of its results,
 /// which states no revision. Each row also holds the judgment to its reads: `results.json` is
-/// read where it stands, an interrupted run's as well. A runner whose write to one of its
+/// read where it stands, an interrupted run's as well. Each of the three exits of an
+/// interrupted run, 124, 130 and 143, is held so, and an interrupted run whose results name a
+/// failure ends as incomplete and as no mismatch. A runner whose write to one of its
 /// streams failed exits with the code of that failure, 120 by the runner's own text, and where
 /// the write was a case's progress line its results name that case as the failure: such a run
 /// is a tool failure with or without results, and a judgment that reads the named case of
@@ -1216,7 +1218,45 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
     let interrupted = "the run was interrupted (exit 124)";
     let failed = "the runner exited 1: it refused made-a by its outcome: its outcome";
     let unrecorded = "the runner exited 1 before recording a case outcome";
-    let rows: [Stopped<'_>; 12] = [
+    let interrupt = "the run was interrupted (exit 130)";
+    let termination = "the run was interrupted (exit 143)";
+    let rows: [Stopped<'_>; 18] = [
+        (
+            "an interrupted run whose results name a failure, at the judged revision",
+            "124",
+            Some((JUDGED, refused)),
+            (3, "timeout", interrupted),
+        ),
+        (
+            "an interrupted run whose results name a failure, at another revision",
+            "124",
+            Some((EARLIER, refused)),
+            (2, "tool failure", &mixed),
+        ),
+        (
+            "a run that an interrupt stopped, with results of the judged revision",
+            "130",
+            Some((JUDGED, "null")),
+            (3, "timeout", interrupt),
+        ),
+        (
+            "a run that an interrupt stopped, with results of another revision",
+            "130",
+            Some((EARLIER, "null")),
+            (2, "tool failure", &mixed),
+        ),
+        (
+            "a run that a termination stopped, with results of the judged revision",
+            "143",
+            Some((JUDGED, "null")),
+            (3, "timeout", termination),
+        ),
+        (
+            "a run that a termination stopped, with results of another revision",
+            "143",
+            Some((EARLIER, "null")),
+            (2, "tool failure", &mixed),
+        ),
         (
             "a runner whose write of a case's progress line failed, with that case as its failure",
             "120",

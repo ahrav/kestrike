@@ -71,16 +71,16 @@ fn put(receipt: &mut Value, path: &str, value: &str) {
     }
 }
 
-type Edits<'a> = &'a [(&'a str, &'a str)];
+pub(super) type Edits<'a> = &'a [(&'a str, &'a str)];
 
 /// A checkout's top level with the committed catalog, the Quint declaration and one lane's
 /// evidence directory.
-struct World {
+pub(super) struct World {
     top: Scratch,
 }
 
 impl World {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let top = Scratch::new(name);
         for (file, bytes) in [
             (COMMITTED, CATALOG),
@@ -103,7 +103,7 @@ impl World {
         Self { top }
     }
 
-    fn evidence(&self) -> std::path::PathBuf {
+    pub(super) fn evidence(&self) -> std::path::PathBuf {
         self.top.0.join("evidence")
     }
 }
@@ -111,7 +111,7 @@ impl World {
 /// `honest` is a completed receipt of `job` that binds each committed and evidence file by its
 /// digest, holds a credited selection under the JSON `cfg`, and executed every test and control
 /// of the catalog. `module` is JSON: a quoted name or `null`.
-fn honest(job: &str, module: &str, cfg: &str) -> Value {
+pub(super) fn honest(job: &str, module: &str, cfg: &str) -> Value {
     let digest = |bytes: &str| python::hexdigest(bytes.as_bytes());
     parsed(&format!(
         r#"{{
@@ -135,7 +135,7 @@ fn honest(job: &str, module: &str, cfg: &str) -> Value {
     ))
 }
 
-fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
+pub(super) fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
     for (path, value) in edits {
         put(&mut receipt, path, value);
     }
@@ -200,11 +200,35 @@ type Refusals = Vec<(String, String, String)>;
 /// the gap the lane's unheld rule returns, and `asked` counts that rule's calls.
 fn judge(
     world: &World,
-    (job, module): (&str, Option<&str>),
+    lane: (&str, Option<&str>),
     receipt: &Value,
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    let (records, refusals) = credited(world, lane, receipt, unheld, asked)?;
+    let id = |record: &Value| match record {
+        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
+        _ => panic!("a record is an object"),
+    };
+    let row = |refusal: &super::credit::Refused| {
+        let reason = python::str_of(&refusal.reason).to_string();
+        (refusal.code.to_owned(), json::line(&refusal.record), reason)
+    };
+    Ok((
+        records.iter().map(id).collect(),
+        refusals.iter().map(row).collect(),
+    ))
+}
+
+/// `credited` is what `credit` returns for `receipt` as the lane `job` and `module` of
+/// `world`: the records judged and the refusals, as the command's judgment reads them.
+pub(super) fn credited(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+) -> Result<(Vec<Value>, Vec<super::credit::Refused>), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -241,18 +265,7 @@ fn judge(
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
-    let id = |record: &&Value| match record {
-        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
-        _ => panic!("a record is an object"),
-    };
-    let row = |refusal: &super::credit::Refused| {
-        let reason = python::str_of(&refusal.reason).to_string();
-        (refusal.code.to_owned(), json::line(&refusal.record), reason)
-    };
-    Ok((
-        records.iter().map(id).collect(),
-        refusals.iter().map(row).collect(),
-    ))
+    Ok((records.into_iter().cloned().collect(), refusals))
 }
 
 fn one(code: &str, reason: &str) -> Refusals {
