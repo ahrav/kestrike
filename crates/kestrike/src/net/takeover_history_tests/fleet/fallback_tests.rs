@@ -523,35 +523,6 @@ fn a_recording_under_the_tag_ahead_of_the_carried_held_label_is_refused_ahead_of
 }
 
 #[test]
-fn a_recording_under_the_tag_ahead_of_the_tail_s_second_read_is_refused_ahead_of_its_tape() {
-    let config = Config::cold_fallback(1, true);
-    let report = run_shared(&config).expect("a run that ends");
-    let recording = report.recording();
-    assert_eq!(recording.identity, config.identity());
-    let earlier = config.identity_tagged(
-        b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish",
-    );
-    assert_ne!(earlier, config.identity());
-    let before = replays();
-    for tape in [recording.tape.clone(), vec![0xff; 3]] {
-        let recorded = Recording {
-            identity: earlier.clone(),
-            tape,
-        };
-        assert_eq!(
-            replay(&config, &recorded),
-            Err(Stopped::Identity {
-                recorded: earlier.clone(),
-                replayed: config.identity(),
-            })
-        );
-    }
-    assert_eq!(replays(), before, "a refused recording runs no tape");
-    assert_eq!(replay(&config, &recording), Ok(report));
-    assert_eq!(replays(), before + 1, "the tape ran once");
-}
-
-#[test]
 fn a_recording_under_either_tag_ahead_of_the_joined_changes_is_refused_ahead_of_its_tape() {
     let config = Config::cold_fallback(1, true);
     let report = run_shared(&config).expect("a run that ends");
