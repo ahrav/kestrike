@@ -1,11 +1,17 @@
-//! Under `CARGO_TARGET_TMPDIR`, each case creates a scratch directory of its own.
+//! Under `CARGO_TARGET_TMPDIR`, each case creates a scratch directory of its own, and no case takes a
+//! root below a lineage that another account can write.
 //!
 //! Cargo creates `CARGO_TARGET_TMPDIR` and its parent, the target directory in Cargo's default
 //! layout. When the umask governs creation of both directories, a umask of 002 lets the group write
 //! both, and the guards of the tools and of the cases then refuse a scratch directory reached through
 //! them. [`scratch_root`] clears the group and other write bits of those two directories, each where
 //! the process's effective user owns it and its sticky bit is clear. Every directory above them keeps
-//! its mode for the guards to judge.
+//! its mode.
+//!
+//! [`judgment`] is the one judgment of a scratch root in this directory. [`scratch_root`] makes it of
+//! the default root once a process, around the clearing, and a fixture that starts a child under a
+//! root, the default one or one of its own, passes that root to [`judged`] ahead of its first
+//! directory.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
@@ -24,25 +30,142 @@ use crate::restart::{expect_child, started_again, unclaimed};
 /// With these flags an open succeeds only where the last component itself is a directory.
 const DIRECTORY: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
-/// The result of the process's one call of [`narrow`] on the scratch root.
-static NARROWED: OnceLock<Result<(), String>> = OnceLock::new();
+/// The result of the process's one call of [`prepare`] on the scratch root.
+static PREPARED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// `scratch_root` returns the path `CARGO_TARGET_TMPDIR` names. The first call of a process passes it
-/// to [`narrow`] and caches the result. If [`narrow`] returns an error, every call panics with that
-/// error.
+/// `scratch_root` returns the path `CARGO_TARGET_TMPDIR` names, as spelled. The first call of a
+/// process passes it to [`prepare`] and caches the result. If [`prepare`] returns an error, a
+/// refusal of the root's lineage among them, every call panics with that error, so no case takes a
+/// root that [`judgment`] refuses.
 pub fn scratch_root() -> &'static Path {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    if let Err(failure) = NARROWED.get_or_init(|| narrow(root)) {
+    if let Err(failure) = PREPARED.get_or_init(|| prepare(root)) {
         panic!("{failure}");
     }
     root
 }
 
-/// `prepared` holds once a call of [`scratch_root`] in this process has passed the root to [`narrow`]
-/// and `NARROWED` has cached the result, including `Err`.
+/// `prepared` holds once a call of [`scratch_root`] in this process has passed the root to
+/// [`prepare`] and `PREPARED` has cached the result, including `Err`.
 #[cfg(target_os = "linux")]
 pub fn prepared() -> bool {
-    NARROWED.get().is_some()
+    PREPARED.get().is_some()
+}
+
+/// `prepare` is the preparation of the absolute scratch root `root`, in three steps. It first
+/// passes to [`judgment`] the directory that [`above`] returns, the lineage above the two
+/// directories that [`narrow`] changes, and returns a refusal there ahead of any write: it makes no
+/// directory, and the modes of the root and of its holder stay as they were. It then calls
+/// [`narrow`], and last passes `root` to [`judgment`], which reads the whole lineage with the two
+/// directories as [`narrow`] left them.
+///
+/// # Errors
+///
+/// `prepare` returns the error of [`above`], of [`narrow`] and of either [`judgment`].
+fn prepare(root: &Path) -> Result<(), String> {
+    if let Some(above) = above(root)? {
+        judgment(&above)?;
+    }
+    narrow(root)?;
+    judgment(root).map(drop)
+}
+
+/// `above` returns the resolved directory that stands nearest above the two that [`narrow`]
+/// changes for `root`: the root and the directory that holds it. It resolves the nearest ancestor
+/// of `root` that exists, `root` itself included, and counts the names of `root` below that
+/// ancestor, which [`narrow`] is yet to make. With no such name the resolved path is the root's and
+/// the directory two above it is returned; with one it is the holder's and the directory above it
+/// is returned; with two or more the resolved path itself stands above both. `None` is a root with
+/// no directory above the two, or one of which no ancestor exists.
+///
+/// # Errors
+///
+/// The ancestor that exists does not resolve; the text names it and the error.
+fn above(root: &Path) -> Result<Option<PathBuf>, String> {
+    let mut standing = root.ancestors().enumerate();
+    let Some((unmade, standing)) = standing.find(|(_, at)| at.exists()) else {
+        return Ok(None);
+    };
+    let resolved = fs::canonicalize(standing)
+        .map_err(|error| format!("the scratch root {}: {error}", standing.display()))?;
+    let above = resolved.ancestors().nth(2_usize.saturating_sub(unmade));
+    Ok(above.map(Path::to_path_buf))
+}
+
+/// `judgment` resolves `root`, with every link on its path followed, and judges the lineage of the
+/// resolved path through the library's [`shared_directories`], from `/` down: it reads a directory
+/// only once every directory above it has passed, so a directory that is replaced while one above
+/// it still takes another account's writes is read as it then stands. It returns the resolved root
+/// where no member is shared and the root still resolves to that path behind the walk.
+///
+/// A member is shared where an account other than this user and root owns it, or where its mode
+/// lets its group or other users write, sticky or not. Such an account can rename a case's
+/// directory and put its own program at the path of a stand-in or of a repository, which a child
+/// of the case then starts.
+///
+/// The judgment has three limits:
+///
+/// - This user is the real user id, which [`shared_directories`] reads. The preparation of
+///   [`scratch_root`] compares a directory's owner with the effective user id, the one the kernel
+///   holds a mode change to. A process whose two ids differ can be refused a root that its
+///   preparation narrowed.
+/// - An owner id is read as this process sees it. A mount with mapped ids, or one that another host
+///   serves, can report this user's id or root's over a directory of another account, and the id 0
+///   is the root of the process's user namespace, which need not be the host's. The judgment rests
+///   on that read.
+/// - The mode bits are read, and no access control list. On Linux an access list shows in the
+///   group bits; on macOS an allow entry opens a directory whose mode bits pass.
+///
+/// A case of the `tools` test executable that takes the scratch root therefore runs only where
+/// every directory from `/` to the resolved root, other than the root and the one that holds it,
+/// belongs to the run's user or to root and is writable by neither its group nor others, sticky or
+/// not. The root and its holder must read so behind the clearing of [`scratch_root`].
+///
+/// # Errors
+///
+/// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
+/// of the shared members the library named for the first directory, from `/` down, that did not
+/// pass. The other texts name a root that does not resolve, a member whose status cannot be read,
+/// and a root that resolves to another path behind the walk.
+pub fn judgment(root: &Path) -> Result<PathBuf, String> {
+    judgment_between(root, &mut |_| {})
+}
+
+/// `judgment_between` is [`judgment`] with `between` called behind the judgment of each member,
+/// ahead of the read of the member below it.
+fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathBuf, String> {
+    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
+    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let members: Vec<&Path> = resolved.ancestors().collect();
+    for member in members.into_iter().rev() {
+        let shared = shared_directories(member).map_err(|error| error.to_string())?;
+        if !shared.is_empty() {
+            return Err(format!(
+                "another user owns or can write {shared:?}; build under a target directory of \
+                 your own"
+            ));
+        }
+        between(member);
+    }
+    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    if again != resolved {
+        return Err(format!(
+            "the scratch root {} resolves to {} behind its judgment",
+            resolved.display(),
+            again.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+/// `judged` returns the resolved root that [`judgment`] passed, for a fixture to make its first
+/// directory under.
+///
+/// # Panics
+///
+/// `judged` panics with the text of the error that [`judgment`] returns.
+pub fn judged(root: &Path) -> PathBuf {
+    judgment(root).unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
 fn user() -> u32 {
@@ -146,25 +269,18 @@ fn holder(directory: &File) -> io::Result<File> {
 }
 
 /// A directory of mode 0700 that the case made under a random name in the scratch root; drop removes it.
-struct Own(PathBuf);
+pub(crate) struct Own(pub(crate) PathBuf);
 
 impl Own {
     /// The stand-ins below this directory get write bits for their group and for other users, so `new`
-    /// panics if another user owns or can write to the scratch root's resolved path or an ancestor
-    /// of it. The case's directory stands under that resolved path.
-    fn new() -> Self {
-        let root = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-        let shared = shared_directories(&root).expect("the scratch lineage reads");
-        assert!(
-            shared.is_empty(),
-            "another user owns or can write {shared:?}; run the tests under a private directory"
-        );
-        Self(fresh(&root, "scratch-support-"))
+    /// makes the case's directory under the scratch root as [`judged`] returns it.
+    pub(crate) fn new() -> Self {
+        Self(fresh(&judged(scratch_root()), "scratch-support-"))
     }
 
     /// `directory` makes `name` below the case's directory and sets its mode to `mode`, whatever the
     /// umask.
-    fn directory(&self, name: &str, mode: u32) -> PathBuf {
+    pub(crate) fn directory(&self, name: &str, mode: u32) -> PathBuf {
         let path = self.0.join(name);
         fs::create_dir(&path).expect("the directory is made");
         fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
@@ -345,6 +461,112 @@ fn narrow_clears_the_write_bits_of_the_directory_a_root_moves_into_between_the_o
         fs::rename(root, other.join("kept")).expect("the root is moved");
     };
     assert_eq!(changed(moved, "other/kept"), [0o775, 0o755, 0o775, 0o755]);
+}
+
+/// The text with which [`judgment`] refuses a lineage whose first shared member is `shared`.
+fn refusal(shared: &Path) -> String {
+    format!(
+        "another user owns or can write {:?}; build under a target directory of your own",
+        [shared]
+    )
+}
+
+/// [`judgment`] reads a directory only behind every directory above it. At the judgment of `top`
+/// the case moves `mid` away and puts a directory that the group can write at its name: the walk
+/// then reads that directory and refuses the root by it. A walk from the leaf up has read `mid`
+/// ahead of `top` and passes the root. The seam is handed the directories from `/` down to `top`,
+/// each once and in that order, and none below the refused one.
+#[test]
+fn the_judgment_reads_each_directory_ahead_of_the_member_below_it() {
+    let own = Own::new();
+    let top = own.directory("top", 0o755);
+    let mid = own.directory("top/mid", 0o755);
+    let leaf = own.directory("top/mid/leaf", 0o755);
+    assert_eq!(judgment(&leaf).as_ref(), Ok(&leaf), "the lineage as made");
+    let mut read = Vec::new();
+    let judged = judgment_between(&leaf, &mut |member| {
+        read.push(member.to_path_buf());
+        if member == top {
+            fs::rename(&mid, own.0.join("kept")).expect("the descendant is moved away");
+            own.directory("top/mid", 0o775);
+            own.directory("top/mid/leaf", 0o755);
+        }
+    });
+    assert_eq!(judged, Err(refusal(&mid)));
+    let mut down: Vec<PathBuf> = top.ancestors().map(Path::to_path_buf).collect();
+    down.reverse();
+    assert_eq!(read, down, "the members read ahead of the refused one");
+}
+
+/// A link judged by its target alone would pass a root whose path leads through a directory that
+/// the walk never read. At the judgment of `top` the case puts a link to a private directory at
+/// the name of `mid`: each member the walk then reads passes, the root resolves below the link's
+/// target, and [`judgment`] refuses a root that no longer resolves to the path it judged.
+#[test]
+fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
+    let own = Own::new();
+    let top = own.directory("top", 0o755);
+    let mid = own.directory("top/mid", 0o755);
+    let leaf = own.directory("top/mid/leaf", 0o755);
+    let other = own.directory("other", 0o755);
+    let elsewhere = own.directory("other/leaf", 0o755);
+    let judged = judgment_between(&leaf, &mut |member| {
+        if member == top {
+            fs::rename(&mid, own.0.join("kept")).expect("the descendant is moved away");
+            symlink(&other, &mid).expect("the link is made");
+        }
+    });
+    let moved = format!(
+        "the scratch root {} resolves to {} behind its judgment",
+        leaf.display(),
+        elsewhere.display()
+    );
+    assert_eq!(judged, Err(moved));
+}
+
+/// [`prepare`] judges the lineage above the root and its holder ahead of any write. Under a
+/// directory that the group can write, a root and a holder of mode 0775 keep their modes behind
+/// the refusal, which names that directory, and a root that is yet to be made is not made. Once
+/// the owner alone can write that directory, the same calls narrow both and make the missing
+/// root.
+#[test]
+fn the_preparation_refuses_a_shared_lineage_ahead_of_any_write() {
+    let own = Own::new();
+    let above = own.directory("above", 0o775);
+    let holder = own.directory("above/holder", 0o775);
+    let root = own.directory("above/holder/root", 0o775);
+    let unmade = above.join("first/second/root");
+    assert_eq!(prepare(&root), Err(refusal(&above)));
+    assert_eq!(
+        (mode(&holder), mode(&root)),
+        (0o775, 0o775),
+        "both modes stand as they were"
+    );
+    assert_eq!(prepare(&unmade), Err(refusal(&above)));
+    assert!(
+        fs::symlink_metadata(above.join("first")).is_err(),
+        "the refused preparation made a directory"
+    );
+    fs::set_permissions(&above, Permissions::from_mode(0o755)).expect("the mode is set");
+    assert_eq!(prepare(&root), Ok(()));
+    assert_eq!(
+        (mode(&above), mode(&holder), mode(&root)),
+        (0o755, 0o755, 0o755)
+    );
+    assert_eq!(prepare(&unmade), Ok(()));
+    assert!(unmade.is_dir(), "the missing root is made");
+}
+
+/// A holder that keeps a write bit behind the clearing is refused by the judgment of the whole
+/// lineage: [`narrowed`] leaves a sticky directory its mode, and the last step of [`prepare`]
+/// names it.
+#[test]
+fn the_preparation_refuses_a_holder_that_the_clearing_leaves_shared() {
+    let own = Own::new();
+    let holder = own.directory("holder", 0o1777);
+    let root = own.directory("holder/root", 0o775);
+    assert_eq!(prepare(&root), Err(refusal(&holder)));
+    assert_eq!((mode(&holder), mode(&root)), (0o1777, 0o755));
 }
 
 const MADE: &str = "KESTRIKE_TOOLS_SCRATCH_ROOT_MADE";
