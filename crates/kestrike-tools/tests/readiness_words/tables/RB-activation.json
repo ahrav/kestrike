@@ -1117,5 +1117,5 @@
   {"case": "a_committed_activation_counts_the_grace_past_the_final_status_of_a_hold_on_a_collided_or_metadata_failed_load",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
-   "in": ["The final status of a bring-up held on a `collided` or `metadata-failed` load, whose entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt, so the bit and the grace read by the statuses the agent kept ahead of it."]}
+   "in": ["The final status of a bring-up held on a `collided` or `metadata-failed` load, whose entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt, so for owned roles with a standby on another host the bit and the grace read by the statuses the agent kept ahead of it or, for a role with none, by the time of the first sync in its current unreported run."]}
 ]}

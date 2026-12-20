@@ -172,8 +172,10 @@ file under such a name, as a staging name.
     receipt of the process's last status to its receipt of the next status of that volume, which replaces it
     (`Received::at`, set in `Agent::receive`; `silent` in `Agent::healthy`). The final status of a bring-up held
     on a `collided` or `metadata-failed` load, whose entry matches the held-load form in the Target proof of
-    [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt, so the bit and
-    the grace read by the statuses the agent kept ahead of it. So after an end that leaves a last
+    [RB-hold-device](RB-hold-device.md) step D1, takes no status row and moves no receipt, so for owned roles
+    with a standby on another host the bit and the grace read by the statuses the agent kept ahead of it or,
+    for a role with none, by the time of the first sync in its current unreported run. So after an end that
+    leaves a last
     status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, the span the 60 s cover runs
     from that last status to the successor's first status, and three times add up to it: the time the ended
     incarnation ran behind its last status, the backoff, and the successor's start time up to its first status
