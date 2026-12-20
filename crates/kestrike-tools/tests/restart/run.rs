@@ -200,7 +200,7 @@ fn with_shell_token(case: &str, variables: &[&str], token: &str) -> Ran {
 pub(crate) fn wrapper_starts_its_role(wrapper: impl FnOnce(&Path) -> String, sentence: &str) {
     let scratch = Removed::new("wrapper");
     let starts = scratch.0.join("it's a \\ \"dir");
-    fs::create_dir(&starts).expect("the directory is made");
+    crate::paths::tests::private_dir(&starts).expect("the directory is made");
     let file = starts.join("stand-in");
     super::executable(&file, &wrapper(&starts));
     let mut command = Command::new(&file);
@@ -281,7 +281,7 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
     let replaced = Start::of(&mut command, "A_START");
     fs::remove_dir_all(&replaced.place).expect("the directory is removed");
-    fs::create_dir(&replaced.place).expect("a directory takes the path");
+    crate::paths::tests::private_dir(&replaced.place).expect("a directory takes the path");
     assert!(
         !replaced.taken(),
         "another directory at the path shows no claim"
@@ -295,7 +295,7 @@ fn a_start_reads_its_token_in_the_directory_it_made() {
     let aside = start.place.with_extension("aside");
     let swap = || {
         fs::rename(&start.place, &aside).expect("the directory is moved aside");
-        fs::create_dir(&start.place).expect("a directory takes the path");
+        crate::paths::tests::private_dir(&start.place).expect("a directory takes the path");
     };
     assert!(
         !start.own.taken_behind(&start.place, &swap),
