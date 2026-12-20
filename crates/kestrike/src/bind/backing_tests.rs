@@ -295,8 +295,16 @@ fn both_gates_refuse_where_the_mount_table_gives_no_single_record_of_a_mount_the
             false,
         ),
         (
-            "two records of the directory's mount",
+            "the record of the directory's mount written twice with the same bytes",
             format!("{real}{root}{own}{own}"),
+            true,
+        ),
+        (
+            "two records of the directory's mount that differ",
+            format!(
+                "{real}{root}{own}{}",
+                record(state_id, "/var/lib/other", &point)
+            ),
             false,
         ),
         (
@@ -448,7 +456,7 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
         )
     };
     let malformed = "the mount table is malformed";
-    let repeated = "the mount table repeats a mount ID";
+    let repeated = "the mount table repeats the mount";
     let omitted = "the mount table omits the mount";
     let rows = [
         (
@@ -632,15 +640,55 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             Err(omitted),
         ),
         (
-            "mounts at and below the root, in a table with two records of the directory's mount",
+            "mounts at and below the root, in a table that writes the record of the directory's mount twice \
+             with the same bytes",
             beside(&own("8:1", "/kestrike").repeat(2)),
+            Ok(false),
+        ),
+        (
+            "mounts at and below the root, in a table with two records of the directory's mount that differ",
+            beside(&format!(
+                "{}{}",
+                own("8:1", "/kestrike"),
+                own("8:1", "/other")
+            )),
             Err(repeated),
         ),
         (
-            "a mount ID that two records below the root carry",
+            "a mount ID outside the gate's lookups that two records below the root carry, on other devices \
+             than the directory's",
             beside(&format!(
                 "{}{}",
                 record_on("0:70", first + 1, "/", &volatile.join("user/1001")),
+                own("8:1", "/kestrike")
+            )),
+            Ok(false),
+        ),
+        (
+            "a mount ID outside the gate's lookups that two records below the root carry, the second on the \
+             directory's device above its place",
+            beside(&format!(
+                "{}{}",
+                record_on("8:1", first + 1, "/", &volatile.join("user/1001")),
+                own("8:1", "/kestrike")
+            )),
+            Ok(true),
+        ),
+        (
+            "mounts at and below the root, in a table that writes the record of the root's mount twice with \
+             the same bytes",
+            beside(&format!(
+                "{}{}",
+                record_of("tmpfs", "0:65", first, "/", &volatile),
+                own("8:1", "/kestrike")
+            )),
+            Ok(false),
+        ),
+        (
+            "mounts at and below the root, in a table with two records of the root's mount that differ",
+            beside(&format!(
+                "{}{}",
+                record_of("tmpfs", "0:65", first, "/other", &volatile),
                 own("8:1", "/kestrike")
             )),
             Err(repeated),

@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -118,11 +119,17 @@ impl<'d> Seen<'d> {
     /// # Errors
     ///
     /// `located` propagates errors from `self.named()`, [`device`], and [`root`]. It also returns `Other` for a
-    /// malformed mount-point escape. It returns `Other` when `table` omits the directory's mount ID and when
-    /// the directory's path lies outside its mount point.
+    /// malformed mount-point escape. It returns `Other` when `table` omits or repeats the directory's mount ID
+    /// and when the directory's path lies outside its mount point.
     fn located(&self, table: &[Mount<'_>]) -> io::Result<((u32, u32), PathBuf)> {
-        let shown = table.iter().find(|record| record.id == self.mount);
-        let shown = shown.ok_or_else(|| io::Error::other("the mount table omits the mount"))?;
+        let mut shown = table.iter().filter(|record| record.id == self.mount);
+        let shown = match (shown.next(), shown.next()) {
+            (Some(shown), None) => shown,
+            (None, _) => return Err(io::Error::other("the mount table omits the mount")),
+            (Some(_), Some(_)) => {
+                return Err(io::Error::other("the mount table repeats the mount"));
+            }
+        };
         let point = unescaped(shown.at).ok_or_else(malformed)?;
         let named = self.named()?;
         let below = named
@@ -133,7 +140,8 @@ impl<'d> Seen<'d> {
 }
 
 /// `backed` tests whether an opened root of `roots` exposes `directory`, through the root's own mount or
-/// through a mount at or below the root's path.
+/// through a mount at or below the root's path. `backed` reads byte-identical lines of the mount table as one
+/// record.
 ///
 /// For a root and a directory on the same device, `backed` tests containment by path when their mount IDs
 /// match and by filesystem location when they differ. A root on another device that is the root of its mount
@@ -151,8 +159,8 @@ impl<'d> Seen<'d> {
 /// `backed` propagates errors from `table()`, from `HeldDirectory::open` (except `NotFound`), from [`device`]
 /// and [`root`], and from [`Seen`] for `directory` and for each opened root. `backed` returns `Other` if the
 /// table ends in a byte other than `\n`, if `records` fails to parse the table, if [`device`] refuses a
-/// record's device or `unescaped` fails to decode a record's root, if two records of the table carry one
-/// mount ID, or if `unescaped` fails to decode a mount point during the scan.
+/// record's device or `unescaped` fails to decode a record's root, or if `unescaped` fails to decode a mount
+/// point during the scan.
 pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<bool> {
     let own = Seen::of(directory)?;
     let mut opened = Vec::with_capacity(roots.len());
@@ -166,20 +174,20 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
     if opened.is_empty() {
         return Ok(false);
     }
-    let table = table()?;
-    if !table.is_empty() && !table.ends_with('\n') {
+    let text = table()?;
+    if !text.is_empty() && !text.ends_with('\n') {
         return Err(malformed());
     }
-    let table: Option<Vec<Mount<'_>>> = records(&table).collect();
-    let table = table.ok_or_else(malformed)?;
+    let parsed: Option<Vec<Mount<'_>>> = records(&text).collect();
+    let parsed = parsed.ok_or_else(malformed)?;
+    let mut lines = HashSet::new();
+    let distinct = text.lines().zip(parsed);
+    let table: Vec<Mount<'_>> = distinct
+        .filter_map(|(line, record)| lines.insert(line).then_some(record))
+        .collect();
     for record in &table {
         device(record)?;
         unescaped(record.root).ok_or_else(malformed)?;
-    }
-    let mut ids: Vec<u64> = table.iter().map(|record| record.id).collect();
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(io::Error::other("the mount table repeats a mount ID"));
     }
     let located = OnceCell::new();
     let own_located = || match located.get() {
