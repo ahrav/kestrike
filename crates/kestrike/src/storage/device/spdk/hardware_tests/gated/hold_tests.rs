@@ -2537,6 +2537,65 @@ fn no_reader_takes_a_trip_record_while_the_mark_s_removal_holds_the_mark_aside()
     }
 }
 
+/// The look for a mark moved aside reads no more of the state directory than a scan of the cell does,
+/// and counts as the cell counts: the directory's two lock files are left out, and the first other
+/// entry past the cell's bound refuses the trip record with the quota's error. Behind a hold whose
+/// publish returned, the whole trip record stands beside no mark. With the cell's bound of other
+/// entries a reader takes it, and takes it still once the two lock files stand beside them, which
+/// holds the filter. One entry more, and a reader refuses: a listing that was cut shows no mark's
+/// absence.
+#[test]
+fn the_look_for_a_mark_moved_aside_is_counted_and_bounded_as_a_scan_of_the_cell_is() {
+    use super::super::cell::commands::LIFECYCLE;
+    use super::super::cell::exercise::{OWNER_LOCK, SCAN_ENTRIES};
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    assert!(kept.is_err(), "the write is kept");
+    assert_eq!(case.stands(), (true, true, 1), "premise: the hold parked");
+    let locks = [LIFECYCLE, OWNER_LOCK];
+    let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+    let others = || {
+        let entries = std::fs::read_dir(&dir).unwrap().map(Result::unwrap);
+        entries.filter(|entry| !lock(entry)).count()
+    };
+    assert_eq!(pending(&dir), Ok(false), "premise: no mark");
+    let stood = others();
+    for filler in stood..SCAN_ENTRIES {
+        std::fs::File::create(dir.join(format!("other.{filler}"))).unwrap();
+    }
+    assert_eq!(
+        others(),
+        SCAN_ENTRIES,
+        "premise: the cell's bound of other entries"
+    );
+    let whole = Trip::standing(&dir).expect("at the bound a reader takes the record");
+    assert!(whole.is_some(), "the whole record");
+    for lock in locks {
+        std::fs::write(dir.join(lock), b"").unwrap();
+    }
+    let all = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(
+        all,
+        SCAN_ENTRIES + 2,
+        "premise: both lock files beside the bound"
+    );
+    let beside = Trip::standing(&dir);
+    assert_eq!(beside, Ok(whole), "the two lock files are not counted");
+    std::fs::File::create(dir.join("one-more")).unwrap();
+    let refused = Trip::standing(&dir).expect_err("one entry past the bound refuses");
+    assert!(refused.contains("(QuotaExceeded)"), "{refused}");
+    assert!(
+        refused.starts_with(&format!("{TRIP} stands and")),
+        "{refused}"
+    );
+    case.stopped();
+}
+
 /// The withdrawal of a trip record acts on the file its hold published, and on no other. Behind a
 /// publish that returned, the removal's unlink of the mark it moved aside fails, and another writer's
 /// file has taken the mark's name: the owner does not park, and withdraws. Where another writer's file

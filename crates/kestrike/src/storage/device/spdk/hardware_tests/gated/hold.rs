@@ -101,8 +101,10 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
-use super::super::cell::commands::told;
-use super::super::cell::exercise::{entered, ordinals, record_name};
+use super::super::cell::commands::{LIFECYCLE, told};
+use super::super::cell::exercise::{
+    OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
+};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
@@ -908,7 +910,8 @@ impl Trip {
     /// # Errors
     ///
     /// The reason, as [`Trip::stated`], and for a trip record beside an entry at the mark's name,
-    /// beside the mark moved aside, or beside a name or a directory that does not read: a publish
+    /// beside the mark moved aside, beside a name or a directory that does not read, or in a
+    /// directory of more entries than the cell's scans admit ([`moved_aside`]): a publish
     /// that is not shown as confirmed is taken as pending.
     pub(crate) fn confirmed(
         dir: &Path,
@@ -940,8 +943,9 @@ impl Trip {
             }
             Err(why) => {
                 return Err(format!(
-                    "{TRIP} stands and the state directory does not list ({why}), so no entry of \
-                     {PENDING} moved aside is ruled out: its publish is not shown as confirmed"
+                    "{TRIP} stands and the state directory does not list whole ({why}), so no \
+                     entry of {PENDING} moved aside is ruled out: its publish is not shown as \
+                     confirmed"
                 ));
             }
         }
@@ -963,15 +967,28 @@ pub(crate) const PENDING: &str = "cell-trip-pending";
 const ASIDE: &str = ".aside";
 
 /// `moved_aside` is the name of an entry of `dir` that is the pending mark moved aside by a removal
-/// of any process ([`ASIDE`]), or `None` where `dir` holds none. The whole name of the mark is matched
-/// ahead of the point, so the trip record's own entry moved aside is none.
+/// of any process ([`ASIDE`]), or `None` where a whole listing of `dir` holds none. The whole name of
+/// the mark is matched ahead of the point, so the trip record's own entry moved aside is none.
+///
+/// The listing is counted as the cell counts a scan of the state directory: the directory's two lock
+/// files are left out, and the walk ends with the quota's error at the first counted entry past
+/// [`SCAN_ENTRIES`] ([`budgeted`]). So the look reads no more of a directory than a scan of the cell
+/// does. The cell's own filter of the lock files is private to its file, and no file of the cell
+/// changes here, so the filter is restated from the two names the cell gives.
 ///
 /// # Errors
 ///
-/// The kind of the error, where the directory does not list.
+/// The kind of the error, where the directory does not list, an entry does not read, or the
+/// directory holds more counted entries than the cell's scans admit (`QuotaExceeded`). A listing that
+/// was cut is none that shows no mark.
 fn moved_aside(dir: &Path) -> Result<Option<String>, String> {
     let kind = |error: io::Error| format!("{:?}", error.kind());
-    for entry in std::fs::read_dir(dir).map_err(kind)? {
+    let locks = [LIFECYCLE, OWNER_LOCK];
+    let counted = std::fs::read_dir(dir).map_err(kind)?.filter(|entry| {
+        let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+        !entry.as_ref().is_ok_and(lock)
+    });
+    for entry in budgeted(counted, SCAN_ENTRIES) {
         let name = entry.map_err(kind)?.file_name();
         let pid = name.to_str().and_then(|name| {
             let behind = name.strip_prefix(PENDING)?.strip_prefix('.')?;
