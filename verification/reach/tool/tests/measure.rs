@@ -3277,9 +3277,20 @@ enum Report {
     Twice,
 }
 
+/// `NEXT` pairs each stand-in command with a fixture path, one pair for each start of
+/// [`HOLDS`].
+const NEXT: [(&str, &str); 3] = [
+    ("printf '%s\\n' \"$REACH_FIXTURE/bin/campaign\"", "state"),
+    (":", "went-on"),
+    (
+        ": > \"$REACH_FIXTURE/scratch/violations.txt\" && : > \"$REACH_FIXTURE/scratch/merge.list\"",
+        "scratch/export.json",
+    ),
+];
+
 /// The stand-in copies each byte it reads from descriptor 3 to `named` and creates `drained`
 /// when its read from descriptor 3 reaches EOF.
-fn stand_in(report: Report) -> String {
+fn stand_in(leaves: &str, report: Report) -> String {
     let report = match report {
         Report::Line(digits) => {
             format!("printf '{digits}\\n' >&4\n  exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\"")
@@ -3292,7 +3303,7 @@ fn stand_in(report: Report) -> String {
             .to_owned(),
     };
     format!(
-        "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {report}\n  \
+        "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  {report}\n  \
          : > \"$REACH_FIXTURE/drained\"\n  exit 0"
     )
 }
@@ -3302,21 +3313,22 @@ fn stand_in(report: Report) -> String {
 /// one diagnostic per failed check.
 fn signalled(closed: bool) -> Vec<String> {
     let mut legs = Vec::new();
-    for hold in HOLDS {
+    for (hold, next) in HOLDS.into_iter().zip(NEXT) {
         for signal in SIGNALS {
-            legs.push((hold, signal, Report::Line(125)));
-            legs.push((hold, signal, Report::Line(0)));
+            legs.push((hold, next, signal, Report::Line(125)));
+            legs.push((hold, next, signal, Report::Line(0)));
             if !closed {
-                legs.push((hold, signal, Report::Twice));
+                legs.push((hold, next, signal, Report::Twice));
             }
         }
-        legs.push((hold, SIGNALS[0], Report::Line(7)));
-        legs.push((hold, SIGNALS[0], Report::Silent));
+        legs.push((hold, next, SIGNALS[0], Report::Line(7)));
+        legs.push((hold, next, SIGNALS[0], Report::Silent));
     }
     let mut wrong = Vec::new();
-    for ((word, test, next), (name, _, signal), report) in legs {
+    for ((word, test, _), (leaves, next), (name, _, signal), report) in legs {
         let mut host = Host::new(&format!("answered-{word}-{name}"));
-        host.ahead_where(test, &stand_in(report));
+        host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+        host.ahead_where(test, &stand_in(leaves, report));
         let ahead = match (closed, report) {
             (true, _) => "exec {stop}>&- ",
             (false, Report::Silent) => "[[ -n $status ]]",
