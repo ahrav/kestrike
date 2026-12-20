@@ -5666,6 +5666,12 @@ fn refused_ahead(scratch: &Scratch, held: bool, refusal: &str, row: &str) {
     );
     let unwritten = |&byte: &u8| byte == 0xA5;
     assert!(rig.media.borrow()[..prefix].iter().all(unwritten), "{row}");
+    assert_eq!(
+        owner::remove_store(dir),
+        Err(Cut::new(refusal)),
+        "{row}: the cleanup behind the writes refuses the same directory in the same words"
+    );
+    assert_eq!(standing(dir), before, "{row}: behind the cleanup's refusal");
 }
 
 /// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name beside a live store, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device.
@@ -5701,6 +5707,39 @@ fn a_zeroing_refuses_ahead_of_every_change_while_the_retirement_marker_names_the
             held,
             refused,
             "a marker that names the kept store",
+        );
+    }
+}
+
+/// The admission ahead refuses what the cleanup refuses and no more. A store at the kept name that no keep marker
+/// names, beside a live store, passes the cleanup and passes ahead: the zeroing runs to its end, retires the owner
+/// file, zeroes the device's prefix and removes the live store, and the store at the kept name keeps its record.
+#[test]
+fn a_zeroing_beside_a_kept_store_that_no_keep_marker_names_runs_to_its_end_and_leaves_that_store() {
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let prefix = shape().prefix().unwrap() as usize;
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        store_at(&kept, b"a store no keep moved aside");
+        rig.media.borrow_mut()[..prefix].fill(0xA5);
+        state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+        let zeroed = match held {
+            true => owner::zero_held(&mut rig, &scratch.anchored(), &shape(), &mut || Ok(())),
+            false => zero(&mut rig, dir, &shape()),
+        };
+        assert_eq!(zeroed, Ok(()), "held {held}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "held {held}");
+        assert!(!store.exists(), "held {held}: the live store is removed");
+        let zero = |&byte: &u8| byte == 0;
+        assert!(rig.media.borrow()[..prefix].iter().all(zero), "held {held}");
+        assert_eq!(
+            std::fs::read(kept.join("watermark")).unwrap(),
+            b"a store no keep moved aside",
+            "held {held}"
         );
     }
 }
