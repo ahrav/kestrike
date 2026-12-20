@@ -467,6 +467,7 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     Ok(receipt.token())
 }

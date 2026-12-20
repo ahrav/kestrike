@@ -45,7 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::Phase;
+use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, admits,
     bound as bound_instance, end_binds,
@@ -58,7 +58,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::evidence::ListedVolumeState;
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::pending;
+use crate::failover::zone_loop::plan::{marked, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
@@ -109,10 +109,11 @@ pub(crate) struct Fencing {
     sent: BTreeMap<InstanceId, u64>,
     bar_due: bool,
     origin: u64,
+    inherited: bool,
 }
 
 impl Fencing {
-    fn of(witness: &Displacement, made_us: u64) -> Self {
+    fn of(witness: &Displacement, made_us: u64, inherited: bool) -> Self {
         Self {
             witness: witness.clone(),
             from_us: None,
@@ -121,6 +122,7 @@ impl Fencing {
             sent: BTreeMap::new(),
             bar_due: false,
             origin: made_us,
+            inherited,
         }
     }
 
@@ -134,7 +136,7 @@ impl Fencing {
         self.witness == *witness
     }
 
-    fn renewed(&self, witness: &Displacement, made_us: u64) -> Self {
+    fn renewed(&self, witness: &Displacement, made_us: u64, inherited: bool) -> Self {
         let attempt = |held: &Displacement| (held.request(), held.attempt(), held.volume());
         match attempt(&self.witness) == attempt(witness) {
             true => Self {
@@ -142,7 +144,7 @@ impl Fencing {
                 kept: None,
                 ..self.clone()
             },
-            false => Self::of(witness, made_us),
+            false => Self::of(witness, made_us, inherited),
         }
     }
 
@@ -779,15 +781,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let floor = tick.started_us.saturating_add(tick_us);
         let at = tick.surveyed_us;
         let made = at.saturating_add(tick_us);
+        let inherited = records(tick.view, shard).is_some_and(|held| marked(held).is_some());
         let fencing = self
             .fences
             .entry(shard)
-            .or_insert_with(|| Fencing::of(witness, made));
+            .or_insert_with(|| Fencing::of(witness, made, inherited));
         if !fencing.fences(witness) {
             let moved = fencing.witness.shard_version() != witness.shard_version();
-            *fencing = fencing.renewed(witness, made);
+            *fencing = fencing.renewed(witness, made, inherited);
             if moved {
-                fencing.origin = fencing.origin.max(at.max(floor));
+                fencing.origin = fencing.origin.max(made.max(floor));
             }
         }
         let overdue = fencing.overdue(floor, fence_us, at);
@@ -1004,18 +1007,70 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let tick_us = self.bounds.config().tick_us;
         let floor = tick.started_us.saturating_add(tick_us);
         let made = tick.surveyed_us.saturating_add(tick_us);
+        let inherited = marked(held).is_some();
         let fencing = self
             .fences
             .entry(shard)
-            .or_insert_with(|| Fencing::of(&witness, made));
+            .or_insert_with(|| Fencing::of(&witness, made, inherited));
         fencing.reach(tick.surveyed_us.max(floor));
     }
 
     pub(super) fn fence_barred(&mut self, witness: &Displacement) {
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
-            *fencing = fencing.renewed(witness, fencing.origin);
+            *fencing = fencing.renewed(witness, fencing.origin, fencing.inherited);
             fencing.bar_due = false;
         }
+    }
+
+    pub(super) fn fence_own(&self, request: Request, attempt: u32) -> bool {
+        let fencing = self.fences.get(&request.shard);
+        let fencing = fencing.filter(|fencing| {
+            (fencing.witness.request(), fencing.witness.attempt()) == (request, attempt)
+        });
+        fencing.is_some_and(|fencing| !fencing.sent.is_empty() || fencing.inherited)
+    }
+
+    pub(super) fn fence_detached(&self, shard: Shard, held: &ShardRecords) -> bool {
+        match self
+            .fences
+            .get(&shard)
+            .filter(|fencing| fencing.stands(held))
+        {
+            Some(fencing) => !fencing.sent.is_empty() || fencing.inherited,
+            None => marked(held).is_some(),
+        }
+    }
+
+    pub(super) fn loss_kept(
+        &self,
+        tick: &Tick<'_>,
+        shard: Shard,
+        held: &ShardRecords,
+        needed: u32,
+    ) -> bool {
+        let fencing = self
+            .fences
+            .get(&shard)
+            .filter(|fencing| fencing.stands(held));
+        let Some(fencing) = fencing.filter(|fencing| !fencing.sent.is_empty()) else {
+            return false;
+        };
+        marked(held).is_some_and(|mark| {
+            mark.volume == fencing.witness.volume()
+                && mark.streak >= needed
+                && mark.origin_us <= fencing.origin
+                && mark.origin_us <= tick.surveyed_us
+        })
+    }
+
+    pub(super) fn fence_mark(&self, tick: &Tick<'_>, shard: Shard) -> Option<FenceMark> {
+        let fencing = self.fences.get(&shard)?;
+        let held = records(tick.view, shard)?;
+        Some(FenceMark {
+            volume: fencing.witness.volume(),
+            streak: held.judgement.streak,
+            origin_us: fencing.origin,
+        })
     }
 
     pub(super) fn fence_waited(&mut self, tick: &Tick<'_>, shard: Shard) {

@@ -675,7 +675,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::Receipt,
-            one(crate::failover::loss::RECEIPT_VERSION.into()),
+            (
+                crate::failover::loss::RECEIPT_VERSION.into(),
+                crate::failover::loss::RECEIPT_FENCE_VERSION.into(),
+            ),
         ),
         (Family::HostRecord, one(crate::failover::record::VERSION)),
         (
