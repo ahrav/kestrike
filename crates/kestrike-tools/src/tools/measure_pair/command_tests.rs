@@ -1,11 +1,13 @@
 //! The cases of the command on fixture files: the lines of each form, the sealed rows, the
 //! members, the record and the inputs the command does not take.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::rc::Rc;
 
 use sha2::{Digest as _, Sha256};
 
@@ -14,7 +16,7 @@ use super::super::fixtures::{
     member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::created;
+use super::{created, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1666,6 +1668,66 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     }
     let entry = fs::symlink_metadata(desk.path("record.json")).expect_err("no entry is made");
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+}
+
+/// One file behind both of a run's streams: it takes bytes until it holds its room of them
+/// and refuses every write behind that, as a file at its size limit does.
+#[derive(Clone)]
+struct Shared(Rc<RefCell<(Vec<u8>, usize)>>);
+
+impl Write for Shared {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let (held, room) = &mut *self.0.borrow_mut();
+        let taken = bytes.len().min(*room - held.len());
+        if taken == 0 && !bytes.is_empty() {
+            return Err(io::Error::other("no room"));
+        }
+        held.extend_from_slice(bytes.get(..taken).unwrap_or_default());
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The command writes a driver's file's notes, then its lines, then the observation: standard
+/// error holds the notes and behind them the observation's lines, each once, and standard
+/// output the lines. Where one file of a bounded size stands behind both streams and has room
+/// for the notes and the lines alone, the lines stand whole and the exit status is the
+/// run's: no byte of the observation takes their room.
+///
+/// The case rejects a command that writes the observation ahead of the lines, and one that
+/// writes no observation or writes it ahead of the notes.
+#[test]
+fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
+    let desk = Desk::new();
+    let (mut ended, observed) = desk.observed(&driver());
+    ended.err.push("measure-pair: a note".to_owned());
+    let lined = |lines: &[String]| -> String {
+        let lines = lines.iter().map(|line| format!("{line}\n"));
+        lines.collect()
+    };
+    let (notes, reading) = (lined(&ended.err), lined(&observed));
+    assert!(!reading.is_empty() && !ended.out.is_empty());
+
+    let (mut err, mut out) = (Vec::new(), Vec::new());
+    let code = written(&ended, &observed, &mut err, || Ok(&mut out));
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    assert_eq!(
+        (code, text(err), text(out)),
+        (0, format!("{notes}{reading}"), ended.out.clone())
+    );
+
+    let room = notes.len() + ended.out.len();
+    let file = Shared(Rc::new(RefCell::new((Vec::new(), room))));
+    let code = written(&ended, &observed, &mut file.clone(), || Ok(file.clone()));
+    let held = file.0.borrow().0.clone();
+    assert_eq!(
+        (code, text(held)),
+        (0, format!("{notes}{}", ended.out)),
+        "the lines stand whole"
+    );
 }
 
 /// The plan that `measure-drive plan` prints for [`WORKLOAD`] and the run `fixture`, the name

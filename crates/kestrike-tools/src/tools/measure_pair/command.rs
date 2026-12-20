@@ -3,7 +3,8 @@
 //! [`observed`] gives a run's ending, its exit status with the text of its two streams, and
 //! beside it the lines of the run's observation, and writes none of them, so a refused input
 //! holds no line by construction; [`run`] writes them, the observation on standard error
-//! behind the ending's own lines. The one file [`observed`] writes is the record of
+//! behind the ending's own lines and behind the lines of standard output. The one file
+//! [`observed`] writes is the record of
 //! `--record`, which it creates new once the input is taken, ahead of its return, so a second
 //! call with the same words meets the entry and is refused.
 
@@ -77,6 +78,8 @@ size among the steady fills one line gives their count and the median, the 99th 
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
 ahead of the offer and does not isolate the copy. The observation enters no target, no noise
 reading and no row's computation, and no line, note, exit status or record member reads it.
+The command writes it behind the lines of standard output, so that its bytes take no room of
+theirs where the two streams are one file.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -232,20 +235,38 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (ended, observed) = observed(args);
-    for line in ended.err.iter().chain(&observed) {
+    let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    written(&ended, &observed, &mut err, out)
+}
+
+/// Writes an ending and the observation beside it, and returns the run's exit status: the
+/// ending's lines for standard error on `err`, then its text for standard output on the
+/// stream that `out` opens, then the observation's lines on `err`. The observation so stands
+/// behind the ending's own lines on standard error and behind the lines on standard output:
+/// where the two streams are one file under a size limit, no byte of the observation takes
+/// the room of a line. A write on `err` that fails is passed over. A text for standard output
+/// that is not written whole gives one more line on `err` and the status 3, in place of the
+/// ending's.
+fn written<Out: Write>(
+    ended: &Ended,
+    observed: &[String],
+    err: &mut impl Write,
+    out: impl FnOnce() -> io::Result<Out>,
+) -> u8 {
+    for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
-    if ended.out.is_empty() {
-        return ended.code;
+    let mut code = ended.code;
+    if !ended.out.is_empty()
+        && let Err(error) = out().and_then(|mut out| out.write_all(ended.out.as_bytes()))
+    {
+        let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
+        code = 3;
     }
-    let out = io::stdout().as_fd().try_clone_to_owned();
-    match out.and_then(|out| File::from(out).write_all(ended.out.as_bytes())) {
-        Ok(()) => ended.code,
-        Err(error) => {
-            let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
-            3
-        }
+    for line in observed {
+        let _ = writeln!(err, "{line}");
     }
+    code
 }
 
 /// The ending of a run and, apart from it, the lines of the observation of a driver's file,
