@@ -41,7 +41,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED};
+use super::lab::{DONE, FAILED, Lab, REFUSED, shown};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -1113,10 +1113,21 @@ fn invoked_with(
     identity: Option<(&str, &str)>,
     metadata: &dyn Metadata,
 ) -> (Option<u8>, String, String) {
+    let given = || identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned()));
+    invoked_by(words, host, &given, metadata)
+}
+
+/// As [`invoked_with`], with `identity` as the read of the host's instance and boot itself.
+fn invoked_by(
+    words: &[&str],
+    host: &Host,
+    identity: &dyn Fn() -> Option<(String, String)>,
+    metadata: &dyn Metadata,
+) -> (Option<u8>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host,
-        identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
+        identity,
         metadata,
         out: &mut out,
         err: &mut err,
@@ -1475,12 +1486,14 @@ fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() 
 
 /// `init` takes the host's instance and boot from the read its invocation gives and reads neither file
 /// itself. On a host whose two files hold the mappings' own text, which the plain reader reads, an invocation
-/// whose read gives none, as the reader the binder stamps by does where a mount covers either file, fails
+/// with the read the process's own invocation selects ([`shown`]), the reader the binder stamps by, fails
 /// with status 1 ahead of the owner lock, with the line of an identity that cannot be read, and publishes
-/// nothing: a start reads past no cover either, so an assignment signed for the covered text is one it would
+/// nothing: that reader takes neither file of this host for the kernel's text, as it takes none that a mount
+/// covers, and a start reads past no cover either, so an assignment signed for such a text is one it would
 /// not find its host in. Over the same directories an invocation whose read gives the pair writes the three
-/// files. The process's own invocation gives the reader the binder stamps by and no other: the module's
-/// text calls `shown_instance_and_boot` once, in that invocation, and names the plain reader nowhere. That a
+/// files, and takes that read once. The process's own invocation takes its read from the same constructor
+/// and no other: the module's text calls `shown_instance_and_boot` once, in that constructor, names the
+/// plain reader nowhere, and builds the invocation's read from the constructor. That a
 /// mount over either file makes that reader give none is shown by the kernel crate's cases of
 /// `shown_instance_and_boot` under a cover and by no case of this binary, which cannot make the mounts that
 /// reader admits.
@@ -1495,19 +1508,26 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     let (host, trees) = identity_host(Some(identity));
     // The two files' text is the mappings' own: a reader that reads past a cover takes it.
     let named = (INSTANCE.to_owned(), BOOT.to_owned());
-    assert_eq!(host.instance_and_boot(), Some(named));
+    assert_eq!(host.instance_and_boot(), Some(named.clone()));
     assert_eq!(
-        invoked_with(&words, &host, None, &Reader(Some(ZONE))),
-        (Some(FAILED), String::new(), unread.to_owned())
+        invoked_by(&words, &host, &shown(&host), &Reader(Some(ZONE))),
+        (Some(FAILED), String::new(), unread.to_owned()),
+        "the read the process's own invocation selects"
     );
     assert_eq!(snapshot([&files, &state]), before, "nothing is published");
     let wrote =
         "init: the principal key file written, the host key written, the assignment written\n";
+    let reads = std::cell::Cell::new(0);
+    let given = || {
+        reads.set(reads.get() + 1);
+        Some(named.clone())
+    };
     assert_eq!(
-        invoked_with(&words, &host, Some(identity), &Reader(Some(ZONE))),
+        invoked_by(&words, &host, &given, &Reader(Some(ZONE))),
         (Some(DONE), wrote.to_owned(), String::new()),
         "the read gives the pair"
     );
+    assert_eq!(reads.get(), 1, "`init` reads the host's identity once");
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
@@ -1515,7 +1535,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");
-    let given = "identity: &|| host.shown_instance_and_boot(),";
+    let given = "identity: &shown(&host),";
     assert!(invocation.contains(given), "{invocation}");
     let count = |reader: &str| module.matches(reader).count();
     assert_eq!(count("shown_instance_and_boot("), 1, "one call");
