@@ -270,7 +270,7 @@ other failures, even when standard error is closed or full.
 
 ## Adding a tool
 
-Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python, and [the no-Python rule](#the-no-python-rule) says what every tree is held to and where.
+Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python and names its exception, the driver and the check of a performance contract, and [the no-Python rule](#the-no-python-rule) says what every tree is held to and where.
 
 A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/tools/` and
 `crates/kestrike-tools/tests/` whenever Cargo runs it and declares a module for each tool and case entry,
