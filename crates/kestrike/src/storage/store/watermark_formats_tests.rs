@@ -1131,6 +1131,47 @@ fn a_log_file_of_another_user_is_not_private() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A load and a reload look up the user the log runs as ahead of the log's open. A lookup that fails with `ENOENT`
+/// over an intact format 3 file returns as kind `Other` with the lookup's error as its cause; the file keeps its
+/// bytes and its inode, and loads its marks once the lookup passes. A load of a path that names no file returns
+/// `NotFound`, the kind that states a lost log.
+#[test]
+fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file() {
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-lookup", 0o700);
+    let path = directory.join("mark");
+    let expected = watermark(&committed());
+    put(&path, V3);
+    let file = inode(&path);
+    let outcomes = ["load", "reload"].map(|call| {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        super::OWNER_ERRNO.set(Some(libc::ENOENT));
+        let failed = match call {
+            "load" => log.load(),
+            _ => log.reload(),
+        };
+        assert_eq!(super::OWNER_ERRNO.take(), None, "{call}: the lookup ran");
+        let failed = failed.map(|_| ()).map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            let errno = system.and_then(std::io::Error::raw_os_error);
+            (error.kind(), errno)
+        });
+        let stands = std::fs::read(&path).unwrap() == V3 && inode(&path) == file;
+        let loaded = log.load().map_err(|error| error.kind());
+        (call, failed, stands, loaded.as_ref() == Ok(&expected))
+    });
+    // Each call: its error's kind with the errno of its cause, whether the file keeps its bytes and its inode, and
+    // whether the next load returns the marks.
+    let lookup = Err((std::io::ErrorKind::Other, Some(libc::ENOENT)));
+    let held = [("load", lookup, true, true), ("reload", lookup, true, true)];
+    assert_eq!(outcomes, held);
+    std::fs::remove_file(&path).unwrap();
+    let lost = FileLog::new(path).unwrap().load();
+    let lost = lost.map_err(|error| error.kind());
+    assert_eq!(lost, Err(std::io::ErrorKind::NotFound), "a lost log");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A whole record replaces whatever file its path names at its rename: the look at the record's name that a
 /// converting reload asks of the writer is that reload's alone. A record over a path that another writer's file
 /// took while the record staged its own, and one over a path renamed aside in the same window, return `Ok` and

@@ -768,7 +768,7 @@ impl FileLog {
                 ),
             )
         };
-        let owner = std::fs::metadata("/proc/self")?.uid();
+        let owner = owner()?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
         let file = held.regular(&self.name, false).map_err(refused)?;
         let bytes =
@@ -879,7 +879,7 @@ impl WatermarkLog for FileLog {
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
     fn load(&self) -> io::Result<Watermark> {
-        let owner = std::fs::metadata("/proc/self")?.uid();
+        let owner = owner()?;
         let bytes =
             crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
@@ -936,10 +936,12 @@ impl WatermarkLog for FileLog {
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
     /// place, returns as kind `Other`; a path that names another file than the one written, which the writer's own
     /// look behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
-    /// other error of the record returns as the writer gave it.
+    /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
+    /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
+    /// cause.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
-        let owner = std::fs::metadata("/proc/self")?.uid();
+        let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
         let meta = file.metadata()?;
         if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
@@ -1048,6 +1050,32 @@ fn names(path: &Path, file: &File) -> io::Result<bool> {
 
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
+    static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The user the log runs as, the owner of `/proc/self`, which [`private`] holds a log file's owner to.
+///
+/// # Errors
+///
+/// The lookup's error. A load's and a reload's `NotFound` and `InvalidData` state the log's own contents, so a
+/// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
+fn owner() -> io::Result<u32> {
+    let unread = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
+        _ => error,
+    };
+    #[cfg(test)]
+    if let Some(errno) = OWNER_ERRNO.take() {
+        return Err(unread(io::Error::from_raw_os_error(errno)));
+    }
+    std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid())
+        .map_err(unread)
 }
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
