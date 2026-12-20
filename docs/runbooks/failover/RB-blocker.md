@@ -1263,9 +1263,15 @@ The code tells a volume of another format from a damaged one by the root pair:
   reading of the shard's row stands. A debt of the volume counts the entry as its host's listing of the volume
   (`Debt::counted` in `failover/zone_loop/plan.rs`). Every other reader reads the entry as it reads no entry of
   the held process. The host agent latches the final status and keeps the status row it held for the volume, so
-  the host's health bit turns when it turns for a hold that hands over no final status: at the next incarnation's
-  first status, which carries the exit label `held`, or once the last status ahead of the hold is
-  `RESTART_GRACE_US` old (HOST-HEALTH in `host/agent.rs`); while the latch stands, the entry is the volume's one
+  the host's health bit reads the process by the statuses the agent kept ahead of the final one: it turns at the
+  next incarnation's first status, which carries the exit label `held`, or once the agent's last receipt of a
+  status of the volume is `RESTART_GRACE_US` old, or once its role has had no status for that long (HOST-HEALTH in
+  `host/agent.rs`). The final status takes the status cell from a status of its incarnation that the agent had yet
+  to take, where with no final status the agent takes that status. In that order the bit turns at another instant
+  than for a hold that hands over no final status: earlier where the grace counts from an earlier receipt, a
+  predecessor's included, or from the role's run with no status; later, by up to the grace less the take's delay,
+  where the replaced status carried the exit label `held`; and only at the next incarnation's first status where
+  the status the agent kept reads `parked` or `closing`. While the latch stands, the entry is the volume's one
   entry in each report. The planner reads the entry as no device hold, so the shard's row and the deploy gate's
   view name no `DeviceFailureHold` for it, and beside another attached host's device hold it leaves the owner
   unresolved, as an absent entry does (`device_hold` and DEVICE-HOLD-GUARD in `failover/zone_loop/plan.rs`). The

@@ -2430,8 +2430,9 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
 /// nothing unread, and nothing installed, since the load ended ahead of its commit. Every report the agent seals
 /// after it holds that one
 /// entry at the renewed tenure and counts the owned role without a producer. The shipped alarm rows `load-refused`,
-/// `load-refused-clock` and `retention-damage` fire on no such entry. The host's health bit turns unhealthy at the
-/// restart grace, the instant it has for a hold that hands over no final status.
+/// `load-refused-clock` and `retention-damage` fire on no such entry. The agent took the incarnation's `Starting`
+/// status ahead of the hold, so the host's health bit turns unhealthy one restart grace behind that take, as it
+/// does in this order for a hold that hands over no final status.
 #[test]
 fn a_bring_up_held_on_a_collided_or_metadata_failed_load_hands_over_its_decided_account() {
     use crate::failover::report::alarm_tests::fired_on_entries;

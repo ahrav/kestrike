@@ -94,13 +94,21 @@
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
 //!   HOST-HEALTH reads its process held.
-//!   One final status latches and changes nothing else: that of a bring-up held on a warm load that ended `collided`
-//!   or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It replaces no status row and ends no unreported
+//!   One final status takes no status row: that of a bring-up held on a warm load that ended `collided` or
+//!   `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and latches by the
+//!   rule above, which replaces or clears its volume's latch. It replaces no status row and ends no unreported
 //!   run of its role, and a sync keeps no row for its latch, so HOST-HEALTH reads the volume's process by the
-//!   statuses the agent held before it and the health bit turns when it turns for a hold that hands over no final
-//!   status: at the successor's first status, which carries the exit label `held`, or by silence at the restart
-//!   grace. While that latch stands, a fresh row of its volume seals no entry, so the latched entry is the volume's
-//!   one entry in each report, as it is behind every other final held status.
+//!   statuses the agent kept ahead of it: the health bit turns at the successor's first status, which carries the
+//!   exit label `held`, or by silence, one restart grace behind the agent's last receipt of a status of the
+//!   volume, a predecessor's included, or behind the start of the role's unreported run where it kept none. The
+//!   final status takes the cell from a status of its incarnation that the agent had yet to take, where with no
+//!   final status the agent takes that status. In that order the bit turns at another instant than for a hold
+//!   that hands over no final status: earlier where silence dates from an earlier receipt or from the unreported
+//!   run; later, by up to the grace less the take's delay, where the lost status carried the exit label `held`;
+//!   and only at the successor's first status where the row the agent kept reads `Parked` or `Closing`, which
+//!   silence never turns. While that latch stands, a fresh row of its volume seals no entry, so the latched
+//!   entry is the volume's one entry in each report, as it is behind every other final held status: the report's
+//!   codec refuses a second entry of one volume, and the writer would seal no report that held both.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -879,9 +887,9 @@ impl Agent {
                     }
                 }
             }
-            // The final status of a hold on a collided or metadata-failed load is latched above and stops here: the
-            // volume's row and its role's unreported run stay as they stood, so HOST-HEALTH dates the process as it
-            // does where no final status arrives.
+            // The final status of a hold on a collided or metadata-failed load stops here, behind `latch`: the
+            // volume's row and its role's unreported run stay as they stood, so HOST-HEALTH dates the process by
+            // the statuses the agent kept before it.
             if Self::unrefused_hold(status) {
                 continue;
             }
