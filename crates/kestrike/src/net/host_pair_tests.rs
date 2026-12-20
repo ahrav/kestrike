@@ -19,7 +19,10 @@
 //! `KESTRIKE_CLIENT` the client's index among the owner's peers (0 by
 //! default); at an owner, `KESTRIKE_PEER` lists its clients' ENI
 //! addresses, comma-separated, in index order. Start the owner, which serves
-//! for `KESTRIKE_SERVE_SECONDS` (600 by default), then the client:
+//! for `KESTRIKE_SERVE_SECONDS` (600 by default), then the client. At an
+//! owner, `KESTRIKE_OWNER_KEYS` sets the count of objects its storage holds
+//! at once; without it the storage holds the fixture's eight keys in eight
+//! object slots, of which maintenance keeps one free:
 //!
 //! ```text
 //! sudo KESTRIKE_MAPPINGS=/var/lib/kestrike/owner-1/mappings KESTRIKE_PEER=<client ENI IPv4> \
@@ -108,12 +111,13 @@ use crate::sim::round::{Act, Actor, round};
 use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
 use crate::storage::owner_fixture::{
-    SimControl, TestPlatform, arena_on, hardware_storage_on, heap_storage_on,
-    heap_storage_with_metadata_on, reserve,
+    HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
+    hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
+    publish, reserve, residents,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, QuiesceStatus,
-    SpdkDisk, TickConfig, Volume, WorkBudget,
+    BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, Maintained, NodeMask, PoolKind,
+    QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -194,6 +198,69 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
     );
 }
 
+/// The storage of the owner's start. `room` is the word
+/// `KESTRIKE_OWNER_KEYS`, the count of objects the storage holds at once;
+/// with no word the storage is the fixture's, of eight keys and eight object
+/// slots, of which maintenance keeps one free.
+fn owner_storage(room: Option<usize>) -> Storage<TestPlatform> {
+    match room {
+        Some(keys) => hardware_storage_holding(RAW, BODY_CAP, PUT_METADATA, keys),
+        None => hardware_storage_on(RAW, BODY_CAP, PUT_METADATA),
+    }
+}
+
+/// The owner's storage with its room set to twelve holds twelve objects at
+/// once, through a maintenance pass. The twelve are what one run of a client
+/// program's words holds beside the owner's own records: the owner's four
+/// records, a fill set of four whose two largest bodies are 200,000 and
+/// 241,011 bytes, three puts of 30,000 bytes and the put key's object. Each is
+/// published through a simulated device, with the fill service the owner's
+/// poll gives a publication. One maintenance call then runs its headroom
+/// stage to its end and evicts nothing, every key is still found, and the
+/// storage counts twelve residents.
+#[test]
+fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
+    let storage = owner_storage(Some(12));
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
+    let mut device = device_shaped(&storage, &buffers, 8, 128 << 10, capacity as u64);
+    let fill = [8_192, 15_743, 200_000, 241_011].map(|body| (body, 48));
+    let held = [
+        &RECORDS[..],
+        &fill[..],
+        &[(30_000, 48); 3],
+        &[(PUT_BODY, PUT_METADATA)],
+    ]
+    .concat();
+    for (n, &(body, metadata)) in held.iter().enumerate() {
+        let bytes = payload(metadata + body, n as u64);
+        publish(&storage, &mut device, &key(n as u8 + 1), metadata, &bytes);
+        storage
+            .service_fills(
+                crate::index::ShardIndex(0),
+                2,
+                &mut WorkBudget::new(1 << 12),
+            )
+            .unwrap();
+    }
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20));
+    assert!(
+        matches!(maintained, Ok(Maintained::Open(report)) if report.headroom.done),
+        "the maintenance call ran its headroom stage to its end"
+    );
+    assert_eq!(
+        storage.maintain_totals().evicted,
+        0,
+        "maintenance kept its free slot without an eviction"
+    );
+    let mut reader = storage.register().unwrap();
+    for name in 1..=held.len() as u8 {
+        let found = reader.lookup(&key(name), 4, &mut WorkBudget::new(1 << 16));
+        assert!(found.is_ok(), "key {name} is held");
+    }
+    assert_eq!(residents(&storage), 12);
+}
+
 /// The owner attaches its volume's controller and its ENA port to one
 /// registration, verifies it, passes the storage canary and starts the port;
 /// it publishes every record through the volume, writes the PUT a granted
@@ -215,6 +282,12 @@ fn the_owner_serves_the_volume() {
     let authority = crate::soak::tenure_authority(lock);
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
+    let room: Option<usize> = std::env::var("KESTRIKE_OWNER_KEYS")
+        .ok()
+        .map(|text| text.parse().unwrap());
+    if let Some(keys) = room {
+        eprintln!("owner room: {keys} keys");
+    }
     // SAFETY: reads this thread's CPU.
     let core = unsafe { libc::sched_getcpu() };
     eprintln!(
@@ -236,7 +309,13 @@ fn the_owner_serves_the_volume() {
         supervisor,
         &mut controller,
         |dataplane, controller| {
-            serve_the_volume(dataplane, controller, authority, seconds, clients.len())
+            serve_the_volume(
+                dataplane,
+                controller,
+                authority,
+                (seconds, room),
+                clients.len(),
+            )
         },
     );
 }
@@ -328,14 +407,15 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 }
 
 /// The body of [`the_owner_serves_the_volume`] over the started `dataplane`,
-/// with the driver `controller` attached: it serves `clients` clients for
-/// `seconds`, closes, drains, shuts down and disables the controller, gives
-/// the driver back to `controller` and returns the port.
+/// with the driver `controller` attached: over a storage of `room` it serves
+/// `clients` clients for `seconds`, closes, drains, shuts down and disables
+/// the controller, gives the driver back to `controller` and returns the
+/// port.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
     authority: crate::storage::ServingAuthority,
-    seconds: u64,
+    (seconds, room): (u64, Option<usize>),
     clients: usize,
 ) -> EnaPort<'e> {
     let Dataplane {
@@ -347,7 +427,7 @@ fn serve_the_volume<'e>(
     } = dataplane;
     let disk = controller.disk.take().expect("the stage attached it");
     let allowances = burst.port().allowances();
-    let storage = hardware_storage_on(RAW, BODY_CAP, PUT_METADATA);
+    let storage = owner_storage(room);
     let mut volume = Volume::attach(
         &storage,
         arena,
