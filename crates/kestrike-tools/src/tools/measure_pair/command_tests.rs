@@ -2,9 +2,10 @@
 //! members, the record and the inputs the command does not take.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
@@ -1488,12 +1489,13 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
 }
 
 /// A record whose write fails leaves no entry and removes none: the record's bytes stand in a
-/// file that has no name until they are written whole, so the failed call leaves the record's
-/// directory as it found it and the same path is free for the next run. An entry that stands
-/// at the path is refused and read back unchanged.
+/// file that has no name until they are written whole, so the directory lists what it listed
+/// while the bytes stand and behind the failed call, and the same path is free for the next
+/// run. An entry that stands at the path is refused and read back unchanged.
 ///
-/// The case rejects a command that creates the record's entry ahead of its write, and one
-/// whose link replaces an entry.
+/// The case rejects a command that creates the record's entry ahead of its write, one that
+/// writes into a file of another name and removes it on the failure, and one whose link
+/// replaces an entry.
 #[test]
 fn a_record_that_is_not_written_whole_leaves_no_entry() {
     let desk = Desk::new();
@@ -1506,20 +1508,22 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         names
     };
     let before = entries();
-    let failed = created(&path, |file| {
+    let partial = |file: &mut File| {
         file.write_all(b"{\"form\"")?;
-        let entry = fs::symlink_metadata(&path).expect_err("the record has no name yet");
-        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+        assert_eq!(entries(), before, "the bytes stand under no name");
         Err(io::Error::other("no room"))
-    });
+    };
+    let failed = created(&path, partial, File::sync_all);
     let reason = failed.expect_err("the write failed");
     assert!(
         reason.ends_with("the record is not written: no room"),
         "{reason}"
     );
     assert_eq!(entries(), before, "the directory holds what it held");
-    created(&path, |file| file.write_all(b"{}\n")).expect("the path is free again");
-    let stands = created(&path, |file| file.write_all(b"another")).expect_err("an entry stands");
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    created(&path, whole, File::sync_all).expect("the path is free again");
+    let other = |file: &mut File| file.write_all(b"another");
+    let stands = created(&path, other, File::sync_all).expect_err("an entry stands");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(stands.ends_with(refused), "{stands}");
     assert_eq!(
@@ -1530,30 +1534,138 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
 
 /// A record's write that fails or ends touches no file that another program put at the
 /// record's path meanwhile. Where a file is put there inside a write that then fails, the
-/// file stays as it is and the refusal names the write's cause alone; where it is put there
-/// inside a write that ends, the link is refused, since it replaces nothing, and the file
-/// stays as it is.
+/// file stays as it is and the refusal names the write's cause alone; where it is put at a
+/// path that was free, inside a write that ends, the link is refused, since it replaces
+/// nothing, and the file stays as it is.
+///
+/// The second half rejects a command that reads the path for an entry as it starts and
+/// publishes by a call that replaces.
 #[test]
 fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     let desk = Desk::new();
     let path = desk.path("record.json");
-    let failed = created(&path, |file| {
+    let failed = |file: &mut File| {
         file.write_all(b"{\"form\"")?;
         fs::write(&path, "another")?;
         Err(io::Error::other("no room"))
-    });
-    let reason = failed.expect_err("the write failed");
+    };
+    let reason = created(&path, failed, File::sync_all).expect_err("the write failed");
     assert!(
         reason.ends_with("the record is not written: no room"),
         "{reason}"
     );
-    let other = || fs::read_to_string(&path).expect("the other file stands");
-    assert_eq!(other(), "another");
+    let other = |path: &Path| fs::read_to_string(path).expect("the other file stands");
+    assert_eq!(other(&path), "another");
 
-    let raced = created(&path, |file| file.write_all(b"{}\n")).expect_err("the link is refused");
+    let free = desk.path("free.json");
+    let ended = |file: &mut File| {
+        file.write_all(b"{}\n")?;
+        fs::write(&free, "another")
+    };
+    let raced = created(&free, ended, File::sync_all).expect_err("the link is refused");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(raced.ends_with(refused), "{raced}");
-    assert_eq!(other(), "another");
+    assert_eq!(other(&free), "another");
+}
+
+/// The sync of the record's file is a step of the publication, between the write and the
+/// link: where it fails, the record is not written, with the sync's cause, and the directory
+/// holds what it held.
+///
+/// The case rejects a publication that links behind a sync it does not read, and one that
+/// runs no sync.
+#[test]
+fn a_record_whose_sync_fails_leaves_no_entry() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let listed = || {
+        fs::read_dir(desk.path(""))
+            .expect("the directory lists")
+            .count()
+    };
+    let before = listed();
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let unsynced = |_: &File| Err(io::Error::other("no sync"));
+    let reason = created(&path, whole, unsynced).expect_err("the sync failed");
+    assert!(
+        reason.ends_with("the record is not written: no sync"),
+        "{reason}"
+    );
+    assert_eq!(listed(), before, "the directory holds what it held");
+}
+
+/// The record's directory is read from its path once: where the directory is moved aside
+/// inside the write and another is set at its name, the record stands in the directory that
+/// was opened, and the other holds nothing.
+///
+/// The case rejects a link that reads the record's whole path again behind the write.
+#[test]
+fn a_record_stands_in_the_directory_that_was_opened_for_it() {
+    let desk = Desk::new();
+    let (run, aside) = (desk.path("run"), desk.path("aside"));
+    fs::create_dir(&run).expect("the run's directory is made");
+    let moved = |file: &mut File| {
+        file.write_all(b"{}\n")?;
+        fs::rename(&run, &aside)?;
+        fs::create_dir(&run)
+    };
+    created(&run.join("record.json"), moved, File::sync_all).expect("the record is linked");
+    let record = fs::read_to_string(aside.join("record.json"));
+    assert_eq!(
+        record.expect("the record stands where it was opened"),
+        "{}\n"
+    );
+    let other = fs::read_dir(&run).expect("the other directory lists");
+    assert_eq!(other.count(), 0, "the other directory holds nothing");
+}
+
+/// The link names the record's file through the descriptors of the calling thread: a thread
+/// that holds a descriptor table of its own, apart from the one its process's first thread
+/// holds, publishes the bytes it wrote.
+///
+/// The case rejects a link through the descriptors of the process's first thread, where the
+/// file's number is free or names another file.
+#[test]
+fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let to = path.clone();
+    let apart = std::thread::spawn(move || {
+        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
+        // copy of the descriptor table, which ends with the thread.
+        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+        assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+        let whole = |file: &mut File| file.write_all(b"{\"form\": 2}\n");
+        created(&to, whole, File::sync_all)
+    });
+    let linked = apart.join().expect("the thread ends");
+    assert_eq!(linked, Ok(()));
+    let record = fs::read_to_string(&path).expect("the record stands");
+    assert_eq!(record, "{\"form\": 2}\n");
+}
+
+/// A record's path whose directory holds no entry is refused with the system's text of the
+/// directory's open, and a path that names a directory, by a slash at its end or by `..`, is
+/// refused as one: neither leaves an entry.
+///
+/// The case rejects a publication that takes the last name of a path behind a slash as the
+/// record's name.
+#[test]
+fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
+    let desk = Desk::new();
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let absent = created(&desk.path("absent/record.json"), whole, File::sync_all);
+    let absent = absent.expect_err("the directory holds no entry");
+    let unopened = "the record is not written: No such file or directory (os error 2)";
+    assert!(absent.ends_with(unopened), "{absent}");
+    for name in ["record.json/", "..", "record.json/.."] {
+        let refused = created(&desk.path(name), whole, File::sync_all);
+        let refused = refused.expect_err("the path names a directory");
+        let directory = "the record is not written: is a directory";
+        assert!(refused.ends_with(directory), "{name}: {refused}");
+    }
+    let entry = fs::symlink_metadata(desk.path("record.json")).expect_err("no entry is made");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
 
 /// The plan that `measure-drive plan` prints for [`WORKLOAD`] and the run `fixture`, the name

@@ -3,9 +3,9 @@
 //! gate's form, in a child with SIGXFSZ unblocked at its default action and both streams on
 //! pipes. The limited arm sets the child's soft file size limit to `LIMIT` bytes, fewer than the
 //! record holds: the tool's entry has caught SIGXFSZ, so the record's write returns `EFBIG`, and
-//! the command removes the entry it created and exits 1 with no line and the record's
-//! diagnostic. The control arm keeps the test process's soft file size limit: the command exits
-//! 0 with its four lines, and the record stands with more than `LIMIT` bytes.
+//! the command, which makes no entry ahead of a record written whole, exits 1 with no line and
+//! the record's diagnostic. The control arm keeps the test process's soft file size limit: the
+//! command exits 0 with its four lines, and the record stands with more than `LIMIT` bytes.
 //!
 //! A second case gives the child standard output opened for append on a file already at the
 //! child's soft file size limit, which the record stays under: the record is written whole, the
@@ -14,6 +14,9 @@
 //! A third case runs the two commands that create a file of a run, `measure-drive dry` and
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
 //! and the record hold no permission bit outside 0644.
+//!
+//! A fourth case starts the command in a scratch working directory with a record of one name:
+//! the record stands in that directory.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -142,7 +145,7 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
     assert_eq!(
         entry.kind(),
         std::io::ErrorKind::NotFound,
-        "the entry of a record not written is removed: {entry}"
+        "a record not written leaves no entry: {entry}"
     );
 
     let (output, record) = ran(&scratch.0, "control.json", None);
@@ -162,6 +165,38 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
     let written = fs::read_to_string(&record).expect("the control arm's record reads");
     let longer = u64::try_from(written.len()).expect("a length") > LIMIT;
     assert!(longer, "the record holds more bytes than the limit");
+    assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
+    assert!(written.ends_with("}\n"), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// A record named by one name lies in the command's working directory: started in the scratch
+/// directory with `--record bare.json`, the command exits 0 and the record stands there, one
+/// JSON object on one line.
+///
+/// The case rejects a command that opens the directory of a path of one name as the empty
+/// path.
+#[test]
+fn a_record_of_one_name_stands_in_the_working_directory() {
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
+    fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
+    fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
+    let mut command = Command::new(BINARY);
+    command
+        .current_dir(&scratch.0)
+        .arg(tree())
+        .args(["measure-pair", "lines", "--workload", "workload.json"])
+        .args(["--samples", "samples.jsonl", "--record", "bare.json"]);
+    started(&mut command, libc::SIG_DFL, None);
+    let output = bounded(command, WITHIN);
+    let status = output.status;
+    assert_eq!(
+        (status.signal(), status.code()),
+        (None, Some(0)),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = fs::read_to_string(scratch.0.join("bare.json")).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
