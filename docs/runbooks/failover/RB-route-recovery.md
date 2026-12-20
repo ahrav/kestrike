@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device`, or RB-blocker's step 3 sent an owner entry with `entries.metadata` `unloadable` to this guide's row for a refused load. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{evidence_store}`, with a search by key and the three writes step C1's records rest on: a write that creates a record only where none stands under its key, a write that adds an item to a record and changes no other item of it, and a write that changes a record only where the condition its writer states on the record holds; where the operator file does not state each of the three, step C1 keeps no C1 record and each execution escalates on its own. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. The read of the held bring-up's line and of its join to the refusing owner's run, which [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) names: `TBD - BLOCKS EXECUTION`. The record that binds the firing of a `load-refused` or `load-refused-clock` alarm to its report, which step G1 looks up, and its access: `TBD - BLOCKS EXECUTION`. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}`; for an escalation of step C1 that returns no reference at either send: `TBD - BLOCKS EXECUTION` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `load-refused-clock`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row reads (an observation with no alarm); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `load-refused-clock`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row of this guide reads (an observation with no alarm of this guide; `metadata-unsupported` tickets `unsupported` in phase `recovering` or `withdrawn` and names RB-blocker); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -145,7 +145,9 @@ retain both root slots (on an atomic area the whole root area, the device's firs
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
-No row reads this label, `foreign-format`, `format-mismatch` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
+`metadata-unsupported` (ticket) reads this label in phase `recovering` or `withdrawn` and names
+[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) directly. No row reads it in another
+phase, and no row reads `foreign-format`, `format-mismatch` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
 an owner's entry carries beside `entries.metadata` `unloadable`, and beside `open` on an attach that opened cold behind the cold fallback's drop, until that drop's record is retired or replaced (`Owner::report_entry_at` in `net/owner.rs`).
 An entry that reads
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
@@ -163,7 +165,8 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
 `RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to
 [the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
-entry that reads `unsupported` in another phase classes the shard `recovering` or `withdrawn` and fires no row;
+entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`,
+where `shard-blocked` does not count it, and `metadata-unsupported` tickets it;
 open RB-blocker at step 1 the same way.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
