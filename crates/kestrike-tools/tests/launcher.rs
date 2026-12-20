@@ -361,8 +361,9 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// control (`set -m`) makes the sleeper a job in a process group of its own. The job keeps the
 /// leader's standard input, and a row puts in the place of `@REST@` the redirections that take from
 /// the job each output stream it is not to hold. The leader writes the sleeper's id to the file `$1`
-/// names and ends with status 0. A sleeper that no case ends runs for a minute.
-const LEAVER: &str = r#"set -m; sleep 60 @REST@ & echo "$!" > "$1""#;
+/// names and ends with status 0. Under `set -C` that write makes the file and fails where an entry
+/// stands at the name, a link among them. A sleeper that no case ends runs for a minute.
+const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
 
 /// What one `waitid` call reads of a child that the calling thread started. The call neither blocks
 /// nor takes the child's status, so a later wait reads what it would have read without the call.
