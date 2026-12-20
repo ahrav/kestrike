@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 75 |
+| Revision | 76 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -890,9 +890,16 @@ parked, held or faulted, as the list below states, so neither row fires on such 
 deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
 predecessor's exit label on every status, the serving duties publish it
 and the host agent seals it. `owner-ended-fault` reads the label and no phase, so where a starter runs a
-successor behind a faulted incarnation, the row fires once for that successor's tenure while it serves. That
-ticket reports a fault that a rerun cured, and step M1's Deviation ends it where the entry reads `serving`; it
-is no alarm for a bring-up that keeps faulting, whose own entry no code of this tree publishes.
+successor behind a faulted incarnation, the row fires on the first report that carries the successor's entry.
+The row reads no tenure: it fires once on a run of consecutive reports of the host whose owner entry for the shard
+and the volume reads the label. A report of the host that omits the entry, or carries it under another role or
+with another exit label or none, ends the run, so the label on a later report of the same tenure fires the row
+again, and that second ticket reports the same fault. The entry of a second successor that reads the label on
+the report behind the first successor's last continues the run and raises nothing more, so a later
+`entries.tenure` under the label on the reports of an open ticket is a second fault that the row did not
+ticket. A ticket of the row on a serving entry reports a fault that a rerun cured, and step M1's Deviation ends
+it where the entry reads `serving`; it is no alarm for a bring-up that keeps faulting, whose own entry no code
+of this tree publishes.
 The section rests on the root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on
 this tree), on the sealed root's encoding `SECTORED` beside it (`0x8005`), and on the root area of `failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes
 any of them changes what step M1 reads.
@@ -1735,10 +1742,17 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `health` does not read `healthy`: the Precondition does not hold, and where it reads `unhealthy` the health bit
   already reads as step T2's stop would turn it ([a held owner on a live host](#a-held-owner-on-a-live-host));
   take no step T2, keep the ticket open, and take this step again once `health` reads `healthy` with the count
-  still flat. A read was answered with an error: the owner answers, so this is no stall of this procedure and
-  no idle owner; record the answers, escalate to `{escalation_owner}` and stop, and step T2 does not run. No
-  read for the shard was outstanding inside the span, or every read was answered with no error and none
-  completed, as a miss answers: the owner is idle or answers; diagnose no stall and keep the ticket open.
+  still flat. The stamps do not establish a span, at the first take or at a repeat: the two reports that bound
+  it, the baseline report and the firing report, or at a repeat the latest report and the sixth report before
+  it, carry different `writer.boot`; their stamps lie a whole `report_period_us` or more closer together than
+  their writer sequences allow; or two successive reports of the span carry one `sealed_at_us`, as a backward
+  step of the writer host's clock leaves them. No idle diagnosis is made on such a span; record the stamps, the
+  sequences and the boots, escalate to `{escalation_owner}` and stop, and step T2 does not run. A read was
+  answered with an error: the owner answers,
+  so this is no stall of this procedure and no idle owner; record the answers, escalate to `{escalation_owner}`
+  and stop, and step T2 does not run. No read for the shard was outstanding inside the span, or every read was
+  answered with no error, completed or not, as a miss answers and completes none: the owner is idle or answers;
+  diagnose no stall and keep the ticket open.
   `owner-stalled` fires once on a flat run and raises nothing more while that run lasts, until the count rises,
   the tenure changes, or a report outside the row's filter or with no count ends it. So repeat this step at each
   later report of the tenure, over the last `{stall_window}` that ends at that report, until the run ends; where
@@ -1755,8 +1769,9 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `health` reads `healthy` again and, as the third, on a return from step T2, each taken again at the next
   report where the Action says so; otherwise none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the report entries over the span with the baseline report's and the firing report's
-  `sealed_at_us`; the client-side read of the reads for the shard that were outstanding inside it, with those
+- **Evidence:** the report entries over the span with each report's `writer.boot`, writer sequence and
+  `sealed_at_us`; the client-side read of
+  the reads for the shard that were outstanding inside it, with those
   left unanswered and the answers of the others; the owner-side read of the process's `pending`, `io` and
   `completions`; each take's counts with its time; and each repeat of the step.
 

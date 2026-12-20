@@ -19,10 +19,11 @@ use serde_json::{Value, json};
 use super::controls::Step;
 use super::{
     Deltas, Kind, PINNED, accepted, catalog, controls, evaluate, fired, fired_on_entries,
-    report_rows_fired, report_rows_firing, row, with_value,
+    firing_times, report, report_rows_fired, report_rows_firing, row, with_value,
 };
 use crate::failover::report::{Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
 use crate::failover::serving::State;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 /// The five rows, in catalog order, each with the procedure it opens, the route class its ticket takes, its window
 /// in reports and the basis of that number. The ownership route guide lists the first row among the rows that
@@ -269,4 +270,49 @@ fn each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis() 
         }
         assert_eq!(row["basis"], json!({"window.reports": basis}), "{id}");
     }
+}
+
+/// `owner-ended-fault` reads no tenure: its series is the writer host, the shard and the volume, its condition
+/// `in` holds on one report, and it reads a missing value as quiet. So it fires once on a run of consecutive
+/// reports whose entry reads the label: three reports of one successor fire on the first alone. A report that
+/// omits the entry, an entry with no label and an entry with another label each end the run, and the label fires
+/// again on the report behind. A second successor's label on the next report continues the run and fires
+/// nothing. The firings expected here are written from that rule. A row that keyed its series by the tenure
+/// would fire twice on the two successors, and one that held its latch across an omitted entry would fire once
+/// where the case expects two.
+#[test]
+fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
+    let fault = row(&catalog(), "owner-ended-fault");
+    assert_eq!(fault["missing"], "quiet");
+    let successor = |epoch: u32, ended: Option<Ended>| {
+        report(VolumeEntry {
+            ended,
+            phase: Some(Phase::Serving),
+            tenure: Some((
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(epoch).unwrap(),
+            )),
+            ..controls::owner()
+        })
+    };
+    let labelled = |epoch: u32| successor(epoch, Some(Ended::Fault));
+    let held = vec![labelled(2); 3];
+    let (on, at) = firing_times(&fault, &held);
+    assert_eq!(on, [at[0]], "one run of one tenure");
+    let mut omitted = held;
+    let Step::Report { entries, .. } = &mut omitted[1] else {
+        panic!("a report");
+    };
+    entries.clear();
+    let (on, at) = firing_times(&fault, &omitted);
+    assert_eq!(on, [at[0], at[2]], "an omitted entry ends the run");
+    let unlabelled = [labelled(2), successor(2, None), labelled(2)];
+    let (on, at) = firing_times(&fault, &unlabelled);
+    assert_eq!(on, [at[0], at[2]], "an entry with no label ends the run");
+    let behind = [labelled(2), labelled(4)];
+    let (on, at) = firing_times(&fault, &behind);
+    assert_eq!(on, [at[0]], "a second tenure continues the run");
+    let apart = [labelled(2), successor(4, Some(Ended::Rerun)), labelled(6)];
+    let (on, at) = firing_times(&fault, &apart);
+    assert_eq!(on, [at[0], at[2]], "another label ends the run");
 }

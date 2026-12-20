@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -321,10 +321,21 @@ file under such a name, as a staging name.
   that parked, held or faulted ships on no tree. None of the three fires in a deployment until a build seals its
   entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
-  `owner-ended-fault`, which reads the label and no phase, fires once for the tenure of a successor that serves
-  behind a faulted incarnation. That firing reports a fault a rerun cured; it is no alarm for a bring-up that keeps
+  `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
+  successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of
+  consecutive reports of the host whose owner entry for the shard and the volume reads the label, fires again
+  behind a report that omits the entry or carries it under another role or with another exit label or none, and
+  raises nothing more for a second successor whose entry reads the label on the next report, which continues the
+  run ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A firing on a serving
+  successor's entry reports a fault a rerun cured; it is no alarm for a bring-up that keeps
   faulting, whose own entry no code of this tree publishes, and that state keeps the gate closed until a build
-  seals that entry.
+  seals that entry. A row opens its procedure only where the alarm evaluator the deployment runs evaluates it.
+  `owner-stalled` is the one row under the condition `flat`, which a reader of the catalog's conditions as they
+  stood before it does not hold, and the catalog's `version` reads 1 with and without the condition, so the
+  version tells no such reader apart. Confirm that the evaluator the deployment runs loads the catalog the change
+  ships, fires `owner-stalled` on the row's control, a served count that stays flat for six consecutive reports
+  of one tenure behind a baseline report, and stays silent on its clean twin, where the count rises on the
+  report that would fill the six.
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
   whose entry the build that runs on the deployment's owner hosts behind the change publishes and seals, the
@@ -332,6 +343,8 @@ file under such a name, as a staging name.
   monitor, that opens its procedure. The stall row names its window with a value, six consecutive reports of one
   tenure, and the operator file's `{stall_window}` states that window for the zone as six times its configured
   `report_period_us`. Each zone's `silent_periods` reads 6, and its `report_period_us` is longer than `STALE_US`.
+  The alarm evaluator the deployment runs loads the catalog the change ships, and it fires `owner-stalled` on
+  the row's control and stays silent on its clean twin, or a named monitor reads the stalled owner.
 - **Timeout:** none.
 - **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
   no alarm row and no named monitor, or the stall row names no window: the gate stays closed. A row reads an
@@ -342,12 +355,19 @@ file under such a name, as a staging name.
   report period at or below `STALE_US`: the window's terms do not hold for that zone, and the gate stays closed
   for it until the window is ruled again for it or a named monitor reads the state. The operator file states no
   `{stall_window}` for a zone, or another span than six times its configured `report_period_us`: the gate stays
-  closed.
+  closed. The alarm evaluator the deployment runs refuses the catalog the change ships: it evaluates no row of
+  it, no state named above has an alarm there, and the gate stays closed until that evaluator loads the catalog.
+  That evaluator loads the catalog and raises nothing on the row's control, as a reader that skips a condition
+  it does not hold does, or fires on its clean twin: the row does not read the stalled owner there as the
+  catalog states it, and the gate stays closed until that evaluator fires the row on its control and stays
+  silent on its clean twin, or a named monitor reads the state.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the revised runbooks; for each state named above, the id of its alarm row with the function that
   publishes the entry in the row's state and the one that seals it, in the build each owner host runs behind the
   change, or the name and definition of its monitor;
+  the build of the alarm evaluator the deployment runs, with the SHA-256 of the catalog it loaded, its firing of
+  `owner-stalled` on the row's control and its silence on the clean twin;
   the publishers read for an entry of `unsupported` in phase `starting`, `standby` or `closing`, with what each
   can publish; the stall row's window with its basis as the Action states it: six reports, an assumed number
   ruled in the owner's place, with no measured span; and for each zone its `silent_periods` and
