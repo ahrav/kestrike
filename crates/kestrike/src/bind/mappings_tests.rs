@@ -1502,3 +1502,63 @@ fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_recor
     assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
     assert_eq!(left, (Some(b"the written record".to_vec()), false));
 }
+
+/// The file of the sample owner with a network interface, byte for byte, at format 4. A key that is renamed,
+/// moved, added or dropped changes this text, and so does a value written in another form. The last assertion
+/// ties the text to [`MAPPINGS_VERSION`](super::MAPPINGS_VERSION): a change of the format's number fails here
+/// until the text of that format stands in its place.
+#[test]
+fn the_sample_record_s_file_is_one_fixed_text_at_its_format() {
+    const TEXT: &str = concat!(
+        "format=4\n",
+        "instance=i-0123456789abcdef0\n",
+        "boot=6f2a9a1c-0000-4000-8000-000000000001\n",
+        "wc.kernel=6.1.0-wc\n",
+        "wc.config_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        "wc.patch=wc-1\n",
+        "wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "nvme.volume=vol-0123456789abcdef0\n",
+        "nvme.bdf=0000:00:1f.0\n",
+        "nvme.nsid=1\n",
+        "nvme.sector_size=512\n",
+        "nvme.capacity=68719476736\n",
+        "nvme.original_driver=nvme\n",
+        "nvme.original_override=\n",
+        "nvme.kind=ebs\n",
+        "nvme.serial=vol0123456789abcdef0\n",
+        "nvme.pci=1d0f:8061\n",
+        "eni.id=eni-0123456789abcdef0\n",
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.subnet=subnet-0123\n",
+        "eni.cidr=10.0.1.0/24\n",
+        "eni.device_number=1\n",
+        "eni.network_card=0\n",
+        "eni.netdev=ens6\n",
+        "eni.bdf=0000:00:06.0\n",
+        "eni.original_driver=ena\n",
+        "eni.original_override=\n",
+        "eni.mtu=9001\n",
+        "eni.up=1\n",
+        "eni.addresses=10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute\n",
+        "eni.routes=10.0.1.0/24 proto kernel scope link src 10.0.1.5;10.9.0.0/16 via 10.0.1.1\n",
+        "eni.next_hops=10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01\n",
+    );
+    let dir = scratch("fixed-text");
+    let path = dir.join("mappings");
+    let mut record = sample(None);
+    record.eni = Some(eni(2));
+    record.write(&path).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    fs::write(&path, TEXT).unwrap();
+    let read = Mappings::read(&path);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(written, TEXT, "the writer's text");
+    assert_eq!(read.ok(), Some(record), "the reader's record of the text");
+    assert_eq!(
+        TEXT.lines().next(),
+        Some(format!("format={}", super::MAPPINGS_VERSION).as_str()),
+        "the text's format is this build's"
+    );
+}
