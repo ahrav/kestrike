@@ -80,8 +80,10 @@ impl Break {
 }
 
 const STATUS_ROAD: &str = "\
-the operator's evaluator takes a reader built from the status contract of the build that seals the new schema, \
-beside its reader for the schema the running reconciler seals, ahead of that build's first start, and \
+ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
+schema that executable seals, built from the status contract of its build, beside its reader for the schema the \
+running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
+that executable, and \
 keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 

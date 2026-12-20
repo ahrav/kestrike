@@ -102,13 +102,18 @@ tick, no build of the fleet reads one, and its reader is the operators' evaluato
 of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
 the gate admits a rollback, and a wave, between this build and a build that seals status schema 2, in either
 direction, and step 1 compares no status. The status schema's steps from 1 to 2 and from 2 to 3 are recorded
-breaks, each with no reader of both sides, and their migration is the evaluator's: before a reconciler that
-seals another schema starts in a zone, the evaluator holds a reader built from that build's contract beside its
+breaks, each with no reader of both sides, and their migration is the evaluator's: before the first start of a
+reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
+the status contract of its build, beside its
 reader for the schema the running service seals, and it keeps the earlier reader until no reconciler seals its
 schema and no status sealed in it waits for collection, the `status.sealed` that an ended or failed run left in
 its state directory among them, on a step up of the schema and on a return to the earlier one alike
-([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)).
+([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). The check ahead of a
+first start is the default of every such start, a zone whose running schema is unread, a zone with no running
+service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
+equal, the executable's read from that executable.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes that check its own and
 leaves the status row of an artifact built while the status was a family out of its comparison of a listed set
 with that artifact, so the format comparison record holds that row as left out and step 1 reads no mismatch in
 it.

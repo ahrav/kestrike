@@ -518,16 +518,21 @@ accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
 accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
-the pages among them, as each row's `missing` member states. Before you
-start another build on a reconciler host, compare the `schema` of that
-build's contract with the schema the running service seals, read from the
-running invocation's line as the paragraph above states. Where they
-differ, or where the running schema is unread, see first that the evaluator
-holds a reader for the schema the new build seals, built from that build's
-contract, beside its reader for the schema the running service seals
+the pages among them, as each row's `missing` member states. Before the
+first start of a reconciler executable in a zone, read the schema that
+executable seals from that executable and see that the evaluator holds a
+reader for it, built from the status contract of that executable's build,
+beside its reader for the schema the running service seals
 ([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes this a check ahead of the start and holds the start until the
-reader is shown). The
+reader is shown). The check is the default of every such start: it covers
+a zone whose running schema is unread, a zone with no running service, a
+stopped unit among them, and a zone's first reconciler start. It is
+waived only where both schemas are read and equal: the schema read from
+that executable and the schema the running service seals, read from the
+running invocation's line as the paragraph above states. The `schema` of
+a checkout's `status_contract.json` is no read of the schema an
+executable seals. The
 evaluator keeps the earlier reader until no reconciler seals its schema
 and no status sealed in it waits for collection, the `status.sealed` that
 an ended or failed run left in its state directory among them, on a step
