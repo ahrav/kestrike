@@ -697,8 +697,9 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
 /// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
-/// writes, in a table of the source's slot count, through the atomic writer, which renames only where the path
-/// still names the file the reload read; it refuses when the path then names another file than the one it wrote,
+/// writes, in a table of the source's slot count, through the atomic writer, which renames only where its look at
+/// the path, behind the new file's sync, finds the file the reload read, and replaces a file put at the path
+/// between that look and the rename; it refuses when the path then names another file than the one it wrote,
 /// and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs
 /// its data once, and at most one new mark takes the next free slot, so a crash during the raise leaves each
 /// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
@@ -858,10 +859,11 @@ impl WatermarkLog for FileLog {
     /// replaced, as by any record.
     ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
-    /// lost log, a path that names another file. The record's refusals keep to that. One over the record's own
-    /// staging entry or its directory, with the format 3 file in place, returns as kind `Other`, whatever kind
-    /// the writer gave it; a path that names another file than the one written, which the writer's own look
-    /// behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached.
+    /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
+    /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
+    /// place, returns as kind `Other`; a path that names another file than the one written, which the writer's own
+    /// look behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
+    /// other error of the record returns as the writer gave it.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
