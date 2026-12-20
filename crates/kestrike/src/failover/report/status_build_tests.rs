@@ -164,6 +164,17 @@ fn build_fed(
     bounds: &Bounds,
     now_us: u64,
 ) -> ZonePart {
+    build_classed(hosts, shards, memory, bounds, now_us).0
+}
+
+/// The part [`build_fed`] builds, beside the class `Builder::shard` returned for each of `shards`, in their order.
+fn build_classed(
+    hosts: &[(&HostView, bool)],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    memory: &mut Memory,
+    bounds: &Bounds,
+    now_us: u64,
+) -> (ZonePart, Vec<Class>) {
     let mut status = zone_status(shards.iter().map(|(row, _)| *row).collect());
     let views: Vec<HostView> = hosts.iter().map(|(view, _)| (*view).clone()).collect();
     status.verdicts = Some(VerdictCounts::of(&views));
@@ -176,14 +187,37 @@ fn build_fed(
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
-    for (row, records) in shards {
-        builder.shard(row, records.as_ref(), false);
-    }
-    builder.finish()
+    let classes = (shards.iter())
+        .map(|(row, records)| builder.shard(row, records.as_ref(), false))
+        .collect();
+    (builder.finish(), classes)
 }
 
 fn wide() -> Bounds {
     Bounds::new(8, 2, 100, 10, 20, 5).unwrap()
+}
+
+/// A survey state of shard 1 and its owner's accepted entries, beside the class they give.
+type ServingClass = (ShardState, Vec<(Host, VolumeEntry)>, Class);
+
+/// The table of serving classes, under a live owner whose report is fresh.
+fn serving_classes() -> [ServingClass; 7] {
+    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
+    let recovering = owner_entry(1, |e| {
+        e.serving = None;
+        e.phase = Some(Phase::Recovering);
+    });
+    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let serving = owner_entry(1, |_| {});
+    [
+        (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
+        (ShardState::Protected, vec![recovering], Class::Recovering),
+        (ShardState::Protected, vec![held], Class::Blocked),
+        (ShardState::Protected, vec![], Class::Silent),
+        (ShardState::Initial, vec![], Class::Fresh),
+        (ShardState::ReplacementHeld, vec![], Class::Cold),
+        (ShardState::VolumeImpaired, vec![serving], Class::Blocked),
+    ]
 }
 
 /// ONE-CLASSIFICATION: each survey state and owner entry gives its class. An owner entry that reads `unloadable`
@@ -213,22 +247,7 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
         class(ShardState::Protected, vec![owner_entry(1, |_| {})]),
         (Class::Served, vec![])
     );
-    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
-    let recovering = owner_entry(1, |e| {
-        e.serving = None;
-        e.phase = Some(Phase::Recovering);
-    });
-    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
-    let serving = owner_entry(1, |_| {});
-    for (state, entries, expected) in [
-        (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
-        (ShardState::Protected, vec![recovering], Class::Recovering),
-        (ShardState::Protected, vec![held], Class::Blocked),
-        (ShardState::Protected, vec![], Class::Silent),
-        (ShardState::Initial, vec![], Class::Fresh),
-        (ShardState::ReplacementHeld, vec![], Class::Cold),
-        (ShardState::VolumeImpaired, vec![serving], Class::Blocked),
-    ] {
+    for (state, entries, expected) in serving_classes() {
         assert_eq!(class(state, entries).0, expected, "{state:?}");
     }
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
@@ -259,6 +278,115 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
     ] {
         assert_eq!(class(ShardState::Protected, entries).0, expected);
     }
+}
+
+/// The class `Builder::shard` returns for a row is the class it counted for the row into the part's `classes`: over
+/// the table of serving classes and a served row, which the builder reads with their records, and for two rows
+/// with no records, which return ahead of the record counts: an unread row, and a shard with no record, whose
+/// class `Fresh` differs from the class a shard without records falls back to.
+#[test]
+fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
+    let host = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let served = (
+        ShardState::Protected,
+        vec![owner_entry(1, |_| {})],
+        Class::Served,
+    );
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let table = (serving_classes().into_iter().chain([served]))
+        .map(|(state, entries, class)| (state, Some(records(1, v3(), entries)), class))
+        .chain([
+            (unread, None, Class::Silent),
+            (ShardState::Initial, None, Class::Fresh),
+        ]);
+    for (state, records, expected) in table {
+        let read = records.is_some();
+        let shards = [(row(1, state, None), records)];
+        let fed = [(&host, false)];
+        let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, expected)] = 1;
+        assert_eq!(part.classes, counted, "{state:?}, records read: {read}");
+        assert_eq!(returned, [expected], "{state:?}, records read: {read}");
+    }
+}
+
+/// The class a shard returns is the one counted on the same tick, whatever class the memory holds for the shard
+/// from the tick before. Over one memory the owner's entry reads withdrawn, then held, and then the tick cannot read
+/// the shard: each build returns and counts its own class, `Withdrawn`, `Blocked` and `Silent`, at the tail return
+/// and at the early one. Each build lists the shard's exception row, and the memory keeps the class of a shard that
+/// takes one, for the row's age on the next tick, so a builder that returned the class its memory holds would return
+/// the tick before's on the second and the third build.
+#[test]
+fn the_class_a_shard_returns_is_its_own_tick_s_under_a_memory_that_holds_another() {
+    let host = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
+    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let ticks = [
+        (
+            ShardState::Protected,
+            Some(vec![withdrawn]),
+            Class::Withdrawn,
+        ),
+        (ShardState::Protected, Some(vec![held]), Class::Blocked),
+        (unread, None, Class::Silent),
+    ];
+    let mut memory = Memory::default();
+    for ((state, entries, expected), now_us) in ticks.into_iter().zip(5..) {
+        let records = entries.map(|entries| records(1, v3(), entries));
+        let shards = [(row(1, state, None), records)];
+        let fed = [(&host, false)];
+        let (part, returned) = build_classed(&fed, &shards, &mut memory, &wide(), now_us);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, expected)] = 1;
+        assert_eq!(part.classes, counted, "{state:?} at {now_us}");
+        let rows: Vec<_> = (part.rows.iter().map(|row| (row.shard, row.class))).collect();
+        assert_eq!(rows, [(shard(1), expected)], "the row the memory keeps");
+        assert_eq!(returned, [expected], "{state:?} at {now_us}");
+    }
+}
+
+/// Each shard of one build returns its own class, in the order the builder was fed, whatever the shard before it
+/// returned. Five shards in one build: a held owner, a served shard, an unread shard, a second served shard and a
+/// shard with no record return `Blocked`, `Served`, `Silent`, `Served` and `Fresh`, and the part counts the same
+/// five. The two served shards take no exception row and the unread shard returns ahead of the record counts, so a
+/// return that carried the last row's class or the last tail's would repeat a neighbour's class there.
+#[test]
+fn each_shard_of_one_build_returns_the_class_the_part_counts_for_it() {
+    let host = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let read = |number, state, entries| {
+        (
+            row(number, state, None),
+            Some(records(number, v3(), entries)),
+        )
+    };
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let shards = [
+        read(1, ShardState::Protected, vec![held]),
+        read(2, ShardState::Protected, vec![owner_entry(2, |_| {})]),
+        (row(3, unread, None), None),
+        read(4, ShardState::Protected, vec![owner_entry(4, |_| {})]),
+        (row(5, ShardState::Initial, None), None),
+    ];
+    let fed = [(&host, false)];
+    let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
+    let expected = [
+        Class::Blocked,
+        Class::Served,
+        Class::Silent,
+        Class::Served,
+        Class::Fresh,
+    ];
+    assert_eq!(returned, expected);
+    let listed: Vec<u32> = part.rows.iter().map(|row| row.shard.get()).collect();
+    assert_eq!(listed, [1, 3, 5], "a served shard takes no row");
+    let mut counted = [0; CLASSES.len()];
+    for class in expected {
+        counted[at_code(CLASSES, class)] += 1;
+    }
+    assert_eq!(part.classes, counted);
 }
 
 /// RECORD-LOSS in the need counts: the part counts the need the plan schedules, which `plan::need_of` judges
