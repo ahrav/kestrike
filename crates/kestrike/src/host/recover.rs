@@ -364,8 +364,9 @@ pub struct Ended<'a, D: Disk> {
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
     /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
-    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
-    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the fence's
+    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, the page
+    /// cap that the record checks refuse and the host parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
     /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
     /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`
@@ -512,8 +513,9 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    // A refusal with no flip target takes the bump's state from its check: the coverage
-                    // refusals that park follow the acknowledged bump and carry no target.
+                    // A refusal with no flip target takes the bump's state from its check: the fence's
+                    // refusals that park follow the acknowledged bump and carry no target, and the page cap
+                    // that the record checks refuse parks ahead of the bump.
                     let restarts = refused.check.restarts();
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
@@ -1124,7 +1126,8 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
 enum Coverage {
     /// A page holds a later tenure's fence: the tenure is deposed.
     Deposed,
-    /// The refusal recurs on every rerun over the same pages, each of which would take another `E`.
+    /// The refusal recurs on every rerun over the same record and pages. A rerun whose refusal stands behind its
+    /// bump would take another `E` each time.
     Parks,
     /// The sequence's own split decides.
     Sequence,
@@ -1194,7 +1197,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`;
+/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
+///   ahead of the bump among them;
 /// - every other refusal ends the incarnation as `Rerun(Unactivated)`, and the next role read finds the record's
 ///   current `E`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {

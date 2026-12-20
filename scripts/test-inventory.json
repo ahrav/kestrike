@@ -980,6 +980,7 @@
             "failover::restart::tests::report_two_is_judged_under_the_bumped_tenure",
             "failover::restart::tests::restart_ignores_a_conflicting_assignment",
             "failover::restart::tests::restart_reads_no_assignment",
+            "failover::restart::tests::the_layout_holds_a_named_checkpoint_by_its_own_slot_count_and_slot_units",
             "failover::restart::tests::the_owner_lock_local_source_refuses_each_unusable_record",
             "failover::restart::tests::the_reread_after_a_clean_report_passes_step_one_again",
             "failover::restart::tests::the_reread_volume_record_passes_step_one_again",

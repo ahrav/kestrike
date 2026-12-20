@@ -1408,7 +1408,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             shard: ShardRecord {
-                page_cap: std::num::NonZeroU32::new(1).unwrap(),
+                page_cap: restart::tests::below_the_empty_page(),
                 ..shard_record(0)
             },
             ..case("page cap", Check::PageCap, Flip::None, 0)

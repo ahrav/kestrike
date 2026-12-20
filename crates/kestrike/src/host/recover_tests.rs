@@ -1424,6 +1424,52 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
     }
 }
 
+/// A fresh first acquisition over a record whose page cap lies one byte below the encoded empty page ends through
+/// `recover` parked on the sequence's `PageCap` check with its bump read as not acknowledged, where the fence's
+/// refusals that park read it acknowledged (`each_coverage_page_refusal_ends_both_sequences_in_its_one_exit`): the
+/// client sends no write, no host-local record is laid, no command reaches the device and the record stays at
+/// `E = 0`, so the park waits in the fresh role the record names.
+#[test]
+fn a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump() {
+    let narrow = ShardRecord {
+        page_cap: restart_seq::tests::below_the_empty_page(),
+        ..fresh_tests::shard_record(0)
+    };
+    let store = fresh_tests::store(narrow, fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let (disk, control) = fresh_driver(&registry);
+    let driving = super::fencer_tests::Driving::new(&control, []);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::records(&log);
+    let arena = arena_with(16, 9);
+    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &driving);
+    let (recovery, requests) = traced_recovery(
+        Role::Fresh,
+        &store,
+        fencer,
+        (&mut local, &[], &mut Refusals::default()),
+    );
+    let bumped = match &recovery {
+        Recovery::Ended(ended) => ended.bumped,
+        _ => panic!("a page cap below the empty page ends the recovery"),
+    };
+    let (exit, device) = ended(recovery);
+    assert_eq!(exit, Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)));
+    assert!(exit.parks());
+    assert!(
+        !bumped,
+        "the refusal stands ahead of the bump, so its park waits as the fresh role the record names"
+    );
+    assert!(matches!(device, Release::Unconnected));
+    assert!(commands(&registry).is_empty());
+    assert!(log.borrow().is_empty(), "no host-local record");
+    assert!(
+        requests.iter().all(|(write, _)| !write),
+        "no write: {requests:?}"
+    );
+    assert_eq!(fresh_tests::shard_now(&store), narrow);
+}
+
 /// A host-local source that cannot read its record.
 struct Unreadable;
 
@@ -1857,11 +1903,6 @@ pub(super) fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
     }
 }
 
-fn commit_total(store: &Shared) -> usize {
-    let held = store.0.borrow();
-    held.keys().map(|key| held.commit_count(key)).sum()
-}
-
 #[test]
 fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_reserving_fencer_with_no_bump()
  {
@@ -1886,7 +1927,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     ..record
                 });
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
-                let commits = commit_total(&store);
+                let commits = restart_seq::tests::commits(&store);
                 let shard_commits = store.0.borrow().commit_count(&key);
                 let (mut client, recorder) = traced_client(&store);
                 let read = role(&mut client, shard(), inputs().holder()).unwrap();
@@ -1951,7 +1992,11 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     "{context}: no bump"
                 );
                 let volume_writes = usize::from(fresh);
-                assert_eq!(commit_total(&store), commits + volume_writes, "{context}");
+                assert_eq!(
+                    restart_seq::tests::commits(&store),
+                    commits + volume_writes,
+                    "{context}"
+                );
                 let now = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(
                     (now.version, now.value),

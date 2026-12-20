@@ -7,7 +7,7 @@
 //!    the shard record names a checkpoint whenever it names suffixes and admits one more session, with
 //!    `g < 2^32 - 1` and `E < ATTEMPTS_MAX`. At `E = 0` the volume belongs to the fresh first acquisition. The step
 //!    ends with the two checks of a record the sequence could not complete on: the volume's layout holds the
-//!    checkpoint the shard record names ([`layout_holds`]), and the record's page cap holds an empty coverage page
+//!    checkpoint the shard record names (`layout_holds`), and the record's page cap holds an empty coverage page
 //!    (`Fencing::page_bytes`, the judgment step 9's fencing makes).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance
@@ -328,7 +328,7 @@ pub enum Check {
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
     /// operator rewrites the record or its volume is replaced.
     SuffixOnly,
-    /// Step 1: the shard record names a checkpoint the volume's layout cannot hold ([`layout_holds`]): a slot at or
+    /// Step 1: the shard record names a checkpoint the volume's layout cannot hold (`layout_holds`): a slot at or
     /// past the layout's slots, a unit count outside one slot's units, or a byte range the layout cannot address.
     /// The warm load would refuse the slot behind the bump and the fence, so the restart refuses before any write
     /// with no flip, no recovery hint and the record unchanged; a volume record keeps its layout, so every restart
