@@ -70,17 +70,32 @@ fn record(id: u64, root: &str, at: &Path) -> String {
 }
 
 fn record_on(device: &str, id: u64, root: &str, at: &Path) -> String {
-    let at = at.to_str().unwrap();
-    assert!(
-        !at.contains([' ', '\t', '\n', '\\']),
-        "the premise: the mount point needs no escape"
-    );
+    written(device, id, &escaped(root), at)
+}
+
+/// `written` takes the root field as the record spells it, with its escapes.
+fn written(device: &str, id: u64, root: &str, at: &Path) -> String {
+    let at = escaped(at.to_str().unwrap());
     format!("{id} 1 {device} {root} {at} rw - tmpfs none rw\n")
+}
+
+fn escaped(field: &str) -> String {
+    let mut text = String::with_capacity(field.len());
+    for character in field.chars() {
+        match character {
+            ' ' => text.push_str("\\040"),
+            '\t' => text.push_str("\\011"),
+            '\n' => text.push_str("\\012"),
+            '\\' => text.push_str("\\134"),
+            other => text.push(other),
+        }
+    }
+    text
 }
 
 /// `real_table` returns the calling thread's mount table and the next two IDs above its maximum mount ID.
 fn real_table() -> (String, u64, u64) {
-    let table = fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let table = super::Host::escaped(fs::read("/proc/thread-self/mountinfo").unwrap());
     let ids = table.lines().map(|line| {
         let id = line.split(' ').next().unwrap();
         id.parse::<u64>().unwrap()
@@ -370,6 +385,9 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     let (aside, above) = (first + 10, first + 11);
     let disjoint = record_on("8:49", aside, "/other", &volatile.join("one"));
     let covering = record_on("8:49", above, "/shown", &volatile.join("two"));
+    let apart = |device: &str, root: &str| {
+        written(device, first + 14, root, &scratch.base.join("elsewhere"))
+    };
     let malformed = "the mount table is malformed";
     let repeated = "the mount table repeats a mount ID";
     let omitted = "the mount table omits the mount";
@@ -470,7 +488,7 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
         ),
         (
             "a root with an escaped NUL byte in the record of the directory's mount",
-            beside(&own("0:61", "/kestrike\\000")),
+            beside(&written("0:61", state_id, "/kestrike\\000", &point)),
             Err(malformed),
         ),
         (
@@ -492,6 +510,42 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             "a table cut behind the last field of its last record",
             beside(own("8:1", "/kestrike").trim_end_matches('\n')),
             Err(malformed),
+        ),
+        (
+            "a malformed escape in the root of a record that stands outside the root on another device",
+            beside(&format!(
+                "{}{}",
+                apart("8:70", "/bad\\04"),
+                own("8:1", "/kestrike")
+            )),
+            Err(malformed),
+        ),
+        (
+            "a major number past 12 bits in a record that stands outside the root",
+            beside(&format!(
+                "{}{}",
+                apart("4096:0", "/"),
+                own("8:1", "/kestrike")
+            )),
+            Err(malformed),
+        ),
+        (
+            "a minor number past 20 bits in a record that stands outside the root",
+            beside(&format!(
+                "{}{}",
+                apart("0:1048576", "/"),
+                own("8:1", "/kestrike")
+            )),
+            Err(malformed),
+        ),
+        (
+            "the widest major and minor numbers in a record that stands outside the root",
+            beside(&format!(
+                "{}{}",
+                apart("4095:1048575", "/"),
+                own("8:1", "/kestrike")
+            )),
+            Ok(false),
         ),
         (
             "a device number past 32 bits in the record of a mount below the root",
@@ -522,7 +576,8 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             Err(repeated),
         ),
         (
-            "a root that is the root of its mount, in a table with no record of that mount",
+            "a root that is the root of its mount, in a table with no record of that mount, as where a jail's \
+             /run is a link through procfs to the host's /run",
             format!("{real}{}", own("8:1", "/kestrike")),
             Err(omitted),
         ),
@@ -607,5 +662,68 @@ fn both_gates_refuse_where_the_read_of_the_mount_table_fails() {
             refused
         ),
         "a table whose read fails, under the same stand-ins: (the reading, the path's gate, the lock's gate)"
+    );
+}
+
+#[test]
+fn both_gates_decode_the_escapes_of_a_mount_point_and_a_root_that_hold_a_space() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("srv/held here");
+    let volatile = scratch.base.join("volatile");
+    let point = scratch.base.join("srv/held here");
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let roots = scratch.named();
+    let (real, state_id, first) = real_table();
+    let shown = [
+        mounted_as(&volatile, first, libc::makedev(0, 65)),
+        shown_as(&state, state_id, DEVICE),
+    ];
+    let read = || {
+        (
+            backed_volatile(lock.directory()).map_err(|error| error.to_string()),
+            super::authority_directory(&state),
+            lock.check_authority_directory(),
+        )
+    };
+    let root = record_on("0:65", first, "/", &volatile);
+    let own = record_on("8:65", state_id, "/shown here/kestrike", &point);
+    let below = |root: &str| record_on("8:65", first + 1, root, &volatile.join("held here"));
+    let rows = [
+        (
+            "a mount below the root that shows a directory above the state directory's place",
+            below("/shown here"),
+            Ok(true),
+        ),
+        (
+            "a mount below the root that shows a directory whose name the place's first name extends",
+            below("/shown"),
+            Ok(false),
+        ),
+    ];
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (row, below, reading) in rows {
+        let mounts = Mounts::shown(format!("{real}{root}{below}{own}"), &shown);
+        seen.push((row, read()));
+        drop(mounts);
+        let gate = match reading {
+            Ok(false) => Ok(owner),
+            Ok(true) | Err(_) => Err(AdmissionError::StateDirectory),
+        };
+        wanted.push((row, (reading.map_err(str::to_owned), gate, gate)));
+    }
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert!(
+        own.contains("/shown\\040here/kestrike") && own.contains("/srv/held\\040here "),
+        "the premise: the record of the directory's mount spells the space in its root and in its mount \
+         point as an escape: {own}"
+    );
+    assert_eq!(
+        seen, wanted,
+        "(the mount below the root, (the held directory's reading, the path's gate, the lock's gate)): the \
+         second row is the control, which both gates admit"
     );
 }

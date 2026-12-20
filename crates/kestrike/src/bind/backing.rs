@@ -53,8 +53,18 @@ fn malformed() -> io::Error {
     io::Error::other("the mount table is malformed")
 }
 
+const MAJOR_BITS: u32 = 12;
+const MINOR_BITS: u32 = 20;
+
+/// # Errors
+///
+/// `device` returns `Other` when parsing the record's device as a pair of decimal numbers fails, when its major
+/// number exceeds [`MAJOR_BITS`] bits, or when its minor number exceeds [`MINOR_BITS`] bits.
 fn device(record: &Mount<'_>) -> io::Result<(u32, u32)> {
-    device_number(record.device).ok_or_else(malformed)
+    let numbers = device_number(record.device);
+    let numbers =
+        numbers.filter(|&(major, minor)| major >> MAJOR_BITS == 0 && minor >> MINOR_BITS == 0);
+    numbers.ok_or_else(malformed)
 }
 
 /// # Errors
@@ -136,8 +146,9 @@ impl<'d> Seen<'d> {
 ///
 /// `backed` propagates errors from `table()`, from `HeldDirectory::open` (except `NotFound`), from [`device`]
 /// and [`root`], and from [`Seen`] for `directory` and for each opened root. `backed` returns `Other` if the
-/// table is nonempty and lacks a final `\n`, if `records` fails to parse the table, if two records of the
-/// table carry one mount ID, or if `unescaped` fails to decode a mount point during the scan.
+/// table ends in a byte other than `\n`, if `records` fails to parse the table, if [`device`] refuses a
+/// record's device or `unescaped` fails to decode a record's root, if two records of the table carry one
+/// mount ID, or if `unescaped` fails to decode a mount point during the scan.
 pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<bool> {
     let own = Seen::of(directory)?;
     let mut opened = Vec::with_capacity(roots.len());
@@ -157,6 +168,10 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
     }
     let table: Option<Vec<Mount<'_>>> = records(&table).collect();
     let table = table.ok_or_else(malformed)?;
+    for record in &table {
+        device(record)?;
+        unescaped(record.root).ok_or_else(malformed)?;
+    }
     let mut ids: Vec<u64> = table.iter().map(|record| record.id).collect();
     ids.sort_unstable();
     if ids.windows(2).any(|pair| pair[0] == pair[1]) {
