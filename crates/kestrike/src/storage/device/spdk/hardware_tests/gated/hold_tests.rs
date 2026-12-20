@@ -1716,10 +1716,6 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     assert!(parked < begun, "{body}");
     let arms = "writes.arm(&sized.layout, park)";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
-    // The record states its hold's regions behind that arming, once.
-    let states = "writes.regioned()";
-    assert_eq!(source.matches(states).count(), 1, "the regions' one line");
-    assert!(source.find(arms) < source.find(states), "behind the arming");
     let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
@@ -3711,8 +3707,11 @@ fn a_command_under_a_landed_write_s_token_is_refused_where_the_arming_s_end_does
 /// write on each side of the sized layout's payload edge shows whose regions the hold has: under
 /// `segment-write`, with the driver refusing the read at the hold, the write of the last unit below the
 /// payload passes on with no line of an arming, and the write of the payload's first unit ends the arming
-/// behind an `unheld` line at its start. An arming of no record comes back as it went in, and over a
-/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line.
+/// behind an `unheld` line at its start. The record the command armed states that hold's regions in its
+/// first line behind the header, ahead of its attach's line. An arming of no record comes back as it
+/// went in, and over a
+/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line,
+/// and the record states no regions.
 #[test]
 fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
     use super::hold::Arming;
@@ -3772,6 +3771,20 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
             Vec::new()
         };
         assert_eq!(unheld, ended, "armed {armed}: {lines:?}");
+        // The command has the record it armed state the hold's regions, once: the line is the record's
+        // first behind its header, ahead of the attach's line, under the header's instant and with
+        // the sized layout's payload edge. A record it did not arm states none.
+        let stated = |at: &usize| lines[*at].get("armed").is_some();
+        let stated: Vec<usize> = (0..lines.len()).filter(stated).collect();
+        let first = if armed { vec![0] } else { Vec::new() };
+        assert_eq!(stated, first, "armed {armed}: {lines:?}");
+        if armed {
+            let regions = &lines[0]["armed"];
+            let of = (regions["instant"].as_str(), regions["payload"].as_u64());
+            let sized = (Some(Instant::SegmentWrite.name()), Some(edge * UNIT));
+            assert_eq!(of, sized, "{lines:?}");
+            assert!(lines[1].get("attach").is_some(), "{lines:?}");
+        }
         control.set_quiesce(QuiesceMode::Reset);
         assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
     }
