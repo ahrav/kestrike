@@ -201,6 +201,42 @@ use crate::storage::{
     PoolKind, PoolSpec,
 };
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the configuration's checks have no caller in this crate but their cases until the runtime's start calls them"
+    )
+)]
+mod config;
+#[cfg(all(test, not(loom)))]
+mod config_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "a handle's shell is built by its cases alone until the runtime's start builds one"
+    )
+)]
+mod handle;
+#[cfg(all(test, not(loom)))]
+mod handle_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the lock's polling side is called by its Loom model and its cases alone"
+    )
+)]
+mod lock;
+#[cfg(all(test, not(loom)))]
+mod lock_tests;
+
+pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
+pub use handle::{
+    Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
+};
+
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
 

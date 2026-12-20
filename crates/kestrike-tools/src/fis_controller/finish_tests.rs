@@ -28,22 +28,25 @@ use crate::text::Text;
 const ROWS: &str = include_str!("finish_receipts.jsonl");
 
 /// `removed` hands `scratch` to the helper's entry of that name, the one removal of its tree,
-/// which consumes the value and returns the removal's error, and then reads the name absent by
-/// the link's own status. A case that removed the tree by name under its live value left the drop
-/// to remove by a released name, which another process can take.
+/// which consumes the value, and panics with the path where the entry returns the removal's
+/// error. Ahead of the call it opens the directory, as a directory with no link followed, and
+/// behind the returned `Ok` it asserts through that descriptor that the directory has no link
+/// left. It looks no name up behind the call: the name is released by then, and another process
+/// can take it.
 fn removed(scratch: Scratch) {
+    use std::os::unix::fs::MetadataExt as _;
     let root = scratch.0.clone();
+    let mut directory = OpenOptions::new();
+    directory
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    let held = directory.open(&root);
+    let held = held.unwrap_or_else(|error| panic!("{}: {error}", root.display()));
     if let Err(error) = scratch.removed() {
         panic!("{} is not removed: {error}", root.display());
     }
-    match fs::symlink_metadata(&root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => panic!(
-            "{} does not read behind its removal: {error}",
-            root.display()
-        ),
-        Ok(_) => panic!("{} stands behind the scratch's removal", root.display()),
-    }
+    let links = held.metadata().map(|status| status.nlink());
+    assert_eq!(links.ok(), Some(0), "{} keeps a link", root.display());
 }
 
 fn kind(receipt: &[u8]) -> (&'static str, bool, Option<String>) {
