@@ -13,7 +13,8 @@
 //! the helper. The scan reads lines of text. A definition is a line that starts, behind its
 //! indentation and an optional visibility, with `struct`, `enum`, `union` or `type` and the
 //! name. An import under the name is a line that holds `as Scratch` in a `use` item, which runs
-//! from a line that starts, behind the same two, with `use` to the next line that holds `;`.
+//! from a line that starts, behind the same two, with `use` to the next line that holds `;`; the
+//! text of a line from its first `//` on is no part of an item.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -153,39 +154,35 @@ fn defines(line: &str) -> bool {
     })
 }
 
-/// `renames` holds where `line` holds the words `as Scratch`, by which an import takes a name as
-/// `Scratch`: `as` with no character of an identifier in front of it, white space, and `Scratch`
-/// with no such character behind it.
-fn renames(line: &str) -> bool {
-    line.match_indices("Scratch").any(|(at, name)| {
-        let front = line[..at].trim_end();
-        let word = front
-            .strip_suffix("as")
-            .is_some_and(|ahead| !ahead.ends_with(names));
-        word && front.len() < at && !line[at + name.len()..].starts_with(names)
+/// `renames` holds where `code` holds the words `as Scratch`, by which an import takes a name as
+/// `Scratch`: the word `as` and, behind white space, a word that starts with `Scratch` and holds
+/// no character of an identifier behind it.
+fn renames(code: &str) -> bool {
+    let words: Vec<&str> = code.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        let named = pair[1].strip_prefix("Scratch");
+        pair[0] == "as" && named.is_some_and(|behind| !behind.starts_with(names))
     })
 }
 
 /// `renamed` returns the lines of `lines` on which a `use` item takes a name as `Scratch`: the
-/// lines of such an item that `renames` holds for. An item opens at a line that starts, behind
-/// its indentation and an optional visibility, with `use` and white space, and runs to the next
-/// line that holds `;`, that line included. A comment line, of `//`, opens no item and is passed
-/// over inside one.
+/// lines of such an item whose code `renames` holds for. A line's code is its text ahead of its
+/// first `//`, so a line comment opens no item, ends none and names nothing. An item opens at a
+/// line whose code starts, behind its indentation and an optional visibility, with `use` and
+/// white space, and runs to the next line whose code holds `;`, that line included.
 fn renamed(lines: &[&str]) -> Vec<usize> {
     let mut found = Vec::new();
     let mut open = false;
     for (at, line) in lines.iter().enumerate() {
-        let opens = item(line)
+        let code = line.split_once("//").map_or(*line, |(code, _)| code);
+        let opens = item(code)
             .strip_prefix("use")
             .is_some_and(|behind| behind.starts_with(char::is_whitespace));
         open = open || opens;
-        if !open || line.trim_start().starts_with("//") {
-            continue;
-        }
-        if renames(line) {
+        if open && renames(code) {
             found.push(at);
         }
-        open = !line.contains(';');
+        open = open && !code.contains(';');
     }
     found
 }
@@ -558,13 +555,18 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
             vec![2],
         ),
         (
-            "use super::{\n    // taken as Scratch\n    Tree,\n};",
+            "use super::{\n    directory, // the suite's; its own\n    Tree as Scratch,\n};",
+            vec![2],
+        ),
+        (
+            "use super::{\n    // taken as Scratch\n    Tree, // as Scratch\n};",
             vec![],
         ),
         ("use crate::paths::tests::Scratch;", vec![]),
+        ("use super::{Tree, Scratch};", vec![]),
         ("use crate::paths::tests::Scratch as Checked;", vec![]),
         ("use super::Tree as Scratched;", vec![]),
-        ("use super::Canvas; // a canvas Scratch", vec![]),
+        ("use super::{asScratch, directory};", vec![]),
         ("// use Tree as Scratch;", vec![]),
         ("use super::Tree;\nlet tree = other as Scratch;", vec![]),
         ("user as Scratch;", vec![]),
