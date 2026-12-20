@@ -273,6 +273,19 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+/// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
+///
+/// # Errors
+///
+/// The write's own error, or one of kind `TimedOut` where the write did not end within `patience`.
+pub fn complain_within(
+    stream: std::os::fd::BorrowedFd<'_>,
+    line: impl std::fmt::Display,
+    patience: Duration,
+) -> std::io::Result<()> {
+    said(stream, &line, patience)
+}
+
 const STAT_BYTES: u64 = 4096;
 
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to

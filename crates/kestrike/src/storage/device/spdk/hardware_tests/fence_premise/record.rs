@@ -11,7 +11,9 @@
 //! and the other goes on: behind a line the output refused, the file takes the side's lines through the stop
 //! and the end, and behind a line the file refused, the output still says a `LANDING`. Behind either refusal
 //! the side starts no further trial, says no `TRIAL` and no `RESULT`, and ends at a status other than 0; where
-//! both refused, the side names the file's refusal. A hardware case blocks the file size
+//! both refused, the side names the file's refusal. On the bound volume the side's output takes a line within
+//! two seconds, a working value, or the line is refused: an output that neither takes a line nor refuses it,
+//! as a pipe whose reader stopped reading, is latched as one that refused. A hardware case blocks the file size
 //! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
@@ -46,6 +48,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::super::LINE;
 use super::super::cell::tools::hex;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
@@ -125,16 +128,36 @@ struct Ahead<'a> {
 }
 
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
-/// holds and writes a line at a time. A write through the duplicate returns the kernel's error, so a descriptor
-/// that takes no line is a refusal the record latches; standard output's own handle returns success for a
-/// descriptor that is not open for writing, and a line said through it would pass the latch unseen.
+/// holds and writes a line at a time. Each line goes to the descriptor through the soak's bounded line writer,
+/// within [`LINE`]: a write returns the kernel's error, and a descriptor that neither takes a line nor refuses
+/// it within the bound returns a timeout, so each is a refusal the record latches. A write with no bound to a
+/// descriptor whose reader stopped reading would hold the thread that owns the controller from its stop.
+/// Standard output's own handle returns success for a descriptor that is not open for writing, and a line said
+/// through it would pass the latch unseen.
+pub(super) struct Output(File);
+
+impl Write for Output {
+    /// Hands the descriptor `line`, one line of the record with its newline, whole or not within the bound.
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(line);
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        crate::soak::complain_within(self.0.as_fd(), text, LINE)?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Opens the [`Output`] of a side on the bound volume.
 ///
 /// # Errors
 ///
 /// The failed duplicate: descriptor 1 is closed, or the process has no descriptor left.
-pub(super) fn standard_output() -> std::io::Result<File> {
+pub(super) fn standard_output() -> std::io::Result<Output> {
     let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
-    Ok(File::from(duplicate))
+    Ok(Output(File::from(duplicate)))
 }
 
 impl Record {

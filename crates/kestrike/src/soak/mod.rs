@@ -59,7 +59,10 @@ pub use acceptance::{
     Judged, Unjudged, device_acceptance, exit_status, limits_as_errors, selected,
 };
 pub(crate) use bound::current_cpu;
-pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
+pub use bound::{
+    BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, complain_within, names_mappings,
+    soak_bound,
+};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;

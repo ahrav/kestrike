@@ -143,6 +143,10 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+/// The bound of one line of a fence premise's side and of a stop's diagnostics: two seconds, a working value
+/// until the measurement adopts another.
+#[cfg(test)]
+const LINE: Duration = Duration::from_secs(2);
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
 #[cfg(test)]
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;

@@ -140,7 +140,10 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
-//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The issuer takes its
+//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. A side's output takes a
+//! line within two seconds or the line counts as refused: the bound is a working value, and an output that
+//! neither takes a line nor refuses it, as a pipe whose reader stopped reading, so costs a side one bound and
+//! never its stop. The issuer takes its
 //! closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
 //! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
