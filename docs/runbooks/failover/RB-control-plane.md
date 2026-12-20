@@ -9,7 +9,7 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read the device and inode numbers of `{config}` and the right to read `{config}`, which holds no key, where a load parsed it and it stands unchanged, as step 2's Action has it for each value read: a `{config}` that a run refused, or that no load is shown to have parsed, is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -119,12 +119,37 @@
   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --include-all-instances --filters Name=availability-zone,Values={zone_name}`,
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} --page-size 100` and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
+  Three values of `{config}` are read in this step: `pages`, for the comparison of the counts below, and
+  `directory` and `status_key`, which name the file of a run's line (the Deviation). Before any of the three
+  is read, establish which configuration was parsed and that it still stands. A load proves the parse, and
+  this step has one: a run
+  of `verdict`, made as below, that printed a first line, or that exited 2 with a `directory file: ...` or
+  `status key file: ...` line other than the two on a path that is not absolute, which the loader prints only
+  behind the parse of `{config}` (`fn load` in `crates/kestrike-reconciler/src/config.rs`). The unit's own
+  start proves none for the file that stands at the path now: a deployment can switch a parent directory of
+  `{config}` between two prepared releases, and the name and the file then both read a change time older
+  than the unit's start. So an old change time is no proof that the run and the unit read one configuration,
+  and a recent one shows a possible change. Two readings prove that the configuration the run parsed stands
+  through the reads: the file's device and inode numbers with its last change, and the last change of the
+  name (`sudo stat -L -c '%d:%i %z' -- {config}` and `sudo stat -c '%F %z' -- {config}`), taken once just
+  ahead of the run and once
+  behind the last read of a value and the `stat` it serves; keep both. A value counts only where the two
+  readings are equal, which sends a change between a run's load and its exit, a switched parent directory
+  among them, to the changed side.
+  Where the run was left out, where it refused `{config}`, or where a
+  reading fails, is not to be had or differs from the other, record the three values as unread, open
+  `{config}` for none of them, make no comparison with `pages`, and route a run's line by the line alone.
+  A value that counts is the run's: without a revision of the configuration known to be common to the unit's
+  start and the run, record the run apart and put neither the paths it read nor its `pages` to the unit, as
+  the Deviation has it.
   The loop also stops at `pages` pages of each describe action and at the listing's deadline
   ([the reconciler guide](../../agents/reconciler.md)): compare the number of volumes and instances listed with
   what `pages` of `{config}` covers for each action (the loop asks for 100 volumes a page of `DescribeVolumes`,
   1000 statuses a page of `DescribeVolumeStatus` and 1000 instances a page of `DescribeInstanceStatus`). That
   comparison reads `pages` of `{config}` as the file
-  stands at the read; the unit lists with the `pages` it loaded at its start. A first-item probe shows less: it
+  stands at the read; the unit lists with the `pages` it loaded at its start, so without a known common
+  revision the comparison shows what the run's configuration covers and is not put to the unit. A first-item
+  probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.
@@ -287,7 +312,14 @@
   fifth, wait inside this step's timeout for the unit's next document and compare with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
   than the start. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
-  record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
+  record the run apart, and take step 1 again to classify the unit before any repair. Outside the six cases
+  the readings still show no common configuration: a change time older than the start is no proof that the
+  run and the unit read one configuration, since a deployment can switch a parent directory of `{config}`
+  between two prepared releases and leave both change times old, and a recent one shows a possible change.
+  The service prints no revision of the configuration it loaded, so the read that would tie the two is
+  `TBD - BLOCKS EXECUTION`. Without a revision of the configuration known to be common to the unit's start
+  and the run, record the run apart there as well, and put neither the paths it read nor its `pages` to the
+  unit. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
   or, for a refused command line, that line and the usage under it, and which for a refused `{config}` in a
   form this tree's loader does not print, or an
@@ -362,7 +394,9 @@
   `directory file: ...` or `status key file: ...` line, the file the run refused is the one `{config}` named
   at the run: its directory file is the file that `directory` of `{config}` names, and its status key file
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
-  value that names the line's file from `{config}` ahead of the `stat`, and read the owner, group, mode, type
+  value that names the line's file from `{config}` ahead of the `stat`, under the Action's rule for a value
+  of `{config}`: the run's own line proves the parse, and the change times taken just ahead of the run are
+  read again behind this value's read and the `stat`. Read the owner, group, mode, type
   and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
   of the file. That `stat` reads the name: where the type reads `symbolic link`, the owner and mode are the
   link's own, while the program checks the file it opened behind the link (`fn read` in
@@ -370,8 +404,8 @@
   `sudo stat -L -c '%U %G %a %F %s' -- <the path>`, and judge by that reading alone whether a key file was
   readable; where it is not to be had, record the target as unverified, and report no key file as readable
   on a link's own mode. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
-  and attach no reading of `{directory_file}` to the run's line. Where `{config}` changed after the run, by
-  its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
+  and attach no reading of `{directory_file}` to the run's line. Where the two readings of the change times
+  differ, or a reading, the value or the `stat` is not to be had, record the value and the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. A file that its group
   or others could read was open to them: the report that step 3's last case under exit 2 owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
@@ -398,7 +432,8 @@
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, the status lines and the CLI call's error; the number of volumes and of
   instances each CLI listing returned, with the `pages` of `{config}` they were compared with, or that `pages`
-  was not read; for a describe call that failed with an access denial, the action, the error whole and, where
+  was not read, and whether a revision of the configuration common to the unit's start and the run was known
+  or the run was recorded apart; for a describe call that failed with an access denial, the action, the error whole and, where
   the error names one, the principal; for a run of
   `verdict`, the document read before it, its exit status, its duration where taken, and its first line or,
   where it printed none, what it printed on standard error where that line is one this step names, a
@@ -408,7 +443,10 @@
   standard output
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
-  branch records it; with these, the readings of the change times of `{config}` and the reply of
+  branch records it; with these, the readings of the change times of `{config}`, among them the two around
+  the run and the value reads (just ahead of the run, and behind the last value read and its `stat`) with the
+  load that proves the parse, or that the three values (`pages`, `directory` and `status_key`) were recorded
+  as unread and why, and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
   each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
