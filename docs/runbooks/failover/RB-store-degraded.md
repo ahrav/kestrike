@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -231,7 +231,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
   pending (`Restart=always` leaves the unit `activating` between two runs). A unit that read `inactive`, `failed`
   or `deactivating` stays as it was: it ran nothing for this step to stop. On a detected entry there is none: the
-  name points at the table after the event, and the unit stays stopped.
+  name points at the table after the event, and the unit stays stopped. A run that this rollback starts prints
+  `status_schema=<n>` once the store table is open, ahead of its first status line, so the journal shows at
+  that line that the run opened the table.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Where this
   step's rollback ran: its time, and each unit it started or left as it was. That record ends the hold that

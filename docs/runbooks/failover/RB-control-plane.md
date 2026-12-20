@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -57,9 +57,20 @@
   status does not reach the evaluator, and step 2 does not apply. Read the journal for the tick's seal error (a
   tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
   across a restart makes a verifier refuse the run's statuses,
-  [the reconciler guide](../../agents/reconciler.md#status-output)). The reads of `status.sealed`, of its
+  [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line,
+  read the schema the service seals and the time of the unit's last start: the journal's last
+  `status_schema=<n>` line, which each run prints once ahead of its first status line
+  (`journalctl -u kestrike-reconciler | grep status_schema=`), and
+  `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. A service started on another
+  build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
+  `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
+  start `status-absent` is the one row of the status that fires
+  ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
+  the start's time and whether the start followed a change of the binary; the service runs as built, so
+  leave the unit running. The reads of `status.sealed`, of its
   collection and of the evaluator's acceptance are `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}`
-  with the journal.
+  with the journal and, where read, the `status_schema=` line and the start's time, for the evaluator's reader
+  to take the schema the service seals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit status and journal.
@@ -346,7 +357,8 @@
     start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
     restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines.
-- **Expected invariant:** the service reloads the recorded watermark before its first request and prints a line per
+- **Expected invariant:** the service reloads the recorded watermark before its first request, prints its
+  `status_schema=<n>` line once the store table is open, and prints a line per
   tick.
 - **Timeout:** two tick periods (`tick_us`, default 10 s).
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
@@ -358,7 +370,7 @@
   found (the status key file). A mode that granted the group or others a permission of a key file is never put
   back. A removed name of the watermark file is taken again as a copy
   (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
-- **Evidence:** the start time and the first status line; for a repair, both persons and the error. For
+- **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own

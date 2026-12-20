@@ -1032,9 +1032,19 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "3", "field": "Timeout"}],
    "in": ["with a `Rollback` in place of a `Start`."]},
-  {"case": "a_committed_rollback_names_the_status_schema_this_build_seals_and_the_one_the_gate_refuses_beside_it",
+  {"case": "a_committed_rollback_admits_a_wave_across_a_status_schema_step_and_records_the_break_with_its_migration",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"after": "production caller reaches the create yet."}, {"before": "A rollback rewinds nothing"}, {"flat": true}],
-   "in": ["seals the reconciler status in schema 3 and declares that one version for the status",
-          "The gate refuses a rollback, and a wave, between it and a build that declares status schema 2, in either direction (`Family::Status`)"]}
+   "in": ["seals the reconciler status in schema 3 (`report::status::SCHEMA`)",
+          "The status is no family of the gate's comparison and no row of a build's format set",
+          "its reader is the operators' evaluator, built from the status contract of the build that seals it",
+          "the gate admits a rollback, and a wave, between this build and a build that seals status schema 2, in either direction, and step 1 compares no status",
+          "The status schema's steps from 1 to 2 and from 2 to 3 are recorded breaks",
+          "the evaluator holds a reader built from that build's contract beside its reader for the schema the running service seals"],
+   "out": ["`Family::Status`", "The procedure ends at step 1 for such a pair"]},
+  {"case": "a_committed_rollback_admits_a_wave_across_a_status_schema_step_and_records_the_break_with_its_migration",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": ["The reconciler status is none of them: the comparison reads no status schema"],
+   "out": ["status, request"]}
 ]}

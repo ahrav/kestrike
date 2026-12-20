@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -96,10 +96,16 @@ production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is
 `StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
-A build of this revision seals the reconciler status in schema 3 and declares that one version for the status, to
-read and to write (`report::status::SCHEMA`). The gate refuses a rollback, and a wave, between it and a build
-that declares status schema 2, in either direction (`Family::Status`), and a status reader of one schema refuses
-a status of the other by name. The procedure ends at step 1 for such a pair, with the current artifact in place.
+A build of this revision seals the reconciler status in schema 3 (`report::status::SCHEMA`). The status is no
+family of the gate's comparison and no row of a build's format set: the reconciler seals each status whole at its
+tick, no build of the fleet reads one, and its reader is the operators' evaluator, built from the status contract
+of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
+the gate admits a rollback, and a wave, between this build and a build that seals status schema 2, in either
+direction, and step 1 compares no status. The status schema's steps from 1 to 2 and from 2 to 3 are recorded
+breaks, each with no reader of both sides, and their migration is the evaluator's: before a reconciler that
+seals another schema starts in a zone, the evaluator holds a reader built from that build's contract beside its
+reader for the schema the running service seals, and it keeps the earlier reader while a reconciler still seals
+its schema ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)).
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
@@ -165,7 +171,8 @@ generations only rise across it. A shard record that names no checkpoint where t
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
   activation, record header, recovery block, watermark, assignment, frame, clock contract, mappings, link, report,
-  status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
+  request, heartbeat, probe, attachment era). The reconciler status is none of them: the comparison reads no
+  status schema, as the paragraph on the status schema above states. The comparison tool: `TBD - BLOCKS EXECUTION` (no production
   command prints a build's format set). This step uses the earlier artifact's declared set and the reported
   digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The
   gate compares the listed sets with each other and reads no artifact. Where this step is entered on a return
