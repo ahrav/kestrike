@@ -2452,6 +2452,13 @@
             "net::driver_tests::negative_control_a_request_without_its_deadline_never_ends",
             "net::driver_tests::negative_control_an_unsettled_cancelled_put_ended_not_started",
             "net::driver_tests::negative_control_any_invalidated_acknowledging_the_oldest_invalidate",
+            "net::driver_tests::session_limits::a_challenge_read_behind_the_abandoning_turn_brings_no_confirm_and_both_ends_keep_the_session",
+            "net::driver_tests::session_limits::a_confirm_sent_a_turn_ahead_of_the_abandonment_leaves_the_same_split_behind_its_late_ready",
+            "net::driver_tests::session_limits::a_confirm_the_abandoning_turn_sends_leaves_the_ends_on_different_sessions_through_the_backoff",
+            "net::driver_tests::session_limits::a_get_its_session_ended_behind_an_accepted_datagram_opens_in_the_turn_of_its_ending",
+            "net::driver_tests::session_limits::a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_next_refusal_opens",
+            "net::driver_tests::session_limits::a_request_of_the_generation_before_or_at_the_last_value_shows_the_policy_nothing_put_or_get",
+            "net::driver_tests::session_limits::the_same_ending_under_the_generation_of_its_admission_shows_the_lost_session_or_the_silence",
             "net::driver_tests::sessions::a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one",
             "net::driver_tests::sessions::a_get_cancelled_unsent_leaves_a_later_gets_silence_to_open_a_session",
             "net::driver_tests::sessions::a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn",
@@ -5604,23 +5611,29 @@
             "config::tests",
             "file::tests",
             "state::tests",
-            "status::tests"
+            "status::tests",
+            "verdict::tests"
           ],
           "tests": [
-            "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock"
+            "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock",
+            "verdict::tests::each_run_observes_on_a_memory_no_earlier_run_fed",
+            "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path"
           ]
         },
         "service": {
           "modules": [
             "init",
-            "runs"
+            "runs",
+            "verdicts"
           ],
           "tests": [
             "runs::a_fixed_run_writes_nothing_and_exits_0_after_the_tick_a_stop_signal_interrupts",
             "runs::each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved",
             "runs::a_store_regression_withdraws_the_client_and_exits_3",
             "runs::run_on_an_uninitialized_state_directory_exits_4",
-            "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick"
+            "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick",
+            "verdicts::a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry",
+            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5"
           ]
         }
       }
