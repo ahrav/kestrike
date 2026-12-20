@@ -3089,22 +3089,9 @@ const REFUSING: [(&str, &str); 2] = [
 fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
     let mut wrong = Vec::new();
     for (sink, lines) in REFUSING {
-        let starts = HOLDS.into_iter().zip(NEXT);
-        let starts = starts.map(|((word, test, _), (leaves, next))| {
-            (word, Some((test, leaves)), next, "gave no status")
-        });
-        let answer = ("answer", None, "state", "cannot be read or is empty");
-        for (word, test, next, line) in starts.chain([answer]) {
+        for (word, start, line, next) in diagnostics() {
             let mut host = Host::new(&format!("refused-{sink}-{word}"));
-            match test {
-                Some((test, leaves)) => {
-                    host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
-                    host.ahead_where(test, &stand_in(leaves, Report::Silent));
-                }
-                None => {
-                    host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"))
-                }
-            }
+            unanswered(&host, start);
             let entry = format!(
                 "grep -E \"^Sig(Ign|Blk):\" /proc/$$/status > \"$REACH_FIXTURE/entry\"\n\
                  trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {lines}\n  \
@@ -3139,6 +3126,58 @@ fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
             if !left.is_empty() {
                 fail(format!("the script's files stand: {left:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Child processes inherit the script's ignored signal dispositions. After each start that
+/// answers 0, one child records its `SigIgn` line.
+#[test]
+fn a_start_that_answers_0_leaves_sigpipe_and_sigxfsz_at_their_default_action() {
+    let record = |name: &str| {
+        format!("grep '^SigIgn:' /proc/self/status > \"$REACH_FIXTURE/{name}\" || exit 3")
+    };
+    let mut host = Host::new("unignored");
+    host.ahead_where(HOLDS[1].1, &format!("  {}", record("behind-1")));
+    host.ahead_where(HOLDS[2].1, &format!("  {}", record("behind-2")));
+    let last = format!(
+        "{CARGO}case \"$*\" in\n*' -- measure '*) {} ;;\nesac\n",
+        record("behind-3")
+    );
+    host.stand_in("cargo", &last);
+    let entry = "grep -E \"^Sig(Ign|Blk):\" /proc/$$/status > \"$REACH_FIXTURE/entry\"";
+    let mut command = host.measure_behind(entry);
+    command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let both = (1 << (libc::SIGPIPE - 1)) | (1 << (libc::SIGXFSZ - 1));
+    let read = |name: &str| std::fs::read_to_string(host.root.join(name)).unwrap_or_default();
+    let free = |text: &str, field: &str| {
+        let mask = text.lines().find_map(|line| line.strip_prefix(field));
+        let mask = mask.and_then(|digits| u64::from_str_radix(digits.trim(), 16).ok());
+        mask.is_some_and(|mask| mask & both == 0)
+    };
+    let mut wrong = Vec::new();
+    let entry = read("entry");
+    if !free(&entry, "SigIgn:") || !free(&entry, "SigBlk:") {
+        wrong.push(format!(
+            "premise: the script starts with PIPE or XFSZ ignored or blocked: {entry:?}"
+        ));
+    }
+    if code != Some(0) || !stdout.contains("upload: 50 of 50 roots pass") {
+        wrong.push(format!("premise: the run ended with {code:?}: {stderr}"));
+    }
+    let children = [
+        ("behind-1", "campaign-executable"),
+        ("behind-2", "pool"),
+        ("behind-3", "batches"),
+    ];
+    for (name, start) in children {
+        let line = read(name);
+        if !free(&line, "SigIgn:") {
+            wrong.push(format!(
+                "behind the 0 of {start}, a child starts with PIPE or XFSZ ignored: {line:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -3184,18 +3223,33 @@ fn stopped_once(host: &mut Host, command: &mut Command) -> Result<Option<i32>, S
     Ok(ended(host, 30))
 }
 
-/// Each entry gives a diagnostic's label, the shell test that selects its stand-in start
-/// (`None` for the answer file), a fragment of its text and the path the next phase creates.
-fn diagnostics() -> [(
-    &'static str,
-    Option<&'static str>,
-    &'static str,
-    &'static str,
-); 4] {
-    let [first, pool, batches] =
-        HOLDS.map(|(word, test, next)| (word, Some(test), "gave no status", next));
+type Start = (&'static str, &'static str);
+
+/// Each entry gives a diagnostic's label, its start (`None` for the answer file), a fragment
+/// of its text and the path that the next phase creates. A start pairs the shell test that
+/// selects its stand-in with the command from [`NEXT`] that prepares the next phase's input.
+fn diagnostics() -> [(&'static str, Option<Start>, &'static str, &'static str); 4] {
+    let start = |at: usize| {
+        let ((word, test, _), (leaves, next)) = (HOLDS[at], NEXT[at]);
+        (word, Some((test, leaves)), "gave no status", next)
+    };
     let answer = ("answer", None, "cannot be read or is empty", "state");
-    [first, pool, batches, answer]
+    [start(0), start(1), start(2), answer]
+}
+
+/// `unanswered` plants the stand-in of one diagnostic: a start that prepares the next phase's
+/// input and closes its status end with no answer, or a `campaign-executable` that leaves its
+/// answer file empty. The third start creates `went-on`.
+fn unanswered(host: &Host, start: Option<Start>) {
+    match start {
+        Some((test, leaves)) => {
+            host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+            host.ahead_where(test, &stand_in(leaves, Report::Silent));
+        }
+        None => {
+            host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"));
+        }
+    }
 }
 
 /// The stand-in makes the script write the diagnostic: `reach-measure hold` closes its status
@@ -3475,15 +3529,18 @@ fn signalled_at_the_read(
 /// the `0`.
 #[test]
 fn a_stop_trap_that_reads_a_0_itself_exits_with_the_signal_s_code() {
-    let stand_in = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  \
-        IFS= read -r -n 1 named <&3 || exit 3\n  \
-        printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
-        printf '0\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
     let mut wrong = Vec::new();
-    for (word, test, next) in HOLDS {
+    for ((word, test, _), (leaves, next)) in HOLDS.into_iter().zip(NEXT) {
+        let stand_in = format!(
+            "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  \
+             IFS= read -r -n 1 named <&3 || exit 3\n  \
+             printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
+             printf '0\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
+        );
         for (name, signal, code) in SIGNALS {
             let mut host = Host::new(&format!("zero-in-the-trap-{word}-{name}"));
-            host.ahead_where(test, stand_in);
+            host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+            host.ahead_where(test, &stand_in);
             let mut command = host.measure("count", None);
             let mut fail = |what: String| wrong.push(format!("{word} {name}: {what}"));
             match signalled_at_the_read(&mut host, &mut command, signal) {
@@ -3870,9 +3927,9 @@ fn a_function_named_printf_leaves_the_stop_of_a_start_whole() {
 /// produce several messages.
 fn stopped_under(label: &str, lines: &str) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (word, test, line, next) in diagnostics() {
+    for (word, start, line, next) in diagnostics() {
         let mut host = Host::new(&format!("{label}-{word}"));
-        silenced(&host, test);
+        unanswered(&host, start);
         let entry = format!(
             "{lines}\ntrap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; \
              then\n  {STALLED}\nfi' DEBUG"
