@@ -338,29 +338,36 @@ rows by label and does not copy them. A refusal ahead of an acknowledgment is no
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
 
 A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, refuses one
-fill more under that rule: a fill that would take a later load of its record past the unit capacity, a pool's
+fill more under that rule: a recorded fill that reaches the open log's unit check with positive omitted units
+and would take the projected sum past the unit capacity, a pool's
 payload units less its reserve, by the entries its own warm load left out of its membership: the entries its
 conversion omitted and the entries it found superseded. This is the risk the unit check addresses, not a measurement of the next load. When a recorded fill reaches
 the check with an open log and positive omitted units, REFUSE-BEFORE-ACK adds
 them to the projected membership unit count (an upper bound for sequences) and refuses on overflow or a
 sum above capacity. The omitted units are two sums that the load's install hands to the log as one: the units of
 the entries the load's conversion omitted, and the units of the entries the load found superseded, which never
-reach the conversion: the checkpoint entries that its classification dropped and the suffix entries that its
-replay left superseded. The superseded units are charged whole from the tenure's first recorded fill; they are
+reach the conversion: the checkpoint entries that its classification dropped as superseded and the suffix
+entries that its
+replay left superseded. The superseded units enter the charge whole before the tenure's first recorded fill;
+they are
 not netted against the units of the entry that supersedes theirs and not held back until that entry is
-removed. A later replay may keep the omitted entries, and it keeps a superseded entry once no unexcluded suffix
+removed. A later replay may keep the omitted entries, and it may keep a superseded entry once no unexcluded suffix
 entry supersedes it, as behind a recorded removal of the entry that superseded it, so this check can refuse a fill
 the allocator
-could place; it does not refuse removals or invalidations. Whom it can refuse: only a tenure that inherits whose
+could place; it does not refuse removals or invalidations. Whom it can refuse: only a tenure whose
 omitted units are positive, and among those one whose conversion omitted nothing and whose load found an entry
-superseded. While the superseding entry stands unexcluded in the stored record, a later load would not count the
+superseded. While the superseding entry stands unexcluded in the stored record and a later replay applies it,
+that load's final unit rule would not count the
 superseded entry, so such a tenure can refuse a fill that a later load would have held. That is the cost of
-charging the entry ahead of its return; the charge is taken there because no removal is refused and a removal can
+charging the entry ahead of its possible return on replay; the charge is taken there because no removal is
+refused by this check and a removal can
 return an entry of more units than it frees. Where the superseding entry is itself one the load left out, omitted
 by the conversion or superseded in its turn, no record of the tenure excludes it, and each of the entries is
-charged whole, though they named one range of units in turn. The slot reader's final rule holds the kept entries
+charged whole, even if they named one range of units in turn. The slot reader's final rule holds the kept entries
 alone, so a load can install with membership units and omitted units that together pass the capacity, as over a
-record whose writer ran no such charge; the tenure then refuses every recorded fill, a refill of equal units among
+record whose writer ran no such charge; while the charge stands, the open log's unit check, if reached,
+refuses recorded fills whose projected sum still passes capacity or overflows, an immediate member refill of
+equal counted units among
 them. An
 entry that a record excluded is charged nothing, so a refill of a standing member, whose record names its
 incumbent, charges nothing for that incumbent. The refused fill is no loss: it was

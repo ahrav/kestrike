@@ -7,7 +7,8 @@
 //! breaks ONE-SLOT-COUNT of `storage::recovery::suffix`, an obligation of the deployment that no code enforces. In
 //! the second both pools hold 64 slots, within the entry cap of 82 that the fixture's layout gives the volume, so
 //! ONE-SLOT-COUNT holds for the pair, and the target's reserve leaves fewer payload units than the rows of the
-//! owner's checkpoint name: a target of equal payload area and reserve is a second assumption of the handoff, which
+//! owner's checkpoint name: the pair breaks ONE-UNIT-CAPACITY;
+//! matching payload area and reserve is a stronger condition that
 //! no row of `docs/storage-assumptions.md` states and to which no code holds the transfer. Each case's control is an
 //! arm of its test with the refusing condition taken back and the target still unequal to the owner: the target of
 //! 63 slots behind three placed keys, so the owner's last slot stays free, and a target whose reserve of 61 units
