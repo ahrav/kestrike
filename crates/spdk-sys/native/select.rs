@@ -140,19 +140,32 @@ pub fn record_file(directory: &str) -> String {
 
 /// Opens the regular file at `path` for reading, or gives `None` for an entry
 /// of another type. The path's type is read first, so a FIFO that stands
-/// there is never opened. The open does not wait, and the type is read again
-/// of the opened file, which the caller reads from: an entry exchanged for
-/// another behind the first read is neither waited on nor read unchecked.
+/// there is never opened; [`opened`] then opens the path and reads the type
+/// again of the opened file, which the caller reads from: an entry exchanged
+/// for another behind the first read is neither waited on nor read unchecked.
 ///
 /// # Errors
 ///
 /// The system's error for a path whose type is not read or that is not
 /// opened.
 pub fn regular(path: &Path) -> io::Result<Option<fs::File>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     if !fs::metadata(path)?.is_file() {
         return Ok(None);
     }
+    opened(path)
+}
+
+/// Opens `path` for reading with no wait, as a FIFO's open would wait for a
+/// writer, and hands the opened file on only where that file itself is a
+/// regular file: `None` for a directory, a FIFO or a device that the path
+/// names at the open, whatever it named before.
+///
+/// # Errors
+///
+/// The system's error for a path that is not opened or an opened file whose
+/// type is not read.
+pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
     let mut options = fs::File::options();
     let opened = options.read(true).custom_flags(O_NONBLOCK).open(path)?;
     Ok(opened.metadata()?.is_file().then_some(opened))

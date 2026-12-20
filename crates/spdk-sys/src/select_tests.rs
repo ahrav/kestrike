@@ -7,7 +7,7 @@ use std::vec::Vec;
 
 use crate::select::{
     INCLUDE_ROOT, Install, agreed, bindings_only, digest_words, flags_line, include_root,
-    install_patches, matching, normalized, prefixes, record_directory, recorded,
+    install_patches, matching, normalized, opened, prefixes, record_directory, recorded,
     recorded_sanitizer, sanitizer,
 };
 
@@ -656,6 +656,8 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
 /// SHA-256 of those lines and where the lane states no measure, and is withheld for another
 /// measure, for a measure of no bytes and for a record with no such line under any measure.
+/// The opener reads the type again of the file it opened: it hands on no opened FIFO, which it
+/// does not wait on, and no opened directory, and it hands on an opened record.
 #[test]
 fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -808,7 +810,15 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     assert!(made.success(), "mkfifo {}", record.display());
     let writer = offered(&record, &held);
     assert_eq!(given(printed.as_bytes(), &libdir), None, "a FIFO");
+    // The type is read again of the file the open gives: a FIFO, which the open does not wait on, and
+    // a directory, which opens for reading, are handed on to no reader, and a regular file is.
+    let kept = |path: &Path| opened(path).map(|file| file.is_some());
+    assert_eq!(kept(&record).ok(), Some(false), "an opened FIFO");
     withdrawn(&record, writer);
+    assert_eq!(kept(&tree.0).ok(), Some(false), "an opened directory");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::write(&record, &held).unwrap();
+    assert_eq!(kept(&record).ok(), Some(true), "an opened record");
 }
 
 /// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its
@@ -852,7 +862,8 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// that holds no such line, and for the copy's `lib` made a link to a second directory whose
 /// lines the variable states, the record under the prefix stating the prefix's own; under that
 /// link they hold no value with the variable unset either, since the linked archives are not
-/// the prefix's own. With the
+/// the prefix's own; nor do they where one linked archive of the copy's own `lib` is a link to
+/// a file outside the prefix, under a record whose lines the variable states. With the
 /// archives moved under another name than `lib` and the metadata's library directory renamed
 /// with them, the record under the unchanged prefix, which states the measured lines, gives no
 /// value: it is no record of the linked archives. A build script that handed the commit's digest
@@ -948,6 +959,15 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     handed(None, "");
     std::fs::remove_file(&warm.lib).unwrap();
     std::fs::rename(&linked, &warm.lib).unwrap();
+    // One linked archive of the prefix's own `lib` a link to a file outside the prefix, under the
+    // variable of the lines the record states: that archive is not the prefix's own.
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let outside = warm.tree.0.join("libspdk_nvme.a");
+    std::fs::rename(&archive, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &archive).unwrap();
+    handed(measured, "");
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::rename(&outside, &archive).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
     // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
     // is no record of the linked archives.
