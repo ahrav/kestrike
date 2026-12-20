@@ -235,7 +235,7 @@ pub enum ConfigError {
     Sources,
     /// A packet pool's buffers have a room the native code refuses behind the reservation: their stride has no packet layout, the data room of that layout with the native headroom passes the room an mbuf holds, or, for the receive kind, the room holds no frame of the port's MTU. The native pool and the port's start refuse the same strides at their own stages; this refusal comes ahead of any native step, from their own predicates.
     PacketRoom(PoolKind),
-    /// Both byte limits are zero, so an entry's buffer would hold no byte. One of the two limits may be zero. The completion table tells an entry's buffer from another's by its place, and buffers of no byte share one place, so a table of such entries could take one request's terminal for another's. The refusal names `body_cap`, the limit a put or a get most often needs, for both limits: giving either of them one byte corrects it, and each entry then owns a buffer of that byte, which the start charges.
+    /// Both byte limits, `metadata_cap` and `body_cap`, are zero, so an entry's buffer would hold no byte. One of the two may be zero. The completion table tells an entry's buffer from another's by its address and length, and buffers of no byte share one place, so a table of such entries could not refuse a terminal reported over another request's buffer. The refusal names `body_cap` for both limits: one byte or more in either limit corrects it, and each entry then owns a buffer of that room, which the start charges.
     EntryRoom,
     /// Fewer entries than the client's request slots.
     Entries,
