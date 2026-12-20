@@ -163,6 +163,9 @@ Set by start for the owner alone:
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
+The refusal's line stands ahead of this text and again behind it. Where the input read of a command refuses a
+variable by its name alone, that line says unset, with the required variables that are unset beside it, or says
+refused, read and the value as the command read it.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the

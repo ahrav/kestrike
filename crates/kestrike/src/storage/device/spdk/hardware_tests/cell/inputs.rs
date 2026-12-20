@@ -340,7 +340,10 @@ refuses), or the record did not sync; no MEASURE line. The record's publication 
 reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that
 run ends with exit 0 where no other end of exit 1 stands. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
-Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
+Exit 2: this text, with the refusal's line ahead of it and again behind it. Where the input check refuses a
+variable by its name alone, that line says unset, with the required variables that are unset beside it, or says
+refused, read and the value as the command read it.
+A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
 KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
 sync is refused, the levels made ahead of it stay. Behind the creation the command takes the state directory's
@@ -368,6 +371,28 @@ command that goes on to claim or admit removes a mark with one link.";
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
 pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
+/// The variables [`Inputs::read`] refuses where they are unset, in the usage text's order.
+pub(crate) const REQUIRED: [&str; 13] = [
+    "RUN",
+    "CYCLE",
+    "DEVICE",
+    "BYTES",
+    "STATE",
+    "LIMIT_S",
+    "WC_MANIFEST",
+    "WORKLOAD",
+    "SEED",
+    "COMMIT",
+    "TOOLS",
+    "TOP",
+    "CLASS",
+];
+/// How many of [`REQUIRED`], from its first, [`Reader::base_by`] refuses where they are unset: a stop reads these.
+pub(crate) const BASE: usize = 7;
+/// How many of [`REQUIRED`], from its first, `Exercise::read` refuses where they are unset.
+pub(crate) const EXERCISE: usize = 9;
+/// The characters of a value's escaped form that [`Reader::stated`] shows.
+const SHOWN: usize = 160;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Inputs {
@@ -523,6 +548,34 @@ impl Reader<'_> {
 
     pub(crate) fn name(short: &str) -> String {
         format!("KESTRIKE_CELL_{short}")
+    }
+
+    /// `stated` completes a refusal that is a variable's bare name with what the provider holds under that name:
+    /// `unset`, with each variable of `required` that is unset beside it, or the value as it was read, escaped and
+    /// cut at [`SHOWN`] characters. A refusal of any other form is returned as it stands.
+    pub(crate) fn stated(&self, refusal: &str, required: &[&str]) -> String {
+        let word = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_';
+        let short = refusal.strip_prefix("KESTRIKE_CELL_");
+        if !short.is_some_and(|short| !short.is_empty() && short.bytes().all(word)) {
+            return refusal.to_owned();
+        }
+        let Some(value) = (self.0)(refusal) else {
+            let beside: Vec<String> = (required.iter().map(|short| Self::name(short)))
+                .filter(|name| name != refusal && (self.0)(name).is_none())
+                .collect();
+            return match beside.is_empty() {
+                true => format!("{refusal}: unset"),
+                false => format!("{refusal}: unset; unset as well: {}", beside.join(", ")),
+            };
+        };
+        let escaped = format!("{value:?}");
+        match escaped.char_indices().nth(SHOWN) {
+            Some((cut, _)) => {
+                let (shown, bytes) = (&escaped[..cut], value.len());
+                format!("{refusal}: refused, read {shown}... of {bytes} bytes")
+            }
+            None => format!("{refusal}: refused, read {escaped}"),
+        }
     }
 
     /// # Errors

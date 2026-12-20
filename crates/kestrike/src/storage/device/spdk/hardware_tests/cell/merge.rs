@@ -215,7 +215,10 @@ standard output that is not open for writing, which the merge checks ahead of it
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
 standard output that is closed when the merge starts reaches the merge as /dev/null, which the Rust runtime
-opens in the place of a closed standard descriptor: the merge prints RECORD there, as under >/dev/null.";
+opens in the place of a closed standard descriptor: the merge prints RECORD there, as under >/dev/null.
+The refusal's line stands ahead of this text and again behind it. Where the merge refuses a variable by its
+name alone as it reads its variables, that line says unset, with the required variables that are unset beside
+it, or says refused, read and the value as the merge read it.";
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
@@ -249,6 +252,9 @@ pub(crate) struct Given {
     pub(crate) units: Vec<PathBuf>,
     pub(crate) bound_ppm: u64,
 }
+
+/// The variables [`given_by`] refuses where they are unset, in the usage text's order.
+pub(crate) const REQUIRED: [&str; 2] = ["STATE", "UNITS"];
 
 /// `given` reads the merge's variables and places each directory against the cell's device directory through `inputs::placed`.
 pub(crate) fn given(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Given, String> {
@@ -1721,8 +1727,10 @@ pub(crate) fn record(
     Value::Object(record)
 }
 
+/// `usage` states `why` on the first line and on the last, with the usage text between: the last line is the one
+/// a terminal still shows behind the text.
 fn usage(why: &str) -> i32 {
-    super::said::written(&format_args!("merge: {why}\n{USAGE}"));
+    super::said::written(&format_args!("merge: {why}\n{USAGE}\nmerge: {why}"));
     2
 }
 
@@ -2039,7 +2047,7 @@ pub(crate) fn command(
     } = effects;
     let given = match given(var) {
         Ok(given) => given,
-        Err(why) => return usage(&why),
+        Err(why) => return usage(&Reader(var).stated(&why, &REQUIRED)),
     };
     // SAFETY: The `geteuid` contract permits an unconditional call.
     let user = unsafe { libc::geteuid() };

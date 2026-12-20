@@ -2671,6 +2671,27 @@ fn the_merge_takes_64_units_and_refuses_65() {
     assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
 }
 
+/// The merge's required names are the variables whose absence alone `given` refuses by the variable's name. A
+/// wrong list would have a refusal call the generator's bound unset, which `given` takes unset.
+#[test]
+fn the_merge_refuses_the_absence_of_its_required_variables_and_of_no_other_it_reads() {
+    let whole = HashMap::from([
+        ("KESTRIKE_CELL_STATE", "/merged"),
+        ("KESTRIKE_CELL_UNITS", "/units/0"),
+        ("KESTRIKE_CELL_GENERATOR_PPM", "1000"),
+    ]);
+    for name in ["STATE", "UNITS", "GENERATOR_PPM"] {
+        let named = format!("KESTRIKE_CELL_{name}");
+        let var = |asked: &str| -> Option<std::ffi::OsString> {
+            let held = (asked != named).then(|| whole.get(asked)).flatten();
+            held.copied().map(Into::into)
+        };
+        let refused = super::merge::given(&var).err() == Some(named.clone());
+        let required = super::merge::REQUIRED.contains(&name);
+        assert_eq!(refused, required, "{name}");
+    }
+}
+
 /// `given` returns `Err("KESTRIKE_CELL_STATE")` for a run directory at, inside or holding the device directory, or at or inside a staging name beside it, and `Err("KESTRIKE_CELL_UNITS")` for a unit's directory so placed. `command` exits 2 for such a run directory and calls none of its effects. `given_by` returns `device-directory view <kind>` for a run directory placed `Overlap::DeviceUnread`, the variable's name for one placed `Overlap::StateUnread`, and `Err("KESTRIKE_CELL_UNITS")` for a unit placed `Overlap::Overlapping` or `Overlap::DeviceUnread`; a unit placed `Overlap::StateUnread` stays listed.
 #[test]
 fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_as_the_inputs_are_read()

@@ -1069,7 +1069,7 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => {
-            super::super::said::written(&format_args!("cell: {reason}\n{USAGE}"));
+            super::super::said::written(&format_args!("cell: {reason}\n{USAGE}\ncell: {reason}"));
             2
         }
     };

@@ -15,7 +15,7 @@ use super::device::{
     Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, state_of,
     unbound,
 };
-use super::inputs::{Base, Inputs, USAGE, Workload};
+use super::inputs::{Base, Inputs, REQUIRED, Reader, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
@@ -176,8 +176,10 @@ pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<
     out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
+/// `usage` states `why` on the first line and on the last, with the usage text between: the last line is the one
+/// a terminal still shows behind the text.
 fn usage(why: &str) -> i32 {
-    super::said::said(format_args!("measure: {why}\n{USAGE}"));
+    super::said::said(format_args!("measure: {why}\n{USAGE}\nmeasure: {why}"));
     2
 }
 
@@ -2886,7 +2888,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
-        Err(reason) => return usage(&reason),
+        Err(reason) => return usage(&Reader(var).stated(&reason, &REQUIRED)),
     };
     let host = Host::system();
     // SAFETY: The `geteuid` contract permits an unconditional call.

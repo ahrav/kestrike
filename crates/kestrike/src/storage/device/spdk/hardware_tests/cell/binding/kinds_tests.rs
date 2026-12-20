@@ -972,7 +972,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "reserved(&exercise.base.state, \"start\", START_RESERVE)?;",
             "let (word, workload_sha256) = worded(&exercise)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
-            "Err(reason) => return usage(&reason),",
+            "Err(reason) => return usage(&Reader(var).stated(&reason, &REQUIRED[..EXERCISE])),",
             "idle(&mut units, &exercise.base)",
             "launch(\n        &exercise,\n        &held,\n        &manifest,\n        &mut units,\n        &*binder,\n        &workload_sha256,\n    )",
         ],
@@ -1130,7 +1130,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
         .iter()
         .filter_map(|(_, _, _, refused)| refused.as_ref());
     let lines: String = refused
-        .map(|why| format!("measure: {why}\n{USAGE}\n").repeat(2))
+        .map(|why| format!("measure: {why}\n{USAGE}\nmeasure: {why}\n").repeat(2))
         .collect();
     said.rewind().unwrap();
     let mut told = Vec::new();

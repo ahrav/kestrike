@@ -4654,7 +4654,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
-        Err(reason) => return usage(&reason),
+        Err(reason) => return usage(&Reader(var).stated(&reason, &REQUIRED)),
     };
     let host = Host::system();
 ";

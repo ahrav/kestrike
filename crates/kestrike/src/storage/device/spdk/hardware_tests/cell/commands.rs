@@ -20,7 +20,7 @@ use super::exercise::{
     successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
-use super::inputs::{Base, Launch, Reader};
+use super::inputs::{BASE, Base, EXERCISE, Launch, REQUIRED, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
 };
@@ -87,8 +87,10 @@ pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::R
     }
 }
 
+/// `usage` states `why` on the first line and on the last, with the usage text between: the last line is the one
+/// a terminal still shows behind the text.
 fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    told(format_args!("{why}\n{USAGE}\ncell: {why}"));
     2
 }
 
@@ -194,7 +196,7 @@ fn commanded(
 ) -> i32 {
     match stated_as(var, (owner, caller)) {
         Ok(exercise) => body(exercise),
-        Err(reason) => usage(&reason),
+        Err(reason) => usage(&Reader(var).stated(&reason, &REQUIRED[..EXERCISE])),
     }
 }
 
@@ -2240,7 +2242,7 @@ pub(crate) fn start_by<U: Units>(
     });
     let (exercise, manifest, binder, workload_sha256, held) = match read {
         Ok(read) => read,
-        Err(reason) => return usage(&reason),
+        Err(reason) => return usage(&Reader(var).stated(&reason, &REQUIRED[..EXERCISE])),
     };
     let mut units = units(&exercise.base);
     if let Err(exit) = idle(&mut units, &exercise.base) {
@@ -2484,7 +2486,7 @@ pub(crate) fn stop_as<U: Units>(
 ) -> i32 {
     let base = match Reader(var).stop_base_by(placed) {
         Ok(base) => base,
-        Err(reason) => return usage(&reason),
+        Err(reason) => return usage(&Reader(var).stated(&reason, &REQUIRED[..BASE])),
     };
     let mut units = units(&base);
     stop_by(&base, caller, kind, &mut units, clock)

@@ -1500,6 +1500,114 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
     assert!(!scratch.path().join("state").exists());
 }
 
+/// A refusal that is a variable's bare name gains what the provider holds under that name. A wrong `stated` would
+/// call an empty value unset, list a variable that is set or the refused one itself, show a value unescaped or
+/// whole at any length, or alter a refusal that says more than a name.
+#[test]
+fn a_bare_name_s_refusal_states_that_the_variable_is_unset_or_the_value_that_was_read() {
+    let held = HashMap::from([
+        ("KESTRIKE_CELL_RUN", OsString::new()),
+        ("KESTRIKE_CELL_CYCLE", OsString::from("one")),
+        ("KESTRIKE_CELL_BYTES", OsString::from("4096 ")),
+        (
+            "KESTRIKE_CELL_STATE",
+            OsString::from_vec(b"/s\xff\n".to_vec()),
+        ),
+        ("KESTRIKE_CELL_TOOLS", OsString::from("t".repeat(158))),
+        ("KESTRIKE_CELL_TOP", OsString::from("t".repeat(159))),
+    ]);
+    let var = |name: &str| held.get(name).cloned();
+    let stated = |refusal: &str| Reader(&var).stated(refusal, &["RUN", "CYCLE", "DEVICE", "SEED"]);
+    let whole = format!("KESTRIKE_CELL_TOOLS: refused, read \"{}\"", "t".repeat(158));
+    let cut = format!(
+        "KESTRIKE_CELL_TOP: refused, read \"{}... of 159 bytes",
+        "t".repeat(159)
+    );
+    let rows = [
+        (
+            "KESTRIKE_CELL_DEVICE",
+            "KESTRIKE_CELL_DEVICE: unset; unset as well: KESTRIKE_CELL_SEED",
+        ),
+        (
+            "KESTRIKE_CELL_TARGETS",
+            "KESTRIKE_CELL_TARGETS: unset; unset as well: KESTRIKE_CELL_DEVICE, KESTRIKE_CELL_SEED",
+        ),
+        ("KESTRIKE_CELL_RUN", "KESTRIKE_CELL_RUN: refused, read \"\""),
+        (
+            "KESTRIKE_CELL_CYCLE",
+            "KESTRIKE_CELL_CYCLE: refused, read \"one\"",
+        ),
+        (
+            "KESTRIKE_CELL_BYTES",
+            "KESTRIKE_CELL_BYTES: refused, read \"4096 \"",
+        ),
+        (
+            "KESTRIKE_CELL_STATE",
+            "KESTRIKE_CELL_STATE: refused, read \"/s\\xFF\\n\"",
+        ),
+        ("KESTRIKE_CELL_TOOLS", whole.as_str()),
+        ("KESTRIKE_CELL_TOP", cut.as_str()),
+        (
+            "KESTRIKE_CELL_CYCLE: a whole number",
+            "KESTRIKE_CELL_CYCLE: a whole number",
+        ),
+        ("KESTRIKE_CELL_", "KESTRIKE_CELL_"),
+        ("KESTRIKE_CELL_cycle", "KESTRIKE_CELL_cycle"),
+        ("the clock", "the clock"),
+    ];
+    for (refusal, expected) in rows {
+        assert_eq!(stated(refusal), expected, "{refusal}");
+    }
+    let alone = Reader(&var).stated("KESTRIKE_CELL_DEVICE", &["RUN", "CYCLE", "DEVICE"]);
+    assert_eq!(alone, "KESTRIKE_CELL_DEVICE: unset");
+}
+
+/// The required names are the variables whose absence alone a reader refuses by the variable's name. A wrong list
+/// or a wrong count would have a refusal call a variable unset that its reader takes unset, as a stop takes the
+/// workload, or leave out one that its reader refuses.
+#[test]
+fn each_reader_refuses_the_absence_of_its_required_variables_and_of_no_other_listed_one() {
+    use super::inputs::{BASE, EXERCISE, REQUIRED};
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let listed = [
+        "RUN",
+        "CYCLE",
+        "DEVICE",
+        "BYTES",
+        "STATE",
+        "LIMIT_S",
+        "WC_MANIFEST",
+        "WORKLOAD",
+        "SEED",
+        "COMMIT",
+        "TOOLS",
+        "TOP",
+        "CLASS",
+        "TARGETS",
+        "SHAPE",
+        "STEP",
+        "HUGEPAGES",
+        "KEYS",
+    ];
+    for name in listed {
+        let named = format!("KESTRIKE_CELL_{name}");
+        let var = |asked: &str| -> Option<OsString> {
+            let held = (asked != named).then(|| whole.get(asked)).flatten();
+            held.cloned().map(Into::into)
+        };
+        let by_name = |refusal: Option<String>| refusal.as_deref() == Some(named.as_str());
+        let measure = by_name(Inputs::read(&var).err());
+        assert_eq!(measure, REQUIRED.contains(&name), "measure: {name}");
+        let exercise = by_name(super::exercise::Exercise::read(&var).err());
+        let required = REQUIRED[..EXERCISE].contains(&name);
+        assert_eq!(exercise, required, "an exercise: {name}");
+        let stop = by_name(Reader(&var).stop_base().err());
+        assert_eq!(stop, REQUIRED[..BASE].contains(&name), "a stop: {name}");
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
 /// With a missing workload, a `SHAPE` of `state/cell-tape/below` triggers `KESTRIKE_CELL_SHAPE` during the collision check; `workload.json/below` reaches the workload read, which reports `KESTRIKE_CELL_WORKLOAD`.
 #[test]
 fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {

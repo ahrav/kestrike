@@ -8738,7 +8738,7 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
     let reason = format!(
         "the state directory: QuotaExceeded; start reserves {START_RESERVE} of the scan's {SCAN_ENTRIES} entries"
     );
-    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n"));
+    assert_eq!(text, format!("cell: {reason}\n{USAGE}\ncell: {reason}\n"));
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
@@ -8837,6 +8837,14 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let executable = std::env::current_exe().unwrap();
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
+    // The children hold no variable of the cell, so each refusal names the first variable and lists the others
+    // its command's input read requires: the owner's exercise reads the workload and the seed, a stop neither.
+    let base = "KESTRIKE_CELL_CYCLE, KESTRIKE_CELL_DEVICE, KESTRIKE_CELL_BYTES, KESTRIKE_CELL_STATE, \
+                KESTRIKE_CELL_LIMIT_S, KESTRIKE_CELL_WC_MANIFEST";
+    let beside = [
+        format!("{base}, KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_SEED"),
+        base.to_owned(),
+    ];
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let launch = (&[][..], &[][..]);
@@ -8870,13 +8878,11 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
             if kept {
                 let text = std::fs::read_to_string(&written).unwrap();
                 let usage = super::exercise::USAGE;
-                assert!(text.starts_with("cell: "), "{case}: {text}");
-                assert!(text.ends_with(&format!("\n{usage}\n")), "{case}: {text}");
-                assert_eq!(
-                    text.lines().count(),
-                    usage.lines().count() + 1,
-                    "{case}: {text}"
+                let cause = format!(
+                    "cell: KESTRIKE_CELL_RUN: unset; unset as well: {}\n",
+                    beside[row]
                 );
+                assert_eq!(text, format!("{cause}{usage}\n{cause}"), "{case}");
             }
         }
     }
@@ -14457,7 +14463,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "exercise.base.state=pinned(&held);",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
         "Ok((exercise,manifest,binder,workload_sha256,held))",
-        "Err(reason)=>returnusage(&reason),",
+        "Err(reason)=>returnusage(&Reader(var).stated(&reason,&REQUIRED[..EXERCISE])),",
         "letmutunits=units(&exercise.base);",
         "idle(&mutunits,&exercise.base)",
         "launch(&exercise,&held,&manifest,&mutunits,&*binder,&workload_sha256,)",
@@ -17560,7 +17566,9 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
     let rows = [
         (
             "unit",
-            format!("cell: the unit {active} is still active\n{USAGE}\n"),
+            format!(
+                "cell: the unit {active} is still active\n{USAGE}\ncell: the unit {active} is still active\n"
+            ),
             "2",
         ),
         (
@@ -19872,7 +19880,15 @@ fn the_measure_command_holds_native_lines_until_its_queue_is_written() {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let first = lines.iter().position(|line| line.ends_with(parse[0]));
     let (queued, native) = lines.split_at(first.expect("a held line"));
-    assert!(queued.concat().starts_with("measure: "), "{queued:?}");
+    // The command read no variable, so its refusal names the first and lists the twelve required beside it, on
+    // the first line and again on the last, behind the usage text.
+    let cause = "measure: KESTRIKE_CELL_RUN: unset; unset as well: KESTRIKE_CELL_CYCLE, \
+                 KESTRIKE_CELL_DEVICE, KESTRIKE_CELL_BYTES, KESTRIKE_CELL_STATE, KESTRIKE_CELL_LIMIT_S, \
+                 KESTRIKE_CELL_WC_MANIFEST, KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_SEED, \
+                 KESTRIKE_CELL_COMMIT, KESTRIKE_CELL_TOOLS, KESTRIKE_CELL_TOP, KESTRIKE_CELL_CLASS\n";
+    let ends = (queued.first().copied(), queued.last().copied());
+    assert_eq!(ends, (Some(cause), Some(cause)), "{queued:?}");
+    assert!(queued.len() > 2, "the usage text between: {queued:?}");
     let (counted, held) = native.split_last().unwrap();
     let pairs = held.iter().zip(parse.iter().cycle());
     let whole = pairs.fold(true, |whole, (line, told)| {
@@ -20016,7 +20032,7 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
     assert_eq!(source.matches("\nfn measured(").count(), 1, "measure.rs");
     assert_eq!(source.matches("stderr").count(), 0, "measure.rs");
     let usage = body("\nfn usage(");
-    let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\"));";
+    let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\\nmeasure: {why}\"));";
     assert_eq!(usage.matches(sent).count(), 1, "{usage}");
 }
 
