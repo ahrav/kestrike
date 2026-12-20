@@ -57,7 +57,7 @@
 //! abstraction mismatch. A comparison divergence is classified into one of
 //! these before any model or projection change, and its trace is kept as a
 //! fixture. The committed fixtures replay under plain `cargo test`. Each is
-//! the counterexample of an inverted invariant of `quint/replay.qnt`, recorded
+//! the counterexample of an inverted invariant in `quint/replay.qnt`, recorded
 //! by `quint run quint/replay.qnt --main replay --backend typescript --mbt
 //! --invariant <name> --seed <seed> --max-samples <samples> --max-steps <steps>
 //! --n-traces 1 --out-itf <file>` under Quint 0.33.0:
@@ -67,12 +67,14 @@
 //! `noRekeyAfterRepeat` with `--step bootstrapThenRekey` at seed `0x1`, 2000
 //! samples of 12 steps; `reopen_window.itf.json` from `noReopenWindow` with
 //! `--step openThenReopen` at seed `0x1`, 500 samples of 30 steps;
-//! `ready_behind_repeat.itf.json` from the expression
-//! `not(Q::witnessReadyBehindRepeat)` given as the invariant, with
-//! `--step bootstrapThenRekey` at seed `0x1`, 2000 samples of 12 steps. That
-//! last fixture is the one replayed trace in which a client reads a READY
-//! behind a repeat of its CONFIRM: the traces generated at the replay's seeds
-//! deliver none.
+//! `ready_behind_repeat.itf.json` from `noRekeyAfterRepeat` with
+//! `--step bootstrapThenRekey` at seed `0x13`, 2000 samples of 12 steps. At
+//! that seed the counterexample's re-key follows an activation: client c1
+//! repeats its CONFIRM, reads the READY to the first one behind that repeat
+//! and activates, and the repeat count the re-key finds positive is the
+//! activated handshake's. That fixture is the one replayed trace in which a
+//! client reads a READY behind a repeat of its CONFIRM: the traces generated
+//! at the replay's seeds deliver none.
 //!
 //! The generated replay runs 50 traces of `replay.qnt`'s `step` and 10 of
 //! its `openThenReopen` recipe, whose traces are traces of `step` restricted
@@ -1239,23 +1241,24 @@ fn the_reopen_window_fixture_replays() {
     assert_eq!(replay(REOPEN_WINDOW), Ok(steps.len()));
 }
 
-/// The READY-behind-repeat fixture replays: client c1 repeats its CONFIRM while the READY to the first one is in flight, and that READY, which echoes a bootstrap sequence below the client's last, activates the session, with every projected state matching. The session table takes the READY as the model does, so a table that takes only the echo of the last bootstrap frame diverges at the trace's last action.
+/// The READY-behind-repeat fixture replays: client c1 repeats its CONFIRM while the READY to the first one is in flight, and that READY, which echoes a bootstrap sequence below the client's last, activates the session; a re-key ends the trace. Every projected state matches. The session table takes the READY as the model does, so a table that takes only the echo of the last bootstrap frame diverges at the action that delivers it.
 #[test]
 fn the_ready_behind_repeat_fixture_replays() {
     let steps = recorded(READY_BEHIND_REPEAT);
-    let (last, before) = match steps.as_slice() {
-        [.., before, last] => (last, &before.expected.s.clients["c1"]),
-        _ => panic!("the trace holds two states or more"),
-    };
-    let ready = last.f.as_ref().expect("the last action delivers a frame");
+    let delivers_a_ready =
+        |step: &Recorded| step.f.as_ref().is_some_and(|frame| frame.kind == "ready");
+    let at = (steps.iter().position(delivers_a_ready)).expect("the trace delivers a READY");
+    let (step, before) = (&steps[at], &steps[at - 1].expected.s.clients["c1"]);
+    let ready = step.f.as_ref().expect("the step delivers a frame");
     assert_eq!(
         (
-            last.action.as_str(),
-            ready.kind.as_str(),
-            last.expected.last.verdict.as_str()
+            step.action.as_str(),
+            ready.peer.as_str(),
+            step.expected.last.verdict.as_str(),
+            steps.iter().filter(|step| delivers_a_ready(step)).count()
         ),
-        ("deliverToClient", "ready", "activated"),
-        "the trace's last action delivers a READY that activates c1"
+        ("deliverToClient", "c1", "activated", 1),
+        "the trace's one READY is delivered to c1 and activates it"
     );
     assert!(
         before.repeats > 0 && 0 < ready.seq && ready.seq < before.sent,

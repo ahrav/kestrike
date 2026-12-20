@@ -2320,7 +2320,7 @@ struct Late {
     client_activations: u64,
     /// Frames the client's session table refused as stale.
     stale: u64,
-    /// Frames the client's session table refused as naming no handshake or session it holds.
+    /// Frames the client's session table refused as a mismatch.
     mismatched: u64,
 }
 
@@ -2525,7 +2525,7 @@ fn handshake_replies_later_than_the_span_of_a_confirm_and_its_repeats_open_no_se
     );
 }
 
-/// The other side of the limit of late handshake replies, where a resend train ends in a CONFIRM. With [`CONFIRM_REPEATS`] bootstrap resends the train behind a CHALLENGE is the CONFIRM and its repeats. Over the same round trip of 6 ms each CHALLENGE but the last is read behind the next HELLO and refused as stale, the HELLO train fails, and the CHALLENGE to its last HELLO resumes the handshake. The READY that answers the first CONFIRM of the train behind it is read one repeat in, echoes a CONFIRM of the pending handshake and activates: the one opening brings the second session at both ends, with one activation at the owner behind the first, though the client refused the earlier replies as stale.
+/// The other side of the limit of late handshake replies, where a resend train ends in a CONFIRM. With [`CONFIRM_REPEATS`] bootstrap resends the train behind a CHALLENGE is the CONFIRM and its repeats. Over the same round trip of 6 ms each CHALLENGE but the last is read behind the next HELLO and refused as stale, the HELLO train fails, and the CHALLENGE to its last HELLO resumes the handshake. The READY that answers the first CONFIRM of the train behind it is read one repeat in, echoes a CONFIRM of the pending handshake and activates: the one opening brings the second session at both ends, with one activation at the owner behind the first. The client counts one stale reply for each HELLO of the train that another HELLO follows, the CHALLENGE that answers it, which is one for each of the `bootstrap_attempts` resends, and no other refusal: a client that refused the READY to the first CONFIRM, or the READY to its first repeat, would count more.
 #[test]
 fn a_late_ready_to_the_first_confirm_behind_a_spent_hello_train_opens_the_session() {
     let sizes = Sizes {
@@ -2543,13 +2543,14 @@ fn a_late_ready_to_the_first_confirm_behind_a_spent_hello_train_opens_the_sessio
         (2, true, false, 2),
         "{left:?}"
     );
-    assert!(
-        left.stale > 0,
-        "premise: replies reached the client behind its next bootstrap frame: {left:?}"
+    assert_eq!(
+        (left.stale, left.mismatched),
+        (u64::from(sizes.bootstrap_attempts), 0),
+        "the client refused the CHALLENGE to each HELLO that another HELLO followed, and no READY: {left:?}"
     );
 }
 
-/// What a CONFIRM train whose READYs are held on the link left, read in the round in which the client took a READY of the train as the second generation or refused the train's third.
+/// What a scene of [`readys_held`] left, read in the round at which its rounds ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Held {
     late: Late,
@@ -2579,7 +2580,7 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     readys_held(sizes, 0, opening_times * confirm_span_rounds())
 }
 
-/// A scene of `sizes` whose link loses the first `lost` READYs behind the first session, holds every later READY `rounds` rounds and delivers every other datagram as sent. The policy is shown a lost session and opens at once, and the CHALLENGE comes in the next round. Rounds until the client has taken a READY as the second generation or refused three READYs, at most `rounds` and one span of a CONFIRM's repeats more, and returns what the scene holds in that round.
+/// A scene of `sizes` whose link loses the first `lost` READYs behind the first session, holds every later READY `rounds` rounds and delivers every other datagram as sent. The policy is shown a lost session and opens at once, and the CHALLENGE comes in the next round. Rounds until the client has taken a READY as the second generation or refused each READY of a CONFIRM and its repeats that the link delivers, three less the lost ones, at most `rounds` and one span of a CONFIRM's repeats more, and returns what the scene holds in that round.
 fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
     let refused = |scene: &Scene<'_, '_>| {
         let report = scene.driver.client().session_report();
@@ -2613,7 +2614,8 @@ fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
             {
                 backoff.set(Some(next_open_us));
             }
-            scene.driver.session_generation() == 2 || refused(scene) - before == 3
+            scene.driver.session_generation() == 2
+                || refused(scene) - before == u64::from(CONFIRM_REPEATS + 1 - lost)
         });
         left = Some(Held {
             late: late(&scene, first_epoch),
@@ -2716,6 +2718,11 @@ fn a_ready_read_one_round_behind_the_hello_behind_its_confirms_repeats_is_refuse
         ),
         (1, late.first_epoch, 3, 2),
         "the client refused each READY of the handshake and holds its first session: {left:?}"
+    );
+    assert_eq!(
+        (late.stale, late.mismatched),
+        (0, 3),
+        "each of the three names a handshake the client dropped: {left:?}"
     );
     assert!(
         late.owner_epoch > late.first_epoch,

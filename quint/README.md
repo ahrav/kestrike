@@ -35,8 +35,12 @@ pending handshake answers one of that handshake's CONFIRMs, so the model
 reaches no READY that the handler refuses as stale. No case of the lane
 checks that sentence: it rests on that reading and on one exhaustive search
 for such a READY at two faults, made once with the handler as it stands,
-which found none. A change of the READY rule shows in the lane through the
-pinned counts of distinct states. `witnessReadyBehindRepeat` is the reach of
+which found none. A change that makes the handler refuse a READY the model
+reaches changes the states the searches visit, which the pinned counts of
+distinct states record. A change that leaves it taking every such READY, a
+dropped or widened bound among them, moves no count and shows in no case of
+the lane; the cases of `crates/kestrike/src/net/client_echo_tests.rs` hold
+the bounds for the session table. `witnessReadyBehindRepeat` is the reach of
 a READY to a CONFIRM since repeated.
 
 The client's retry repeats the pending CONFIRM at most `REPEATS` times and
