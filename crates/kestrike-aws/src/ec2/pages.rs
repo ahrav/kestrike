@@ -14,18 +14,110 @@
 //!   the items it was handed only when every page arrived. A page may hold
 //!   no item and still carry a token.
 
+use std::fmt;
 use std::num::NonZeroU16;
 use std::time::Instant;
 
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::records::VolumeId;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 
-use crate::client::Client;
+use crate::client::{Client, Fault};
 use crate::clock::Clock;
-use crate::ec2::query::{self, next_token};
+use crate::ec2::query::{self, Undelivered, next_token};
 use crate::ec2::xml::Element;
 use crate::wire::Wire;
+
+/// `Refused` names the check that ended a zone volume listing as `Unlisted`. Pages and rows count from 1, and
+/// rows count across the pages of their describe action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    Call {
+        page: usize,
+        fault: Fault,
+    },
+    Status {
+        action: &'static str,
+        page: usize,
+        status: u16,
+        code: Option<String>,
+    },
+    /// `Document` indicates that an HTTP 200 response failed the action's document, set, or continuation-token
+    /// validation.
+    Document {
+        action: &'static str,
+        page: usize,
+    },
+    Bound {
+        action: &'static str,
+        pages: u16,
+    },
+    Followed {
+        action: &'static str,
+        page: usize,
+    },
+    /// `Row` includes the volume ID when the listing can read it from the row.
+    Row {
+        action: &'static str,
+        row: usize,
+        volume: Option<VolumeId>,
+    },
+    Forms {
+        action: &'static str,
+        volume: VolumeId,
+    },
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Call { page, fault } => write!(f, "page {page}: {fault}"),
+            Self::Status {
+                action,
+                page,
+                status,
+                code,
+            } => {
+                write!(f, "page {page} of {action} returned HTTP {status}")?;
+                match code {
+                    Some(code) => write!(f, " with the error code {code}"),
+                    None => f.write_str(" with no error code the line can print"),
+                }
+            }
+            Self::Document { action, page } => write!(
+                f,
+                "page {page} of {action} returned HTTP 200 with a body the listing cannot use"
+            ),
+            Self::Bound { action, pages } => write!(
+                f,
+                "{action} holds more pages than the {pages} the configuration's `pages` allows"
+            ),
+            Self::Followed { action, page } => write!(
+                f,
+                "page {page} of {action} returned a continuation token the read had followed"
+            ),
+            Self::Row {
+                action,
+                row,
+                volume,
+            } => {
+                write!(f, "row {row} of {action}")?;
+                match volume {
+                    Some(volume) => write!(
+                        f,
+                        ", volume {}, holds a value the listing refuses",
+                        volume.as_str()
+                    ),
+                    None => f.write_str(" holds a volume ID the listing refuses"),
+                }
+            }
+            Self::Forms { action, volume } => {
+                write!(f, "{action} names volume {} in two forms", volume.as_str())
+            }
+        }
+    }
+}
 
 /// Whether `suffix`, the part of a zone name after its region name, has the
 /// shape of an AWS zone: one lowercase letter for a standard zone, or `-`
@@ -130,16 +222,25 @@ impl ZoneListing {
     }
 
     /// Sends the pages of `describe` and hands each item of each page's set
-    /// to `each`, in reply order.
+    /// to `each`, in reply order. If a page failure ends the read as
+    /// `Unlisted`, `read` sets `told` to that page's `Refused`. A refusal
+    /// from `each` leaves `told` unchanged.
     pub(crate) fn read<W: Wire, C: Clock>(
         &self,
         client: &mut Client<W, C>,
         describe: &Describe,
         deadline: Instant,
+        told: &mut Option<Refused>,
         mut each: impl FnMut(&Element) -> Result<(), Unlisted>,
     ) -> Result<(), Unlisted> {
+        let action = describe.action;
         let mut followed: Vec<String> = Vec::new();
         loop {
+            let page = followed.len() + 1;
+            let mut refuse = |refused: Refused| {
+                *told = Some(refused);
+                Unlisted
+            };
             let mut params = vec![
                 ("Filter.1.Name", "availability-zone"),
                 ("Filter.1.Value.1", self.name.as_str()),
@@ -149,16 +250,36 @@ impl ZoneListing {
             if let Some(token) = followed.last() {
                 params.push(("NextToken", token));
             }
-            let page = query::exchange(client, describe.action, &params, deadline)?;
-            for item in page.items(describe.set).ok_or(Unlisted)? {
+            let document =
+                query::exchange_told(client, action, &params, deadline).map_err(|undelivered| {
+                    refuse(match undelivered {
+                        Undelivered::Call(fault) => Refused::Call { page, fault },
+                        Undelivered::Status { status, code } => Refused::Status {
+                            action,
+                            page,
+                            status,
+                            code,
+                        },
+                        Undelivered::Document => Refused::Document { action, page },
+                    })
+                })?;
+            let items = document
+                .items(describe.set)
+                .ok_or_else(|| refuse(Refused::Document { action, page }))?;
+            for item in items {
                 each(item)?;
             }
-            let Some(token) = next_token(&page)? else {
+            let token =
+                next_token(&document).map_err(|_| refuse(Refused::Document { action, page }))?;
+            let Some(token) = token else {
                 return Ok(());
             };
-            let sent = followed.len() + 1;
-            if sent >= usize::from(self.pages.get()) || followed.iter().any(|seen| seen == token) {
-                return Err(Unlisted);
+            if page >= usize::from(self.pages.get()) {
+                let pages = self.pages.get();
+                return Err(refuse(Refused::Bound { action, pages }));
+            }
+            if followed.iter().any(|seen| seen == token) {
+                return Err(refuse(Refused::Followed { action, page }));
             }
             followed.push(token.to_owned());
         }

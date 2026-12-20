@@ -32,6 +32,6 @@ mod xml;
 
 pub use actions::{LAYOUT_TAG, TOKEN_TAG, VolumeActions, VolumeSpec};
 pub use instances::Instances;
-pub use pages::ZoneListing;
+pub use pages::{Refused, ZoneListing};
 pub use query::error_code;
 pub use volumes::Volumes;

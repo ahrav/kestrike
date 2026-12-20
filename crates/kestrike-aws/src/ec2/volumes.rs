@@ -79,7 +79,7 @@ use kestrike::storage::IO_UNIT;
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::actions::{LAYOUT_TAG, tagged_layout};
-use crate::ec2::pages::{Describe, ZoneListing};
+use crate::ec2::pages::{Describe, Refused, ZoneListing};
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
 use crate::wire::Wire;
@@ -125,6 +125,9 @@ pub struct Volumes<W, C = SystemClock, Z = ()> {
     listing: Z,
     /// The attachment sightings of the last zone listing that read `Unlisted` (`VolumeSource::sighted`).
     sighted: Vec<(VolumeId, Vec<String>)>,
+    /// `Volumes::refused` exposes the `Refused` recorded by the latest zone listing if it returned
+    /// `Err(Unlisted)`.
+    refused: Option<Refused>,
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C> {
@@ -134,6 +137,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
             client,
             listing: (),
             sighted: Vec::new(),
+            refused: None,
         })
     }
 
@@ -146,6 +150,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
             client: self.client,
             listing,
             sighted: Vec::new(),
+            refused: None,
         })
     }
 }
@@ -159,10 +164,13 @@ impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
 impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.sighted.clear();
+        self.refused = None;
         let mut sighted = Vec::new();
-        let listed = self.zone_listing(zone, &mut sighted);
+        let mut refused = None;
+        let listed = self.zone_listing(zone, &mut sighted, &mut refused);
         if listed.is_err() {
             self.sighted = sighted;
+            self.refused = refused;
         }
         listed
     }
@@ -173,6 +181,13 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
+    /// Returns the `Refused` of the latest `VolumeSource::volumes` call. Each call clears the previous
+    /// `Refused` first. A page or row check that causes the call to return `Err(Unlisted)` records a new
+    /// `Refused`.
+    pub fn refused(&self) -> Option<&Refused> {
+        self.refused.as_ref()
+    }
+
     /// The zone listing of `VolumeSource::volumes`. Each row whose volume ID and attachment set read adds its
     /// sighting to `sighted` as it is read, ahead of every check that can refuse the listing: an `in-use` row with
     /// no attachment record adds one empty entry, and a row of another state with none adds no sighting.
@@ -180,15 +195,21 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
         &mut self,
         zone: Zone,
         sighted: &mut Vec<(VolumeId, Vec<String>)>,
+        told: &mut Option<Refused>,
     ) -> Result<Vec<ListedVolume>, Unlisted> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
         let mut rows = BTreeMap::new();
         let mut stated = BTreeMap::new();
-        self.listing
-            .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
-                let volume = volume_id(item)?;
+        let mut at = 0;
+        let mut refused = None;
+        let volumes = &ZONE_VOLUMES;
+        let read = (self.listing).read(&mut self.client, volumes, deadline, told, |item| {
+            at += 1;
+            let named = volume_id(item).ok();
+            let mut forms = false;
+            let taken = named.ok_or(Unlisted).and_then(|volume| {
                 let state = item.text_of("status").and_then(volume_state);
                 let entries = attachment_entries(item);
                 if let Ok(entries) = &entries {
@@ -211,24 +232,49 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
                     (stated.insert(volume, layout)).is_some_and(|first| first != layout)
                 });
                 if moved || restated {
+                    forms = true;
                     return Err(Unlisted);
                 }
                 listed.push((volume, row));
                 Ok(())
-            })?;
+            });
+            if taken.is_err() {
+                refused = Some(row_refused(volumes.action, at, named, forms));
+            }
+            taken
+        });
+        if read.is_err() {
+            *told = refused.or(told.take());
+            return Err(Unlisted);
+        }
         let mut statuses = BTreeMap::new();
-        self.listing
-            .read(&mut self.client, &ZONE_STATUSES, deadline, |item| {
-                let volume = volume_id(item)?;
+        let (mut at, mut refused) = (0, None);
+        let read = (self.listing).read(&mut self.client, &ZONE_STATUSES, deadline, told, |item| {
+            at += 1;
+            let named = volume_id(item).ok();
+            let mut forms = false;
+            let taken = named.ok_or(Unlisted).and_then(|volume| {
                 let reported = item
                     .child("volumeStatus")
                     .and_then(|info| info.text_of("status"));
                 let status = reported.and_then(volume_status).ok_or(Unlisted)?;
                 match statuses.insert(volume, status) {
-                    Some(prior) if prior != status => Err(Unlisted),
+                    Some(prior) if prior != status => {
+                        forms = true;
+                        Err(Unlisted)
+                    }
                     _ => Ok(()),
                 }
-            })?;
+            });
+            if taken.is_err() {
+                refused = Some(row_refused(ZONE_STATUSES.action, at, named, forms));
+            }
+            taken
+        });
+        if read.is_err() {
+            *told = refused.or(told.take());
+            return Err(Unlisted);
+        }
         let unread: BTreeSet<VolumeId> = (listed.iter().filter(|row| row.1.tags.unread))
             .map(|(volume, _)| *volume)
             .collect();
@@ -273,6 +319,17 @@ struct Tags {
 fn same_row(first: &Row, second: &Row) -> bool {
     (first.state, first.units) == (second.state, second.units)
         && sorted(&first.attachments) == sorted(&second.attachments)
+}
+
+fn row_refused(action: &'static str, row: usize, volume: Option<VolumeId>, forms: bool) -> Refused {
+    match (forms, volume) {
+        (true, Some(volume)) => Refused::Forms { action, volume },
+        _ => Refused::Row {
+            action,
+            row,
+            volume,
+        },
+    }
 }
 
 fn sorted(entries: &[String]) -> Vec<&String> {

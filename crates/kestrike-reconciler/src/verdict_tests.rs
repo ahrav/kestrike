@@ -494,8 +494,9 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 /// the service's run. Ahead of the dispatch `fn main` is held whole: it parses the command line and loads the
 /// configuration, and it returns early for a refused one alone, so no statement there ends the word's run or
 /// writes ahead of it. `fn verdict` is held whole: it hands `verdict::report` the zone's bounds, the volume
-/// listing, the boot clock and standard output, names a failed clock on standard error and returns the run's own
-/// exit code. An edit of `fn main` or of `fn verdict` therefore changes this case with it.
+/// listing, the boot clock and standard output, names a failed clock and the check that ended an incomplete read on
+/// standard error, and returns the run's own exit code. An edit of `fn main` or of `fn verdict` therefore changes this
+/// case with it.
 #[test]
 fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and_returns_its_code()
 {
@@ -558,6 +559,9 @@ fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and
         "    );",
         "    if let verdict::Exit::Clock(error) = &exit {",
         "        cli::report(format_args!(\"the boot clock: {error}\"));",
+        "    }",
+        "    if let (verdict::Exit::Incomplete, Some(refused)) = (&exit, volumes.refused()) {",
+        "        cli::report(format_args!(\"verdict: the volume listing: {refused}\"));",
         "    }",
         "    exit.code()",
     ];

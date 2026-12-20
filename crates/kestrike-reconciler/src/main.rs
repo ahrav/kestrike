@@ -10,6 +10,9 @@
 //! `DescribeVolumeStatus`, and it opens neither the state directory nor the store table. No test runs that path
 //! to its end, since it calls the provider, so a case of the `verdict` module holds the bodies of `fn main` and
 //! of `fn verdict` whole: an edit of either changes that case with it.
+//!
+//! For an incomplete read `fn verdict` prints on standard error the check that ended the listing, which the volume
+//! listing records (`Volumes::refused`).
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -100,6 +103,9 @@ fn verdict(service: &Service) -> u8 {
     );
     if let verdict::Exit::Clock(error) = &exit {
         cli::report(format_args!("the boot clock: {error}"));
+    }
+    if let (verdict::Exit::Incomplete, Some(refused)) = (&exit, volumes.refused()) {
+        cli::report(format_args!("verdict: the volume listing: {refused}"));
     }
     exit.code()
 }

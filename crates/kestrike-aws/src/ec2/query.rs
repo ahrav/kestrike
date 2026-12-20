@@ -73,8 +73,43 @@ pub(crate) fn exchange<W: Wire, C: Clock>(
     params: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Element, Unlisted> {
-    let reply = send(client, action, params, deadline).map_err(|_| Unlisted)?;
-    document(&reply, action).ok_or(Unlisted)
+    exchange_told(client, action, params, deadline).map_err(|_| Unlisted)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Undelivered {
+    /// `Call` preserves the client's `Fault` when `send` fails.
+    Call(Fault),
+    /// `Status` preserves the non-200 HTTP status and includes the body's EC2 error code only when `printable`
+    /// accepts it.
+    Status { status: u16, code: Option<String> },
+    /// `Document` marks an HTTP 200 reply for which `document` returns `None`.
+    Document,
+}
+
+/// `printable` restricts displayed EC2 error codes to 1 to 64 ASCII letters, digits, dots, hyphens and
+/// underscores.
+fn printable(code: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_');
+    (1..=64).contains(&code.len()) && code.bytes().all(plain)
+}
+
+/// `exchange_told` preserves the failure details that `exchange` maps to `Unlisted`.
+pub(crate) fn exchange_told<W: Wire, C: Clock>(
+    client: &mut Client<W, C>,
+    action: &'static str,
+    params: &[(&str, &str)],
+    deadline: Instant,
+) -> Result<Element, Undelivered> {
+    let reply = send(client, action, params, deadline).map_err(Undelivered::Call)?;
+    if reply.status != 200 {
+        let code = error_code(&reply.body).filter(|code| printable(code));
+        return Err(Undelivered::Status {
+            status: reply.status,
+            code,
+        });
+    }
+    document(&reply, action).ok_or(Undelivered::Document)
 }
 
 /// The root of `reply`'s document when `reply` is an HTTP 200 whose body

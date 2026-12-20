@@ -178,7 +178,7 @@ under the unit the streams go to the journal.
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
-| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows. |
+| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete`, no volume line follows, and standard error names the check that ended the listing. |
 
 ## Configuration file
 
@@ -529,14 +529,48 @@ the account's volumes of every workload, so the lines name each volume
 `DescribeVolumes` lists for the account in the zone and not the cache's
 alone. `DescribeVolumeStatus` gives those volumes their status, and a
 status row for a volume the first listing does not hold adds no line. An
-incomplete read prints the first line and no volume line, and nothing on
-standard error: a failed call or credential read, a denial, a reply the
-listing cannot use, the `pages` stop, the deadline and a volume named in two
-forms all read `volumes=incomplete`, and the command keeps no cause. Step 2
-of `docs/runbooks/failover/RB-control-plane.md` holds the reads that stand
-beside it. The exit status is the read's also where standard output refuses
-a line; `listed=<n>` tells a reader of the output whether it holds every
-volume line.
+incomplete read prints the first line and no volume line on standard
+output: a failed call or credential read, a denial, a reply the listing
+cannot use, the `pages` stop, the deadline and a volume named in two forms
+all read `volumes=incomplete`. On standard error it prints one line that
+names the check that ended the listing, as the volume listing recorded it
+(`Volumes::refused` in `crates/kestrike-aws/src/ec2/volumes.rs`):
+
+```text
+kestrike-reconciler: verdict: the volume listing: <check>
+```
+
+`<check>` takes one of these forms. Pages and rows count from 1, and rows
+count across the pages of their action:
+
+- `page <n>: <action> failed at <stage> after <time>: <kind>`: the call
+  ended ahead of a complete reply. The stage `Credentials` is the credential
+  read, which ends the call ahead of its first request; `Connect` is a name
+  lookup, a connection or a handshake; `Exchange` is a request that may have
+  reached EC2, and the listing's deadline reads `timed out` there.
+- `page <n> of <action> returned HTTP <status> with the error code <code>`:
+  EC2 answered with an error, a denial (`UnauthorizedOperation`) and a
+  throttle (`RequestLimitExceeded`) among them. A body that holds no code of
+  1 to 64 letters, digits, dots, hyphens and underscores reads
+  `with no error code the line can print`.
+- `page <n> of <action> returned HTTP 200 with a body the listing cannot
+  use`: the body is another document than the action's.
+- ``<action> holds more pages than the <pages> the configuration's `pages`
+  allows``: the `pages` stop.
+- `page <n> of <action> returned a continuation token the read had
+  followed`.
+- `<action> names volume <id> in two forms`: two rows of the volume, or two
+  statuses, differ.
+- `row <n> of <action>, volume <id>, holds a value the listing refuses`: the
+  row's state, status, size or tag set is outside what the listing reads;
+  `row <n> of <action> holds a volume ID the listing refuses` where the
+  row's ID is no volume ID.
+
+The line states the run's own read. The service's loop prints no such
+line, and step 2 of `docs/runbooks/failover/RB-control-plane.md` holds the
+reads that stand beside it. The exit status is the read's also where
+standard output refuses a line; `listed=<n>` tells a reader of the output
+whether it holds every volume line.
 
 The command has two limits:
 

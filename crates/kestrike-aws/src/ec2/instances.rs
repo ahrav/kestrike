@@ -66,8 +66,12 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
         let deadline = self.client.deadline_from_now();
         let mut listed = Vec::new();
         let mut rows = BTreeMap::new();
-        self.listing
-            .read(&mut self.client, &ZONE_INSTANCES, deadline, |item| {
+        self.listing.read(
+            &mut self.client,
+            &ZONE_INSTANCES,
+            deadline,
+            &mut None,
+            |item| {
                 let instance = instance(item).ok_or(Unlisted)?;
                 match rows.insert(instance.instance, instance) {
                     Some(prior) if prior != instance => Err(Unlisted),
@@ -76,7 +80,8 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
                         Ok(())
                     }
                 }
-            })?;
+            },
+        )?;
         Ok(listed)
     }
 }

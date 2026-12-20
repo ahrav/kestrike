@@ -2225,3 +2225,108 @@ fn a_refused_zone_listing_keeps_the_sightings_of_the_rows_it_read() {
     assert_eq!(listed, Err(Unlisted));
     assert_eq!(taken.first(), Some(&(volume, vec![String::new()])));
 }
+
+fn zone_refused(answers: Vec<Answer>, pages: u16) -> String {
+    let replay = Replay::new(answers);
+    let mut volumes = zoned(client(replay, "fake", DEADLINE), pages);
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    volumes.refused().map(ToString::to_string).unwrap()
+}
+
+/// When a zone read returns `Unlisted`, `Volumes::refused` identifies the reason.
+#[test]
+fn a_refused_zone_listing_records_the_check_that_ended_it() {
+    use crate::client::Stage;
+    use crate::ec2::pages::Refused;
+    use crate::wire::LostAt;
+    use std::io::ErrorKind;
+    let id = "vol-0feedface0000001";
+    let row = volume_row(id, "in-use", &["i-0123456789abcdef0"]);
+    let first_page = |rows: &str| {
+        let mut bodies = zone_bodies();
+        bodies[0] = prepended(&bodies[0], "volumeSet", rows);
+        answers(&bodies)
+    };
+    assert_eq!(
+        zone_refused(zone_pages(), 2),
+        "DescribeVolumes holds more pages than the 2 the configuration's `pages` allows"
+    );
+    assert_eq!(
+        zone_refused(answers(&zone_bodies()[2..]), 1),
+        "DescribeVolumeStatus holds more pages than the 1 the configuration's `pages` allows"
+    );
+    let second = fixture("describe-volumes-zone-2.xml")
+        .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
+    let mut replies = zone_pages();
+    replies[1] = ok(&second);
+    assert_eq!(
+        zone_refused(replies, 3),
+        "page 2 of DescribeVolumes returned a continuation token the read had followed"
+    );
+    let moved = volume_row(id, "in-use", &["i-0fedcba9876543210"]);
+    assert_eq!(
+        zone_refused(first_page(&format!("{row}{moved}")), 3),
+        format!("DescribeVolumes names volume {id} in two forms")
+    );
+    let mut bodies = zone_bodies();
+    let twice = format!("{}{}", status_row(id, "ok"), status_row(id, "impaired"));
+    bodies[3] = prepended(&bodies[3], "volumeStatusSet", &twice);
+    assert_eq!(
+        zone_refused(answers(&bodies), 3),
+        format!("DescribeVolumeStatus names volume {id} in two forms")
+    );
+    let archived = volume_row(id, "archived", &[]);
+    assert_eq!(
+        zone_refused(first_page(&format!("{row}{archived}")), 3),
+        format!("row 2 of DescribeVolumes, volume {id}, holds a value the listing refuses")
+    );
+    assert_eq!(
+        zone_refused(
+            first_page(&volume_row("vol-0FEEDFACE", "available", &[])),
+            3
+        ),
+        "row 1 of DescribeVolumes holds a volume ID the listing refuses"
+    );
+    let mut replies = zone_pages();
+    replies[1] = Answer::Reply(503, fixture("request-limit-exceeded.xml"));
+    assert_eq!(
+        zone_refused(replies, 3),
+        "page 2 of DescribeVolumes returned HTTP 503 with the error code RequestLimitExceeded"
+    );
+    let coded = fixture("request-limit-exceeded.xml").replace("RequestLimitExceeded", "Two words");
+    for body in [String::new(), coded] {
+        assert_eq!(
+            zone_refused(vec![Answer::Reply(503, body)], 3),
+            "page 1 of DescribeVolumes returned HTTP 503 with no error code the line can print"
+        );
+    }
+    assert_eq!(
+        zone_refused(vec![ok(&fixture("request-limit-exceeded.xml"))], 3),
+        "page 1 of DescribeVolumes returned HTTP 200 with a body the listing cannot use"
+    );
+    let mut replies = zone_pages();
+    replies[3] = Answer::Lost(LostAt::Connect, ErrorKind::ConnectionRefused);
+    replies.truncate(4);
+    replies.extend(zone_pages());
+    replies.push(Answer::Reply(503, String::new()));
+    let replay = Replay::new(replies);
+    let mut volumes = zoned(client(replay, "fake", DEADLINE), 3);
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    let Some(Refused::Call { page: 1, fault }) = volumes.refused() else {
+        panic!("{:?}", volumes.refused());
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        (
+            "DescribeVolumeStatus",
+            Stage::Connect,
+            ErrorKind::ConnectionRefused
+        )
+    );
+    assert!(volumes.volumes(ZONE).is_ok());
+    assert_eq!(volumes.refused(), None);
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    assert!(volumes.refused().is_some());
+    assert_eq!(volumes.volumes(Zone(2)), Err(Unlisted));
+    assert_eq!(volumes.refused(), None);
+}
