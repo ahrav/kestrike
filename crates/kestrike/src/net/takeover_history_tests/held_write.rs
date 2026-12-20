@@ -516,13 +516,16 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     );
     let unit = hold_to_the_kill(world, serving, PREFIX as u32..u32::MAX, arm);
     let ready = serving.owner.fill_progress(&fill).is_ready();
-    assert!(!ready, "the fill of a held payload write is never ready");
+    assert!(
+        !ready,
+        "{arm:?}: the fill of a held payload write is never ready"
+    );
     let mut budget = WorkBudget::new(1024);
     let refused = (serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).err();
     assert_eq!(
         refused,
         Some(FillPublishError::Incomplete),
-        "the fill of a held payload write is never published"
+        "{arm:?}: the fill of a held payload write is never published"
     );
     assert_eq!(
         serving.control.held().len(),
@@ -1153,10 +1156,10 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
 /// the pinned roots 17, 20 and 21 and then roots 1 to 16, 19 in that order, and the closing line counts them. The
 /// case's row in the test inventory holds one member a root: the root's line between its `held-write: ` and the
 /// colon behind its picks. Every word of a member follows from its root's picks save two device units, which a run
-/// alone reads. The test holds neither: it takes the stage's first unit as the lowest checkpoint unit the members
-/// name, so a member's checkpoint unit must be the one its root's checkpoint write comes to, and it takes the fill's
-/// unit from the member itself. The pinned-roots case holds both units for its three roots, and the long-run lane
-/// for all nineteen.
+/// alone reads. The test holds the number of neither: it takes the stage's first unit as the lowest checkpoint unit
+/// the members name, so a member's checkpoint unit must be the one its root's checkpoint write comes to, and the
+/// fill's unit as the one the first member names, which every member must then name. The pinned-roots case holds
+/// both numbers for its three roots, and the long-run lane for all nineteen.
 #[test]
 fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_line_counts_them() {
     let roots = long_run_roots();
@@ -1175,11 +1178,11 @@ fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_li
     };
     let stage = members.iter().map(|member| unit(member, "checkpoint"));
     let stage = stage.min().unwrap_or_default();
-    let picked: Vec<String> = (roots.iter().enumerate())
-        .map(|(at, root)| {
+    let fill = members.first().map_or(0, |member| unit(member, "payload"));
+    let picked: Vec<String> = (roots.iter())
+        .map(|root| {
             let [journal, checkpoint, payload] = picks(*root);
             let blocks = journal.among(BLOCKS) + 1;
-            let fill = members.get(at).map_or(0, |member| unit(member, "payload"));
             format!(
                 "root {root}: journal block {blocks} of {blocks} rounds {}, checkpoint unit {} rounds {}, payload \
                  unit {fill} rounds {}",
