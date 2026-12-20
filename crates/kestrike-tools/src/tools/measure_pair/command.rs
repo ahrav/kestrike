@@ -66,7 +66,10 @@ A driver's row holds, behind its owner, order, the count of the run's calls that
 admitted ahead of it, in_flight, the count of requests the client held admitted directly behind
 its admission, itself among them, and engine_us, the instant of the engine's admission as the
 client reported it or null, which the command holds to its form and reads for nothing. A
-driver's file is refused where two of its rows hold one order, where within a phase a row that
+driver's file is refused where two of its rows hold one order, where a row holds another order
+than the count of the file's rows ahead of it by their order, which counts from 0 through the
+load and the steady phase and passes over one order for each read-back of the closing line ahead
+of the saturation, where within a phase a row that
 started behind another holds a smaller order, and where a phase's greatest in_flight stands
 under the least count of requests in flight that the phase's stamps force or above the most
 that they admit.

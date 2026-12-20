@@ -571,7 +571,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let last = refused.len() - 1;
     let closing = counted(&refused[last], "fills", |fills| fills - 1);
     refused[last] = counted(&closing, "read_back", |read| read - 1);
-    let (ended, stated) = record(&refused, "fills-over.json");
+    let (ended, stated) = record(&admitted(&refused), "fills-over.json");
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
     assert_eq!(ended.err, [uncounted(misses + 1), others(ROWS[4], 1, 799)]);
@@ -610,7 +610,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             let closing = counted(&lines[last], "hits", |hits| hits + 1);
             lines[last] = counted(&closing, "compared_bytes", |bytes| bytes + compared);
         }
-        lines
+        admitted(&lines)
     };
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     let desk = Desk::new();
@@ -838,7 +838,7 @@ fn the_record_counts_each_outcome_under_its_own_name() {
     let last = lines.len() - 1;
     let closing = counted(&lines[last], "fills", |fills| fills - 1);
     lines[last] = counted(&closing, "read_back", |read| read - 1);
-    let (_, record) = recorded(&desk, &lines, "driver.json");
+    let (_, record) = recorded(&desk, &admitted(&lines), "driver.json");
     let outcomes = format!(
         r#"{{"hit": {}, "miss": {misses}, "acked": {}, "refused": 1, "error": 2}}"#,
         hits - 2,

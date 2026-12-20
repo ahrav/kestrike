@@ -50,7 +50,12 @@
 //!
 //! A row's `order` and `in_flight` are the driver's word on its admissions, and the file's
 //! stamps hold them. No two rows of the file hold one `order`: a client admits the calls of a
-//! run one behind another. Within a phase no row that started behind another holds a smaller
+//! run one behind another. The rows' orders are the run's count of its admissions: the driver
+//! gives the call a client admits the count of the calls of the run admitted ahead of it, from
+//! 0, and writes a row for each admitted call of the three phases and none for a read-back. So
+//! the load rows hold the orders from 0 on, the steady rows the next ones, and the saturation
+//! rows the ones behind those and behind one order for each read-back, which the closing line
+//! counts. Within a phase no row that started behind another holds a smaller
 //! `order`: a row's start is read on the driver's one monotonic clock ahead of the call the
 //! client admits, so a later admission never reads an earlier start. Each phase's greatest
 //! `in_flight` stands at or above the least count of requests in flight that the phase's
@@ -364,7 +369,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         }
         ends.insert(row.end_us);
     }
-    admitted(&driven.spans)?;
+    admitted(&driven.spans, driven.closing.read_back)?;
 
     let tape = Tape::of(workload, driven.seed)?;
     let sized = |row: &Entry, class: usize| {
@@ -424,16 +429,19 @@ fn refuse(span: &Span, at: usize, what: &str) -> String {
 }
 
 /// Holds the driver's word on its admissions, each row's `order` and `in_flight`, to the stamps
-/// of `spans`, the three phases of a file.
+/// of `spans`, the three phases of a file whose closing line counts `read_back` read-backs.
 ///
 /// # Errors
 ///
 /// The first two rows of the file, by their `order`, that hold one `order`, at the later
-/// line; then phase by phase the first row, by its `order`, that started behind the row of the
+/// line; then phase by phase the first row, by its `order`, that holds another `order` than
+/// the count of the run's admissions ahead of it, which is the count of the rows of the file
+/// ahead of it by their `order` and, for a saturation row, `read_back` more; the first row, by
+/// its `order`, that started behind the row of the
 /// next greater `order`, and the phase's greatest `in_flight` where it stands under the least
 /// count of requests in flight that the phase's stamps force, its rows taken in their `order`,
 /// or above the most that they admit.
-fn admitted(spans: &[Span]) -> Result<(), String> {
+fn admitted(spans: &[Span], read_back: u64) -> Result<(), String> {
     let lined = spans.iter();
     let lined = lined.flat_map(|span| (span.line + 1..).zip(&span.entries));
     let mut orders: Vec<(u64, usize)> = lined.map(|(line, row)| (row.order, line)).collect();
@@ -445,11 +453,27 @@ fn admitted(spans: &[Span]) -> Result<(), String> {
         ));
     }
     drop(orders);
+    // The count of the run's admissions ahead of the next row: a closed run's read-backs stand
+    // between its steady phase and its saturation, and each takes one order and writes no row.
+    let mut count = 0;
     for (stage, span) in Stage::ALL.into_iter().zip(spans) {
+        if stage == Stage::Saturation {
+            count += read_back;
+        }
         let entries = &span.entries;
         // The places of the phase's rows in the order of their admission.
         let mut places: Vec<usize> = (0..entries.len()).collect();
         places.sort_unstable_by_key(|&at| entries[at].order);
+        for &at in &places {
+            let order = entries[at].order;
+            if order != count {
+                let what = format!(
+                    "holds the order {order}, and the run's count of its admissions gives {count}"
+                );
+                return Err(refuse(span, at, &what));
+            }
+            count += 1;
+        }
         let behind = |pair: &&[usize]| entries[pair[0]].start_us > entries[pair[1]].start_us;
         if let Some(pair) = places.windows(2).find(behind) {
             let (later, earlier) = (&entries[pair[0]], &entries[pair[1]]);
