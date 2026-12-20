@@ -22,7 +22,7 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, Wire,
+    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, Wire, native,
     returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
@@ -2362,6 +2362,29 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// The rig the public start itself builds, over the process's native stages, keeps the environment's native log for its caller and writes none of it to standard error: the environment's stage replays that log on the polling thread, under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so a starter that holds the stream's lock, or a reader that has stopped reading, would hold the start. The rig names the port's own transport and holds its mappings' lock, as the same steps over the scripted stages do.
+///
+/// The case rejects a public start over the plain native stages, whose environment stage waits on standard error, and one whose native rig lends the silent transport.
+#[test]
+fn the_public_start_s_native_stages_keep_the_environment_s_log_off_standard_error() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("native-log");
+    let rig = native(&bound.config()).expect("the case's own directory and inventory");
+    assert!(
+        rig.stages.keeps_log(),
+        "the public start's native stages keep the environment's native log"
+    );
+    assert!(
+        !bringup::Native::default().keeps_log(),
+        "the premise: the plain form keeps no log"
+    );
+    assert_eq!(rig.wire, Wire::Port, "the public start lends the port");
+    assert!(bound.held(), "the rig holds its mappings' lock");
+    drop(rig);
+    assert!(!bound.held(), "a rig that started nothing gives it back");
 }
 
 /// The public start holds its inventory to the client program's rule of owner. A current, well-formed mappings file that its group can write, and such a file in a private directory under one that its group can write, are each refused as `Config` naming `mappings`, with no stage reached and the process's one start unspent; with the modes closed the same start comes up in the same process.

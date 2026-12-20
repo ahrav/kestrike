@@ -360,15 +360,10 @@ where
     })
 }
 
-/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor.
-fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
+/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage runs on the polling thread under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so it is to wait on no reader of standard error. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
+pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
     let supervisor = Arc::new(super::Parked);
-    public(
-        config,
-        bringup::Native::default(),
-        LinuxPlatform,
-        supervisor,
-    )
+    public(config, super::native_stages(), LinuxPlatform, supervisor)
 }
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.
