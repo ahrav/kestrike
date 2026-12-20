@@ -209,6 +209,92 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
     );
 }
 
+/// The id 65534 is the kernel's default overflow id, and 4242 stands for an account that a map
+/// names. Each expected fault is the rule's own word for the row: an owner that reads as the
+/// overflow id is root's or an unmapped account's only where root reads as that id too, and only
+/// a directory outside the checkout is judged by the owner root would have.
+#[test]
+fn an_outside_directory_whose_owner_reads_as_an_unmapped_root_s_has_a_fault_of_its_own() {
+    const OVERFLOW: u32 = 65_534;
+    let top = facts(USER, GROUP, 0o040_755);
+    let rootless = read_as(Mapping::Partial {
+        overflow: OVERFLOW,
+        root: Root::Overflow,
+    });
+    let rooted = read_as(Mapping::Partial {
+        overflow: OVERFLOW,
+        root: Root::Zero,
+    });
+    for (stand, found, reading, expected) in [
+        (
+            Stand::Outside,
+            facts(OVERFLOW, OVERFLOW, 0o040_755),
+            rootless,
+            Some(Fault::Rootless),
+        ),
+        (
+            Stand::Outside,
+            facts(OVERFLOW, OVERFLOW, 0o041_777),
+            rootless,
+            Some(Fault::Rootless),
+        ),
+        (
+            Stand::Outside,
+            facts(OVERFLOW, OVERFLOW, 0o040_755),
+            rooted,
+            Some(Fault::Foreign),
+        ),
+        (
+            Stand::Outside,
+            facts(OVERFLOW, OVERFLOW, 0o040_755),
+            read_as(Mapping::Whole),
+            Some(Fault::Foreign),
+        ),
+        (
+            Stand::Outside,
+            facts(4242, GROUP, 0o040_755),
+            rootless,
+            Some(Fault::Foreign),
+        ),
+        (
+            Stand::Outside,
+            facts(USER, GROUP, 0o040_775),
+            rootless,
+            Some(Fault::Foreign),
+        ),
+        (
+            Stand::Outside,
+            facts(USER, GROUP, 0o040_755),
+            rootless,
+            None,
+        ),
+        (
+            Stand::Own,
+            facts(OVERFLOW, GROUP, 0o040_700),
+            rootless,
+            Some(Fault::Foreign),
+        ),
+        (
+            Stand::Top,
+            facts(OVERFLOW, GROUP, 0o040_755),
+            rootless,
+            Some(Fault::Owned),
+        ),
+        (
+            Stand::Below,
+            facts(OVERFLOW, GROUP, 0o040_755),
+            rootless,
+            Some(Fault::Owned),
+        ),
+    ] {
+        assert_eq!(
+            directory(stand, found, top, USER, reading),
+            expected,
+            "{stand:?} {found:?} under {reading:?}"
+        );
+    }
+}
+
 #[test]
 fn a_link_or_an_entry_outside_the_checkout_is_the_user_s_own_with_no_shared_write_bit() {
     let link = facts(USER, GROUP, 0o120_777);
@@ -601,6 +687,27 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
     assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Linked));
 }
 
+/// The layout's scratch directory stands above the top and holds a Cargo entry of the user's own.
+/// With its group's write bit the directory fails the rule for a directory outside the checkout,
+/// and the row names it alone: each entry behind it is named for a fault of its own alone.
+#[test]
+fn an_entry_of_the_user_s_own_is_not_named_for_a_directory_that_is_named_above_it() {
+    let layout = Layout::new("place-behind");
+    layout.directory(".cargo", 0o755);
+    layout.file(".cargo/config.toml", 0o644);
+    assert_eq!(layout.faults(), []);
+    layout.mode("", 0o770);
+    assert_eq!(layout.faults(), named("", Fault::Foreign));
+    layout.mode(".cargo/config.toml", 0o664);
+    assert_eq!(
+        layout.faults(),
+        [
+            (String::new(), Fault::Foreign),
+            (".cargo/config.toml".to_owned(), Fault::Foreign)
+        ]
+    );
+}
+
 #[test]
 fn an_entry_at_or_below_the_top_that_another_user_owns_is_foreign() {
     let layout = Layout::new("place-owner");
@@ -759,6 +866,17 @@ fn the_sentence_names_each_path_with_its_fault_and_its_remedy() {
         )
     );
     assert_eq!(
+        one("/home", Fault::Rootless).as_deref(),
+        Some(
+            "the owner of /home reads as the kernel's overflow user id, as root and every other \
+             account that this user namespace leaves unmapped do, so the row cannot tell root's \
+             directory from one of another user, who could configure Cargo or rustup in the \
+             tip's worktree or replace its build; push from a checkout below directories that \
+             read as your own, or from a host or a user namespace in which the directories \
+             above the checkout read as yours or as root's"
+        )
+    );
+    assert_eq!(
         one("/work/target", Fault::Owned).as_deref(),
         Some(
             "another user, root included, owns /work/target, each the checkout's top /work or a \
@@ -865,7 +983,10 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
         root: Root::Overflow,
     };
     assert!(
-        names_root(unmapped),
+        place
+            .faults(me, read_as(unmapped))
+            .expect("the layout reads")
+            .contains(&(PathBuf::from("/"), Fault::Rootless)),
         "the row passes no owner that reads as the overflow id"
     );
     let unread = |root: Option<u32>| Reading {

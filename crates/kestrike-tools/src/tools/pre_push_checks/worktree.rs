@@ -1540,6 +1540,13 @@ impl Reading {
         self.owners().foreign(owner, user)
     }
 
+    /// `rootless` holds for an owner that reads as the overflow id where the initial namespace's
+    /// root reads as that id too and no line of the map covers it: such an owner is root or
+    /// another unmapped account, and the two read alike.
+    pub(super) fn rootless(self, owner: u32) -> bool {
+        self.owners().unmapped(owner) == Some(true)
+    }
+
     pub(super) fn owners(self) -> Mapping {
         let unverified =
             cfg!(target_os = "linux") && self.mapping == Mapping::Unread && self.root != Some(0);

@@ -27,6 +27,9 @@ pub(super) enum Fault {
     /// A directory at [`Stand::Outside`] or [`Stand::Own`], or a non-symlink Cargo or rustup entry,
     /// that another user owns or can write.
     Foreign,
+    /// A directory at [`Stand::Outside`] whose owner [`Reading::rootless`] holds for: root's, or
+    /// another unmapped account's.
+    Rootless,
     /// The checkout's top or a directory below it that another user, root included, owns.
     Owned,
     /// The checkout's top has the write bit for other users.
@@ -97,6 +100,7 @@ pub(super) fn directory(
         Stand::Below if found.group != top.group => Some(Fault::Grouped),
         Stand::Below => (found.mode & GROUP != 0 && reading.indistinct_group(top.group))
             .then_some(Fault::Unmapped),
+        Stand::Outside if reading.rootless(found.owner) => Some(Fault::Rootless),
         Stand::Outside => (reading.foreign(found.owner, user) || found.mode & SHARED != 0)
             .then_some(Fault::Foreign),
     }
@@ -430,7 +434,16 @@ impl Place {
                         Err(_) => Some(Fault::Foreign),
                         Ok(target) => match self::entry(facts, (&target).into(), user) {
                             Some(fault) => Some(fault),
-                            None => self.reached(&entry, top, user, reading)?,
+                            // An entry of the user's own that only a directory on its way
+                            // fails goes unnamed where that directory is named already.
+                            None => self
+                                .reached(&entry, top, user, reading)?
+                                .filter(|(at, fault)| {
+                                    link.is_symlink()
+                                        || *fault != Fault::Foreign
+                                        || !found.iter().any(|(named, _)| named == at)
+                                })
+                                .map(|(_, fault)| fault),
                         },
                     };
                     match fault {
@@ -487,13 +500,15 @@ impl Place {
         }
     }
 
+    /// The first directory on the way to `entry` that fails the rule of [`Stand::Outside`], with
+    /// [`Fault::Foreign`], or whose list [`screened`] refuses, with that fault.
     fn reached(
         &self,
         entry: &Path,
         top: Facts,
         user: u32,
         reading: Reading,
-    ) -> Result<Option<Fault>, PathError> {
+    ) -> Result<Option<(PathBuf, Fault)>, PathError> {
         for at in traversed(entry)? {
             let fault = match fs::metadata(&at) {
                 Ok(found) => directory(Stand::Outside, (&found).into(), top, user, reading)
@@ -502,8 +517,8 @@ impl Place {
                 Err(error) if absent(&error) => None,
                 Err(error) => return Err(PathError::new(&at, error)),
             };
-            if fault.is_some() {
-                return Ok(fault);
+            if let Some(fault) = fault {
+                return Ok(Some((at, fault)));
             }
         }
         Ok(None)
@@ -540,6 +555,14 @@ fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
              tip's worktree or replace its build; clear the group and other write bits of each \
              named path that you own, or push from a checkout below directories that only you can \
              write"
+        ),
+        Fault::Rootless => format!(
+            "the owner of {paths} reads as the kernel's overflow user id, as root and every other \
+             account that this user namespace leaves unmapped do, so the row cannot tell root's \
+             directory from one of another user, who could configure Cargo or rustup in the \
+             tip's worktree or replace its build; push from a checkout below directories that \
+             read as your own, or from a host or a user namespace in which the directories \
+             above the checkout read as yours or as root's"
         ),
         Fault::Owned => format!(
             "another user, root included, owns {paths}, each the checkout's top {top} or a \

@@ -4212,7 +4212,9 @@ require:
   root's directories, `/` among them, read as the overflow id and fail the
   row, and the remedy is to push from a host or a namespace in which the
   directories above the checkout read as the pushing user's or as the
-  initial root's. A reading that cannot tell which owner root or an
+  initial root's. The row names each such directory in a clause of its own,
+  `the owner of PATHS reads as the kernel's overflow user id, as root and every other account that this user namespace leaves unmapped do, so the row cannot tell root's directory from one of another user, who could configure Cargo or rustup in the tip's worktree or replace its build; push from a checkout below directories that read as your own, or from a host or a user namespace in which the directories above the checkout read as yours or as root's`.
+  A reading that cannot tell which owner root or an
   unmapped account reads as fails the row with a sentence of its own. Where
   `/proc/self/uid_map` cannot be read or parsed, on Linux, an owner of 0
   that is not the pushing user is root's only where the owner of
@@ -4236,7 +4238,9 @@ require:
   above the worktree is judged too, by the full test: the pushing user owns
   it, and it has no group or other write bit. An entry that is a link, its
   target and each directory of its route take that test, inside the checkout
-  as outside it, and a dangling link is refused. One allowance holds for
+  as outside it, and a dangling link is refused. An entry above the top that
+  is no link and passes the test is not named for a directory on its way
+  that the row names: the sentence then holds that directory alone. One allowance holds for
   this row alone: an entry in a directory at or below the top, and each
   directory walked to it from the top (`.cargo`), may carry its group's
   write bit where the pushing user owns it, it has no write bit for other
