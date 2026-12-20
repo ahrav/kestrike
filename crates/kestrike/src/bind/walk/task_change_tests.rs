@@ -29,7 +29,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
-use std::io::{self, Write};
+use std::io;
 use std::sync::Mutex;
 use std::thread;
 
@@ -447,14 +447,20 @@ impl Os for Tasks {
             }
         };
         // A name is the decimal digits of its number, at most ten for a
-        // `u32`, and the NUL behind them, written into one buffer.
+        // `u32`, and the NUL behind them: the digits are written from the
+        // last toward the first, ahead of the buffer's final byte.
         let mut text = [0u8; 11];
         for name in names {
-            let mut room = &mut text[..10];
-            write!(room, "{name}").unwrap();
-            let digits = 10 - room.len();
-            text[digits] = 0;
-            visit(CStr::from_bytes_with_nul(&text[..=digits]).unwrap());
+            let (mut first, mut rest) = (text.len() - 1, name);
+            loop {
+                first -= 1;
+                text[first] = b'0' + (rest % 10) as u8;
+                rest /= 10;
+                if rest == 0 {
+                    break;
+                }
+            }
+            visit(CStr::from_bytes_with_nul(&text[first..]).unwrap());
         }
         Ok(())
     }
