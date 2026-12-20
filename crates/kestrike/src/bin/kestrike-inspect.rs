@@ -1266,9 +1266,12 @@ mod clock_probe_tests {
     /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
     /// case constructs the reader over two files it owns and then writes the segment with an `as_of` sampled behind
     /// that construction, so the writer's update stands behind the reader's floor, and calls `reported` with a
-    /// bound of zero and a clock that stands still. On x86-64 the reading is trusted and twice the bound wide: with
-    /// that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1 as wider. On
-    /// AArch64 the reader withholds trust by the writer's order, and the run ends 1 behind two passing reads.
+    /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
+    /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
+    /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
+    /// bound wide: with that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1
+    /// as wider. On AArch64 the reader withholds trust by the writer's order, and the run ends 1 behind two passing
+    /// reads.
     #[test]
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
@@ -1299,7 +1302,7 @@ mod clock_probe_tests {
         let arch = std::env::consts::ARCH;
         for (width, inside) in [(2 * BOUND, true), (2 * BOUND - 1, false)] {
             let settings = format!(
-                "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 100000000 --max-uncertainty-ns {width} --wait-ms 0"
+                "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 3600000000000 --max-uncertainty-ns {width} --wait-ms 0"
             );
             let paths = [
                 "--segment".into(),
@@ -1339,7 +1342,7 @@ mod clock_probe_tests {
             assert_eq!(
                 lines[0],
                 format!(
-                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=100000000 max-uncertainty-ns={width} wait-ms=0 arch={arch} time-ns=\"{TIME_NS}\""
+                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns={width} wait-ms=0 arch={arch} time-ns=\"{TIME_NS}\""
                 )
             );
             assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");
