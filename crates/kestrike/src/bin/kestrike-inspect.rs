@@ -45,8 +45,9 @@ mod clock_probe {
     //! - a first line with the words it took, the target architecture and the word `time-ns`, written once the reader
     //!   stands. `time-ns` names the time namespace of the word's own process, the one whose clocks its reader samples:
     //!   the text of the link `/proc/self/ns/time`, in quotes, as the word read it once ahead of its first reading;
-    //!   `time-ns=absent` where that directory holds no entry `time`; and `time-ns=unreadable` where the link cannot
-    //!   be read for another cause;
+    //!   `time-ns=absent` where that directory lists another namespace entry and no entry `time`, the evidence of a
+    //!   kernel that keeps one time namespace; and `time-ns=unreadable` where the link cannot be read for another
+    //!   cause, a directory that is missing, cannot be listed or lists no namespace entry among them;
     //! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
     //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
     //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
@@ -174,9 +175,10 @@ mod clock_probe {
     pub(super) enum TimeNs {
         /// The text of the link `time`, which names the namespace.
         Link(OsString),
-        /// The directory holds no entry `time`.
+        /// The directory lists another namespace entry and no entry `time`.
         Absent,
-        /// The link cannot be read for another cause.
+        /// The link cannot be read for another cause: the entry is no link, or the directory is missing, cannot be
+        /// listed or lists no namespace entry, as a masked or partial `/proc` gives it.
         Unreadable,
     }
 
@@ -192,13 +194,35 @@ mod clock_probe {
         }
     }
 
-    /// Reads the link `time` of `ns`, the `ns` directory of a process, once. The read opens no file for writing.
+    /// Reads the link `time` of `ns`, the `ns` directory of a process, once. A missing entry reads absent only on
+    /// the evidence [`lists_another`] gives. The read opens no file for writing.
     pub(super) fn time_ns(ns: &Path) -> TimeNs {
         match std::fs::read_link(ns.join("time")) {
             Ok(text) => TimeNs::Link(text.into_os_string()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => TimeNs::Absent,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && lists_another(ns) => {
+                TimeNs::Absent
+            }
             Err(_) => TimeNs::Unreadable,
         }
+    }
+
+    /// Whether the directory `ns` lists a namespace entry, which is a link, and no entry `time`. A directory that
+    /// cannot be listed, or an entry of it that cannot be read, shows neither.
+    fn lists_another(ns: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(ns) else {
+            return false;
+        };
+        let mut another = false;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            if entry.file_name() == "time" {
+                return false;
+            }
+            another |= std::fs::read_link(entry.path()).is_ok();
+        }
+        another
     }
 
     /// Whether a reading's width lies inside the width the word was given.
@@ -1133,7 +1157,8 @@ mod clock_probe_tests {
 
     /// The first line's last word names the time namespace of the process whose `ns` directory the word is given.
     /// Read on this process's own directory, it is the text of the link `/proc/self/ns/time` in quotes, as
-    /// `readlink` gives it here, where the kernel keeps one. Read on a directory that holds no entry `time`, here the
+    /// `readlink` gives it here, where the kernel keeps one. Read on a directory that lists links and no entry
+    /// `time`, here the
     /// process's directory of open files, it is `absent`, and read where the entry is reached through no directory,
     /// here under a device, it is `unreadable`. A link's text prints in quotes with the bytes that are not UTF-8
     /// escaped, so a link whose text is the word `absent` is not read as the bare word.
@@ -1168,6 +1193,32 @@ mod clock_probe_tests {
                 "{word:?}: {line}"
             );
         }
+    }
+
+    /// A missing entry `time` reads `absent` only on evidence: where the directory lists another namespace entry,
+    /// which is a link, as the process's directory of open files lists links and no entry `time`. A directory that
+    /// is missing and one that lists entries of which none is a link, here the kernel's settings under
+    /// `/proc/sys/kernel`, each read `unreadable`, as a masked or partial `/proc` gives them, so the word counts
+    /// no such directory as a kernel with one time namespace. The premises show that the entry `time` is missing
+    /// in each, and that the second directory lists entries.
+    #[test]
+    fn a_missing_time_entry_reads_absent_only_where_the_directory_lists_another_namespace_entry() {
+        assert_eq!(time_ns(Path::new("/proc/self/fd")), TimeNs::Absent);
+        for ns in ["/proc/self/ns/missing", "/proc/sys/kernel"].map(Path::new) {
+            let missing = std::fs::read_link(ns.join("time")).unwrap_err();
+            assert_eq!(
+                missing.kind(),
+                io::ErrorKind::NotFound,
+                "premise: {}",
+                ns.display()
+            );
+            assert_eq!(time_ns(ns), TimeNs::Unreadable, "{}", ns.display());
+        }
+        let mut listed = std::fs::read_dir("/proc/sys/kernel").unwrap();
+        assert!(
+            listed.next().is_some(),
+            "premise: the directory lists entries"
+        );
     }
 
     /// The monotonic clock's sample, in nanoseconds since its origin.

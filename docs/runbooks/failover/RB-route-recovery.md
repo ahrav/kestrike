@@ -504,7 +504,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   process runs, with that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
   the process that starts the cache is the compared link only where the cache's process does not run yet; a link
   that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
-  namespace, reads each read blocked. A read whose paths,
+  namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
+  process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and
+  an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
@@ -708,7 +710,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
   settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
-  process it was compared with, the cache's own `ns/time` among them where its process runs, or the words that `/proc` holds no such entry or that a link could not be read, each read with its time and its result, a blocked read included, the candidate
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the

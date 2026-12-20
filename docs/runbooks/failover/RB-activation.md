@@ -1021,9 +1021,13 @@ file under such a name, as a staging name.
   probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
   directory of the clock daemon, and with the
   link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
-  that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked, and only a `/proc`
-  that holds no `ns/time` entry for the probe's own process, which the probe prints as `time-ns=absent`, counts
-  as one time namespace; and a run whose printed link is not shown equal to theirs reads
+  that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
+  entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
+  namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
+  operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+  cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
+  gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
+  whose printed link is not shown equal to theirs reads
   each of its three reads blocked and not passed. It prints a
   first line with the words it took, its target architecture and the word `time-ns`, which records the paths,
   the settings and the time namespace of the run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
@@ -1266,7 +1270,7 @@ file under such a name, as a staging name.
   and the drift rate it declared, and owner executables; the three reads for each distinct set of reader inputs
   and contract, each with its result and its time against the daemon's start and against the start of the cache's
   process; the word `time-ns` of the probe's first line, the link of each process it was compared
-  with and, once the owner's process runs, that process's own `ns/time` link, or the words that `/proc` holds no such entry or that a link could not be read; each owner reader's own reading behind its construction, for the build that runs and for each build
+  with and, once the owner's process runs, that process's own `ns/time` link, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry; each owner reader's own reading behind its construction, for the build that runs and for each build
   its supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its
   earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be
   observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine order whose
