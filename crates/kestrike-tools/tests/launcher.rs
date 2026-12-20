@@ -20,6 +20,11 @@
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there.
 //!
+//! Every case runs its calls through [`finish`], which kills a call's process group at a limit. Two
+//! cases start stand-ins of their own through [`finish_within`] under a short limit: one holds that
+//! the limit's group signal finds an ended leader unreaped, the other that a call that hangs still
+//! ends in the limit's kill and panic.
+//!
 //! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
 //! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
 //! [`CARGO_OF_EACH_VALUE`] in the place of the `cargo` stand-in and reads no call log: it checks each
@@ -260,12 +265,23 @@ fn kill_group(group: u32) {
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
 /// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` kills the
 /// whole group and panics.
+///
+/// `finish` signals the group only while it holds the group's leader unreaped: an ended process
+/// that no wait has taken keeps its number, so the number names the call's group and no other. That
+/// guarantee needs a test process whose ended children stay waitable. Where `SIGCHLD` is ignored or
+/// carries `SA_NOCLDWAIT`, the kernel reaps an ended leader itself, and the number can name another
+/// group at the limit.
 fn finish(command: Command, stdin: &[u8]) -> Output {
     finish_within(command, stdin, LIMIT, kill_group)
 }
 
 /// [`finish`] with `limit` in the place of [`LIMIT`] and `signal` in the place of [`kill_group`]: at
 /// the limit `signal` takes the group's number, which is the child's id.
+///
+/// A pass of the loop polls the child only once the writer and both readers have ended, and the loop
+/// ends at the poll that reaps the child. Until then no call reaps it, so `signal` runs while the
+/// leader is unreaped, whether the leader still runs or has ended. The wait behind `signal` reaps the
+/// leader, and the panic follows that wait with no further signal.
 fn finish_within(
     mut command: Command,
     stdin: &[u8],
@@ -295,8 +311,10 @@ fn finish_within(
     let stderr = drain(Box::new(child.stderr.take().expect("a pipe")));
     let deadline = Instant::now() + limit;
     loop {
-        let exited = child.try_wait().expect("the call is polled").is_some();
-        if exited && writer.is_finished() && stdout.is_finished() && stderr.is_finished() {
+        // The poll reaps an ended child, and a reaped leader's number can name another group at the
+        // limit, so no pass polls while the writer or a reader runs.
+        let drained = writer.is_finished() && stdout.is_finished() && stderr.is_finished();
+        if drained && child.try_wait().expect("the call is polled").is_some() {
             break;
         }
         if Instant::now() >= deadline {
