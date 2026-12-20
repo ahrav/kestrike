@@ -14,7 +14,7 @@
 //!   the standing report with a null `result` for a cycle it refuses ahead of those rules; and none where the
 //!   standing check exits above 0 or the start that check judged is unknown. No entry of this `check` stands
 //!   under the final name between the standing check's return and that publication, so a `check` that ends
-//!   there leaves none, and a report under the final name is one its command judged whole.
+//!   there leaves none, and a report that this `check` leaves under the final name is one it judged whole.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
@@ -1563,8 +1563,8 @@ impl Handed {
 /// start before the check. If `start` is still the last start, `read_start` returns `start`. Otherwise it
 /// returns the ordinal of the one open record, listed from `start` to the last start, that names `session`, the
 /// session of the check's first reply, where no check report stands in the state directory above that start's,
-/// up to the last start: such a report is a later start's own. In both cases `handed` is the returned start's
-/// report, as [`Handed::start`] reads it.
+/// up to the last start: such a report stands under a later start's name. In both cases `handed` is the
+/// returned start's report, as [`Handed::start`] reads it.
 ///
 /// `adopted` states that the standing check connected behind a refused open, so that the owner it read is one
 /// it adopted. The session of an adopted owner's reply names the start that answered and not the start the
@@ -1575,7 +1575,8 @@ impl Handed {
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
 /// witnesses name. If a later start began, it returns an error if the check read behind a refused open, if the
 /// check read no reply, if an open record in the interval is refused or absent, if the count of opens that
-/// name `session` is not one, or if a check report stands in the interval above the start that open names.
+/// name `session` is not one, if the check reports cannot be listed, or if a check report stands in the
+/// interval above the start that open names.
 pub(super) fn read_start(
     exercise: &Exercise,
     start: u64,
@@ -1633,16 +1634,20 @@ pub(super) fn read_start(
             named.len()
         ));
     };
-    // A report that stands above the judged start's is a later start's own: the standing check's report is
-    // then not the newest of the interval, and the witnesses name no start.
-    let above = listed("check")?.pop().filter(|highest| *highest > judged);
-    let name = above.map_or_else(|| handed.name.clone(), |above| record_name("check", above));
-    match own == Some(judged) && above.is_none() {
-        true => Ok(judged),
-        false => Err(format!(
+    let unnamed = |name: &str| {
+        format!(
             "{name} is no report of start {judged}, the one start from start {start} to start {last} that \
              opened under session {session}, which the standing check read under"
-        )),
+        )
+    };
+    // A report above the judged start's stands under a later start's name: the standing check's report is
+    // then not the newest of the interval, and the witnesses name no start.
+    if let Some(above) = listed("check")?.pop().filter(|highest| *highest > judged) {
+        return Err(unnamed(&record_name("check", above)));
+    }
+    match own == Some(judged) {
+        true => Ok(judged),
+        false => Err(unnamed(&handed.name)),
     }
 }
 
@@ -1811,8 +1816,8 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 ///
 /// `judged` returns an outer `Err`, with no report, in the following cases: that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
-/// the standing check adopts an owner, whose session is not compared); that the standing report cannot be read
-/// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
+/// the standing check adopts an owner, whose session is not compared); that the standing report is not the
+/// judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
 /// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
 /// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger, the
 /// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
@@ -2238,8 +2243,8 @@ thread_local! {
 /// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits as
 /// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
-/// behind the report's publication, and lines written ahead of that failure, `RESULT` among them, can stand on
-/// the output. Else it exits 0
+/// behind the publication of the report where it publishes one, and lines written ahead of that failure,
+/// `RESULT` among them, can stand on the output. Else it exits 0
 /// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
 /// in a reuse record of the cycle, that [`judged`] kept ahead of a refusal. The `Err` of [`judged`]'s
 /// [`Verdict`] carries [`ruled`]'s reason, which the published report holds, and `checking` returns

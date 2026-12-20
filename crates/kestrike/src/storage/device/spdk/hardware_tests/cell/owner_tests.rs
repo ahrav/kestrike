@@ -5634,7 +5634,7 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     }
 }
 
-/// `refused_ahead` puts an owner file and a device prefix of other bytes beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them, and the device's prefix read as they did ahead of it.
+/// `refused_ahead` puts an owner file and a device prefix of other bytes beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries.
 fn refused_ahead(scratch: &Scratch, held: bool, refusal: &str, row: &str) {
     let dir = scratch.path();
     let arena = shape().arena(TestPlatform::heap(4096));

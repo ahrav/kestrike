@@ -20260,7 +20260,7 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
 
 /// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
 /// arm: the entry holds the bytes that `check_report` builds for the judged start, the printed `RESULT` and the
-/// count of missed fills, and names its arm. The publisher's parameter leaves this road as it stood.
+/// count of missed fills, and names its arm.
 #[test]
 fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
     for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {

@@ -2041,7 +2041,7 @@ fn removal_admitted(
     Ok((found, kept))
 }
 
-/// `remove_store_owned` retires the live store behind [`removal_admitted`]. [`retired`] holds the marker's check for its callers that retire the kept store, so this removal reads the retirement marker twice.
+/// `remove_store_owned` retires the live store behind [`removal_admitted`]. [`retired`] holds the marker's check for its callers that retire the kept store, so this removal runs [`other_unmarked`] twice.
 pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
     let (found, kept) = removal_admitted(dir, mounted, owner)?;
     retired(dir, crate::soak::STORE_DIR, found, kept.as_ref(), mounted)

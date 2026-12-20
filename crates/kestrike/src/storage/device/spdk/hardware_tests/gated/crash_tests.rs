@@ -323,15 +323,28 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
 }
 
 fn check(exercise: &Exercise) -> (i32, String) {
+    let mut out = Vec::new();
+    let exit = check_into(exercise, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+/// `check_into` runs `check` over `exercise` with its lines written to `out`, and returns its exit.
+fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     let seen = Seen {
         boot: None,
         host_time: false,
     };
-    let mut out = Vec::new();
     let seams = (commands::answering, commands::remote);
     let exercise = exercise.clone();
-    let exit = checking(exercise, own_euid(), &seen, seams, &mut clock_us, &mut out);
-    (exit, String::from_utf8(out).unwrap())
+    checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
+}
+
+/// The report that a standing check of start `ordinal` hands: the record's name and `text`.
+fn handed(ordinal: u64, text: &str) -> Handed {
+    Handed {
+        name: record_name("check", ordinal),
+        text: text.to_owned(),
+    }
 }
 
 /// The object of the line `out` holds under `tag`.
@@ -1791,18 +1804,6 @@ fn standing_exit(exercise: &Exercise) -> i32 {
     )
 }
 
-/// `check_closed` runs `check` over an output that refuses every write, and returns its exit.
-fn check_closed(exercise: &Exercise) -> i32 {
-    let seen = Seen {
-        boot: None,
-        host_time: false,
-    };
-    let seams = (commands::answering, commands::remote);
-    let mut out = Refusing(Arc::new(AtomicBool::new(false)));
-    let exercise = exercise.clone();
-    checking(exercise, own_euid(), &seen, seams, &mut clock_us, &mut out)
-}
-
 /// The rule on the report: a check stopped between the standing check's return and the first read of the
 /// crash's rules finds no entry under the report's name, and none stands there until the command's one
 /// publication renames its report into place. Behind the command the name holds the report as the rules
@@ -1946,11 +1947,14 @@ fn a_pass_through_whose_publication_is_refused_prints_no_line_and_one_whose_line
     let (first, (filled, refused, closed, whole), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
             let filled = fill(exercise, &given);
-            // A directory under the report's name refuses the publication ahead of any change.
+            // A directory under the report's name refuses the publication ahead of any change. The standing
+            // check passes over it, so the exit that follows is the publication's.
             std::fs::create_dir(&taken).unwrap();
-            let refused = (check(exercise), taken.is_dir());
+            let refused = (standing_exit(exercise), check(exercise), taken.is_dir());
             std::fs::remove_dir(&taken).unwrap();
-            let closed = (check_closed(exercise), standing_under(dir, 1));
+            // An output that refuses every write.
+            let mut shut = Refusing(Arc::default());
+            let closed = (check_into(exercise, &mut shut), standing_under(dir, 1));
             std::fs::remove_file(&taken).unwrap();
             (filled, refused, closed, check(exercise))
         });
@@ -1961,8 +1965,9 @@ fn a_pass_through_whose_publication_is_refused_prints_no_line_and_one_whose_line
     );
     assert_eq!(
         refused,
-        ((1, String::new()), true),
-        "a refused publication: exit 1, no line, and the entry under the name stays"
+        (0, (1, String::new()), true),
+        "a refused publication behind a standing check that passes: exit 1, no line, and the entry under \
+         the name stays"
     );
     let result = tagged(&whole.1, "RESULT").expect("a RESULT line");
     assert_eq!(whole.0, 0, "premise: the same check passes: {}", whole.1);
@@ -3024,9 +3029,9 @@ fn voids_behind_a_distant_later_start() {
     );
 }
 
-/// The judgment reads the report that the standing check handed and no entry of the state directory, so an
-/// entry that is no object, put under the report's name between the standing check and the judgment, is no
-/// input of it: the check judges the cycle, and its one report replaces the entry.
+/// The judgment reads the report that the standing check handed and no check report of the state directory,
+/// so an entry that is no object, put under the report's name between the standing check and the judgment, is
+/// no input of it: the check judges the cycle, and its one report replaces the entry.
 #[test]
 fn an_entry_that_is_no_object_under_the_report_s_name_behind_the_standing_check_is_replaced_by_the_judged_report()
  {
@@ -3267,11 +3272,6 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
     let ((exit, out), rows) = behind_a_kill(&cycle, || {
         let checked = check(exercise);
         let session = second_session(dir);
-        // The report that a standing check of start `ordinal` hands: the record's name and the text.
-        let handed = |ordinal: u64, text: &str| Handed {
-            name: record_name("check", ordinal),
-            text: text.to_owned(),
-        };
         // The whole check's report of start 2 stands in for the one its standing check handed, and the same
         // report under another ordinal for the one a standing check of that start hands.
         let standing = state::read(dir, &name).unwrap().expect("the report");
@@ -3302,6 +3302,11 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             (
                 "no later start and a handed report of another start",
                 read(Some(session), &handed(3, &third)),
+                None,
+            ),
+            (
+                "no later start and the start's own text handed under another start's name",
+                read(None, &handed(3, &standing)),
                 None,
             ),
         ];
@@ -3347,6 +3352,11 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 None,
             ),
             (
+                "the judged start's own text is handed under another start's name",
+                read(Some(session), &handed(3, &standing)),
+                None,
+            ),
+            (
                 "the handed report is of a start below the interval",
                 read(Some(session), &handed(1, &stating(1))),
                 None,
@@ -3366,6 +3376,12 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 read(Some(session + 2), &handed(3, &third)),
                 Some(3),
             ),
+            (
+                "the later open names the session, an entry stands under its start's name and the handed \
+                 report is start 2's",
+                read(Some(session + 2), &own),
+                None,
+            ),
         ]);
         std::fs::remove_file(dir.join(&third_name)).unwrap();
         state::publish(dir, &record_name("open", 3), b"{}\n").unwrap();
@@ -3374,6 +3390,23 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             read(Some(session), &own),
             None,
         ));
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        // Two opens of the interval name the session, whichever start's report is handed.
+        let planted = later(exercise, (3, session), false);
+        rows.extend([
+            (
+                "two opens name the session and the handed report is start 2's",
+                read(Some(session), &own),
+                None,
+            ),
+            (
+                "two opens name the session and the handed report is the later start's",
+                read(Some(session), &handed(3, &third)),
+                None,
+            ),
+        ]);
         for name in &planted {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
@@ -6892,8 +6925,8 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
     );
 }
 
-/// The judgment reads the report that the standing check handed and no entry of the state directory, so a
-/// report of another ordinal, cycle or run that another writer puts under the report's name between the
+/// The judgment reads the report that the standing check handed and no check report of the state directory,
+/// so a report of another ordinal, cycle or run that another writer puts under the report's name between the
 /// standing check and the judgment is no input of it: the check judges the cycle, and its one report
 /// replaces the entry.
 #[test]
@@ -6938,8 +6971,8 @@ fn a_report_of_another_ordinal_cycle_or_run_under_the_report_s_name_behind_the_s
     }
 }
 
-/// The judgment reads the report that the standing check handed and no entry of the state directory, so a
-/// report of the other arm, or of an event that states a replacement, that another writer puts under the
+/// The judgment reads the report that the standing check handed and no check report of the state directory,
+/// so a report of the other arm, or of an event that states a replacement, that another writer puts under the
 /// report's name between the standing check and the judgment is no input of it: the check judges the cycle,
 /// and its one report replaces the entry, as it replaces a report of the exercise's own form.
 #[test]
@@ -6994,11 +7027,13 @@ fn a_report_of_the_other_arm_or_a_replacement_under_the_report_s_name_behind_the
 }
 
 /// `reported` holds the report that the standing check handed to each member that check's writer fixes for
-/// the exercise and the start. A handed text that is no object, or that states another ordinal, cycle, run or
-/// arm, or the replacement member of another event, is refused, and the exercise's own report is returned.
+/// the exercise and the start. A handed text that is no JSON or no object, or that states another form,
+/// ordinal, cycle, run or arm, or the replacement member of another event, is refused, and the exercise's own
+/// report is returned. It reads the handed text alone: the exercise's own report under the start's name in
+/// the state directory stands in for no other start's handed report.
 #[test]
-fn a_handed_report_that_is_no_object_or_of_another_ordinal_cycle_run_arm_or_replacement_is_refused()
-{
+fn a_handed_report_that_is_no_object_or_of_another_form_ordinal_cycle_run_arm_or_replacement_is_refused()
+ {
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
     let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -7008,9 +7043,11 @@ fn a_handed_report_that_is_no_object_or_of_another_ordinal_cycle_run_arm_or_repl
     run.base.run.push('x');
     control.arm = Arm::Control;
     cut.event = Event::Cut;
-    let handed = |text: String| Handed {
-        name: record_name("check", 2),
-        text,
+    let own = commands::check_report(exercise, 2, &result, 0);
+    let formed = {
+        let mut report: Value = serde_json::from_str(own.trim_end()).unwrap();
+        report["form"] = json!(report["form"].as_u64().expect("the report's form") + 1);
+        format!("{report}\n")
     };
     let (shapeless, another) = (
         "is no object",
@@ -7019,6 +7056,7 @@ fn a_handed_report_that_is_no_object_or_of_another_ordinal_cycle_run_arm_or_repl
     let others = [
         ("an array", "[]\n".to_owned(), shapeless),
         ("a null", "null\n".to_owned(), shapeless),
+        ("another form", formed, another),
         (
             "another ordinal",
             commands::check_report(exercise, 3, &result, 0),
@@ -7046,11 +7084,23 @@ fn a_handed_report_that_is_no_object_or_of_another_ordinal_cycle_run_arm_or_repl
         ),
     ];
     for (member, text, refusal) in others {
-        let refused = reported(exercise, 2, &handed(text)).unwrap_err();
+        let refused = reported(exercise, 2, &handed(2, &text)).unwrap_err();
         assert!(refused.ends_with(refusal), "{member}: {refused}");
     }
-    let own = handed(commands::check_report(exercise, 2, &result, 0));
-    let report = reported(exercise, 2, &own).expect("the exercise's own report of the start");
+    let unparsed = reported(exercise, 2, &handed(2, "{\n")).unwrap_err();
+    assert!(
+        unparsed.starts_with("cell-check.2: "),
+        "a text that is no JSON is told under the report's name: {unparsed}"
+    );
+    state::publish(cycle.dir(), &record_name("check", 2), own.as_bytes()).unwrap();
+    let third = commands::check_report(exercise, 3, &result, 0);
+    let refused = reported(exercise, 2, &handed(3, &third)).unwrap_err();
+    assert_eq!(
+        refused,
+        format!("cell-check.3 {another}"),
+        "the handed report of another start, beside the start's own report under its name"
+    );
+    let report = reported(exercise, 2, &handed(2, &own)).expect("the exercise's own report");
     assert_eq!(report["result"], result, "{report}");
 }
 
