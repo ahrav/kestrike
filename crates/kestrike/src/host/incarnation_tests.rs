@@ -7,17 +7,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, begin, dutied, incarnate, settle,
-    written,
+    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, Waiting, begin, dutied, incarnate,
+    settle, written,
 };
+use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
+use crate::failover::identity::Key as ReservationKey;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -28,7 +31,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
+use crate::failover::takeover::tests::{c_host, c_pair, instance_of, rewrite, stored_c};
 use crate::failover::withhold::Withhold;
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
@@ -71,12 +74,18 @@ use crate::storage::{
     ServingClock, SpdkAttachError,
 };
 
+#[path = "incarnation_standby_tests.rs"]
+mod standby;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
     store: Shared,
     registry: Control,
     media: Option<Media>,
+    /// The incarnation runs as C, the warm volume's named standby, in place of the volume's owner: it issues as
+    /// C's pair, reads C's local record, and its lookup resolves each host's instance, as a takeover's peers need.
+    standby: bool,
 }
 
 impl World {
@@ -87,6 +96,15 @@ impl World {
             store,
             registry: own_holds(),
             media: Some(media),
+            standby: false,
+        }
+    }
+
+    /// The warm volume, for an incarnation of C, its named standby.
+    fn standby() -> Self {
+        Self {
+            standby: true,
+            ..Self::warm(false)
         }
     }
 
@@ -95,6 +113,7 @@ impl World {
             store: fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
             registry: shared_table(Vec::new()),
             media: None,
+            standby: false,
         }
     }
 
@@ -112,6 +131,7 @@ impl World {
 
     fn pair(&self) -> Pair {
         match self.media {
+            Some(_) if self.standby => c_pair(),
             Some(_) => own(),
             None => fresh_own(),
         }
@@ -119,7 +139,7 @@ impl World {
 
     fn driver(&self) -> (Reserving, SimControl) {
         match &self.media {
-            Some(media) => host_over(&self.registry, media, own()),
+            Some(media) => host_over(&self.registry, media, self.pair()),
             None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
         }
     }
@@ -127,6 +147,10 @@ impl World {
     fn local(&self) -> fresh_tests::Records {
         let log = fresh_tests::Log::default();
         match self.media {
+            Some(_) if self.standby => {
+                let record = stored_c().0.expect("C's local record");
+                fresh_tests::holding(&log, record)
+            }
             Some(_) => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
             None => fresh_tests::records(&log),
         }
@@ -214,6 +238,24 @@ fn admitted<S, L>(
     _: &ShardRecord,
 ) -> Result<(), String> {
     Ok(())
+}
+
+/// The signals of a standby's wait for a case whose role holds a sequence of its own: `begin` reads none of
+/// them for such a role, and each fails the case that calls it.
+fn unwaited() -> Waiting<
+    'static,
+    impl FnMut(u64) -> bool,
+    impl FnMut() -> u64,
+    impl FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
+> {
+    static UNSTOPPED: AtomicBool = AtomicBool::new(false);
+    Waiting {
+        stop: &UNSTOPPED,
+        period: |_| panic!("a role that holds a sequence waits out no view period"),
+        now: || panic!("a role that holds a sequence reads no witness clock"),
+        window_us: 0,
+        persist: |_| panic!("a role that holds a sequence persists no local record"),
+    }
 }
 
 /// What a case's hook applies to the authority in a turn, from the state of the duties' open and the withhold's
@@ -315,6 +357,13 @@ struct Drive<'d> {
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
+    witness_us: Box<dyn FnMut() -> u64>,
+    /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
+    /// plain drive, so the wait bounds each call of the park by one status period, as a park does.
+    window_us: u64,
+    /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
+    persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -383,6 +432,9 @@ impl Drive<'_> {
             vet: Box::new(admitted),
             clock: Box::new(ZeroClock),
             ended: None,
+            witness_us: Box::new(|| 0),
+            window_us: 2 * STATUS_US,
+            persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
         }
     }
 }
@@ -635,6 +687,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         vet,
         clock,
         ended,
+        mut witness_us,
+        window_us,
+        mut persist,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -680,11 +735,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let fixed = inputs();
     let bounds = window.map_or(fixed.bounds(), |window| bounds_with(limits(), window, 0));
     let inputs = Inputs::new(fixed.shard(), holder, bounds, limits(), 4).expect("the inputs");
-    let unbound = move |_| {
+    let resolves = world.standby;
+    let unbound = move |host| {
         if lookup_unwinds {
             std::panic::resume_unwind(Box::new("the lookup unwound"));
         }
-        None
+        resolves.then(|| instance_of(host))
     };
     let halting = &stop;
     let connect = move || {
@@ -725,6 +781,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         budget: &mut budget,
         serving,
         stop: &stop,
+        witness_us: &mut *witness_us,
+        window_us,
+        persist: &mut *persist,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
@@ -1241,7 +1300,7 @@ fn begun(
     let unbound = |_| None;
     let reads = Cell::new(0_u32);
     let begun = begin(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &StandbyGate::qualified()),
         &announce,
         (
             &inputs(),
@@ -1265,6 +1324,7 @@ fn begun(
             reads.set(reads.get() + 1);
             0
         }),
+        unwaited(),
     );
     let exit = match begun {
         Begun::Tenure { role, .. } => {
@@ -1418,7 +1478,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         };
         let unbound = |_| None;
         let begun = begin(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &StandbyGate::qualified()),
             &announce,
             (
                 &inputs(),
@@ -1439,6 +1499,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             },
             Box::new(ZeroClock),
             (&mut status, now),
+            unwaited(),
         );
         assert!(matches!(begun, Begun::Tenure { .. }), "{taken_at:?}");
         assert_eq!(
@@ -1999,7 +2060,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let mut ticks = turns(&control);
     let (settled, turned) = inline(|| {
         let begun = begin(
-            &gate,
+            (&gate, &StandbyGate::qualified()),
             &announce,
             (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
@@ -2015,6 +2076,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             },
             Box::new(ZeroClock),
             (&mut status, &mut ticks),
+            unwaited(),
         );
         let Begun::Tenure { tenure, .. } = begun else {
             panic!("the restart acquired no tenure");
@@ -4769,7 +4831,7 @@ fn started_under<R: HoldSource + HoldRecords>(
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let begun = begin(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &StandbyGate::qualified()),
         &announce,
         (
             &inputs(),
@@ -4793,6 +4855,7 @@ fn started_under<R: HoldSource + HoldRecords>(
             reads.set(reads.get() + 1);
             0
         }),
+        unwaited(),
     );
     let Begun::Ended(ended) = begun else {
         panic!("the incarnation acquired a tenure or waits");
@@ -4923,7 +4986,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
         let begun = begin(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &StandbyGate::qualified()),
             &announce,
             (
                 &inputs(),
@@ -4955,6 +5018,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
                 }
                 0
             }),
+            unwaited(),
         );
         let Begun::Ended(ended) = begun else {
             panic!("{ahead:?}: the incarnation acquired a tenure or waits");
@@ -4987,7 +5051,9 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
 
 /// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
 /// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one, a standby and
-/// an unnamed one each end with a lookup that unwinds as they end with one that answers.
+/// an unnamed one each end with a lookup that unwinds as they end with one that answers. The standby waits out
+/// its view periods with no nomination, so it starts no takeover, whose peers alone would ask the lookup, and
+/// ends on the stop.
 #[test]
 fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
     let world = |role: &str| {
@@ -5031,9 +5097,14 @@ fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
                 answers.0.as_ref().map(|ending| &ending.0),
                 Some(&Exit::Retired)
             ),
-            "standby" => assert!(
-                matches!(answers.1, Some(Role::Standby { .. })),
-                "{answers:?}"
+            "standby" => assert_eq!(
+                (answers.0.as_ref(), answers.1, &answers.3[..]),
+                (
+                    Some(&(Exit::Stopped, None)),
+                    None,
+                    &["park", "park", "told"][..]
+                ),
+                "a standby's wait ends on the stop of its second view period"
             ),
             _ => assert_eq!(answers.1, Some(Role::Unnamed)),
         }
@@ -5151,7 +5222,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         };
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &StandbyGate::qualified()),
             &announce,
             (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
             Sources {
@@ -5167,6 +5238,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             },
             Box::new(ZeroClock),
             (&mut status, || 0),
+            unwaited(),
         );
         let Begun::Ended(ended) = begun else {
             panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure or waits");
