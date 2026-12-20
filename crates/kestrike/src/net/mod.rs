@@ -204,6 +204,9 @@ mod geometry;
 mod geometry_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
+mod hashed_tag;
+#[cfg(test)]
+mod hashed_tag_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
 #[cfg(test)]
@@ -520,6 +523,7 @@ pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+pub use hashed_tag::HashedTag;
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
 };
