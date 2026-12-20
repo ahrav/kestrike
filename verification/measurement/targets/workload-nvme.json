@@ -54,6 +54,14 @@
    "sha256": "eae6abaf8873f2d484e668fb8d3b179402881f040173d08bb6fae7a040e74e32"
   },
   {
+   "path": "crates/kestrike/src/bin/kestrike-measure.rs",
+   "sha256": "affac95b432aee5bd7b6ff21495a29c9752364affa62b1922907796b4f5f7426"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests.rs",
+   "sha256": "88355a3e0f753f42db6a4d9d5411db04537976ef43eb27f5c538cf2a329727dd"
+  },
+  {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding.rs",
    "sha256": "a7dcc9713c28564b34cad92414aca17daf13b72c4adf3b095ebebd3b941145cc"
   },
