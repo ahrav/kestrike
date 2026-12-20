@@ -23,7 +23,7 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, StopReport,
-    Wire, native, returned, serve, source_slots, spawn,
+    Wire, native, placed, returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::bind::fixture::Live;
@@ -34,7 +34,7 @@ use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN, Kind,
     Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
 };
-use crate::storage::{EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
+use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -2591,22 +2591,75 @@ fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
     assert_eq!(release.stages, RELEASE);
 }
 
-/// This thread's allowed CPUs, the value of `Cpus_allowed_list` in `/proc/thread-self/status`, or `unread`.
-fn allowed_cpus() -> String {
-    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
-    (status.lines())
-        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
-        .map_or_else(|| "unread".to_owned(), |list| list.trim().to_owned())
+/// The polling thread's core is one the native environment can name. A thread that is allowed a CPU at or above the environment's limit is bound to one CPU below it, the lowest it is allowed where it runs on none below; a thread whose allowed CPUs all lie below the limit keeps them; and a thread with no allowed CPU below the limit is refused at the thread's stage, with an unreadable core's cause and nothing to release. The limit is the case's own: the higher of two CPUs the kernel allows its thread, so the case needs no host of more CPUs than the environment's limit, and the kernel's own reading of the thread's affinity and CPU is what it holds each outcome to.
+///
+/// The case rejects a start that hands the environment whatever CPU the scheduler put its new thread on, which the environment refuses at or above its limit, and one that answers a thread with no usable CPU as a stage of the bring-up or as a configuration.
+#[test]
+fn a_thread_allowed_a_cpu_at_or_above_the_limit_is_bound_to_one_below_it() {
+    // The bindings are a thread's own and end with it.
+    let ran = thread::spawn(|| {
+        let allowed = CpuSet::current().expect("this thread's affinity reads");
+        let (Some(low), Some(high)) = (allowed.cpus().next(), allowed.cpus().last()) else {
+            panic!("a thread is allowed a CPU");
+        };
+        if low == high {
+            return crate::bind::fixture::not_run("the case needs two CPUs its thread is allowed");
+        }
+        let bind = |cpus: &[usize]| {
+            let set = CpuSet::from_cpus(cpus).expect("CPUs the kernel named");
+            set.apply_current().expect("the thread's own allowed CPUs");
+        };
+        let now = || -> Vec<usize> {
+            let allowed = CpuSet::current().expect("this thread's affinity reads");
+            allowed.cpus().collect()
+        };
+        let limit = u32::try_from(high).expect("a CPU number");
+
+        bind(&[low, high]);
+        placed(limit).expect("the thread is allowed a CPU below the limit");
+        assert_eq!(now(), [low], "bound to its one allowed CPU below the limit");
+        let running = crate::soak::current_cpu().map(|cpu| cpu as usize);
+        assert_eq!(
+            running,
+            Some(low),
+            "the thread runs on the CPU it is bound to"
+        );
+
+        bind(&[low, high]);
+        placed(limit + 1).expect("every allowed CPU lies below the limit");
+        assert_eq!(
+            now(),
+            [low, high],
+            "a thread below the limit keeps its CPUs"
+        );
+
+        bind(&[high]);
+        let Err(StartError::Stage(refusal)) = placed(limit) else {
+            panic!("a thread with no allowed CPU below the limit is refused at a stage");
+        };
+        let core = Failure::Dataplane(bringup::StartError::Core);
+        assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, core));
+        assert_eq!(refusal.release, Ok(ReleaseReport::default()));
+        assert_eq!(now(), [high], "a refused thread keeps its CPUs");
+    });
+    if let Err(panic) = ran.join() {
+        std::panic::resume_unwind(panic);
+    }
 }
 
-/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case names its own CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once.
+/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case holds its thread to a CPU below the environment's limit as a start does, names that CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once. It reads the thread's allowed CPUs ahead of the initialization, holds the core it names to them, and fails where it cannot read them.
 #[cfg_attr(miri, ignore = "the case initializes the native environment")]
 #[test]
 fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names() {
     const ID: &str = "native::hosted::runtime_tests::the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names";
     crate::exact_child::run(ID, Duration::from_secs(120), || {
+        placed(sys::RTE_MAX_LCORE).expect("a CPU the environment can name");
         let core = crate::soak::current_cpu().expect("this thread's CPU reads");
-        let before = allowed_cpus();
+        let before = CpuSet::current().expect("this thread's allowed CPUs read");
+        assert!(
+            before.contains(core as usize),
+            "the thread is allowed the core it names: {core} of {before:?}"
+        );
         let list = std::ffi::CString::new(format!("[{core}]")).expect("a list with no NUL");
         let mut opts = sys::spdk_env_opts {
             opts_size: size_of::<sys::spdk_env_opts>(),
@@ -2626,11 +2679,11 @@ fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_nam
             sys::spdk_env_init(&opts)
         };
         assert_eq!(rc, 0, "the environment initializes with no device");
-        let after = allowed_cpus();
+        let after = CpuSet::current().expect("this thread's allowed CPUs read");
         assert_eq!(
-            after,
-            core.to_string(),
-            "the initialization binds its thread to core {core}; ahead of it the thread was allowed {before}"
+            after.cpus().collect::<Vec<_>>(),
+            [core as usize],
+            "the initialization binds its thread to core {core}; ahead of it the thread was allowed {before:?}"
         );
     });
 }

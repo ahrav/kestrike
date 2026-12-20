@@ -26,6 +26,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use spdk_sys as sys;
+
 use super::super::bringup::{
     self, CallerStage, Dataplane, Ended, Release, ReleaseReport, ReleaseStage, Returned, Stages,
     run,
@@ -51,7 +53,7 @@ use crate::net::{
     Releases, ShardRoutes, SourcesError, sources,
 };
 use crate::storage::{
-    BufferArena, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
+    BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
 };
 
 /// The longest the polling thread waits between two turns while it holds a request, in microseconds. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn: this period bounds that wait from the thread's side, beside the driver's own returned time, which is never later than the request's deadline.
@@ -60,7 +62,7 @@ pub const OUTSTANDING_PERIOD_US: u64 = 100;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, or its core is unreadable.
+    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -376,8 +378,36 @@ where
     })
 }
 
-/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage runs on the polling thread under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so it is to wait on no reader of standard error. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
+/// THE POLLING THREAD'S CORE, placed: holds the calling thread to a CPU the native environment can name as its core, ahead of the bring-up's read of that CPU. The environment refuses a core at or above `limit`, its bound on a core's number, and the scheduler puts a new thread on any CPU its affinity allows. So a thread that is allowed a CPU at or above `limit` is bound here to one CPU below it: the one it runs on where that lies below the limit, else its lowest allowed one. A thread whose allowed CPUs all lie below the limit is left as it is, and so is one whose affinity cannot be read: the bring-up's own read then decides, and the environment's initialization binds the thread to the core it names.
+///
+/// # Errors
+///
+/// A refusal at the thread's stage, with an unreadable core's cause, where the thread is allowed a CPU at or above `limit` and none below it, or where the binding is refused.
+pub(super) fn placed(limit: u32) -> Result<(), StartError> {
+    let Ok(allowed) = CpuSet::current() else {
+        return Ok(());
+    };
+    let below = |cpu: usize| u32::try_from(cpu).is_ok_and(|cpu| cpu < limit);
+    if allowed.cpus().all(below) {
+        return Ok(());
+    }
+    let running = crate::soak::current_cpu().map(|cpu| cpu as usize);
+    let running = running.filter(|&cpu| below(cpu) && allowed.contains(cpu));
+    let bound = running
+        .or_else(|| allowed.cpus().find(|&cpu| below(cpu)))
+        .and_then(|core| CpuSet::from_cpus(&[core]))
+        .is_some_and(|one| one.apply_current().is_ok());
+    if bound {
+        return Ok(());
+    }
+    let cause = Failure::Dataplane(bringup::StartError::Core);
+    let release = Ok(ReleaseReport::default());
+    Err(StartError::stage(Stage::Thread, cause, release, Vec::new()))
+}
+
+/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor, built on the polling thread once that thread is [`placed`] on a CPU the native environment can name. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage runs on the polling thread under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so it is to wait on no reader of standard error. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
 pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
+    placed(sys::RTE_MAX_LCORE)?;
     let supervisor = Arc::new(super::Parked);
     public(config, super::native_stages(), LinuxPlatform, supervisor)
 }
