@@ -132,7 +132,13 @@
       "net::serve_search_tests::the_prefinal_ack_search_exhausts_its_bound": [[58, 59]],
       "net::serve_search_tests::the_completed_held_search_exhausts_its_bound": [[62, 63]],
       "net::serve_search_tests::negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get": [[66, 67]],
-      "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [[69, 406]]
+      "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [
+        [69, 72],
+        "fleet: scheduled volume impaired-reread root 2: pass",
+        [72, 102],
+        "fleet: scheduled volume: 13 checks and 21 crash cells passed",
+        [103, 406]
+      ]
     }
   }
 }
