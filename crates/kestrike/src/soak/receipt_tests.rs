@@ -3937,51 +3937,58 @@ fn a_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refused_w
 }
 
 #[test]
-fn a_stage_that_every_attempt_interrupts_is_refused_once_its_retries_are_spent_and_one_fewer_publishes()
+fn a_new_receipt_is_refused_where_eintr_spends_the_retries_of_its_umask_read_or_of_its_unnamed_open()
  {
     use crate::bind::{INTERRUPTED, OPEN_RETRIES};
-    let state = state("receipt-stage-interrupted");
+    use std::os::unix::fs::MetadataExt;
+    const READ: &str = "the umask's first read";
+    const OPEN: &str = "the unnamed file's open";
+    let state = state("receipt-interrupted");
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let mut seen = Vec::new();
-    for scripted in [OPEN_RETRIES + 1, OPEN_RETRIES] {
-        let path = outside.join(format!("fresh-{scripted}"));
-        let entry = Entry::of(&path).unwrap();
-        INTERRUPTED.set(scripted);
-        let staged = entry.stage(0o022);
-        let made = scripted - INTERRUPTED.replace(0);
-        let refusal = staged
-            .as_ref()
-            .err()
-            .map(|error| (error.kind(), unstaged(&path, error)));
-        let published = staged.ok().map(|file| {
-            entry
-                .publish(&file)
-                .map(|()| entry.directory.links(entry.name, &file).ok())
-                .map_err(|error| error.kind())
-        });
-        seen.push((scripted, made, refusal, published, lookup(&path)));
+    let mut expected = Vec::new();
+    for site in [READ, OPEN] {
+        for scripted in [OPEN_RETRIES + 1, OPEN_RETRIES] {
+            let path = outside.join(format!("fresh-{}", seen.len()));
+            if site == READ {
+                INTERRUPTED_READS.set(scripted);
+            } else {
+                BEHIND_UMASK.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+            }
+            let (opened, stages) = staging(|| open(&path, &state));
+            let left = INTERRUPTED_READS.replace(0) + INTERRUPTED.replace(0);
+            let hooked = BEHIND_UMASK.take().is_none();
+            let named = opened.map(|file| {
+                let own = file.metadata().unwrap();
+                fs::symlink_metadata(&path)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            });
+            seen.push((site, scripted, scripted - left, hooked, stages, named));
+            let refusal = if site == READ {
+                let interrupted = io::Error::from_raw_os_error(libc::EINTR);
+                format!("receipt: {UMASK_SOURCE}: {interrupted}")
+            } else {
+                cannot(&path)
+            };
+            expected.push(if scripted > OPEN_RETRIES {
+                let stages = usize::from(site == OPEN);
+                (site, scripted, scripted, true, stages, Err(refusal))
+            } else {
+                (site, scripted, scripted, true, 1, Ok(true))
+            });
+        }
     }
+    let entries = fs::read_dir(&outside).unwrap().count();
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
-    let interrupted = std::io::ErrorKind::Interrupted;
-    let refused = outside.join(format!("fresh-{}", OPEN_RETRIES + 1));
     assert_eq!(
-        seen,
-        [
-            (
-                OPEN_RETRIES + 1,
-                OPEN_RETRIES + 1,
-                Some((interrupted, cannot(&refused))),
-                None,
-                Some(std::io::ErrorKind::NotFound)
-            ),
-            (OPEN_RETRIES, OPEN_RETRIES, None, Some(Ok(Some(true))), None),
-        ],
-        "(the attempts scripted to end with EINTR, the interrupted attempts the stage made, the stage's error \
-         and the open's refusal for it, the publish with whether the name links the staged file, the lookup \
-         of the receipt's name)"
+        seen, expected,
+        "(the call whose attempts end with EINTR, the attempts scripted, the interrupted attempts the open made, \
+         no hook was left unrun, the files the open staged, the receipt's name links the returned file or the \
+         refusal)"
     );
+    assert_eq!(entries, 2, "the two receipts whose last retry succeeded");
 }
 
 const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
