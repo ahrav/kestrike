@@ -312,5 +312,8 @@ pub(in super::super) fn restart() {
     if let Some(fault) = retained {
         panic!("{fault}");
     }
-    finish(env, guard, clean);
+    // This form's end has no one stop whose watchdog could cover the finish: none where the last incarnation's
+    // bring-up failed, and else the successor's or the failed release's. The finish runs under one of its own.
+    let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
+    finish(env, &watchdog, guard, clean);
 }

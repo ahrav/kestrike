@@ -13,15 +13,12 @@
 //! `restart_form` holds the restart's form.
 
 use std::io::Write;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
-use super::super::{
-    AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound, stop_released,
-};
+use super::super::{AbortOnUnwind, CONFIG, Refused, arena_on, attach_as, bound, stop_released};
 use super::issue::issuing;
 use super::pace::Wall;
 use super::record::standard_output;
@@ -142,10 +139,12 @@ pub(super) fn tabled<'a, 'l, N: Native>(
     }
 }
 
-/// Finishes the environment behind the case's last proven stop and fails the case unless its side ended clean.
-fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
-    let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
-    env.finish(&watchdog).unwrap();
+/// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
+/// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
+/// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
+/// own watchdog, which parks where it expires, and under no second one armed behind it.
+fn finish(env: Environment, watchdog: &Watchdog, guard: AbortOnUnwind, clean: bool) {
+    env.finish(watchdog).unwrap();
     drop(guard);
     assert!(
         clean,
@@ -237,12 +236,12 @@ pub(super) fn holder() {
         connect::hold("the holder's table stayed unquiesced")
     };
     let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
-    drop(connect::stop_table(table, registration, left).unwrap());
+    let watchdog = connect::stop_table(table, registration, left).unwrap();
     if let Some(refused) = refused {
         // Behind the proven stop, and dropped where standard error refuses it too.
         let _ = writeln!(std::io::stderr(), "{refused}");
     }
-    finish(env, guard, clean);
+    finish(env, &watchdog, guard, clean);
 }
 
 pub(super) fn issuer() {
@@ -275,9 +274,9 @@ pub(super) fn issuer() {
     let held = unsafe { issuing(&mut side, disk, &arena, holder) };
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    drop(stop_released(held, registration, STOP).unwrap());
+    let watchdog = stop_released(held, registration, STOP).unwrap();
     say_refused(refused);
-    finish(env, guard, clean);
+    finish(env, &watchdog, guard, clean);
 }
 
 /// Says the line a side's record refused on standard error, behind the case's proven stop; it is dropped where
