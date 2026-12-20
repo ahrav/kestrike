@@ -53,7 +53,7 @@
 //! the held reads of a run that held one are no rows and count for no line. The file of a run that wrote
 //! nothing holds no write: `fill-latency-p99` has no counting row of the volume and `fill-throughput` no part,
 //! so neither has a line, each with its note. The record names the arm of the volume's run, and a line carries
-//! no mark of it.
+//! no mark of it: the first note, on standard error, names the arm of such a file.
 
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
@@ -283,6 +283,18 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     let large = large(workload);
     let every = |_: &Sample| true;
     let (mut lines, mut notes) = (Vec::new(), Vec::new());
+    // No line carries a mark of the arm of the volume's run, so the first note names it.
+    let held = volume
+        .held_read()
+        .map(|_| "held one read through its open part");
+    let arm = [held, volume.reads_only().then_some("wrote nothing")];
+    let arm: Vec<&str> = arm.into_iter().flatten().collect();
+    if !arm.is_empty() {
+        let did = arm.join(" and ");
+        notes.push(format!(
+            "volume: the file's run {did}, an arm of the raw volume case"
+        ));
+    }
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let medians = |above: bool| -> Vec<Option<u64>> {
         let sorted = by_class(wire.open(), above, bodies.len());

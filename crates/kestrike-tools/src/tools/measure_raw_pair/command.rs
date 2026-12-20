@@ -129,7 +129,8 @@ read's member where both stand, is a run under KESTRIKE_RAW_READS_ONLY=1, which 
 holds the parts open, read-1 and read alone and in its open part the open section's rows of a key of the
 population alone, so fill-latency-p99 and fill-throughput print no line for it. The record names the arm:
 it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
-under held_read. A file that states neither is the default run's.
+under held_read. No line carries a mark of the arm, so for such a file the first sentence on standard error
+names it. A file that states neither is the default run's.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
