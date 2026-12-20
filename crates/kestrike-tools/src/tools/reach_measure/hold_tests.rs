@@ -210,18 +210,29 @@ fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
     .concat();
     let read = raw("mountinfo-raw-long", &long);
     assert!(passed(&read), "a table inside its bound in bytes: {read:?}");
-    let read = raw(
-        "mountinfo-raw-option",
-        b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=\xff\n",
-    );
+    let hiding = [
+        &b"27 25 0:26 / /mnt/\xff rw - tmpfs tmpfs rw\n"[..],
+        b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=invisible\n",
+    ]
+    .concat();
+    let read = raw("mountinfo-raw-read", &hiding);
+    let named = |read: &io::Result<()>| matches!(read, Err(error) if error.to_string().contains("hidepid=invisible"));
     assert!(
-        read.iter().all(Result::is_err),
-        "a `hidepid` value that is no UTF-8: {read:?}"
+        read.iter().all(named),
+        "a hiding procfs behind a mount point elsewhere that is no UTF-8: {read:?}"
     );
-    let refused: [(&str, &[u8]); 8] = [
+    let refused: [(&str, &[u8]); 10] = [
         (
-            "a later procfs at `/proc` whose `hidepid` value is no UTF-8",
-            b"27 26 0:26 / /proc rw - proc proc rw,hidepid=\xff\n",
+            "a covering procfs at `/proc` whose source is no UTF-8",
+            b"27 26 0:26 / /proc rw - proc \xff rw\n",
+        ),
+        (
+            "a covering procfs at `/proc` whose per-mount options are no UTF-8",
+            b"27 26 0:26 / /proc rw,\xff - proc proc rw\n",
+        ),
+        (
+            "a covering procfs at `/proc` whose superblock options are no UTF-8",
+            b"27 26 0:26 / /proc rw - proc proc rw,\xff\n",
         ),
         (
             "a later mount at `/proc` of another type whose source is no UTF-8",
