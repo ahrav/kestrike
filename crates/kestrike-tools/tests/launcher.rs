@@ -446,14 +446,14 @@ fn killed(process: &Pinned) {
 /// while its sleeper, outside the leader's group, holds open the stream that one of the helper's
 /// three threads waits on, so that thread runs to the limit: the writer, on a pipe that is full and
 /// that nobody reads, or the reader of one output stream. A helper that leaves its loop while that
-/// thread runs returns from the call, and the row fails on the call's end. The signal function reads
-/// the leader ahead of the signal, once the leader has ended. A leader that a pass of the loop has
-/// reaped reads [`Leader::Reaped`]: its number no longer names the call's group, so the function
-/// sends no signal then. A leader that still runs at the limit is unreaped under any order of the
-/// loop: the function waits for its end, and the row passes on that read. The read asks for a child
-/// of the test process by the leader's number. An unreaped leader keeps the number, so the read is
-/// the leader's own; a reaped leader's number reads `Reaped` unless the kernel has given it to
-/// another child of the test process since.
+/// thread runs returns from the call once the sleeper has ended, and the row fails on that return.
+/// The signal function reads the leader ahead of the signal, once the leader has ended. A leader
+/// that a pass of the loop has reaped reads [`Leader::Reaped`]: its number no longer names the
+/// call's group, so the function sends no signal then. A leader that still runs at the limit is
+/// unreaped under any order of the loop: the function waits for its end, and the row passes on that
+/// read. The read asks for a child of the test process by the leader's number. An unreaped leader
+/// keeps the number, so the read is the leader's own; a reaped leader's number reads `Reaped`
+/// unless the kernel has given it to another child of the test process since.
 #[test]
 fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
     let full = vec![b'x'; FULL];
@@ -486,9 +486,9 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
         let sleeper = published(&tree, "sleeper");
         let payload = match ended {
             Err(payload) => payload,
-            Ok(output) => panic!(
-                "{runs}: the call ended inside its limit: {output:?}; the sleeper: {sleeper:?}"
-            ),
+            Ok(output) => {
+                panic!("{runs}: the call ended with no panic: {output:?}; the sleeper: {sleeper:?}")
+            }
         };
         let sleeper =
             sleeper.unwrap_or_else(|error| panic!("{runs}: the sleeper is not pinned: {error}"));
@@ -561,10 +561,6 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
             Some(format!("the call ran past {SHORT:?}").as_str()),
             "{row}"
         );
-        assert!(
-            SHORT <= took && took < SHORT + PROMPT,
-            "{row}: the panic comes {took:?} behind the call's start, at the limit of {SHORT:?}"
-        );
         let (group, before, after) = seen
             .take()
             .unwrap_or_else(|| panic!("{row}: the limit calls the signal function"));
@@ -580,6 +576,10 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
             leader(group),
             Leader::Reaped,
             "{row}: the helper waits for the leader {group} ahead of its panic"
+        );
+        assert!(
+            SHORT <= took && took < SHORT + PROMPT,
+            "{row}: the panic comes {took:?} behind the call's start, at the limit of {SHORT:?}"
         );
     }
 }
