@@ -3718,7 +3718,9 @@ fn bash_s_own_error_line_to_a_refusing_standard_error_leaves_the_script_s_exit()
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// `declare -n lines=answer` redirects assignments to `lines` into `answer`.
+/// `declare -n lines=answer` redirects assignments to `lines` into `answer`. Bash assigns
+/// `holder_PID` at each `coproc holder`, and under `declare -n TMOUT=width` the 5 of `width`
+/// bounds each `read`.
 #[test]
 fn a_name_reference_under_another_name_of_the_script_ends_it_with_2() {
     let mut wrong = Vec::new();
@@ -3726,8 +3728,11 @@ fn a_name_reference_under_another_name_of_the_script_ends_it_with_2() {
         "declare -n lines=answer",
         "declare -n campaign=answer",
         "declare -n out=answer",
+        "declare -n holder_PID=answer",
+        "declare -n TMOUT=width",
         "readonly lines",
         "readonly out",
+        "readonly holder_PID",
     ] {
         let mut host = Host::new("refused-other-name");
         let mut command = host.measure_behind(lines);
