@@ -9660,9 +9660,10 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         let why = &report.observed.unread;
         assert_eq!(printed, read(passes), "{what}: {why:?}");
         assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
-        // A hold of a fill's state inside the root area has no trip record that a reader takes.
-        let none = (why.as_deref()).is_some_and(|why| why.contains("is no record of a hold"));
-        assert_eq!(none, at < FILL, "{what}: {why:?}");
+        // A hold of a fill's state inside the root area is of a write below the payload the record
+        // states: the record does not replay, ahead of any look at a trip record.
+        let outside = (why.as_deref()).is_some_and(|why| why.contains("lies outside the region"));
+        assert_eq!(outside, at < FILL, "{what}: {why:?}");
     }
     // The held write is the last the record states over a byte of the hold's range. A later write that
     // meets the range at another start or length could have left the bytes the held unit reads as: each
@@ -9890,7 +9891,10 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
 /// write of the state's shape; a root slot's write at the held start, or two at two starts, of the held
 /// write's width; a payload write ahead of a held segment, at whatever start; a payload write that
 /// starts below the one before it, ahead of a held header; and a unit of the delta region behind a
-/// payload write, ahead of a held suffix block, at whatever start. What keeps its answer: the other
+/// payload write, ahead of a held suffix block, at whatever start. A hold of a write that lies elsewhere
+/// than its state names its write under those regions is refused whatever stands ahead of it: a
+/// segment or a header below the payload, and a suffix block below the delta region or past its end.
+/// What keeps its answer: the other
 /// root slot behind a first slot's write that was submitted twice, a segment behind writes of the
 /// delta region, a header that is the first payload write below the one before it, and a suffix block
 /// over a unit that a write ahead of the fill settled. A record of a hold that states no regions does
@@ -10055,6 +10059,34 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
             [vec![write(0, 40 * UNIT, &piece(9))], done(1, 24)].concat(),
             22,
             true,
+        ),
+        (
+            "a held segment below the payload's first unit",
+            Instant::SegmentWrite,
+            done(0, 12),
+            31,
+            false,
+        ),
+        (
+            "a held header below the payload's first unit",
+            Instant::HeaderLanded,
+            [done(0, 36), done(1, 40)].concat(),
+            31,
+            false,
+        ),
+        (
+            "a held suffix block below the delta region's first unit",
+            Instant::SuffixWrite,
+            done(0, 40),
+            20,
+            false,
+        ),
+        (
+            "a held suffix block at the payload's first unit",
+            Instant::SuffixLanded,
+            done(0, 40),
+            32,
+            false,
         ),
     ];
     for (what, instant, ahead, unit, replayed) in rows {

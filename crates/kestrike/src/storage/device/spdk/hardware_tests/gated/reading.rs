@@ -151,7 +151,9 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
-use super::hold::{Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, refuted, summary};
+use super::hold::{
+    Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, placed, refuted, summary,
+};
 use super::instant::Instant;
 use super::owner::Inside;
 use crate::bind::FreshRecords;
@@ -1226,9 +1228,11 @@ pub(crate) fn replay_within(
     let unjudged = (pieces.plan.len() - pieces.compared) as u64 - pieces.overlapped;
     // A hold's write is the first its state names, by the regions the record states its hold was armed
     // by. A record of a hold that states no regions gives the rule nothing to hold the hold to, and does
-    // not replay. A write stated ahead of the held one, with its completion's line, that the state
-    // names ahead of it is one the wrapper's hold would have taken: the record is no history of a
-    // tenure's hold, and no trip record beside it is read as one.
+    // not replay. A held write that lies elsewhere than its state names its write under those regions
+    // is none the wrapper's hold would have taken. A write stated ahead of the held one, with its
+    // completion's line, that the state names ahead of it is one the wrapper's hold would have taken.
+    // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
+    // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
     if let Some(hold) = &parked {
         let Some(regions) = regions else {
@@ -1237,9 +1241,12 @@ pub(crate) fn replay_within(
             ));
         };
         if preempted(&header, regions, hold, ahead) {
+            let why = match placed(header.instant, regions, (hold.start, hold.len)) {
+                true => "a write stated ahead of it, with its completion, is one the state names",
+                false => "it lies outside the region its state names its write in",
+            };
             return Err(format!(
-                "{WRITES} states the hold of a write that is not the first its state names: a \
-                 write stated ahead of it, with its completion, is one the state names"
+                "{WRITES} states the hold of a write that is not the first its state names: {why}"
             ));
         }
     }
@@ -1327,9 +1334,11 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
     (0..held.digests.len()).map(piece).collect()
 }
 
-/// Whether a write of `ahead`, the writes the record states ahead of the write of `hold`, is one that
-/// the state of the record's tenure, `of`, names ahead of that write under `regions`, the regions the
-/// record states its hold was armed by ([`refuted`]): the selection rule of the wrapper's hold, applied
+/// Whether the hold of the write of `hold` is refuted under `regions`, the regions the record states
+/// its hold was armed by ([`refuted`]): the held write lies elsewhere than the state of the record's
+/// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
+/// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
+/// hold, applied
 /// in the record's order to the writes a driver took for sure. A write the driver refused is none of
 /// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.

@@ -287,6 +287,9 @@ A reader takes the record by these rules.
   instant than the header, and one whose `delta` or `payload` is no first byte of a unit refuse the
   record. A record whose last line is a `held` line and that states no `armed` line does not replay.
 - A hold's write is the first its state names, and a record whose lines state otherwise does not replay:
+  the held write lies elsewhere than its state names its write under the regions of the `armed` line,
+  a segment's or a header's write below the `payload` byte or a suffix block that is not inside the
+  delta region, from the `delta` byte to the `payload` byte; or
   a `held` line stands behind a write, stated ahead of the held write with a `completed` line, that the
   hold's state names ahead of the held one. The writes ahead are every `write` line of the record for a
   kept hold, and those ahead of the held write's line for a landed one. Only a write with a `completed`
