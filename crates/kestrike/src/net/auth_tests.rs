@@ -3095,7 +3095,7 @@ fn data_header(owner: [u8; 16], len: u32) -> Header {
     }
 }
 
-/// `authenticate_pair_ahead` preserves each frame's `authenticate` verdict at `next` lengths of 0, 1023, 1024, and 8192 bytes. On AArch64 with `neon`, `aes`, and `sha3`, each call adds `8 + ahead / 1024` hinted steps.
+/// `authenticate_pair_ahead` preserves each frame's `authenticate` verdict at `next` lengths of 0, 1023, 1024, and 8192 bytes. On AArch64 with `neon`, `aes`, and `sha3`, each call adds 8 hinted steps for the second body and `ahead / 1024` for `next`, or 5 for the second body itself when `next` holds fewer than 1,024 bytes.
 #[test]
 fn a_pair_verified_ahead_of_a_next_body_keeps_each_frame_s_verdict() {
     let (owner_ring, client_ring) = rings();
@@ -3144,8 +3144,84 @@ fn a_pair_verified_ahead_of_a_next_body_keeps_each_frame_s_verdict() {
             {
                 assert_eq!(
                     super::data_hash::DataHash::hinted_steps() - before,
-                    8 + ahead / 1024,
+                    8 + if ahead >= 1024 { ahead / 1024 } else { 5 },
                     "next {ahead}"
+                );
+            }
+        }
+    }
+}
+
+/// A DATA frame verified alone or behind a START has each complete 1,024-byte span among its body's first three requested, in order, before its digest begins. On AArch64 with `neon`, `aes`, and `sha3`, the digest then hints the whole 1,024-byte spans of its own body from 3,072 bytes on.
+#[test]
+fn a_data_frame_s_first_spans_are_requested_ahead_of_its_digest() {
+    use crate::storage::prefetch::FAR_LOG;
+    let (owner_ring, client_ring) = rings();
+    let (peer, client) = (PeerId(0), Direction::OwnerToClient);
+    let start = sealed(
+        &owner_ring,
+        peer,
+        &session_header(Kind::Start, OWNER_NONCE, 3, 2),
+        &[],
+        client,
+    );
+    let warm = sealed(
+        &owner_ring,
+        peer,
+        &data_header(OWNER_NONCE, 64),
+        &[7; 64],
+        client,
+    );
+    assert!(authenticate(&client_ring, &parsed(&warm), peer, client).is_ok());
+    for len in [64usize, 1023, 1024, 2500, 3072, 4095, 4096, 8192] {
+        let body: Vec<u8> = (0..len).map(|at| (at as u8).wrapping_mul(29) ^ 5).collect();
+        let datagram = sealed(
+            &owner_ring,
+            peer,
+            &data_header(OWNER_NONCE, len as u32),
+            &body,
+            client,
+        );
+        let frame = parsed(&datagram);
+        let at = frame.raw_body().as_ptr().addr();
+        let spans: Vec<(usize, usize)> = (0..(len / 1024).min(3))
+            .map(|span| (at + span * 1024, 1024))
+            .collect();
+        let own = len.saturating_sub(3072) / 1024;
+        for paired in [false, true] {
+            #[cfg(target_arch = "aarch64")]
+            let before = super::data_hash::DataHash::hinted_steps();
+            FAR_LOG.set(Some(Vec::new()));
+            if paired {
+                let first = parsed(&start);
+                let (a, b) =
+                    client_ring.authenticate_pair((&first, peer), (&frame, peer), ENDPOINT, client);
+                assert!(a.is_ok() && b.is_ok(), "pair, body {len}");
+            } else {
+                assert!(
+                    authenticate(&client_ring, &frame, peer, client).is_ok(),
+                    "body {len}"
+                );
+            }
+            assert_eq!(
+                FAR_LOG.take(),
+                Some(spans.clone()),
+                "body {len}, paired {paired}"
+            );
+            assert_eq!(
+                super::auth::ASKED_AHEAD.get(),
+                spans.len(),
+                "body {len}, paired {paired}"
+            );
+            #[cfg(target_arch = "aarch64")]
+            if std::arch::is_aarch64_feature_detected!("neon")
+                && std::arch::is_aarch64_feature_detected!("aes")
+                && std::arch::is_aarch64_feature_detected!("sha3")
+            {
+                assert_eq!(
+                    super::data_hash::DataHash::hinted_steps() - before,
+                    own,
+                    "body {len}, paired {paired}"
                 );
             }
         }

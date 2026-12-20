@@ -14,7 +14,7 @@
 //!   # }
 //!   ```
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
-//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
+//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame's digest makes the first read of its body. Verified alone or in a pair, an owner-to-client DATA frame's digest runs after its header's middle blocks, and each complete 1,024-byte span among the body's first three is requested for the second-level cache: one before the first block and one after each middle block. The digest hints the body that follows it, or its own body 3,072 bytes ahead when the following slice holds fewer than 1,024 bytes. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
 //! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. The header's middle blocks take one pass. When every covered body is shorter than 56 bytes, as for header-only frames and DATA digests, each chain's one last inner block takes one pass; otherwise the whole blocks at the start of each body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose covered bodies are all empty, the shape of GET, ACK and CANCEL frames, runs as one kernel pass from each chain's middle blocks through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
 //! - [`KeyRing::tags`] gives each input the tag [`KeyRing::tag`] gives it. On x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`, groups of fifteen or sixteen inputs run their inner hash chains in the sixteen 32-bit lanes of AVX-512 registers, one message block per lane per step, while every lane has a block left; each chain then finishes and takes its outer hash alone. The other inputs, on every architecture, hash through the group path [`KeyRing::authenticate_group`] uses: four chains at a time, with a remainder of five as three chains and two, of three as three chains and of two as two chains, and an input alone only when it is the one input left.
 //! - Boot nonces come from the operating system's entropy through `getrandom`, and an all-zero nonce is refused, because zero marks an absent nonce on the wire.
@@ -26,7 +26,7 @@ use subtle::ConstantTimeEq;
 
 pub use crate::entropy::EntropyError;
 pub(super) use crate::entropy::{nonce_from, os_entropy};
-use crate::storage::prefetch::{LINE, hint_read};
+use crate::storage::prefetch::{LINE, hint_read, hint_read_far};
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
 use super::data_hash::DataHash;
@@ -57,6 +57,10 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 /// `RUN` sets the batch size for in-place body compression and the number of lines hinted per [`Ahead`] step.
 const RUN: usize = 16;
 const HINTS: usize = RUN;
+
+/// One far request covers `ASK` bytes of a received DATA body. The body's digest advances `ASK` bytes per step and hints body bytes `OWN_AHEAD` bytes ahead.
+const ASK: usize = 1024;
+const OWN_AHEAD: usize = 3 * ASK;
 
 /// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
 const MIDSTATES: usize = 13;
@@ -541,6 +545,10 @@ impl KeyRing {
                 derived: None,
             };
         }
+        #[cfg(test)]
+        ASKED_AHEAD.set(
+            crate::storage::prefetch::FAR_LOG.with_borrow(|log| log.as_ref().map_or(0, Vec::len)),
+        );
         self.keyed[usize::from(peer.0)].digest(
             endpoint,
             (header.owner_nonce, header.client_nonce),
@@ -715,9 +723,18 @@ impl KeyRing {
         direction: Direction,
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        let mut digest = self.frame_digest(frame, peer, endpoint, direction, &[]);
-        let input = input_of(frame, &digest.bytes, endpoint, direction);
-        let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
+        let key = &self.keyed[usize::from(peer.0)];
+        let Some(body) = digested(frame, direction) else {
+            let mut digest = self.frame_digest(frame, peer, endpoint, direction, &[]);
+            let input = input_of(frame, &digest.bytes, endpoint, direction);
+            let tag = truncated(key, &input, ahead_of(frame));
+            return self.kept(verified(tag, frame, peer), peer, &mut digest);
+        };
+        let head = header_input(frame, endpoint, direction);
+        let [mut inner] = header_states(self.lanes, [key], [&head], body);
+        let mut digest = self.frame_digest(frame, peer, endpoint, direction, hinted(body, &[]));
+        sha_lanes::lone(&mut inner, &[data_block(&digest.bytes)]);
+        let tag = tag_of(&outer_hash(&key.keyed, &inner));
         self.kept(verified(tag, frame, peer), peer, &mut digest)
     }
 
@@ -799,7 +816,7 @@ impl KeyRing {
         self.authenticate_pair_ahead(first, second, endpoint, direction, &[])
     }
 
-    /// Like [`authenticate_pair`](Self::authenticate_pair). For `Direction::OwnerToClient`, digesting a `Kind::Data` frame issues read hints for the second frame's body if the DATA frame is first, or for `next` if it is second.
+    /// Like [`authenticate_pair`](Self::authenticate_pair). For `Direction::OwnerToClient`, digesting a `Kind::Data` frame issues read hints for the second frame's body if the DATA frame is first, or for `next` if it is second; a slice shorter than 1,024 bytes is replaced by the DATA frame's own body from 3,072 bytes on. Both digests run after the two frames' header blocks.
     #[inline]
     pub fn authenticate_pair_ahead<'f, 'b, 'g, 'c>(
         &self,
@@ -823,24 +840,44 @@ impl KeyRing {
                     .and_then(|()| self.authenticate(second.0, second.1, endpoint, direction)),
             );
         };
+        let keys = [
+            &self.keyed[usize::from(first.1.0)],
+            &self.keyed[usize::from(second.1.0)],
+        ];
+        Ahead::new(ahead_of(first.0)).rest();
+        Ahead::new(ahead_of(second.0)).rest();
+        let body = digested(first.0, direction).or_else(|| digested(second.0, direction));
+        let states = body.map(|body| {
+            let heads = [
+                header_input(first.0, endpoint, direction),
+                header_input(second.0, endpoint, direction),
+            ];
+            header_states(self.lanes, keys, heads.each_ref(), body)
+        });
         let mut digests = (
-            self.frame_digest(first.0, first.1, endpoint, direction, second.0.raw_body()),
-            self.frame_digest(second.0, second.1, endpoint, direction, next),
+            self.frame_digest(
+                first.0,
+                first.1,
+                endpoint,
+                direction,
+                hinted(first.0.raw_body(), second.0.raw_body()),
+            ),
+            self.frame_digest(
+                second.0,
+                second.1,
+                endpoint,
+                direction,
+                hinted(second.0.raw_body(), next),
+            ),
         );
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),
             input_of(second.0, &digests.1.bytes, endpoint, direction),
         );
-        Ahead::new(ahead_of(first.0)).rest();
-        Ahead::new(ahead_of(second.0)).rest();
-        let tags = laned(
-            self.lanes,
-            [
-                &self.keyed[usize::from(first.1.0)],
-                &self.keyed[usize::from(second.1.0)],
-            ],
-            [&inputs.0, &inputs.1],
-        );
+        let tags = match states {
+            Some(states) => finish(self.lanes, keys, [&inputs.0, &inputs.1], states),
+            None => laned(self.lanes, keys, [&inputs.0, &inputs.1]),
+        };
         (
             self.kept(verified(tags[0], first.0, first.1), first.1, &mut digests.0),
             self.kept(
@@ -971,7 +1008,7 @@ fn key_hash(key: &[u8]) -> usize {
     (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize
 }
 
-/// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA, whose digest already read the body.
+/// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA, whose digest reads the body first.
 #[inline]
 fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
     if frame.header().kind == Kind::Data {
@@ -979,6 +1016,59 @@ fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
     } else {
         frame.raw_body()
     }
+}
+
+/// An owner-to-client DATA frame's tag authenticates the body through its digest.
+#[inline]
+fn digested<'b>(frame: &Frame<'b>, direction: Direction) -> Option<&'b [u8]> {
+    (frame.header().kind == Kind::Data && direction == Direction::OwnerToClient)
+        .then(|| frame.raw_body())
+}
+
+/// [`first_state`] and [`rest_blocks`] depend only on `endpoint`, `direction`, and the authenticated header, so an empty body preserves their results.
+#[inline]
+fn header_input<'s>(frame: &'s Frame<'_>, endpoint: u32, direction: Direction) -> MacInput<'s> {
+    MacInput {
+        endpoint,
+        direction,
+        header: frame.authenticated(),
+        body: [&[], &[]],
+    }
+}
+
+#[inline(always)]
+fn ask(body: &[u8], at: usize) {
+    if let Some(span) = body.get(at * ASK..(at + 1) * ASK) {
+        hint_read_far(span.as_ptr(), ASK);
+    }
+}
+
+/// The DATA digest uses the returned slice as its prefetch target.
+#[inline]
+fn hinted<'a>(body: &'a [u8], next: &'a [u8]) -> &'a [u8] {
+    if next.len() >= ASK {
+        next
+    } else {
+        body.get(OWN_AHEAD..).unwrap_or(&[])
+    }
+}
+
+/// The inner hash states of `heads` under `keys` after each chain's first block and its header's two middle blocks, one pass per middle block. `header_states` interleaves header hashing with prefetches for the upcoming DATA digest of `body`. It requests each complete [`ASK`]-byte span among the first three.
+#[inline]
+fn header_states<const N: usize>(
+    lanes: Lanes,
+    keys: [&PeerKey; N],
+    heads: [&MacInput<'_>; N],
+    body: &[u8],
+) -> [State; N] {
+    ask(body, 0);
+    let mut states: [State; N] = std::array::from_fn(|at| first_state(keys[at], heads[at]));
+    let middle = heads.map(rest_blocks);
+    lanes.each(&mut states, &middle.map(|blocks| &blocks[..1]));
+    ask(body, 1);
+    lanes.each(&mut states, &middle.map(|blocks| &blocks[1..]));
+    ask(body, 2);
+    states
 }
 
 /// The MAC input of a received `frame` for `endpoint` and `direction`: [`Frame::mac_input`]'s, or for DATA, which that method leaves to the caller, the domain block and the authenticated header with `digest` as the covered body.
@@ -1112,10 +1202,8 @@ fn laned<'b, const N: usize>(
     for at in 0..N {
         states[at] = first_state(keys[at], inputs[at]);
     }
-    // Header-only groups, the shape of polled control frames, end every chain on the fixed padding block and assemble none.
-    let header_only = inputs.iter().all(|input| input.body_len() == 0);
     #[cfg(target_arch = "aarch64")]
-    if header_only {
+    if inputs.iter().all(|input| input.body_len() == 0) {
         let tail = Tail {
             middle: inputs.map(rest_blocks),
             last: &HEADER_END,
@@ -1127,6 +1215,19 @@ fn laned<'b, const N: usize>(
         }
     }
     lanes.each(&mut states, &inputs.map(rest_blocks));
+    finish(lanes, keys, inputs, states)
+}
+
+/// The tags of `inputs` under `keys` from `states`, each chain's inner hash state after its header's middle blocks: the covered bodies, then the outer blocks, as [`laned`] describes both.
+#[inline]
+fn finish<'b, const N: usize>(
+    lanes: Lanes,
+    keys: [&PeerKey; N],
+    inputs: [&MacInput<'b>; N],
+    mut states: [State; N],
+) -> [[u8; TAG_LEN]; N] {
+    // Header-only groups, the shape of polled control frames, end every chain on the fixed padding block and assemble none.
+    let header_only = inputs.iter().all(|input| input.body_len() == 0);
     if header_only {
         lanes.each(&mut states, &[std::slice::from_ref(&PAD_HEADER); N]);
     } else if inputs.iter().all(|input| input.body_len() < BLOCK_LEN - 8) {
@@ -1202,6 +1303,14 @@ fn body_passes<const N: usize>(lanes: Lanes, states: &mut [State; N], inputs: [&
     }
 }
 
+/// The inner hash's one block after the header for a covered body of the 16 bytes `digest`: those bytes and [`PAD_DATA`]'s padding.
+#[inline(always)]
+fn data_block(digest: &[u8; DATA_DIGEST_LEN]) -> [u8; BLOCK_LEN] {
+    let mut block = PAD_DATA;
+    block[..DATA_DIGEST_LEN].copy_from_slice(digest);
+    block
+}
+
 /// The inner hash's one block after the header when `input`'s first body slice holds 16 bytes and its second is empty: those bytes and [`PAD_DATA`]'s padding; `None` for every other covered body.
 #[inline(always)]
 fn digest_block(input: &MacInput<'_>) -> Option<[u8; BLOCK_LEN]> {
@@ -1210,9 +1319,7 @@ fn digest_block(input: &MacInput<'_>) -> Option<[u8; BLOCK_LEN]> {
     if !rest.is_empty() {
         return None;
     }
-    let mut block = PAD_DATA;
-    block[..DATA_DIGEST_LEN].copy_from_slice(body);
-    Some(block)
+    Some(data_block(body))
 }
 
 /// `Body` yields whole blocks in place, assembles slice-straddling blocks in `scratch`, and appends FIPS 180-4 padding. Padding requires an additional block when fewer than nine bytes remain.
@@ -1370,6 +1477,8 @@ thread_local! {
     pub(super) static FRESH_FIRST_BLOCKS: Cell<usize> = const { Cell::new(0) };
     /// Hash chains this thread started over a GET header that travels from a client to an owner, one for each such input of a tag computation, whether its first block came from the memo or was compressed. Sealing a client's GET counts as well as checking one, so a test that measures an owner resets the count after it seals its frames.
     pub(super) static GET_TAGS: Cell<usize> = const { Cell::new(0) };
+    /// The far runs this thread's `FAR_LOG` held when its last DATA digest began.
+    pub(super) static ASKED_AHEAD: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The inner hash's state after `input`'s first block, from the memo slot of its kind when the slot holds that block, and otherwise computed and memoized.
