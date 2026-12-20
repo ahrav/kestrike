@@ -41,6 +41,7 @@ fn once(reading: Reading) -> Taken {
         reading,
         readings: 1,
         waited: Duration::ZERO,
+        late: false,
     }
 }
 
@@ -123,6 +124,7 @@ fn the_report_prints_the_count_of_readings_and_the_whole_milliseconds_waited() {
         reading: Reading::untrusted(Untrusted::NoWriterUpdate),
         readings: 7,
         waited: Duration::from_micros(2_345_999),
+        late: false,
     };
     let (lines, status) = report(PASSING, &taken, WIDTH);
     assert!(
@@ -188,6 +190,7 @@ fn a_wider_trusted_reading_does_not_end_the_wait_and_one_inside_the_width_does()
             reading: trusted(WIDTH),
             readings: 3,
             waited: 2 * PAUSE,
+            late: false,
         }
     );
     assert_eq!(pauses, [PAUSE, PAUSE]);
@@ -207,45 +210,61 @@ fn a_wait_with_no_passing_reading_ends_with_the_reading_taken_at_its_bound() {
             reading: script[3],
             readings: 4,
             waited: bound,
+            late: false,
         }
     );
     assert_eq!(pauses, [PAUSE, PAUSE, PAUSE / 2]);
 }
 
-/// A reading that ends past the bound earns nothing: behind a pause that oversleeps, a trusted reading inside
-/// the width is counted, the run stands on the reading before it, and the report ends 1. The same reading
-/// taken first stands whatever the bound, as a run with a bound of zero needs.
+/// Where the bound is above zero, a reading that ends past it earns nothing, the first included. Behind a pause
+/// that oversleeps, a trusted reading inside the width is counted, the run stands on the reading before it, and
+/// the report ends 1. A first reading that ends past the bound, as behind a slow open, is the reading the run
+/// stands on: it is late, the report prints it with a waited time above the bound, and ends 1. At a bound of
+/// zero the same first reading stands and ends 0.
 #[test]
 fn a_reading_that_ends_past_the_bound_is_no_verdict_inside_the_wait() {
     let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
     let script = [floor, trusted(WIDTH)];
-    let (late, pauses) = oversleeping(waiting(2 * PAUSE), &script, 3 * PAUSE);
+    let (dropped, pauses) = oversleeping(waiting(2 * PAUSE), &script, 3 * PAUSE);
     assert_eq!(
-        late,
+        dropped,
         Taken {
             reading: floor,
             readings: 2,
             waited: 4 * PAUSE,
+            late: false,
         }
     );
     assert_eq!(pauses, [PAUSE]);
-    assert_eq!(report(PASSING, &late, WIDTH).1, 1);
-    let clock = Cell::new(3 * PAUSE);
-    let first = take(
-        &waiting(2 * PAUSE),
-        || trusted(WIDTH),
-        || clock.get(),
-        |_| panic!("a first reading that stands is followed by no pause"),
-    );
+    assert_eq!(report(PASSING, &dropped, WIDTH).1, 1);
+    let past = 2 * PAUSE + Duration::from_nanos(1);
+    let first = |bound: Duration| {
+        take(
+            &waiting(bound),
+            || trusted(WIDTH),
+            || past,
+            |_| panic!("a first reading at or past the bound is followed by no pause"),
+        )
+    };
+    let late = first(2 * PAUSE);
     assert_eq!(
-        first,
+        late,
         Taken {
             reading: trusted(WIDTH),
             readings: 1,
-            waited: 3 * PAUSE,
+            waited: past,
+            late: true,
         }
     );
-    assert_eq!(report(PASSING, &first, WIDTH).1, 0);
+    let (lines, status) = report(PASSING, &late, WIDTH);
+    assert!(
+        lines.ends_with(" width=inside readings=1 waited-ms=21\n"),
+        "{lines}"
+    );
+    assert_eq!(status, 1);
+    let alone = first(Duration::ZERO);
+    assert!(!alone.late);
+    assert_eq!(report(PASSING, &alone, WIDTH).1, 0);
 }
 
 /// No wait applies on a target whose reader trusts no reading, or where an input did not open: one reading is

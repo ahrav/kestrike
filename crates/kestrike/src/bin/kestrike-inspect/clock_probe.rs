@@ -17,17 +17,20 @@
 //!   `earliest` and `latest` bounds in nanoseconds since the Unix epoch on the scale `--scale` names, its `width`
 //!   (`inside` for a trusted reading no wider than `--max-uncertainty-ns`, `wider` for a trusted reading past
 //!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), the count of
-//!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock.
+//!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock, rounded up for a
+//!   reading that ended past `--wait-ms`.
 //!
 //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
-//! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait, and a
-//! reading that ends past `--wait-ms` is counted and is no verdict inside the wait. On AArch64,
-//! where the reader trusts no reading, and where the segment or the marker device did not open at the reader's
-//! construction, it takes one reading and waits for none.
+//! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
+//! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
+//! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
+//! exit status is 1. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
+//! trusts no reading, and where the segment or the marker device did not open at the reader's construction, it
+//! takes one reading and waits for none.
 //!
-//! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width; 1 for every other
-//! reading; 2 for a refused command line, a reader that refuses its construction and a report that cannot be
-//! written.
+//! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
+//! the wait; 1 for every other reading; 2 for a refused command line, a reader that refuses its construction and
+//! a report that cannot be written.
 //!
 //! The word opens the two files for reading and writes to its two standard streams alone: it creates no file and
 //! changes no byte, and it takes no gate. Its reading is its own reader's and says nothing of the reading an
@@ -153,13 +156,16 @@ fn width(reading: &Reading, max_uncertainty_ns: u64) -> Width {
 }
 
 /// The reading a run stands on, the count of readings it took, and the time from the run's start to the end of
-/// the last of them. The reading is the last that ended at or inside the wait's bound; the first reading stands
-/// whatever the bound.
+/// the last of them. Where the bound is above zero the reading is the last that ended at or inside it, or the
+/// first reading where that one ended past it; at a bound of zero it is the one reading the run takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Taken {
     pub(super) reading: Reading,
     pub(super) readings: u64,
     pub(super) waited: Duration,
+    /// Whether the reading ended past a bound above zero, which only a first reading the run stands on can: it
+    /// is no verdict inside the wait.
+    pub(super) late: bool,
 }
 
 /// What decides how long a run takes readings.
@@ -190,20 +196,23 @@ pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
 ///
 /// A wait applies on an ordered target whose two inputs opened: the function then reads again, [`PAUSE`] apart, until
 /// a trusted reading no wider than the given width stands or `elapsed` reaches the bound, and a wider trusted reading
-/// does not end it. A reading that ends past the bound, as behind a pause that overslept, is counted and is no
-/// verdict inside the wait: the run stands on the reading before it. Where no wait applies the function takes one
-/// reading, and the first reading stands whatever the bound. `read` takes one reading, `elapsed` gives the time
-/// since the run's start and `pause` waits the time it is given: the function reads no clock and no file of its own.
+/// does not end it. Where no wait applies the function takes one reading. Where the bound is above zero, a reading
+/// that ends past it is counted and is no verdict inside the wait, the first included: behind a pause that overslept
+/// the run stands on the reading before it, and a first reading past the bound is returned as late. At a bound of
+/// zero the one reading stands. `read` takes one reading, `elapsed` gives the time since the run's start and `pause`
+/// waits the time it is given: the function reads no clock and no file of its own.
 pub(super) fn take(
     wait: &Wait,
     mut read: impl FnMut() -> Reading,
     mut elapsed: impl FnMut() -> Duration,
     mut pause: impl FnMut(Duration),
 ) -> Taken {
+    let (reading, waited) = (read(), elapsed());
     let mut taken = Taken {
-        reading: read(),
+        reading,
         readings: 1,
-        waited: elapsed(),
+        waited,
+        late: !wait.bound.is_zero() && waited > wait.bound,
     };
     let stands = |reading: &Reading| width(reading, wait.max_uncertainty_ns) == Width::Inside;
     while wait.ordered && wait.opened && !stands(&taken.reading) && taken.waited < wait.bound {
@@ -220,8 +229,8 @@ pub(super) fn take(
 }
 
 /// The report's three lines, each with its line feed, and the exit status they stand for: 0 where the segment gave
-/// a snapshot, the marker device gave an equal marker and the reading is trusted inside `max_uncertainty_ns`, and
-/// 1 for every other reading.
+/// a snapshot, the marker device gave an equal marker and the reading is trusted inside `max_uncertainty_ns` and
+/// not late, and 1 for every other reading.
 pub(super) fn report(
     inputs: SegmentV2Inputs,
     taken: &Taken,
@@ -249,14 +258,20 @@ pub(super) fn report(
         Width::Wider => "wider",
         Width::Unjudged => "unjudged",
     };
+    // A late reading's time is rounded up, so that it reads above the bound of the first line.
+    let waited_ms = if taken.late {
+        taken.waited.as_nanos().div_ceil(1_000_000)
+    } else {
+        taken.waited.as_millis()
+    };
     let lines = format!(
-        "read=1 {read_1}\nread=2 {read_2}\nread=3 trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={}\n",
-        reading.earliest,
-        reading.latest,
-        taken.readings,
-        taken.waited.as_millis(),
+        "read=1 {read_1}\nread=2 {read_2}\nread=3 trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
+        reading.earliest, reading.latest, taken.readings,
     );
-    let passes = inputs.snapshot && inputs.marker == MarkerRead::Equal && width == Width::Inside;
+    let passes = inputs.snapshot
+        && inputs.marker == MarkerRead::Equal
+        && width == Width::Inside
+        && !taken.late;
     (lines, u8::from(!passes))
 }
 

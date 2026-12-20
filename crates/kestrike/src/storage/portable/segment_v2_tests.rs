@@ -649,7 +649,7 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o700);
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "segment-v2", 0o700);
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -694,7 +694,11 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o700);
+    let dir = crate::scratch::own_dir(
+        &crate::bind::fixture::temp_base(),
+        "segment-v2-absent",
+        0o700,
+    );
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),
@@ -1273,7 +1277,11 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
     use super::clock::PhysicalClock;
     use super::segment_v2::{SegmentV2, SegmentV2Inputs};
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-inputs", 0o700);
+    let dir = crate::scratch::own_dir(
+        &crate::bind::fixture::temp_base(),
+        "segment-v2-inputs",
+        0o700,
+    );
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let read = || {
         let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)

@@ -1015,8 +1015,9 @@ file under such a name, as a staging name.
   no file; the access under which an operator starts it as that user is the Required access row's. It runs in
   the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
   monotonic stamps with its own clock: the operator reads the link `ns/time` under `/proc/self` in the shell
-  that starts the probe and under the process directory of the clock daemon and, where it runs, of the owner's
-  process, each by `readlink`, and a run whose link is not shown equal to theirs reads each of its three reads
+  that starts the probe, under the process directory of the clock daemon and under that of the process that
+  starts the owner, each by `readlink`; where the kernel gives no such link the host has one time namespace
+  and the links count as equal; and a run whose link is not shown equal to theirs reads each of its three reads
   blocked and not passed. It prints a
   first line with the words it took and its target architecture, which records the paths and the settings of the
   run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
@@ -1248,7 +1249,8 @@ file under such a name, as a staging name.
   contract and of each writing host's time source and leap-second policy, daemon executable with the error bound
   and the drift rate it declared, and owner executables; the three reads for each distinct set of reader inputs
   and contract, each with its result and its time against the daemon's start and against the start of the cache's
-  process; each owner reader's own reading behind its construction, for the build that runs and for each build
+  process; the `ns/time` link of each process the probe's time namespace was compared with, or the words that
+  the kernel gives none; each owner reader's own reading behind its construction, for the build that runs and for each build
   its supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its
   earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be
   observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine order whose

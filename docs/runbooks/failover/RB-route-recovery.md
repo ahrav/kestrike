@@ -701,7 +701,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, each read with its time and its result, a blocked read included, the candidate
+  settings and access the probe used, the `ns/time` link of each process the probe's time namespace was compared
+  with, or the words that the kernel gives none, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the

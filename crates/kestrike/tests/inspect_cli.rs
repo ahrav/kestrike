@@ -698,8 +698,9 @@ mod clock_probe {
 
     /// A report directed to a regular file at the process's file size limit ends 2, as every report that
     /// cannot be written does, and not by the limit's signal: the word takes that signal as the write's error.
-    /// A shell sets the limit to zero and becomes the program. The premise shows that under the same limit a
-    /// write ends a process that keeps the signal's default disposition, as the shell itself does.
+    /// So does a refused command line whose diagnostic goes to a regular file at the limit. A shell sets the
+    /// limit to zero and becomes the program. The premise shows that under the same limit a write ends a
+    /// process that keeps the signal's default disposition, as the shell itself does.
     #[test]
     fn a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal() {
         let fixture = Fixture::new("limit");
@@ -744,6 +745,10 @@ mod clock_probe {
         );
         assert_eq!(listing(&fixture.0), before, "the run wrote nothing");
         assert_eq!(fs::read(&report).unwrap(), b"");
+        let unused = fs::File::open(&report).unwrap();
+        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..2], unused);
+        assert_eq!(status(&refused), Some(2), "{refused:?}");
+        assert_eq!(listing(&fixture.0), before, "the refused run wrote nothing");
     }
 
     /// Read access to the two files is all a run needs: over a segment and a marker device that their owner
