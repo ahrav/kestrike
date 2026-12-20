@@ -194,7 +194,7 @@ fn zeros() -> Vec<u8> {
 
 fn confirm_holes(decode: &mut super::checkpoint::SlotDecode) {
     let mut rounds = 0;
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread() {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
         assert_eq!(count, 1, "each block is its own read");
         feed(decode, lsn, &zeros());
         rounds += 1;
@@ -256,7 +256,7 @@ fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_u
             feed(&mut decode, lsn, &zeros());
         }
         let again = Reread::Blocks { lsn: 1, count: 1 };
-        assert_eq!(decode.take_reread(), Some(again));
+        assert_eq!(decode.take_reread(true), Some(again));
         decode.unreadable(1);
         feed(&mut decode, 1, &[]);
         confirm_holes(&mut decode);

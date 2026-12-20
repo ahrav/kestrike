@@ -7,7 +7,7 @@ use super::checkpoint_tests::{
 };
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
-use super::delta_tests::{block, packed_at};
+use super::delta_tests::{block, packed_at, packed_sectored_at};
 use super::{GuardedLoad, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
@@ -62,7 +62,7 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_that_decides_it() {
             !decode.done(),
             "the unit's window waits for its second read"
         );
-        assert_eq!(decode.take_reread(), Some(again));
+        assert_eq!(decode.take_reread(true), Some(again));
         let bytes = second
             .iter()
             .flat_map(|unit| unit.iter().copied())
@@ -119,7 +119,7 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_is_judged_on_t
     land(&mut decode, 1, &lied);
     land(&mut decode, 3, &units[3..]);
     let again = Reread::Units { first: 1, count: 2 };
-    assert_eq!(decode.take_reread(), Some(again));
+    assert_eq!(decode.take_reread(true), Some(again));
     land(&mut decode, 1, &units[1..3]);
     assert!(decode.done());
     let load = decode.finish().expect("no helper failed");
@@ -170,7 +170,7 @@ pub(super) fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
 }
 
 fn confirm_rest(decode: &mut SlotDecode, blocks: &[Vec<u8>]) {
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread() {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
         assert_eq!(count, 1, "each block is its own read");
         feed(decode, lsn, &blocks[lsn as usize]);
     }
@@ -197,7 +197,7 @@ fn a_first_hole_takes_its_class_from_the_second_read_of_its_block() {
             !decode.done(),
             "the replay waits for the block's second read"
         );
-        assert_eq!(decode.take_reread(), Some(again));
+        assert_eq!(decode.take_reread(true), Some(again));
         feed(&mut decode, 0, second);
         confirm_rest(&mut decode, &medium);
         assert!(decode.done(), "certified {certified}");
@@ -275,7 +275,7 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
         feed(&mut decode, lsn as u64, &chunk_torn(block)[..]);
     }
     let mut rounds = 0;
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread() {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
         assert_eq!(
             (lsn, count),
             (rounds, 1),
@@ -293,4 +293,81 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
         "the hole behind the last round stands in a read issued once"
     );
     assert!(!load.installable());
+}
+
+/// When both reads of a block above the certified end verify under the other block-write encoding, the reader
+/// classifies the block as `other` and refuses installation. When the second read fails the same header check as the
+/// first and fails the other encoding's chunk check, the block counts as unread.
+#[test]
+fn a_block_of_the_other_encoding_that_its_second_read_does_not_verify_is_unread() {
+    let (entries, units, _) = removals(1);
+    let record = Record::Remove {
+        identity: identity_of(&entries[0]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(0), 0, std::slice::from_ref(&record))[0].to_vec();
+    let read = |second: &[u8]| {
+        let mut decode = suffix_decode(&units, (0, 1));
+        feed(&mut decode, 0, &sealed);
+        let again = Reread::Blocks { lsn: 0, count: 1 };
+        assert_eq!(decode.take_reread(true), Some(again));
+        feed(&mut decode, 0, second);
+        assert!(decode.done());
+        decode.finish().expect("no helper failed")
+    };
+    let alike = read(&sealed);
+    assert_eq!(
+        (&alike.suffix.other[..], &alike.suffix.unread[..]),
+        (&[0][..], &[][..]),
+        "control: two reads that verify under the other encoding name the block"
+    );
+    assert!(!alike.installable());
+
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    assert_eq!(
+        header_of(&torn, 0),
+        header_of(&sealed, 0),
+        "both reads fail the same header check"
+    );
+    let differs = read(&torn);
+    assert_eq!(
+        (&differs.suffix.unread[..], differs.suffix.missed),
+        (&[0][..], 1),
+        "the second read contradicts the first"
+    );
+    assert!(!differs.installable());
+}
+
+#[test]
+fn a_second_read_that_returns_the_first_reads_bytes_keeps_the_first_replay_and_other_bytes_replay_again()
+ {
+    let (entries, units, written) = removals(1);
+    let medium = [written[0].to_vec(), vec![0; UNIT_LEN]];
+    let passes = |first: &[u8]| {
+        REPLAYS.with(|replays| replays.set(0));
+        let mut decode = suffix_decode(&units, (1, 2));
+        feed(&mut decode, 0, first);
+        feed(&mut decode, 1, &medium[1]);
+        confirm_rest(&mut decode, &medium);
+        assert!(decode.done());
+        let load = decode.finish().expect("no helper failed");
+        assert_eq!(
+            load.suffix.tails.len(),
+            1,
+            "the unwritten block is the tail"
+        );
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries[1..].to_vec())),
+            "the removal in the written block applies"
+        );
+        REPLAYS.with(std::cell::Cell::get)
+    };
+    assert_eq!(passes(&medium[0]), 1, "the tail's two reads are equal");
+    assert_eq!(
+        passes(&chunk_torn(&written[0])[..]),
+        2,
+        "control: a block that verifies on its second read is replayed"
+    );
 }

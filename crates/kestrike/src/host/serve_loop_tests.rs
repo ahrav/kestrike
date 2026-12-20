@@ -820,7 +820,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 13] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
             ("failed-units", warm.failed_units.into()),
@@ -831,6 +831,9 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("suffix-unread", warm.suffix_unread),
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
+            ("reread-units", warm.reread_units.into()),
+            ("reread-tails", warm.reread_tails.into()),
+            ("read-retries", warm.read_retries.into()),
         ];
         let expected: Vec<String> = counts
             .iter()

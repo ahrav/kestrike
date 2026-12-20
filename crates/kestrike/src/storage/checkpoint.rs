@@ -52,7 +52,7 @@
 //!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
-//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion.
+//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. A suffix reread that waits for a free window stays queued while the reader issues the slot rereads queued behind it.
 //! - `RetakeKeepsWindow`: a split read retains its original window until the decode releases it. Its one-unit reads share that window. Whenever fewer than [`READ_DEPTH`] reads are outstanding, [`SlotReader::next_read`] issues a queued one-unit read regardless of the held-window count. The decode receives the reassembled range as one read, preserving whole-read window and chunk accounting.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -1731,25 +1731,22 @@ impl SlotReader {
         if self.flight.len() + self.blocks.len() >= READ_DEPTH {
             return None;
         }
-        match self.decode.pending_reread()? {
+        match self.decode.take_reread(held < WINDOWS)? {
             Reread::Units { first, count } => {
                 let at = self.start + u64::from(first) * unit;
                 let range =
                     DeviceRange::new(at, count * unit as u32).expect("a slot read is in range");
-                self.decode.take_reread();
                 self.flight.push(range);
                 Some(range)
             }
-            Reread::Blocks { lsn, count } if held < WINDOWS => {
+            Reread::Blocks { lsn, count } => {
                 let (first, region) = self.delta;
                 let range = DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
                     .expect("a block read is in range");
-                self.decode.take_reread();
                 self.issued += 1;
                 self.blocks.push((range, lsn));
                 Some(range)
             }
-            Reread::Blocks { .. } => None,
         }
     }
 
