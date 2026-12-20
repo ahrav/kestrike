@@ -9715,6 +9715,17 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
             true,
         ),
         (
+            "a write that starts below the held range and ends inside it",
+            &new,
+            [
+                &[held(at)][..],
+                &done(write(2, at - UNIT, &[&piece(0xee)[..], &new[..]].concat())),
+            ]
+            .concat(),
+            &Vec::new(),
+            false,
+        ),
+        (
             "an earlier completed write over the held range",
             &new,
             vec![
