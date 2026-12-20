@@ -151,6 +151,9 @@ const DURATION_MAX_S: u64 = 86_400;
 const CLASSES: usize = 255;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
+/// The refusal of a tape with a section that holds no row where a rate part draws its keys from it, or with a
+/// row of a class the plan lacks.
+const UNCLASSED: &str = "the tape holds an empty section or a row of no class of the plan";
 /// What the samples file's second name adds to its final name. The file stands under the second name while the
 /// case runs, and takes the final name once the case passed.
 const PENDING: &str = ".pending";
@@ -671,9 +674,7 @@ impl Shape {
             || tape.saturation.is_empty()
             || rows.clone().any(|row| row.class >= lengths.len())
         {
-            return Err(
-                "the tape holds an empty section or a row of no class of the plan".to_owned(),
-            );
+            return Err(UNCLASSED.to_owned());
         }
         let large_commands = lengths
             .iter()
@@ -1597,14 +1598,16 @@ unsafe fn timed<D: Disk>(
 /// does. The plan's text is loaded, read and judged ahead of the tape's load, so a plan out of form is refused
 /// whatever stands at the tape's path, and each text is dropped where its reading ends, the tape's ahead of the
 /// reservation of the rows' storage. READS-ONLY: for an `arm` that writes nothing the tape is the one
-/// [`Tape::without_writes`] leaves, and the rows' storage is reserved for its open section.
+/// [`Tape::without_writes`] leaves, and the rows' storage is reserved for its open section. The cut drops rows
+/// ahead of [`Shape::of`], which holds each row to the plan's classes, so the open section is held to them here,
+/// whole and ahead of the cut.
 ///
 /// # Errors
 ///
 /// In this order: a plan's text that `plan` does not load and what [`Plan::read`] refuses of it, a tape's text
 /// that `tape` does not load and what [`Tape::of`] refuses of it, a `commit` that is not 40 lowercase
-/// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no memory for
-/// the rows.
+/// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, in an arm that writes
+/// nothing a tape whose open section holds a row of no class of the plan, and no memory for the rows.
 fn admitted(
     plan: impl FnOnce() -> Result<String, String>,
     tape: impl FnOnce() -> Result<String, String>,
@@ -1622,6 +1625,13 @@ fn admitted(
         return Err("the plan sets raw_flush, and the driver holds no flush command".to_owned());
     }
     let tape = match arm.reads_only {
+        true if tape
+            .open
+            .iter()
+            .any(|row| row.class >= plan.object_bytes.len()) =>
+        {
+            return Err(UNCLASSED.to_owned());
+        }
         true => tape.without_writes(plan.population_objects),
         false => tape,
     };

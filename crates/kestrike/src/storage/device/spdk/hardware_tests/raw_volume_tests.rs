@@ -3858,3 +3858,24 @@ fn a_held_read_submitted_beside_one_outstanding_ends_the_case() {
     rig.hold();
     rig.hold();
 }
+
+/// READS-ONLY ahead of the attach: the cut drops no row the shape would refuse the tape for. The fixture's one
+/// open row of class 3 is the write of key 4, which the cut drops, so under a plan of three classes the shape
+/// would see no row of that class. The arm that writes nothing is refused ahead of the cut, in the shape's
+/// sentence; the default run admits the same texts whole and is refused by the shape.
+#[test]
+fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
+    let three = PLAN_TEXT
+        .replace(" 8076\n", "\n")
+        .replace(" 48 0\n", " 48\n");
+    let texts = (|| Ok(three.clone()), || Ok(TAPE_TEXT.to_owned()));
+    let unclassed = "the tape holds an empty section or a row of no class of the plan";
+    let refused = admitted(texts.0, texts.1, COMMIT, READS).map(drop);
+    assert_eq!(refused.unwrap_err(), unclassed);
+    let (plan, whole, ..) = admitted(texts.0, texts.1, COMMIT, Arm::default()).unwrap();
+    assert_eq!((plan.object_bytes.len(), whole.open.len()), (3, 8));
+    let shape = Shape::of(&plan, &whole, geometry(256 << 10, 8));
+    assert_eq!(shape.unwrap_err(), unclassed);
+    let cut = whole.without_writes(plan.population_objects);
+    assert!(Shape::of(&plan, &cut, geometry(256 << 10, 8)).is_ok());
+}
