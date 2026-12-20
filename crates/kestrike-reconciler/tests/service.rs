@@ -316,6 +316,26 @@ mod init {
         assert_eq!(fs::read(&watermark).unwrap(), recorded);
     }
 
+    #[test]
+    fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        let scratch = Scratch::new("init-staged");
+        let config = scratch.config(|_| {});
+        let first = command("init", &config);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let state = scratch.path().join("state");
+        let recorded = fs::read(state.join("watermark")).unwrap();
+        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let second = command("init", &config);
+        assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
+        assert!(stderr(&second).contains(named), "{}", stderr(&second));
+        assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
+        assert_eq!(
+            fs::read(state.join("watermark.tmp")).unwrap(),
+            b"a cut watermark"
+        );
+    }
+
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
     #[test]
@@ -441,6 +461,10 @@ mod runs {
             }
             "malformed" => {
                 fs::write(state.join("watermark"), b"not a watermark").unwrap();
+                None
+            }
+            "staged" => {
+                fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
                 None
             }
             "linked" => {
@@ -920,6 +944,21 @@ mod runs {
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(calls(&control).0, json!("Stopped"));
+    }
+
+    #[test]
+    fn a_kept_staged_watermark_exits_4_before_the_table_opens_and_stays() {
+        let scratch = Scratch::new("staged");
+        let mut child = spawn(&scratch, "staged");
+        assert_eq!(exit_code(&mut child), Some(4));
+        let (exit, calls) = calls(&scratch);
+        assert!(
+            exit.as_str().unwrap().starts_with("State(Staging"),
+            "{exit}"
+        );
+        assert!(calls.is_empty(), "{calls:?}");
+        let staged = fs::read(scratch.path().join("state/watermark.tmp")).unwrap();
+        assert_eq!(staged, b"a cut watermark");
     }
 
     #[test]

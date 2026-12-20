@@ -22,7 +22,7 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
     let marked = |key, version| {
         let mut mark = Watermark::default();
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -111,7 +111,7 @@ fn a_rename_over_the_path_during_the_reload_refuses_the_reload() {
         let mut mark = Watermark::default();
         let key = Key::Page(Shard::new(shard).unwrap(), 0);
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -157,7 +157,7 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
     let marked = |version| {
         let mut mark = Watermark::default();
         assert_eq!(
-            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
             Ok(true)
         );
         mark
@@ -212,7 +212,7 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
     let mut mark = Watermark::default();
     let key = Key::Page(Shard::new(1).unwrap(), 0);
     assert_eq!(
-        mark.observe(key, (Version::new(1).unwrap(), (7, 7))),
+        mark.observe(key, (Version::new(1).unwrap(), (7, 0))),
         Ok(true)
     );
     FileLog::new(path.clone()).unwrap().record(&mark).unwrap();
@@ -259,7 +259,7 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
 fn marked(key: Key, version: u64) -> Watermark {
     let mut mark = Watermark::default();
     assert_eq!(
-        mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+        mark.observe(key, (Version::new(version).unwrap(), (7, 0))),
         Ok(true)
     );
     mark
@@ -379,7 +379,7 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
     let mut raised = first.clone();
     for key in [new, newer] {
         assert_eq!(
-            raised.observe(key, (Version::new(1).unwrap(), (7, 7))),
+            raised.observe(key, (Version::new(1).unwrap(), (7, 0))),
             Ok(true)
         );
     }
@@ -401,5 +401,368 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
         (Ok(()), true, true, Ok(raised)),
         "the raise of two new marks, whether the path names a new file, whether the second name keeps the \
          recorded file and its bytes, and a later load of the path"
+    );
+}
+
+#[test]
+fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-swept", 0o700);
+    let whole = Watermark::default().encode();
+    for name in ["mark.tmp", "watermark.tmp"] {
+        std::fs::write(directory.join(name), &whole).unwrap();
+    }
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(directory.join("mark")).unwrap();
+    let kept: Vec<String> = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let mut left: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let other = std::fs::read(directory.join("watermark.tmp")).unwrap();
+    let recorded = log
+        .record(&Watermark::default())
+        .map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(left, ["watermark.tmp"]);
+    assert_eq!(other, whole, "the other log's staging file");
+    assert_eq!((recorded, loaded), (Ok(()), Ok(Watermark::default())));
+}
+
+#[test]
+fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_loads() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    type Row<'a> = (&'a [u8], Option<&'a [u8]>, bool);
+    let rows: [Row<'_>; 6] = [
+        (&marks, None, false),
+        (&marks, Some(b"no watermark\n"), false),
+        (&marks, Some(&empty), true),
+        (&empty, None, true),
+        (b"", None, true),
+        (&empty, Some(b"no watermark\n"), true),
+    ];
+    for (staged, published, removed) in rows {
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-marked", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, staged);
+        if let Some(published) = published {
+            put(&log_path, published);
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        let live = std::fs::read(&log_path).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let case = (staged.len(), published.map(<[u8]>::len));
+        assert_eq!(live.as_deref(), published, "the log: {case:?}");
+        match removed {
+            true => {
+                assert_eq!(kept, Vec::<String>::new(), "{case:?}");
+                assert_eq!(left, None, "{case:?}");
+            }
+            false => {
+                assert!(
+                    matches!(&kept[..], [line] if line.starts_with("kept the staging entry \"watermark.tmp\": ")
+                        && line.contains("does not load")),
+                    "{case:?}: {kept:?}"
+                );
+                assert_eq!(left.as_deref(), Some(staged), "{case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_log_s_sweep_syncs_the_log_ahead_of_a_marked_stage_s_unlink_and_keeps_the_stage_where_that_sync_fails()
+ {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for outcomes in [
+        vec![],
+        vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+    ] {
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-synced", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, &marks);
+        put(&log_path, &marks);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let reached: Vec<RecordStep> = SCRIPT
+            .take()
+            .unwrap()
+            .reached
+            .into_iter()
+            .map(|(step, _)| step)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        seen.push((kept, reached, left));
+    }
+    let kept = "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the sync of the \
+                log \"watermark\" beside it failed: Input/output error (os error 5)";
+    assert_eq!(
+        seen,
+        [
+            (
+                vec![],
+                vec![
+                    RecordStep::FileSync,
+                    RecordStep::Unlink,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync
+                ],
+                None
+            ),
+            (
+                vec![kept.to_owned()],
+                vec![RecordStep::FileSync],
+                Some(marks)
+            ),
+        ],
+        "(the reports, the steps in order, the stage)"
+    );
+}
+
+#[test]
+fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_reload() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-fifo", 0o700);
+    let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staging)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+        .unwrap();
+    crate::bind::fixture::make_fifo(&log_path);
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(log_path.clone()).unwrap();
+    let mut kept = Vec::new();
+    let swept = crate::bind::fixture::data_opened(&log_path, || {
+        kept = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    });
+    let mut loaded = None;
+    let load = crate::bind::fixture::data_opened(&log_path, || {
+        loaded = Some(log.load().map(drop).map_err(|error| error.kind()));
+    });
+    let mut reloaded = None;
+    let reload = crate::bind::fixture::data_opened(&log_path, || {
+        reloaded = Some(log.reload().map(drop).map_err(|error| error.kind()));
+    });
+    let left = std::fs::read(&staging).ok();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (swept, load, reload),
+        (false, false, false),
+        "(the sweep, the load, the reload) opened the FIFO"
+    );
+    assert!(
+        matches!(&kept[..], [line] if line.contains("does not load")),
+        "{kept:?}"
+    );
+    assert_eq!(left, Some(marks));
+    let refused = Some(Err(std::io::ErrorKind::InvalidData));
+    assert_eq!((loaded, reloaded), (refused, refused));
+}
+
+#[test]
+fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_one() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use sha2::{Digest, Sha256};
+
+    let mut zero_slots = b"WMRK".to_vec();
+    zero_slots.extend(super::WATERMARK_FORMAT.to_be_bytes());
+    zero_slots.resize(32, 0);
+    let digest = Sha256::digest(&zero_slots);
+    zero_slots.extend_from_slice(&digest);
+    assert_eq!(
+        Watermark::decode(&zero_slots),
+        Err(crate::failover::records::CodecError::Length)
+    );
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for (staged, published) in [(&marks, Some(&zero_slots)), (&zero_slots, None)] {
+        let directory =
+            crate::scratch::own_dir(&std::env::temp_dir(), "watermark-zero-slots", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, staged);
+        if let Some(published) = published {
+            put(&log_path, published);
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        seen.push((kept.len(), left.as_ref() == Some(staged)));
+    }
+    assert_eq!(
+        seen,
+        [(1, true), (1, true)],
+        "(the kept entries, the stage's bytes stand)"
+    );
+}
+
+#[test]
+fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_and_that_load_refuses()
+ {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for live in ["shared", "linked"] {
+        let directory =
+            crate::scratch::own_dir(&std::env::temp_dir(), "watermark-refused-live", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, &marks);
+        match live {
+            "shared" => {
+                put(&log_path, &empty);
+                std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            }
+            _ => {
+                put(&directory.join("elsewhere"), &empty);
+                std::os::unix::fs::symlink("elsewhere", &log_path).unwrap();
+            }
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let loaded = log.load().map(drop).map_err(|error| error.kind());
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        let read = std::fs::read(&log_path).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(loaded.is_err(), "{live}: the load refuses the log");
+        assert!(
+            matches!(&kept[..], [line] if line.contains("does not load")),
+            "{live}: {kept:?}"
+        );
+        seen.push((
+            live,
+            left.as_ref() == Some(&marks),
+            read.as_ref() == Some(&empty),
+        ));
+    }
+    assert_eq!(
+        seen,
+        [("shared", true, true), ("linked", true, true)],
+        "(the live log, the stage stands, the log stands)"
     );
 }

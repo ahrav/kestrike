@@ -556,19 +556,13 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
     let rows = [
+        (RecordStep::Link, 9, Some(earlier), None, RecordStep::Link),
         (
-            RecordStep::FileSync,
-            9,
-            Some(earlier),
-            None,
-            RecordStep::FileSync,
-        ),
-        (
-            RecordStep::FileSync,
+            RecordStep::Link,
             18,
             Some(earlier),
             Some(written),
-            RecordStep::FileSync,
+            RecordStep::Link,
         ),
         (
             RecordStep::Rename,
@@ -804,10 +798,31 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
-/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
-/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
-/// stays.
+#[test]
+fn a_staging_name_another_file_takes_behind_the_link_refuses_the_rename_and_both_files_stay() {
+    use super::Unconfirmed;
+    use super::mappings::LINKED;
+    let dir = scratch("taken-behind-link");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    let at = staging.clone();
+    LINKED.set(Some(Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, b"another writer's file").unwrap();
+    })));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+    let refused = written.map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let staged = Some(Unconfirmed::Staging);
+    assert_eq!(refused, Err((std::io::ErrorKind::InvalidData, staged)));
+    let kept = (
+        b"the earlier record".to_vec(),
+        b"another writer's file".to_vec(),
+    );
+    assert_eq!(left, kept, "(the record, the entry at the staging name)");
+}
+
 #[test]
 fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
     use super::record_step::{RecordStep, SCRIPT, Script};
@@ -834,8 +849,7 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    fs::remove_file(&replace.0).unwrap();
+                if step == RecordStep::Link {
                     plant(&replace.0, &replace.1);
                 }
             }),
@@ -850,12 +864,12 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             reached.last(),
-            Some(&(RecordStep::FileSync, None)),
+            Some(&(RecordStep::Link, None)),
             "{row}: the write synced its file and reached no rename"
         );
         assert_eq!(
-            written.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidData),
+            written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\""))),
+            Err((std::io::ErrorKind::AlreadyExists, true)),
             "{row}"
         );
         assert!(installed, "{row}: the record is a regular file");
@@ -1092,10 +1106,10 @@ fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_a
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
         let at = staging.clone();
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(RecordStep::Rename, Scripted::Errno(libc::EIO))],
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if replaced && step == RecordStep::FileSync {
+                if replaced && step == RecordStep::Rename {
                     fs::remove_file(&at).unwrap();
                     fs::write(&at, b"another writer's file").unwrap();
                 }
@@ -1144,4 +1158,102 @@ fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
         (shortened.map_err(|error| error.kind()), left),
         (Err(std::io::ErrorKind::InvalidData), Some(10))
     );
+}
+
+/// On vfat, `record.tmp` can resolve to a record with the short name `RECORD.TMP` or the name `record.tmp.`.
+/// The case plants that record at `record.tmp`, the entry the writer's link meets on any file system.
+fn aliased(other: &[u8]) -> (std::io::Result<()>, Option<Vec<u8>>, bool) {
+    use super::held_directory::HeldDirectory;
+    let dir = scratch("aliased");
+    fs::write(dir.join("record.tmp"), other).unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let written = Mappings::write_bytes_in(&held, "record".as_ref(), b"the written record");
+    let left = (
+        fs::read(dir.join("record.tmp")).ok(),
+        dir.join("record").exists(),
+    );
+    fs::remove_dir_all(dir).unwrap();
+    (written, left.0, left.1)
+}
+
+#[test]
+fn a_write_whose_staging_name_is_another_record_s_short_alias_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote under a long name";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_write_whose_staging_name_is_a_record_with_a_trailing_period_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote as record.tmp.";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_link_that_answers_enoent_names_procfs_and_the_record_s_directory_and_keeps_the_record() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("link-enoent");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::ENOENT))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    SCRIPT.take();
+    let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+    let error = written.unwrap_err();
+    let text = error.to_string();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        text.contains("/proc") && text.contains("directory was removed"),
+        "{text}"
+    );
+    assert_eq!(left, (b"the earlier record".to_vec(), false));
+}
+
+/// After `EINTR` at `RecordStep::Link`, the write proceeds to rename if `record.tmp` names the write's unnamed file.
+#[test]
+fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_record() {
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("cut-link-report");
+    let held = fs::canonicalize(&dir).unwrap();
+    let prefix = format!("{}/#", held.display());
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::EINTR))],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step != RecordStep::Link {
+                return;
+            }
+            let own = fs::read_dir("/proc/self/fd").unwrap().find_map(|entry| {
+                let link = entry.ok()?.path();
+                let target = fs::read_link(&link).ok()?;
+                target.to_str()?.starts_with(&prefix).then_some(link)
+            });
+            let file = fs::File::open(own.expect("the write's unnamed file")).unwrap();
+            let directory = HeldDirectory::open(&held).unwrap();
+            directory.link(&file, "record.tmp".as_ref()).unwrap();
+        }),
+    }));
+    let written = Mappings::write_bytes(&dir.join("record"), b"the written record");
+    let reached = SCRIPT.take().unwrap().reached;
+    let left = (
+        fs::read(dir.join("record")).ok(),
+        dir.join("record.tmp").exists(),
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    written.unwrap();
+    assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
+    assert_eq!(left, (Some(b"the written record".to_vec()), false));
 }

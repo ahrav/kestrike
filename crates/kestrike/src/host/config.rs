@@ -123,7 +123,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_NONBLOCK)
         .open(held);
     let read = opened.and_then(|file| {
-        Mappings::read_opened(file, FILE_BYTES, |meta| {
+        Mappings::read_opened(&file, FILE_BYTES, |meta| {
             admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
             admitted.is_ok()
         })

@@ -99,7 +99,48 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::held_directory::HeldDirectory;
-use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
+use super::mappings::{
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
+};
+
+/// The owner-directory staging sweep uses these families to identify complete staged records eligible for
+/// removal: `mappings`, `authority`, `authority-refused-<digest>`, and `authority-unconfirmed-<digest>`, where
+/// `<digest>` matches `[0-9a-f]{64}`.
+pub(super) const OWNER_RECORDS: [Family<'static>; 2] = [
+    Mappings::FAMILY,
+    Family {
+        names: &authority_record,
+        bound: crate::failover::record::RECORD_BYTES as u64,
+        whole: &whole_authority,
+    },
+];
+
+fn authority_record(name: &[u8]) -> bool {
+    let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix.as_bytes()));
+    name == super::AUTHORITY_NAME.as_bytes()
+        || digest.is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .iter()
+                    .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
+/// `unconfirmed_name` computed from the decoded record's binding and incarnation.
+fn whole_authority(stem: &[u8], file: &File) -> io::Result<bool> {
+    let bound = crate::failover::record::RECORD_BYTES as u64;
+    let bytes = Mappings::read_opened(file, bound, |_| true)?;
+    let Ok(record) = crate::failover::record::LocalRecord::decode(&bytes) else {
+        return Ok(false);
+    };
+    let (binding, incarnation) = (record.binding(), record.pair().key.incarnation());
+    Ok(stem == super::AUTHORITY_NAME.as_bytes()
+        || stem == super::authority::refusal_name(binding, incarnation).as_bytes()
+        || stem == super::authority::unconfirmed_name(binding, incarnation).as_bytes())
+}
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
@@ -150,6 +191,7 @@ pub struct OwnerLock {
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
+    kept: Vec<KeptStaging>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
@@ -215,6 +257,10 @@ impl OwnerLock {
     /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
+    ///
+    /// Once every check has passed, `acquire` sweeps the held directory's staging names of `OWNER_RECORDS` and
+    /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
+    /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None)
     }
@@ -294,11 +340,13 @@ impl OwnerLock {
                 return Err(error);
             }
         };
+        let kept = sweep(&directory, &OWNER_RECORDS);
         Ok(Self {
             _file: file,
             directory,
             state_dir: canonical,
             named,
+            kept,
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -429,6 +477,11 @@ impl OwnerLock {
 
     pub(crate) fn directory(&self) -> &HeldDirectory {
         &self.directory
+    }
+
+    /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
+    pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
+        std::mem::take(&mut self.kept)
     }
 
     /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that

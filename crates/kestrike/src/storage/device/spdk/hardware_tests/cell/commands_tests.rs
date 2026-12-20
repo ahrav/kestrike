@@ -2402,13 +2402,10 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
     }
 }
 
-/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
-/// reached. The file at the staging name keeps its bytes behind the confirmation. Other text that stands at the
-/// end name by then is another writer's entry and stays. Where the end name is absent, the confirmation installs
-/// the failed line by a link of a file that has no name.
+/// The writer rejects the owner's clean end line when another file occupies the end record's staging name, and
+/// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
-    use super::binding::RecordStep;
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2428,8 +2425,7 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    std::fs::remove_file(&staging).unwrap();
+                if step == super::owner_tests::link_step() {
                     std::fs::write(&staging, b"another writer's file").unwrap();
                     std::fs::remove_file(&target).unwrap();
                     if other {
@@ -10708,9 +10704,9 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
         ),
         (
             "the staging name links another file",
-            RecordStep::FileSync,
+            super::owner_tests::link_step(),
             1,
-            "InvalidData",
+            "AlreadyExists",
             "cell-ready.1.tmp",
         ),
     ];
@@ -10727,16 +10723,18 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             0,
         );
         let observe = Box::new(move |at| {
-            if at != step || !staged.exists() {
+            if at != step || (step == RecordStep::Rename && !staged.exists()) {
                 return;
             }
             reached_staged += 1;
             if reached_staged != 2 {
                 return;
             }
-            std::fs::remove_file(&staged).unwrap();
             let other = match step {
-                RecordStep::Rename => &staged,
+                RecordStep::Rename => {
+                    std::fs::remove_file(&staged).unwrap();
+                    &staged
+                }
                 _ => {
                     std::fs::write(&staged, b"another writer's file").unwrap();
                     std::fs::remove_file(&at_name).unwrap();
@@ -11589,7 +11587,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         let (mut renames, mut stagings, mut syncs, mut rebound) = (0, 0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
-            stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            stagings += usize::from(step == RecordStep::Create);
             syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
             if rebind == Rebind::ReadBack && renames == 2 && step == rename {
@@ -11597,9 +11595,9 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
                 super::owner_tests::put(&ready, planted.as_bytes()).unwrap();
             }
             let due = match rebind {
-                Rebind::Pending => stagings == 1 && step == RecordStep::TemporaryUnlink,
+                Rebind::Pending => stagings == 1 && step == RecordStep::Create,
                 Rebind::Removal => syncs == 2 && step == sync,
-                Rebind::Publication => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Publication => stagings == 2 && step == RecordStep::Create,
                 Rebind::ReadBack => renames == 2 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
             };

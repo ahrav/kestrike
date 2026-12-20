@@ -50,14 +50,8 @@ use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step};
 
-/// The errnos each per-step fault sweep scripts: an I/O error, two
-/// exhaustion errors, and an interruption. Some pairs are defensive faults
-/// the standard library cannot surface: it retries `EINTR` from `open` and
-/// `fsync` itself, and `unlink` and a directory's read-only `open` document
-/// neither `ENOSPC` nor `EDQUOT`. Those cases check that the binder returns
-/// such an errno from a failing step, and that a failed best-effort staging
-/// unlink leaves the exclusive create to refuse any file it left.
-/// An `EINTR` at the `Create` step is reachable: `HeldDirectory::entry` returns it once its retries are spent.
+/// `HeldDirectory::unnamed` retries `EINTR` at `Create` up to `OPEN_RETRIES` times, `write_all` retries it at
+/// `Write`, and `Link` calls `linkat` once.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 /// How long [`Run::judge`] waits for a case's completion before it reports
@@ -100,14 +94,15 @@ macro_rules! cases {
 }
 
 /// The frozen inventory of the binder's filesystem-fault and refusal cases.
-const REQUIRED: [&str; 29] = [
+const REQUIRED: [&str; 30] = [
     "publication/fault-free",
-    "publication/stale-temporary",
-    "publication/temporary-unlink",
+    "publication/standing-staging",
+    "publication/unnamed-refused",
     "publication/create",
     "publication/write",
     "publication/short-write",
     "publication/file-sync",
+    "publication/link",
     "publication/rename",
     "publication/directory-open",
     "publication/directory-sync",
@@ -132,14 +127,15 @@ const REQUIRED: [&str; 29] = [
     "exclusion/guards-before-restore",
 ];
 
-const CASES: [Case; 29] = cases![
+const CASES: [Case; 30] = cases![
     case("publication/fault-free", publication_fault_free),
-    case("publication/stale-temporary", publication_stale_temporary),
-    case("publication/temporary-unlink", publication_temporary_unlink),
+    case("publication/standing-staging", publication_standing_staging),
+    case("publication/unnamed-refused", publication_unnamed_refused),
     case("publication/create", publication_create),
     case("publication/write", publication_write),
     case("publication/short-write", publication_short_write),
     case("publication/file-sync", publication_file_sync),
+    case("publication/link", publication_link),
     case("publication/rename", publication_rename),
     case("publication/directory-open", publication_directory_open),
     case("publication/directory-sync", publication_directory_sync),
@@ -407,6 +403,24 @@ fn staging(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Procfs identifies an open unnamed file in `dir` by its descriptor's link target, `<dir>/#<inode> (deleted)`.
+fn unnamed_bytes(dir: &Path) -> Option<Vec<u8>> {
+    let prefix = format!("{}/#", dir.display());
+    let mut held = fs::read_dir("/proc/self/fd").unwrap().filter_map(|entry| {
+        let link = entry.ok()?.path();
+        let target = fs::read_link(&link).ok()?;
+        let target = target.to_str()?;
+        (target.starts_with(&prefix) && target.ends_with(" (deleted)")).then_some(link)
+    });
+    let link = held.next()?;
+    assert!(
+        held.next().is_none(),
+        "one unnamed file of {}",
+        dir.display()
+    );
+    Some(fs::read(link).unwrap())
+}
+
 fn listing(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<OsString> = fs::read_dir(dir)
         .unwrap()
@@ -545,10 +559,10 @@ fn publication_fault_free() {
         assert_eq!(
             steps,
             [
-                RecordStep::TemporaryUnlink,
                 RecordStep::Create,
                 RecordStep::Write,
                 RecordStep::FileSync,
+                RecordStep::Link,
                 RecordStep::Rename,
                 RecordStep::DirectoryOpen,
                 RecordStep::DirectorySync,
@@ -563,12 +577,10 @@ fn publication_fault_free() {
 /// truncates the record's own path where the write creates a staging file,
 /// and its rename step returns success without a filesystem call.
 fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let _ = step(RecordStep::TemporaryUnlink, || {
-        fs::remove_file(staging(path))
-    });
     let file = step(RecordStep::Create, || File::create(path))?;
     StepWriter(&file).write_all(bytes)?;
     step(RecordStep::FileSync, || file.sync_all())?;
+    step(RecordStep::Link, || Ok(()))?;
     step(RecordStep::Rename, || Ok(()))?;
     Mappings::sync_directory_of(path)
 }
@@ -589,27 +601,52 @@ fn negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record()
     });
 }
 
-/// A staging file a failed attempt left is replaced by the next write.
-fn publication_stale_temporary() {
+#[test]
+#[should_panic(expected = "the write over a standing staging entry succeeded")]
+fn negative_control_a_writer_that_unlinks_the_staging_name_first_removes_a_standing_entry() {
     let publication = Publication::new(true);
-    fs::write(staging(&publication.path), b"format=4\ninstance=stale").unwrap();
-    let (result, _) = publication.publish(&[]);
-    result.unwrap();
+    standing_staging_kept(&publication, || {
+        let _ = fs::remove_file(staging(&publication.path));
+        publication.next.write(&publication.path)
+    });
 }
 
-/// The stale staging file's unlink is best effort: the write proceeds past
-/// its failure and succeeds, and the exclusive creation refuses a staging
-/// file that unlink left, keeping the old record and that file.
-fn publication_temporary_unlink() {
-    for code in ERRNOS {
-        let publication = Publication::new(true);
-        let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
-        result.unwrap();
-        let publication = Publication::new(true);
-        let stale = b"format=4\ninstance=stale".to_vec();
-        fs::write(staging(&publication.path), &stale).unwrap();
-        let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
-        publication.failed(result, libc::EEXIST, Some(&stale));
+/// Publication treats the planted `mappings.tmp` as a name collision and preserves its contents.
+fn publication_standing_staging() {
+    let publication = Publication::new(true);
+    standing_staging_kept(&publication, || publication.next.write(&publication.path));
+}
+
+fn standing_staging_kept(publication: &Publication, write: impl FnOnce() -> io::Result<()>) {
+    let planted = b"format=4\ninstance=stale".to_vec();
+    fs::write(staging(&publication.path), &planted).unwrap();
+    let (result, reached) = publication.publish_with(&[], write);
+    let Err(error) = result else {
+        panic!("the write over a standing staging entry succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
+    assert_eq!(call_index(&reached, RecordStep::Rename), None);
+    assert_eq!(bytes(&staging(&publication.path)), Some(planted));
+    assert_eq!(
+        listing(&publication.dir.join("state")),
+        ["mappings", "mappings.tmp"]
+    );
+}
+
+/// An `O_TMPFILE` creation failure with `EOPNOTSUPP` or `EISDIR` preserves the directory's original entries.
+fn publication_unnamed_refused() {
+    for (code, cause) in [(libc::EOPNOTSUPP, "EOPNOTSUPP"), (libc::EISDIR, "EISDIR")] {
+        for old in [false, true] {
+            let publication = Publication::new(old);
+            let (result, _) = publication.publish(&[errno(RecordStep::Create, code)]);
+            let error = result.unwrap_err();
+            let text = error.to_string();
+            assert_eq!(error.kind(), io::Error::from_raw_os_error(code).kind());
+            assert!(text.contains(cause) && text.contains("O_TMPFILE"), "{text}");
+            let expected: &[&str] = if old { &["mappings"] } else { &[] };
+            assert_eq!(listing(&publication.dir.join("state")), expected);
+        }
     }
 }
 
@@ -651,7 +688,7 @@ fn publication_short_write() {
         let (result, reached) = publication.publish(&[(RecordStep::Write, short)]);
         result.unwrap();
         assert_eq!(
-            reached[2..4],
+            reached[1..3],
             [(RecordStep::Write, Some(short)), (RecordStep::Write, None)]
         );
         let publication = Publication::new(true);
@@ -662,7 +699,7 @@ fn publication_short_write() {
         publication.failed(result, libc::EIO, None);
         let publication = Publication::new(true);
         let staged = Rc::new(RefCell::new(Vec::new()));
-        let (log, at) = (staged.clone(), staging(&publication.path));
+        let (log, at) = (staged.clone(), publication.dir.join("state"));
         let (result, _) = scripted(
             &[
                 (RecordStep::Write, short),
@@ -670,7 +707,7 @@ fn publication_short_write() {
             ],
             move |step| {
                 if step == RecordStep::Write {
-                    log.borrow_mut().push(bytes(&at));
+                    log.borrow_mut().push(unnamed_bytes(&at));
                 }
             },
             || publication.next.write(&publication.path),
@@ -690,6 +727,17 @@ fn publication_file_sync() {
         let publication = Publication::new(true);
         let (result, _) = publication.publish(&[errno(RecordStep::FileSync, code)]);
         publication.failed(result, code, None);
+    }
+}
+
+/// A failed staging link preserves the directory's original entries.
+fn publication_link() {
+    for code in ERRNOS {
+        for old in [false, true] {
+            let publication = Publication::new(old);
+            let (result, _) = publication.publish(&[errno(RecordStep::Link, code)]);
+            publication.failed(result, code, None);
+        }
     }
 }
 
@@ -769,13 +817,13 @@ fn a_fault_free_publication_syncs_the_file_before_its_rename() {
 }
 
 #[test]
-fn a_stale_staging_file_is_replaced_by_the_next_publication() {
-    run_case("publication/stale-temporary");
+fn a_standing_staging_entry_refuses_the_publication_and_stays() {
+    run_case("publication/standing-staging");
 }
 
 #[test]
-fn a_failed_stale_staging_unlink_leaves_the_exclusive_create_to_refuse() {
-    run_case("publication/temporary-unlink");
+fn a_refused_unnamed_open_names_its_cause_and_leaves_no_entry() {
+    run_case("publication/unnamed-refused");
 }
 
 #[test]
@@ -796,6 +844,11 @@ fn a_short_record_write_changes_exactly_its_returned_prefix() {
 #[test]
 fn a_failed_staging_sync_keeps_the_old_record() {
     run_case("publication/file-sync");
+}
+
+#[test]
+fn a_failed_staging_link_keeps_the_old_record() {
+    run_case("publication/link");
 }
 
 #[test]

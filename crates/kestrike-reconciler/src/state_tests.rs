@@ -74,20 +74,64 @@ fn a_directory_without_a_watermark_is_uninitialized() {
     assert!(matches!(State::open(&missing), Err(StateError::Io(_))));
 }
 
-/// `init` succeeds with a leftover `watermark.tmp`. With the watermark removed and `status.json` present, `init`
-/// refuses and `status.json` keeps its bytes.
+#[test]
+fn a_busy_open_leaves_a_staged_watermark_as_it_stands() {
+    let scratch = Scratch::new("busy-staged");
+    let path = scratch.path().join("state");
+    let first = State::create(&path).unwrap();
+    fs::write(path.join("watermark.tmp"), b"").unwrap();
+    assert!(matches!(State::open(&path), Err(StateError::Busy)));
+    assert_eq!(fs::read(path.join("watermark.tmp")).unwrap(), b"");
+    drop(first);
+}
+
 #[test]
 fn init_refuses_a_used_directory_without_a_watermark() {
     let scratch = Scratch::new("used");
     let path = scratch.path().join("state");
-    let state = State::create(&path).unwrap();
+    drop(State::create(&path).unwrap());
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
+    let refused = State::open(&path).unwrap_err();
+    assert!(matches!(refused, StateError::Staging(_)), "{refused}");
+    assert!(
+        refused.to_string().contains("\"watermark.tmp\""),
+        "{refused}"
+    );
+    assert_eq!(fs::read(path.join("watermark.tmp")).unwrap(), b"partial");
+    fs::remove_file(path.join("watermark.tmp")).unwrap();
+    let state = State::open(&path).unwrap();
     state.init().unwrap();
     fs::remove_file(path.join(WATERMARK)).unwrap();
     fs::write(path.join("status.json"), b"{}").unwrap();
     assert!(matches!(state.init(), Err(StateError::Used)));
     assert!(!path.join(WATERMARK).exists());
     assert_eq!(fs::read(path.join("status.json")).unwrap(), b"{}");
+}
+
+/// An interrupted `init` can leave `watermark.tmp` in the state directory.
+#[test]
+fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
+    use std::os::unix::fs::OpenOptionsExt;
+    for staged in [Watermark::default().encode(), Vec::new()] {
+        let scratch = Scratch::new("staged-watermark");
+        let path = scratch.path().join("state");
+        drop(State::create(&path).unwrap());
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join("watermark.tmp"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &staged))
+            .unwrap();
+        let state = State::open(&path).unwrap();
+        assert!(
+            !path.join("watermark.tmp").exists(),
+            "{} bytes",
+            staged.len()
+        );
+        state.init().unwrap();
+        assert_eq!(state.log().unwrap().load().unwrap(), Watermark::default());
+    }
 }
 
 #[test]

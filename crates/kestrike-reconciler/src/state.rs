@@ -7,15 +7,16 @@
 //! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
-//! WATERMARK: [`State::init`] keeps an existing watermark. When `watermark` is missing, it records the empty one
-//! only in a directory whose one possible entry is a leftover `watermark.tmp`; any other entry causes it to refuse.
+//! WATERMARK: [`State::open`] answers [`StateError::Staging`] where [`FileLog::swept`] keeps an entry at
+//! `watermark.tmp`. [`State::init`] keeps an existing watermark and answers [`StateError::Used`] for a
+//! directory that lists another entry: it records `Watermark::default` only in an empty directory.
 //! [`State::log`] requires a recorded watermark, since a client that opened over a lost log would accept a
 //! regressed store as current.
 
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -39,10 +40,13 @@ pub enum StateError {
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and an entry other than `watermark.tmp`. A file of an earlier run and an entry
-    /// that preceded the service, such as a file system root's `lost+found`, look alike, and an empty watermark
-    /// could reset the one an earlier run raised.
+    /// `init` found no `watermark` and an entry other than `watermark.tmp`.
+    /// If `FileLog::swept` keeps any `watermark.tmp` entries, `State::open` returns `StateError::Staging(kept)` before
+    /// `init` runs. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
+    /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
+    Staging(Vec<kestrike::bind::KeptStaging>),
 }
 
 impl fmt::Display for StateError {
@@ -60,10 +64,21 @@ impl fmt::Display for StateError {
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
             Self::Used => f.write_str(
-                "the directory holds no watermark and an entry other than `watermark.tmp`, and `init` records the \
-                 empty watermark only in a directory without such an entry; restore the watermark of a directory \
-                 that has run before, and give a first initialization an empty directory",
+                "the directory holds no watermark and holds another entry, and `init` records the empty watermark \
+                 only in an empty directory; restore the watermark of a directory that has run before, and give a \
+                 first initialization an empty directory",
             ),
+            Self::Staging(kept) => {
+                let step = match kept.iter().any(|kept| kept.entry().is_some()) {
+                    true => {
+                        "with the service stopped, move each kept staging entry aside by hand, put no staging entry \
+                         in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                         store-degraded runbook states, and open the directory again"
+                    }
+                    false => "open the directory again once the step that failed succeeds",
+                };
+                write!(f, "{}; {step}", kestrike::bind::KeptStaging::joined(kept))
+            }
         }
     }
 }
@@ -120,6 +135,12 @@ impl State {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
+        }
+        let kept = FileLog::new(within(&handle, WATERMARK))
+            .map_err(StateError::Io)?
+            .swept(handle.as_fd());
+        if !kept.is_empty() {
+            return Err(StateError::Staging(kept));
         }
         Ok(Self {
             path: path.to_owned(),

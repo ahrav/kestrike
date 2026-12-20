@@ -686,7 +686,10 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     if include_str!("binding.rs") != include_str!("binding_start.rs") {
         use super::binding::RecordStep;
         for (row, at) in [
-            ("a file at the staging name", RecordStep::FileSync),
+            (
+                "a file at the staging name",
+                super::owner_tests::link_step(),
+            ),
             ("a file installed at the record's name", RecordStep::Rename),
         ] {
             let typed = Scratch::new();
@@ -699,7 +702,9 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
                 let (name, mut planted) = (name.clone(), false);
                 let observe = Box::new(move |step| {
                     if step == at && !std::mem::replace(&mut planted, true) {
-                        std::fs::remove_file(&name).unwrap();
+                        if at == RecordStep::Rename {
+                            std::fs::remove_file(&name).unwrap();
+                        }
                         std::fs::write(&name, b"another writer's file").unwrap();
                     }
                 });
@@ -713,7 +718,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
             assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
             assert_eq!(state::read(dir, "record").unwrap(), None, "{row}");
             let staged = std::fs::read(&staging).ok();
-            let kept = at == RecordStep::FileSync;
+            let kept = at == super::owner_tests::link_step();
             assert_eq!(
                 staged.as_deref() == Some(&b"another writer's file"[..]),
                 kept,

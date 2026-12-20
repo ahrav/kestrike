@@ -104,6 +104,26 @@ pub(crate) fn scripted<T>(
     (value, script.expect("the script this call set").reached)
 }
 
+pub(super) fn link_step() -> RecordStep {
+    writer_step("Link")
+}
+
+pub(super) fn writer_step(name: &str) -> RecordStep {
+    static STEPS: std::sync::OnceLock<Vec<RecordStep>> = std::sync::OnceLock::new();
+    let steps = STEPS.get_or_init(|| {
+        let read = std::thread::spawn(|| {
+            let scratch = Scratch::new();
+            let publish = || state::publish(scratch.path(), "record", b"one\n");
+            let (published, reached) = scripted(vec![], Box::new(|_| {}), publish);
+            published.expect("the premise: the publish succeeds");
+            reached.into_iter().map(|(step, _)| step).collect()
+        });
+        read.join().expect("the thread that reads the steps")
+    });
+    let found = steps.iter().find(|step| format!("{step:?}") == name);
+    *found.unwrap_or_else(|| panic!("the record writer takes no step {name}: {steps:?}"))
+}
+
 /// `owned` writes a scope line for `line` using the simulated rig's run, cycle, and `bytes`, then writes `line` to the owner file. Device authorization stays unchanged.
 pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     let line = line.as_ref();
@@ -1776,8 +1796,9 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
-fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+fn a_publish_that_meets_a_file_planted_at_the_staging_name_as_its_create_begins_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     let scratch = Scratch::new();
     let dir = scratch.path();
     state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
@@ -1800,11 +1821,11 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::Create, None)),
-        "{reached:?}"
-    );
+    let refused_at = match start_form {
+        true => RecordStep::Create,
+        false => link_step(),
+    };
+    assert_eq!(reached.last(), Some(&(refused_at, None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         (
@@ -1906,6 +1927,31 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
 }
 
 #[test]
+fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_record() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+    std::fs::write(dir.join("record.tmp"), b"a cut publish's file\n").unwrap();
+    let error = state::publish(dir, "record", b"two\n").unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    assert_eq!(
+        std::fs::read(dir.join("record.tmp")).unwrap(),
+        b"a cut publish's file\n"
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1923,8 +1969,8 @@ fn a_failed_publish_leaves_no_staged_file() {
     }
 }
 
-/// Another file takes the staging name as the publish's file sync is reached. The writer refuses before renaming.
-/// `state::publish` preserves the inode and bytes of the file at the staging name.
+/// When another file occupies the staging name at `RecordStep::Link`, `state::publish` returns `AlreadyExists`
+/// before renaming and preserves the inode and bytes of that file.
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
@@ -1935,8 +1981,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);
         let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync && seen.get().is_none() {
-                std::fs::remove_file(&staging).unwrap();
+            if step == link_step() && seen.get().is_none() {
                 std::fs::write(&staging, b"another writer's file").unwrap();
                 seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
             }
@@ -1965,13 +2010,9 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             state::foreign_staging(&error),
             state::replaced(&error)
         ),
-        (std::io::ErrorKind::InvalidData, true, false)
+        (std::io::ErrorKind::AlreadyExists, true, false)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::FileSync, None)),
-        "{reached:?}"
-    );
+    assert_eq!(reached.last(), Some(&(link_step(), None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         left(dir),

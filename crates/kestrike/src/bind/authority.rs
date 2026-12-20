@@ -409,6 +409,9 @@ impl OwnerLock {
     }
 
     /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
+    ///
+    /// If the removal fails and the probe behind it returns `NotFound`, recovery calls `write_record_file`, and calls
+    /// `create_hold` at the hold's name when `write_record_file` fails.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         use super::record_step::{RecordStep, step};
         self.check_authority_directory()?;
@@ -423,9 +426,9 @@ impl OwnerLock {
             Ok(_) => self.unlink_hold(entry).inspect_err(|_| {
                 let _ = match probe() {
                     Ok(_) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        self.write_record_file(&name, record)
-                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => self
+                        .write_record_file(&name, record)
+                        .or_else(|_| self.create_hold(entry, record)),
                     Err(_) => self.create_hold(entry, record),
                 };
             }),
