@@ -327,7 +327,7 @@ fn done(taken: Taken) -> Completion {
     }
 }
 
-/// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and no instant is the deadline.
+/// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
 fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
     assert_eq!(completion.attempted_us(), attempted_us);
     let admitted_us = completion.admitted_us().unwrap_or(attempted_us);
@@ -1864,7 +1864,7 @@ fn timed_miss(plant: Option<Plant>) {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The shell's clause of `b-every-request-ends-once`: a completion the driver decided holds the contract's order of instants, and none is the deadline.
+/// The shell's clause of `b-every-request-ends-once`: a completion the driver decided holds the contract's order of instants, each a reading of the clock and none the deadline copied. The get's deadline stands a minute out, so each instant stands before it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2174,8 +2174,9 @@ fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_
     gate.step();
     let expired = done(handle.take(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
+    // Each instant is a reading of the clock: the deciding turn's time, read behind the wait above and so behind the deadline, and the read behind that turn, which can meet it within one microsecond. A deadline copied into the terminal would read the deadline itself.
     assert!(
-        expired.decided_us() > deadline_us && expired.decided_us() < expired.end_us(),
+        expired.decided_us() > deadline_us && expired.decided_us() <= expired.end_us(),
         "the poll behind the deadline decided: {expired:?}"
     );
     drop(expired);
