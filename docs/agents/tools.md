@@ -3170,7 +3170,10 @@ prints the usage line on standard error and exits 2, and a standard stream that 
 120. The tool runs on Linux; on another system it exits 2 with
 `baseline-executor: error: the run needs Linux`.
 
-Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `TMPDIR` as the caller
+Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `CARGO_HOME`,
+`RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` where the caller holds them (`KEPT` of `environment.rs`: the
+homes of a toolchain and the metadata directory of a native install that stand elsewhere than under
+`HOME` and at `/usr/local/lib/pkgconfig`), `TMPDIR` as the caller
 holds it or `/tmp`, `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0`, so a status
 read writes no index, and ten variables that keep a Git child from the system's configuration, the
 configuration under the caller's home, the system's attributes file, the attributes file and the

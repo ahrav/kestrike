@@ -179,12 +179,18 @@ in this file or beside it.
   which the checks read through the same filter, and an exclude rule that covers a file of the overlay
   makes the status check refuse.
 - Each child of the tool, Git, Cargo with the compiler it starts, `cp`, `rustc --version` and the staged
-  executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them, `TMPDIR`
+  executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them,
+  `CARGO_HOME`, `RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` where the caller holds them, `TMPDIR`
   as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8`,
   `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0` and the ten variables of the bullet above that
   keep a Git from the files outside the checkout and from the hooks of a hooks' directory. The build's
   Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
-  So no variable of the caller's environment reaches a build but those three, and the command line needs
+  The three that a caller may hold are places of a host: the homes that rustup and Cargo use in the
+  place of `.rustup` and `.cargo` under `HOME`, and the directory of the native install's metadata that
+  the build script of `spdk-sys` reads in the place of `/usr/local/lib/pkgconfig`. A host whose
+  toolchain or native install stands elsewhere than those defaults names the place by its variable, as
+  it does for a candidate's build, and the build links the install that stands there.
+  So no variable of the caller's environment reaches a build but those six, and the command line needs
   no `env -i`: the launcher starts the tool in the caller's environment and sets no variable of its own
   for it, and the environment the tool gives its children is what holds every other variable out. The
   launcher builds the tools' binary with its pinned toolchain in an environment of its own, as
@@ -221,7 +227,7 @@ in this file or beside it.
   of a Cargo configuration file outside the start tree (`<file> is a Cargo configuration file outside
   the start tree`): `.cargo/config.toml` or `.cargo/config` in a directory above `tree`, read from the
   nearest directory above `tree` that stands with its links resolved, or `config.toml` or `config` in
-  Cargo's home, which is `.cargo` under the caller's `HOME`, where Git
+  Cargo's home, which is the caller's `CARGO_HOME` or else `.cargo` under the caller's `HOME`, where Git
   makes no start tree, where the start tree's root is a link or no directory, where the start tree holds
   an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with

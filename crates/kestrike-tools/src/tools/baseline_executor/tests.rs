@@ -318,12 +318,13 @@ fn a_pass_publishes_the_built_executable_and_prints_its_path_digest_unit_count_a
 }
 
 #[test]
-fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variables_of_the_caller() {
+fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_six_variables_of_the_caller() {
     let fixture = Fixture::new();
     let mut caller = fixture.caller.clone();
     for name in [
         "CARGO_HOME",
         "RUSTUP_HOME",
+        "SPDK_PKG_CONFIG_PATH",
         "CC",
         "LC_ALL",
         "LANG",
@@ -366,10 +367,13 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
         "GIT_CONFIG_VALUE_2=/dev/null".to_owned(),
         "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
         "GIT_OPTIONAL_LOCKS=0".to_owned(),
+        kept("CARGO_HOME"),
         kept("HOME"),
         "KESTRIKE_MEASURE_INSTALL_RUN=shipped".to_owned(),
         "LANG=C.UTF-8".to_owned(),
         kept("PATH"),
+        kept("RUSTUP_HOME"),
+        kept("SPDK_PKG_CONFIG_PATH"),
         kept("TMPDIR"),
     ];
     expected.sort_unstable();

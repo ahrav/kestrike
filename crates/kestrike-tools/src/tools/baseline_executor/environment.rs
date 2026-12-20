@@ -2,9 +2,11 @@
 //!
 //! A child of the tool, Git, Cargo with the compiler it starts, `cp` and the built executable alike,
 //! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
+//! `CARGO_HOME`, `RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` when set by the caller,
 //! and `LANG`, `GIT_NO_REPLACE_OBJECTS`, `GIT_OPTIONAL_LOCKS` and the variables of [`GIT_APART`] as
-//! the tool sets them. The build adds [`TICK`]. So no variable of the caller's reaches a build but
-//! those three, whatever [`refused`] names. The tool refuses a Git older than 2.32 ([`supported`]),
+//! the tool sets them. The build adds [`TICK`]. [`children`] limits inheritance from the caller to
+//! [`KEPT`] and a nonempty `TMPDIR`, independently of [`refused`]. The tool requires Git 2.32 or
+//! later ([`supported`]),
 //! the first release that reads each of those settings, ahead of its first read of the repository,
 //! so every Git child it starts behind that check reads them: it reads no configuration and no
 //! attributes file of the system's or under the caller's home and no excludes file under that
@@ -23,7 +25,14 @@ use crate::environ::{Environ, get};
 use crate::git::git;
 
 /// The variables a child takes from the caller's environment, each where the caller holds it.
-const KEPT: [&str; 2] = ["PATH", "HOME"];
+/// Children inherit `CARGO_HOME`, `RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` when the caller sets them.
+const KEPT: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SPDK_PKG_CONFIG_PATH",
+];
 
 /// The variables that keep a Git child apart from each file outside the checkout that sets its
 /// configuration or its attributes: the system's configuration, the configuration under the
@@ -119,8 +128,8 @@ const BUILD_FAMILIES: [(&str, &str); 4] = [
     ("CARGO_TARGET_", "_RUNNER"),
 ];
 
-/// `children` returns the environment each child of the tool starts with: `PATH` and `HOME` where
-/// `caller` holds them, `TMPDIR` as `caller` holds it or `/tmp` where it holds none or an empty one,
+/// `children` returns the initial child environment: variables in [`KEPT`] that `caller` sets,
+/// `TMPDIR` from `caller` (defaulting to `/tmp` when unset or empty),
 /// `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, [`UNLOCKED`] and the variables of [`GIT_APART`].
 pub(super) fn children(caller: &Environ) -> Environ {
     let mut environ: Environ = KEPT
