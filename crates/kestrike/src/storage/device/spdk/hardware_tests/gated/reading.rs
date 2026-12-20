@@ -2357,8 +2357,12 @@ impl Report {
     /// keeps, fails by the held unit of `trip` alone: the same comparison fails no piece, and ends where
     /// `shown` ended, once each piece of the unit is taken as its hold requires in the place of what the
     /// read of it gave. The trip record holds the required image of each piece of the unit by one digest,
-    /// at the piece's length, so a piece of the plan is so taken only where every image the record
-    /// admits for it has that length; any other piece keeps its own read. A settled piece that the unit
+    /// at the piece's length. Under a landed hold a piece of the plan is so taken where no image the
+    /// record admits for it is longer than that: the held write's image lies over each of them, and what
+    /// a shorter completed write left under it was held to the read at the hold ([`Replay::lost`]).
+    /// Under a kept hold it is so taken only where every image the record admits for it has that
+    /// length: the required image is what the piece held at the hold, and the trip record states no
+    /// digest of it at a shorter length. Any other piece keeps its own read. A settled piece that the unit
     /// covers in part, whose bytes behind the unit the trip record says nothing of, is such a piece, and
     /// a failure of it stands. So does a failure where the image the hold requires is itself none the
     /// record admits, as where a completed write was lost under the unit ahead of the hold, and a
@@ -2371,7 +2375,8 @@ impl Report {
             let at = pieces.binary_search_by_key(&piece.start, |held| held.start);
             let (at, len) = at.ok().map(|at| (at, pieces[at].named))?;
             let mut images = piece.settled.iter().chain(&piece.later).peekable();
-            let imaged = images.peek().is_some() && images.all(|image| image.len == len);
+            let fits = |image: &Settled| image.len == len || !trip.kept && image.len < len;
+            let imaged = images.peek().is_some() && images.all(fits);
             imaged.then(|| Seen {
                 start: piece.start,
                 given: seen.given.max(len),

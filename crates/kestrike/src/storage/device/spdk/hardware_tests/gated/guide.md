@@ -1035,9 +1035,12 @@ piece, and ends where it ended, once each piece
 of the unit is taken as that hold requires, by the digest the trip record states for it. That comparison
 is not held to reach the plan's last piece: one that ends ahead of it, at the same read and for the same
 reason, still reads `check:held-unit`. A unit over a
-settled piece that reads as neither image is such a failure. A piece of the plan is so taken only where
+settled piece that reads as neither image is such a failure. A piece of the plan is so taken under a
+landed hold where no image the record admits for it is longer than the unit's piece there, since the
+held write lies over each of them, and under a kept hold only where
 every image the record admits for it has the length of the unit's piece there; a settled piece that the
-unit covers in part keeps its own read. So a completed write that was lost under the unit ahead of the
+unit covers in part keeps its own read. So a landed unit that reads torn over a shorter completed write
+that stood at the hold reads `check:held-unit`. A completed write that was lost under the unit ahead of the
 hold, a failed piece that the unit covers in part, and a mix of a qualified write that lies across the
 unit's end each keep `check:completed-write`. A kept unit shows such a loss by the medium, which still
 holds what the range held at the hold. A landed write lands over it, so the medium shows nothing of the

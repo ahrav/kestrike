@@ -10361,7 +10361,9 @@ fn landed_behind(
 /// a buffer of its own, and has the device answer each and the wrapper pick behind it. A write the
 /// script keeps back stays with the device until the last write was submitted, so a later write's
 /// completion is stated ahead of its own. Ahead of the write numbered `lose.0` the medium is given
-/// `lose.2` at the byte `lose.1`, as a device that lost what a completed write left there. Behind the
+/// `lose.2` at the byte `lose.1`, as a device that lost what a completed write left there; under the
+/// number behind the script's last write the medium is given them behind the driver's stop, as a unit
+/// that the cycle's end left torn. Behind the
 /// driver's stop the cycle's second start reads the medium and the check judges the reading.
 fn landed_under(
     layout: &Layout,
@@ -10428,6 +10430,9 @@ fn landed_under(
         .expect("the hold's trip record");
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    if let Some((_, at, bytes)) = lose.filter(|(ahead, ..)| *ahead == script.len()) {
+        media.borrow_mut()[at as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
     let medium = media.borrow().clone();
     started(dir, 2);
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
@@ -10919,6 +10924,43 @@ fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hol
         write(2, at, &piece(7)),
     ];
     assert_eq!(stood(&unresolved, PIECE), [Beneath::Unstated]);
+}
+
+/// A landed unit that reads torn over a shorter completed write that stood at the hold is the held
+/// unit's failure. A tenure under `suffix-landed` completes a write of 512 bytes at the delta region's
+/// first unit and a payload write, and a write of the whole unit there is then held and lands; nothing
+/// is lost ahead of the hold, so the
+/// trip record's digest at 512 bytes is the first write's. Behind the driver's stop the unit's first
+/// half reads as other bytes than either image's, so the unit reads torn. The plan's piece there admits
+/// the first write's sector and the held write's unit, and the read gives neither: the reading states
+/// the piece as failed. That comparison fails by the held unit alone, since the held write lies over
+/// the sector, and the check reads `check:held-unit`, not a loss of the completed write.
+#[test]
+fn a_landed_unit_that_reads_torn_over_a_shorter_completed_write_reads_check_held_unit() {
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (sector, torn) = (piece(0xa1)[..512].to_vec(), vec![0xc3; PIECE / 2]);
+    let (payload, last) = (piece(0xf1), piece(0xb2));
+    let script = [
+        Lent::at(suffix, &sector),
+        Lent::at(fill, &payload),
+        Lent::at(suffix, &last),
+    ];
+    let behind = Some((script.len(), suffix, &torn[..]));
+    let tenure = landed_behind(Instant::SuffixLanded, &script, behind);
+    assert_eq!(tenure.handed, [1, 1, 0, 0]);
+    let stood = &tenure.trip.prefixes[0];
+    let stood = (stood.offset, stood.len, &stood.sha256);
+    assert_eq!(stood, (0, 512, &sha256_of(&sector)), "at the hold");
+    let place = suffix as usize..suffix as usize + PIECE;
+    let read = [&torn[..], &last[PIECE / 2..]].concat();
+    assert_eq!(tenure.medium[place], read[..], "the unit behind the stop");
+    let report = &tenure.report;
+    let unit = report.held.clone().expect("the held unit");
+    assert_eq!((unit.whole, unit.same), ("torn", false));
+    let failed = report.observed.failed.as_ref().map(|piece| piece.start);
+    assert_eq!(failed, Some(suffix), "the plan's piece under the unit");
+    assert_eq!(tenure.printed, (false, UNHELD.to_owned()));
+    assert_eq!(tenure.fact, Some(UNHELD));
 }
 
 /// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`
