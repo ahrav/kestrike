@@ -253,7 +253,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // `u32::MAX` therefore reads the witness missing where a plain addition overflows. Three clauses miss on it:
     // the bump's edge, the takeover's version and the taking period's row, whose nomination names another target
     // and whose read is another record. So it isolates none. `kept_standby` and `recut` below alter the takeover's
-    // version and miss by two clauses, that version and the row's write, which stands as the run wrote it.
+    // version and mirror it into the period's row, so each isolates that version.
     let exhausted = altered(&taken, |r| {
         let mut histories = r.evidence.histories.iter_mut();
         let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
@@ -267,11 +267,22 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
         changed.unwrap() + 1
     };
+    // Mirrors the committed history into the taking period's row: the row's read is the version ahead of the
+    // takeover's, and its write, acknowledged, the takeover's version. A control that alters one of those records
+    // mirrors it, so that its report misses by the altered record's own clause and not by the row.
+    let mirrored = |r: &mut Report| {
+        let versions = history(r, S3);
+        let at = takeover_of(versions);
+        let (read, wrote) = (versions[at - 1], versions[at]);
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        (consumed.read, consumed.wrote) = (Some(read), Some((wrote, true)));
+    };
     let kept_standby = altered(&taken, |r| {
         let mut histories = r.evidence.histories.iter_mut();
         let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
         let at = takeover_of(versions);
         versions[at].standby = Some(versions[at - 1].owner);
+        mirrored(r);
     });
     assert_eq!(kept_standby, missing(hosts::CURRENT_TAKEOVER));
     let recut = altered(&taken, |r| {
@@ -279,6 +290,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
         let at = takeover_of(versions);
         versions[at].cut += 1;
+        mirrored(r);
     });
     assert_eq!(recut, missing(hosts::CURRENT_TAKEOVER));
     // The bump's write is `flip::bumped` of the version it read and nothing beside it: a bump version that
@@ -297,6 +309,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         for version in &mut versions[bump..] {
             version.binding = Some(binding);
         }
+        mirrored(r);
     });
     assert_eq!(bound, missing(hosts::CURRENT_TAKEOVER));
     // The held restart's bump and the takeover both stand inside the stall's window. A window that opens at the
@@ -333,6 +346,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
     let at = takeover_of(versions);
     versions[at].active = other;
+    mirrored(&mut moved);
     assert_eq!(hosts::expected(&moved), missing(hosts::CURRENT_TAKEOVER));
     let reached = hosts::situations(&moved);
     assert!(
@@ -380,6 +394,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     for version in &mut versions[at + 1..] {
         version.active = other;
     }
+    mirrored(&mut switched);
     let reached = hosts::situations(&switched);
     for witness in [hosts::CURRENT_TAKEOVER, hosts::SUPERSEDED_UNSERVED] {
         assert!(
