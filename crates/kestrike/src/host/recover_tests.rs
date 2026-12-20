@@ -2468,7 +2468,15 @@ fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unw
         let run = AssertUnwindSafe(|| {
             let marks = (&mut status, STARTED_US);
             let serving = serving_clock(sours);
-            recovered_on(Role::Restart, &records, disk, &arena, &ticking, serving, marks)
+            recovered_on(
+                Role::Restart,
+                &records,
+                disk,
+                &arena,
+                &ticking,
+                serving,
+                marks,
+            )
         });
         let recovery = catch_unwind(run).expect("no unwind leaves recover");
         let ended = ended_with_its_table(recovery, &control);
@@ -2478,7 +2486,11 @@ fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unw
     let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
     assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
     assert!(class.is_some(), "the quiet refusal's class");
-    assert_ne!(exit, Exit::Rerun(Rerun::Unwound), "the quiet refusal's exit");
+    assert_ne!(
+        exit,
+        Exit::Rerun(Rerun::Unwound),
+        "the quiet refusal's exit"
+    );
     let outcome = crate::failover::report::RecoveryOutcome::Refused;
     assert_eq!(part.outcome, Some(outcome), "the attempt ended refused");
     let ((soured, kept_cause, kept_class), kept_part) = sour;
@@ -2506,7 +2518,15 @@ fn a_sequence_that_unwinds_leaves_the_clock_whose_drop_always_unwinds_for_the_gu
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let marks = (&mut status, STARTED_US);
     let serving = Box::new(BitterClock);
-    let recovery = recovered_on(Role::Restart, &records, disk, &arena, &unwinding, serving, marks);
+    let recovery = recovered_on(
+        Role::Restart,
+        &records,
+        disk,
+        &arena,
+        &unwinding,
+        serving,
+        marks,
+    );
     let (exit, cause, class) = ended_with_its_table(recovery, &control);
     let unwound = Exit::Rerun(Rerun::Unwound);
     assert_eq!(exit, unwound);
@@ -2585,7 +2605,15 @@ fn a_kept_command_s_discarded_authority_ends_unwound_with_the_held_exit_as_its_c
         let run = AssertUnwindSafe(|| {
             let marks = (&mut status, STARTED_US);
             let serving = serving_clock(sours);
-            recovered_on(Role::Restart, &records, disk, &arena, &ticking, serving, marks)
+            recovered_on(
+                Role::Restart,
+                &records,
+                disk,
+                &arena,
+                &ticking,
+                serving,
+                marks,
+            )
         });
         let recovery = catch_unwind(run).expect("no unwind leaves recover");
         let untaken = super::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
@@ -2601,5 +2629,9 @@ fn a_kept_command_s_discarded_authority_ends_unwound_with_the_held_exit_as_its_c
     assert_eq!((&quiet.1[..], quiet.2), (&issued[..], true));
     let kept = Some(super::cause::Cause::Exit(held));
     assert_eq!(sour.0, (Exit::Rerun(Rerun::Unwound), kept, None));
-    assert_eq!((&sour.1, sour.2), (&quiet.1, quiet.2), "the commands and the attempt");
+    assert_eq!(
+        (&sour.1, sour.2),
+        (&quiet.1, quiet.2),
+        "the commands and the attempt"
+    );
 }
