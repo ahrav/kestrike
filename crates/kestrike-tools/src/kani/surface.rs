@@ -43,6 +43,11 @@ pub const MANIFESTS: [&str; 3] = [
 ];
 /// The two local packages a build of `kestrike` compiles: the package and its path dependency.
 pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
+/// The one tracked file a build of `kestrike` compiles from outside those two packages: the build
+/// script of `crates/spdk-sys` includes it by `#[path]`, for the SHA-256 of the commit's patch
+/// set. [`check_surface`] and the judge's committed list take it as an extra root of
+/// [`compiled_sources`], so a change of it alone moves an input hash of a receipt.
+pub const INCLUDED: [&str; 1] = ["crates/kestrike-tools/src/measure/sha256.rs"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
 
@@ -429,14 +434,17 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     None
 }
 
-/// `check_surface` reads every tracked `.rs` file in the compiled packages. If the raw text
+/// `check_surface` reads every tracked `.rs` file in the compiled packages and the one file of
+/// [`INCLUDED`]. If the raw text
 /// contains `kani`, the check rejects a first line beginning with `#!` unless it begins with `#![`
 /// (after an optional BOM), a raw string glued to the preceding token, and a Kani spelling outside
 /// the admitted names or the declared sources. The check reads the text with its comments blanked
 /// and its strings kept; a `cfg(not(kani))` or `cfg!(kani)` switch, a macro that builds a path from
 /// the crate's name, an admitted item re-exported from a declared source, a local item or import
 /// named `kani`, a local `assert` or `panic` macro and a source included under another extension
-/// or from outside the two packages pass it.
+/// pass it. So does a source included from outside the two packages, other than the file of
+/// [`INCLUDED`]: the check and the committed list name that one file, and a further file that a
+/// package came to include from outside would stand in neither until it is named there.
 ///
 /// # Errors
 ///
@@ -457,7 +465,7 @@ pub(crate) fn check_surface_in(
         .filter_map(Text::to_os)
         .map(|name| top.join(name))
         .collect();
-    for path in compiled_sources(top, environ, &[])? {
+    for path in compiled_sources(top, environ, &INCLUDED)? {
         let path = top.join(path);
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;

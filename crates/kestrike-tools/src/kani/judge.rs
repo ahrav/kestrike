@@ -17,7 +17,7 @@ use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
 use super::surface::{
-    check_config, check_inventory, check_kani_config, check_manifests, check_surface,
+    INCLUDED, check_config, check_inventory, check_kani_config, check_manifests, check_surface,
     compiled_sources,
 };
 use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, located_batch};
@@ -185,8 +185,10 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 }
 
 /// `committed` gives the committed files a judgment depends on, under `top`: the declaration, the
-/// Verus declaration and inventory its gap closures are checked against, the manifests and every
-/// tracked file of the two compiled packages, then each hashed source of the judge itself in the
+/// Verus declaration and inventory its gap closures are checked against, the manifests, every
+/// tracked file of the two compiled packages and the file of [`INCLUDED`], which a build of them
+/// compiles from outside, in the order of [`compiled_sources`], then each hashed source of the
+/// judge itself in the
 /// order of [`judges::files`]. A receipt binds each, so a changed judge source refuses it at credit.
 ///
 /// # Errors
@@ -196,7 +198,7 @@ pub fn committed(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = vec![top.join(EXPECTED), top.join(VERUS), top.join(INVENTORY)];
     let environ = std::env::vars_os().collect();
     files.extend(
-        compiled_sources(top, &environ, &[])?
+        compiled_sources(top, &environ, &INCLUDED)?
             .into_iter()
             .map(|path| top.join(path)),
     );
