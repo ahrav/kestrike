@@ -4360,7 +4360,12 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
 /// is written with that reason, and the run's own reading of the same boundary refuses with the part, the
 /// place and the reading's line. A look finds the loss as a reading does: behind a reading that did not
 /// return, the poll of the look's service call fails, and the refusal holds the line of the reading not
-/// asked, a look having no reason of the driver's. A whole run ends at its first reading with the refusal:
+/// asked, a look having no reason of the driver's. The reading follows the driver's latch and not its own
+/// outcome. A page command that ends with the status of an invalid field, the status word `0x0004`, leaves
+/// the driver running, and the reading hands its line on. One that ends with the status of a controller
+/// event, an abort's `0x000e` or a deleted queue's `0x0010`, latches the loss in the driver while the
+/// reading's own outcome is that status and no lost device: the refusal holds the line with that status
+/// word. A whole run ends at its first reading with the refusal:
 /// behind its prefill of 4,096 writes the driver
 /// takes no data command, the file holds the header alone, and no command is outstanding, so the case reaches
 /// its stop and its teardown where the open part's first submit would have ended it in a panic.
@@ -4399,6 +4404,28 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
         assert_eq!(
             rig.reading(&mut pages, ("read-1", "open"), &clock),
             Err(lost("open reading of the part read-1", &unasked))
+        );
+    }
+    for (case, status, latched) in [
+        ("lost-field", 0x0002 << 1, false),
+        ("lost-abort", 0x0007 << 1, true),
+        ("lost-queue", 0x0008 << 1, true),
+    ] {
+        let (arena, mut disk) = scripted(case, 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(status));
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let line = failed(
+            "open",
+            &format!("the page command completed with the status word {status:#06x}"),
+        );
+        let expected = match latched {
+            true => Err(lost("open reading of the part read", &line)),
+            false => Ok(format!("{line}\n")),
+        };
+        assert_eq!(
+            rig.reading(&mut pages, ("read", "open"), &stepped()),
+            expected,
+            "the status word {status:#06x}"
         );
     }
     let (arena, mut disk) = scripted("lost-run", 256 << 10);
