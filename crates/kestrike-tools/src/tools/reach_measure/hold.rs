@@ -394,12 +394,17 @@ fn launched(
 /// reads as running here gets `UNREAD` when the SIGKILL that `settled` sends ends it.
 /// With `group == false`, `settled` also returns `UNREAD` when a SIGKILL the tool sent before
 /// `settled` began ends the child, because processes the child started may still run.
+/// With `group == true`, `settled` sends SIGKILL to the group and scans it only if the send
+/// succeeds, since a scan can miss a process that a member starts after the scan lists `/proc`.
+/// If the send fails, `settled` waits for the child's reap or the deadline, whichever comes
+/// first, and returns `UNREAD`.
 fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name: &str) -> u8 {
     let pid = child.id();
     let read = killed.is_none().then(|| state(pid));
     let early = matches!(read, Some(Ok(Held::Ended(_))));
     let mut first = killed;
-    if group && by_id(pid, true, libc::SIGKILL).is_ok() {
+    let sent = group.then(|| by_id(pid, true, libc::SIGKILL));
+    if matches!(sent, Some(Ok(()))) {
         first = first.or_else(|| Some(Instant::now()));
     }
     let forced = read.is_some() && !early && child.kill().is_ok();
@@ -414,6 +419,16 @@ fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name
         ));
         UNREAD
     };
+    if let Some(Err(error)) = sent {
+        say(&format!(
+            "reach-measure: the SIGKILL of the group of {name} ({pid}) failed: {error}; its members are unknown"
+        ));
+        let _ = reaped_within(
+            &mut child,
+            deadline.saturating_duration_since(Instant::now()),
+        );
+        return UNREAD;
+    }
     if group {
         if ended_by(pid, deadline) != Some(true) {
             return unreaped();
