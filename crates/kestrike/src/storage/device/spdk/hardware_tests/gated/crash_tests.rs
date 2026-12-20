@@ -1233,6 +1233,17 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         // A standing failure beside that carried miss stays as it reads.
         let stale = check_reading((exercise, acts), Standing::Covered, || ());
         let stale = (stale, reported());
+        // A hit with other bytes in the reuse record of the third start itself, beside the carried miss of the
+        // second: the hit stands, and no miss is carried beside it.
+        let mut hit = serde_json::to_value(&skipping).unwrap();
+        (hit["ordinal"], hit["earlier"]) = (3.into(), 2.into());
+        (hit["keys"], hit["other"], hit["missed"]) = (json!([key]), json!([key]), json!([]));
+        (hit["read"], hit["exact"]) = (1.into(), 0.into());
+        let hit: Reused = serde_json::from_value(hit).unwrap();
+        let name = record_name("reuse", 3);
+        state::publish(dir, &name, line(&hit).as_bytes()).unwrap();
+        let both = check_with(exercise, None, 3);
+        std::fs::remove_file(dir.join(&name)).unwrap();
         // The same history where the record of start 1 counts no act as owed, and then as it stood.
         let mut unowed = record.clone();
         unowed.owed = 0;
@@ -1243,10 +1254,17 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let lost = check_with(exercise, Some(key), 3);
         std::fs::remove_file(dir.join(record_name("instant", 2))).unwrap();
         let unrecorded = check_with(exercise, None, 3);
-        (met, carried, stale, served, lost, unrecorded)
+        (met, carried, (stale, both), served, lost, unrecorded)
     });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
-    let (met, carried, stale, served, lost, unrecorded) = twice;
+    let (met, carried, (stale, both), served, lost, unrecorded) = twice;
+    assert_eq!(
+        (both.0, verdict(&both.1), both.2.get("missed_carried")),
+        (0, (false, json!("check:1")), None),
+        "a hit with other bytes in a later reuse record beside the carried miss reads check:1, and the \
+         report states no carried miss: {}",
+        both.2
+    );
     let ((exit, out), report) = stale;
     let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
     assert_eq!(
@@ -3379,10 +3397,31 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         let flight = json!({"op": "fill", "key": gone.key, "version": gone.version});
         filling.in_flight = serde_json::from_value(flight).unwrap();
         stated(&filling);
-        (flown, failing, check_with(exercise, None, 3))
+        let unplaced = check_with(exercise, None, 3);
+        // The rules that withhold a result at the recovery stand ahead of that judgment, over the recovery's
+        // own reuse record. The hold's record names a range, and the reuse record of start 2 as one that
+        // counts it: uncovered, the reuse left the recorded range uncovered; covered, that rule passes and the
+        // next one refuses the flight.
+        let mut ranged = filling.clone();
+        ranged.ranges = vec![[4096, 8192]];
+        stated(&ranged);
+        let name = record_name("reuse", 2);
+        let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+        let covering = [0, 1].map(|covered| {
+            let mut counted = tally.clone();
+            (counted.ranges, counted.covered) = (1, covered);
+            state::publish(dir, &name, line(&counted).as_bytes()).unwrap();
+            check_with(exercise, None, 3)
+        });
+        state::publish(dir, &name, line(&tally).as_bytes()).unwrap();
+        // With no record of start 1 beside its armed record, the recovery's instant was not reached.
+        std::fs::remove_file(dir.join(record_name("instant", 1))).unwrap();
+        let unreached = check_with(exercise, None, 3);
+        (flown, failing, (unplaced, covering, unreached))
     };
-    let (reused, ((flown, plain), (exit, result, report), unplaced)) =
+    let (reused, ((flown, plain), (exit, result, report), withheld)) =
         behind_a_halt(&cycle, reused, judged);
+    let (unplaced, covering, unreached) = withheld;
     assert_eq!(
         reused,
         (0, true),
@@ -3413,6 +3452,34 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         (1, &Value::Null, true),
         "a hold's record of start 1 with a fill in flight: the recorded miss is not judged, and the cycle is \
          no result: {report}"
+    );
+    let whys = [
+        "the reuse covers 0 of the 1 ranges that start 1 recorded",
+        "states the fill of key",
+    ];
+    for ((exit, result, report), why) in covering.into_iter().zip(whys) {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (exit, &result, told.contains(why)),
+            (1, &Value::Null, true),
+            "{why}: the recovery's own rules read its own reuse record ahead of the judgment of its \
+             misses: {report}"
+        );
+    }
+    let (exit, result, report) = unreached;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            told.contains(
+                "the reuse of start 2 recorded a miss that its own check could not judge"
+            ),
+            told.contains("was armed with")
+        ),
+        (1, &Value::Null, true, true),
+        "an armed start 1 that left no record: the recovery's instant was not reached, which stands ahead \
+         of what its session owes: {report}"
     );
 }
 
@@ -4182,6 +4249,13 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         outside.0, outside.1,
         "a hit at a key outside the ledger's filled keys is refused where the check holds the ledger: the \
          standing check's exit and its lines, byte for byte"
+    );
+    let standing = tagged(&outside.1.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(
+        (outside.1.0, standing["ok"].as_bool()),
+        (0, Some(true)),
+        "{}",
+        outside.1.1
     );
     let (exit, result, report) = unrecorded;
     let told = report["no_result"].as_str().unwrap_or_default();

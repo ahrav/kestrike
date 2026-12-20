@@ -1938,7 +1938,8 @@ impl Held<'_> {
 /// `unserved` returns the refusal of the ledger's open, of the recovery's open record, which is an error where
 /// it left its name, of a record of an interrupted start, and the error of [`in_flight`]. It returns an error
 /// where the list of that recovery's interruptions is empty, though its reuse record was admitted against an
-/// interrupted start, and the rule that [`withheld`] names for those starts, where one withholds a result
+/// interrupted start, which a record that changed between the two reads alone gives, and the rule that
+/// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
 /// there: a miss that the recovery's own `check` could not have judged is judged by no later one.
 fn unserved(
     held: &Held<'_>,
@@ -1970,7 +1971,9 @@ fn unserved(
     }
     let read = (ledger, stream_of(pattern, ledger));
     if let Some(why) = withheld((&interrupted, opens), Some(reused), read) {
-        return Err(why);
+        return Err(format!(
+            "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
+        ));
     }
     let flight = in_flight(pattern, ledger, &interrupted)?;
     let missed = reused.missed.iter().copied().collect();
