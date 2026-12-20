@@ -175,12 +175,15 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
 /// JSON object on one line.
 ///
 /// The case rejects a command that opens the directory of a path of one name as the empty
-/// path.
+/// path. It writes no file larger than its samples file, and it fails ahead of its first
+/// file where the test process's soft file size limit is below that file's length.
 #[test]
 fn a_record_of_one_name_stands_in_the_working_directory() {
+    let samples = samples();
+    soft_file_size_at_least(u64::try_from(samples.len()).expect("a length"));
     let scratch = Scratch::within(scratch_root(), "measure-pair");
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
-    fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
+    fs::write(scratch.0.join("samples.jsonl"), samples).expect("the samples file is written");
     let mut command = Command::new(BINARY);
     command
         .current_dir(&scratch.0)
