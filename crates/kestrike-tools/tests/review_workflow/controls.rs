@@ -886,7 +886,7 @@ fn a_list_of_changed_rust_files_that_follows_the_heads_submodule_settings_is_ref
                 "git diff -z --ignore-submodules=all --name-only",
                 "git diff -z --name-only",
             )],
-            "the body lists the changed Rust files with one diff that leaves every gitlink out",
+            "the body lists the changed Rust files with one diff, which takes `--ignore-submodules=all`",
         )],
     );
 }

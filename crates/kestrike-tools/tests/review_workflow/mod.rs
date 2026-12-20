@@ -1670,7 +1670,7 @@ fn rustfmt_alone(workflow: &Workflow) {
     let listed = r#"git diff -z --ignore-submodules=all --name-only --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' > "$RUNNER_TEMP/review/changed-rust-files""#;
     assert!(
         body.contains(listed) && body.matches("git diff ").count() == 1,
-        "the body lists the changed Rust files with one diff that leaves every gitlink out: {body}"
+        "the body lists the changed Rust files with one diff, which takes `--ignore-submodules=all`: {body}"
     );
     assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
