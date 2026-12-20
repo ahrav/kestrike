@@ -1607,6 +1607,34 @@ fn a_directory_that_omits_the_shard_drops_its_fence() {
 }
 
 #[test]
+fn a_fence_dropped_while_its_shard_was_omitted_queues_the_retirement_of_a_peer_s_flip_at_the_return()
+ {
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    kept(&mut cell);
+    super::list_shard_1(&mut cell, false);
+    turn(&mut cell);
+    assert!(!cell.zone.fences.contains_key(&shard(1)));
+    let record = cell.shard(1);
+    let (_, host) = record.spare.unwrap();
+    super::peer_flip(&cell, Target::of(&record), (spare, host)).unwrap();
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    let state = record_of(&cell, lost.active).state;
+    assert_eq!(state, VolumeState::Active, "the omitted shard");
+    super::list_shard_1(&mut cell, true);
+    for _ in 0..4 {
+        turn(&mut cell);
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(cell.zone.displaced.is_empty(), "the retirement settles");
+}
+
+#[test]
 fn the_displaced_volume_s_retirement_is_owed_from_the_flip_s_write_on() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);

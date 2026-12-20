@@ -188,6 +188,8 @@ impl Fencing {
 
 pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 
+pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
+
 #[derive(Debug)]
 pub(super) enum Fenced {
     Stop(Verdict),
@@ -262,6 +264,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences
             .values_mut()
             .for_each(|fencing| fencing.kept = None);
+    }
+
+    pub(super) fn unnamed(&mut self, named: &BTreeSet<Shard>) {
+        let dropped = (self.fences.iter()).filter(|(shard, _)| !named.contains(shard));
+        let dropped: Vec<(Shard, VolumeId)> = dropped
+            .map(|(shard, fencing)| (*shard, fencing.witness.volume()))
+            .collect();
+        self.unfenced.extend(dropped);
+        self.fences.retain(|shard, _| named.contains(shard));
+        self.clean.retain(|_, kept| named.contains(&kept.shard));
     }
 
     pub(super) fn saw(

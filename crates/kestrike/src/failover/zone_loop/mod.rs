@@ -116,6 +116,7 @@ pub struct ZoneLoop<S, L> {
     detached: reclaim::Detached,
     detach_turns: reclaim::DetachTurns,
     fences: reclaim::Fences,
+    unfenced: reclaim::Unfenced,
     deposing: reclaim::Deposing,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
@@ -174,6 +175,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             detached: reclaim::Detached::new(),
             detach_turns: reclaim::DetachTurns::new(),
             fences: reclaim::Fences::new(),
+            unfenced: reclaim::Unfenced::new(),
             deposing: reclaim::Deposing::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
