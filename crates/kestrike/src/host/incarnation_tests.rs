@@ -308,6 +308,9 @@ struct Drive<'d> {
     refused: Option<SpdkAttachError>,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
+    /// Issues the storage's facade ahead of the incarnation, so a tenure's start-up is refused ahead of the
+    /// volume's attach, with the driver in its custody.
+    issued: bool,
     /// Fills the storage's reader registrations ahead of the incarnation, so the bring-up ends short behind its
     /// attach with the volume in custody.
     crowded: bool,
@@ -421,6 +424,7 @@ impl Drive<'_> {
             closing: Box::new(|| {}),
             refused: None,
             closed: false,
+            issued: false,
             crowded: false,
             patience_us: u64::MAX,
             window: None,
@@ -677,6 +681,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut closing,
         refused,
         closed,
+        issued,
         crowded,
         patience_us,
         window,
@@ -723,6 +728,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     if closed {
         volume.close();
     }
+    let _facade = issued.then(|| volume.issue_cache());
     let _readers: Vec<_> = match crowded {
         true => std::iter::from_fn(|| volume.register().ok()).collect(),
         false => Vec::new(),

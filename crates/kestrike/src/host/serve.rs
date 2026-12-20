@@ -152,7 +152,8 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// commit.
     pub unpublished: Option<Box<Status>>,
     /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
-    /// every other end. A refused facade issue, registration, owner start or coverage install reaches the result
+    /// every other end, but a start-up refused ahead of the attach whose unused authority unwound as it dropped:
+    /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
@@ -668,7 +669,10 @@ pub const SINGLE_REACH_FOREIGN: &str =
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
+/// refused ahead of the attach, for a facade already issued or a refused attach shape, drops the tenure's unused
+/// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
+/// same custody and the fault as the cause ([`Unbrought::cause`]). [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -746,16 +750,18 @@ where
         })
     };
     if storage.is_issued() {
-        return Err(fault(
+        let refused = fault(
             "storage: the facade is already issued".to_owned(),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
     if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
-        return Err(fault(
+        let refused = fault(
             format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
     let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
         Ok(volume) => volume,
@@ -831,6 +837,23 @@ where
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
+}
+
+/// The end `refused` of a start-up that was refused ahead of the volume's attach, behind the drop of `unused`,
+/// what the tenure held beside its driver: the authority with its serving clock, the fencing and the reads. No
+/// volume took the authority there, so it drops here, inside an unwind boundary, with the custody outside it:
+/// the driver reaches the caller's stop whatever that drop does (an incarnation ends through one exit). A drop
+/// that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the fault it had stands as
+/// the refused open's cause.
+fn unattached<'s, 'a, 'm, P: Platform, D: Disk, T, U>(
+    unused: U,
+    mut refused: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
+    if contain(move || drop(unused)).is_err() {
+        let fault = std::mem::replace(&mut refused.exit, Exit::Rerun(Rerun::Unwound));
+        refused.cause = Some(cause::Cause::Exit(fault));
+    }
+    refused
 }
 
 /// What [`teardown`] returns: the shut-down owner's parts, or the owner and its blockers when [`Owner::shutdown`]

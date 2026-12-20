@@ -1505,3 +1505,69 @@ fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_sto
         assert_eq!(stops, 1, "{takeover} {passes}: {:?}", ran.events);
     }
 }
+
+/// A takeover's tenure whose start-up is refused ahead of the volume's attach, here for a storage whose facade
+/// is already issued, ends with the driver in the custody for the caller's stop, and the authority that no
+/// volume took drops inside an unwind boundary behind that end. Where that drop unwinds, through the serving
+/// clock the authority owns, no unwind leaves the driver: the exit reads `Rerun(Unwound)`, the refused open
+/// keeps the fault as its cause, and the caller's stop runs once with the driver, as under a clock that drops in
+/// quiet.
+#[test]
+fn a_takeover_s_refused_start_up_leaves_its_driver_for_the_stop_where_the_unused_authority_s_drop_unwinds()
+ {
+    let [sour, quiet] = [true, false].map(|sours| {
+        let (world, link) = (World::standby(), Link::default());
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        let clock: Box<dyn ServingClock> = match sours {
+            true => Box::new(SourClock),
+            false => Box::new(ZeroClock),
+        };
+        let drive = Drive {
+            clock,
+            issued: true,
+            ..nominated(&mut deliver)
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let ran = std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+        let ending = ran
+            .ending
+            .expect("the refused start-up ended the incarnation");
+        assert_eq!(
+            shard_now(&world.store).owner,
+            c_host(),
+            "{sours}: the takeover committed"
+        );
+        assert_eq!(ran.opened, Some(ending.open.clone()), "{sours}");
+        let end: ClockEnd = (
+            ending.exit,
+            ending.open,
+            ran.events,
+            ending.stopped,
+            ran.custody,
+        );
+        end
+    });
+    let fault = Exit::Fault("storage: the facade is already issued".to_owned());
+    assert_eq!(quiet.1, Opening::Refused(Cause::Exit(fault.clone())));
+    assert_eq!(quiet.0, fault);
+    assert_eq!(
+        (quiet.3, quiet.4),
+        (Stopped::Custody(Ok(())), Some(Handed::Driver))
+    );
+    assert_eq!(
+        sour.0,
+        Exit::Rerun(Rerun::Unwound),
+        "the drop that unwound is the exit"
+    );
+    assert_eq!(sour.1, quiet.1, "the refused open keeps its cause");
+    let stops = sour.2.iter().filter(|event| **event == "stop").count();
+    assert_eq!(stops, 1, "the stop ran once: {:?}", sour.2);
+    assert_eq!(
+        (&sour.2, sour.3, sour.4),
+        (&quiet.2, quiet.3, quiet.4),
+        "the stop and the custody of the quiet drop"
+    );
+}
