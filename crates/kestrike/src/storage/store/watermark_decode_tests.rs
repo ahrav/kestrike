@@ -2,10 +2,10 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, SLOT, Watermark, sealed};
+use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::store::Version;
+use crate::storage::store::{Key, Version};
 
 /// The header's bytes before its padding: the magic, the format version and the slot count.
 const HEAD_FIELDS: usize = 4 + 2 + 4;
@@ -148,5 +148,74 @@ fn an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_w
     assert_eq!(
         Watermark::decode(&with_slot(file, 0, &zero)),
         Err(CodecError::Field)
+    );
+}
+
+#[test]
+fn a_header_of_fewer_than_the_least_slots_under_a_resealed_digest_is_refused_with_length() {
+    let (watermark, file) = valid();
+    let header = |count: u32| {
+        let mut header = file[..SLOT].to_vec();
+        header[6..HEAD_FIELDS].copy_from_slice(&count.to_be_bytes());
+        resealed_header(header)
+    };
+    let least = u32::try_from(MIN_SLOTS).unwrap();
+    let whole = [header(least), file[SLOT..].to_vec()].concat();
+    assert_eq!(Watermark::decode(&whole).as_ref(), Ok(&watermark));
+    let below = [header(least - 1), file[SLOT..SLOT * MIN_SLOTS].to_vec()].concat();
+    for short in [header(0), below] {
+        assert_eq!(
+            Watermark::decode(&short),
+            Err(CodecError::Length),
+            "{} slots",
+            short.len() / SLOT - 1
+        );
+    }
+}
+
+#[test]
+fn a_page_mark_whose_second_word_is_nonzero_under_a_resealed_digest_is_refused_with_field() {
+    const SECOND_WORD: usize = 1 + 4 + 2 + 8 + 8;
+    let (_, file) = valid();
+    let page = entry(&file, MARKS - 1);
+    assert_eq!(page[0], 1, "the slot holds the page's mark");
+    assert_eq!(page[SECOND_WORD..][..4], [0; 4]);
+    let shard = entry(&file, 1);
+    let mut both = shard.clone();
+    both[SECOND_WORD..][..4].copy_from_slice(&9u32.to_be_bytes());
+    assert!(
+        Watermark::decode(&with_slot(file.clone(), 1, &both)).is_ok(),
+        "a shard's E takes any value"
+    );
+    for word in [1u32, 7, u32::MAX] {
+        let mut worded = page.clone();
+        worded[SECOND_WORD..][..4].copy_from_slice(&word.to_be_bytes());
+        assert_eq!(
+            Watermark::decode(&with_slot(file.clone(), MARKS - 1, &worded)),
+            Err(CodecError::Field),
+            "a page's second word {word}"
+        );
+    }
+}
+
+#[test]
+fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_enters_no_encoding()
+{
+    let key = Key::Page(Shard::new(1).unwrap(), 4);
+    let mut watermark = Watermark::default();
+    let refused = watermark.observe(key, (Version::FIRST, (6, 1)));
+    let held = watermark.held(&key);
+    let loaded = Watermark::decode(&watermark.encode());
+    assert_eq!(
+        (refused, held, loaded),
+        (Err(Regression::Value(key)), None, Ok(Watermark::default())),
+        "the observation, the mark behind it, and the decode of the watermark's encoding"
+    );
+    let admitted = watermark.observe(key, (Version::FIRST, (6, 0)));
+    let loaded = Watermark::decode(&watermark.encode());
+    assert_eq!(
+        (admitted, loaded.as_ref()),
+        (Ok(true), Ok(&watermark)),
+        "control: the same key and version with a zero second word"
     );
 }

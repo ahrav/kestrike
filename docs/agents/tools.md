@@ -608,8 +608,9 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths, the registry, the loss family's files and the
-watchdog family's two files alone, each path's blob and the registry's SHA-256. The loss family's
+checks that `git status` lists the overlay's paths, the registry, the loss family's files, the
+watchdog family's two files and the session family's two files alone, each path's blob and the
+registry's SHA-256. The loss family's
 files stand in that tree beside the
 overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
 holds the rows holds them, and the loss check program as the base's text with the declarations of
@@ -617,12 +618,17 @@ holds the rows holds them, and the loss check program as the base's text with th
 stand beside them: `quint/watchdog.qnt` as the commit that holds the rows holds it, and the watchdog
 check program as the base's text with the outcome that
 `crates/kestrike-tools/src/quint_check/watchdog.rs` states for the directed run
-`watchdog-run-disarm-then-rearm` entered by hand. The case
+`watchdog-run-disarm-then-rearm` entered by hand. The session family's two files stand beside
+them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner
+`quint/check.py` as the base's text with the mutation that
+`crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
+`mutant-ready-skips-pending` entered by hand; the header's `runner` names the base's blob of the
+runner. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL` and
-`WATCHDOG_CHECK` of its module, which name those files with the blob of each model and of each
-check program. The case
+path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
+`WATCHDOG_CHECK`, `SESSION_MODEL` and `SESSION_RUNNER` of its module, which name those files with
+the blob of each model, of each check program and of the runner. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
@@ -3777,7 +3783,10 @@ and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent
 text states it whole: the real user or root owns the directory and each directory in which its
 path looks a name up, from `/` down and through the links on the way, and none of them gives its
 group or others write access without the sticky bit. In such a directory no other account can
-rename or replace the directory `mktemp -d` makes, which the scripts open again by name. A
+rename or replace the directory `mktemp -d` makes, which the scripts open again by name. The
+word and the command `row` of the receipt verifier, which holds the one temporary directory of
+a run to the rule ahead of the admission's census, are the reader's two callers outside the
+pre-push checks. A
 root-owned `/tmp` of mode 1777 is admitted. A `TMPDIR` of mode 0775 is refused with
 `native-install: the scratch directory PATH is writable by its group or by other users and has no sticky bit; set TMPDIR to a directory that you own and only you can write`,
 a private directory below such a one with a line that names both, and a path that names no
