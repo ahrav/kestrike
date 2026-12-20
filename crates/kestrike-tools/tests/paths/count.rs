@@ -7,9 +7,13 @@
 //! executable check the parent, and its drop removes by the
 //! path the directory was made at, whatever a holder writes into the first field; it ignores a
 //! failed removal and removes nothing once an entry has taken that path. So the case reads
-//! definitions and their sentences and no use of the
-//! type. The scan reads lines of text: a definition is a line that starts, behind its indentation
-//! and an optional visibility, with `struct`, `enum`, `union` or `type` and the name.
+//! definitions and their sentences, and one use of the name: an import that gives another type
+//! the name, a `use` item with `as Scratch`, which it refuses in a file that is neither the
+//! helper's nor listed. Behind such an import each use of a suite's own type reads as a use of
+//! the helper. The scan reads lines of text. A definition is a line that starts, behind its
+//! indentation and an optional visibility, with `struct`, `enum`, `union` or `type` and the
+//! name. An import under the name is a line that holds `as Scratch` in a `use` item, which runs
+//! from a line that starts, behind the same two, with `use` to the next line that holds `;`.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -123,23 +127,66 @@ fn names(letter: char) -> bool {
     letter.is_alphanumeric() || letter == '_'
 }
 
+/// `item` returns `line` behind its indentation and an optional visibility, `pub` or `pub(..)`.
+fn item(line: &str) -> &str {
+    let rest = line.trim_start();
+    let Some(public) = rest.strip_prefix("pub") else {
+        return rest;
+    };
+    let public = public.trim_start();
+    match public.strip_prefix('(') {
+        Some(scope) => scope.split_once(')').map_or("", |(_, behind)| behind),
+        None => public,
+    }
+    .trim_start()
+}
+
 /// `defines` holds where `line` starts a definition of a type named `Scratch`.
 fn defines(line: &str) -> bool {
-    let mut rest = line.trim_start();
-    if let Some(public) = rest.strip_prefix("pub") {
-        let public = public.trim_start();
-        rest = match public.strip_prefix('(') {
-            Some(scope) => scope.split_once(')').map_or("", |(_, behind)| behind),
-            None => public,
-        }
-        .trim_start();
-    }
+    let rest = item(line);
     ["struct", "enum", "union", "type"].iter().any(|keyword| {
         rest.strip_prefix(keyword)
             .filter(|behind| behind.starts_with(char::is_whitespace))
             .and_then(|behind| behind.trim_start().strip_prefix("Scratch"))
             .is_some_and(|behind| !behind.starts_with(names))
     })
+}
+
+/// `renames` holds where `line` holds the words `as Scratch`, by which an import takes a name as
+/// `Scratch`: `as` with no character of an identifier in front of it, white space, and `Scratch`
+/// with no such character behind it.
+fn renames(line: &str) -> bool {
+    line.match_indices("Scratch").any(|(at, name)| {
+        let front = line[..at].trim_end();
+        let word = front
+            .strip_suffix("as")
+            .is_some_and(|ahead| !ahead.ends_with(names));
+        word && front.len() < at && !line[at + name.len()..].starts_with(names)
+    })
+}
+
+/// `renamed` returns the lines of `lines` on which a `use` item takes a name as `Scratch`: the
+/// lines of such an item that `renames` holds for. An item opens at a line that starts, behind
+/// its indentation and an optional visibility, with `use` and white space, and runs to the next
+/// line that holds `;`, that line included. A comment line, of `//`, opens no item and is passed
+/// over inside one.
+fn renamed(lines: &[&str]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut open = false;
+    for (at, line) in lines.iter().enumerate() {
+        let opens = item(line)
+            .strip_prefix("use")
+            .is_some_and(|behind| behind.starts_with(char::is_whitespace));
+        open = open || opens;
+        if !open || line.trim_start().starts_with("//") {
+            continue;
+        }
+        if renames(line) {
+            found.push(at);
+        }
+        open = !line.contains(';');
+    }
+    found
 }
 
 /// `reason` returns the reason of the exception's sentence in the line comment, of `//` or `///`
@@ -183,7 +230,8 @@ fn reason(lines: &[&str], at: usize) -> Option<String> {
 
 /// `judged` reads the text of the file `path`: whether it defines a type named `Scratch`, and each
 /// failure it holds as `<path>:<line>: <what>`. A definition fails in a file that is not `listed`,
-/// and in a listed file where no sentence stands above it.
+/// and in a listed file where no sentence stands above it. An import that takes a name as
+/// `Scratch` fails in a file that is not `listed`.
 fn judged(path: &str, text: &str, listed: bool) -> (bool, Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     let own: Vec<usize> = (0..lines.len()).filter(|&at| defines(lines[at])).collect();
@@ -198,12 +246,21 @@ fn judged(path: &str, text: &str, listed: bool) -> (bool, Vec<String>) {
             ));
         }
     }
+    if !listed {
+        for at in renamed(&lines) {
+            failures.push(format!(
+                "{path}:{}: an unlisted import as `Scratch`",
+                at + 1
+            ));
+        }
+    }
     (!own.is_empty(), failures)
 }
 
 /// The case fails for a definition in a file that is neither the helper's nor listed, for a listed
-/// file that holds no definition outside the frozen paths, and for a definition in a listed file
-/// with no sentence above it. Its failure states the rule and the sentence's form.
+/// file that holds no definition outside the frozen paths, for a definition in a listed file
+/// with no sentence above it, and for an import that takes a name as `Scratch` in a file that is
+/// neither the helper's nor listed. Its failure states the rule and the sentence's form.
 #[test]
 fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
     let top = top();
@@ -241,7 +298,8 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
         failures.is_empty(),
         "{}\nA type named `Scratch` is defined, in the Rust files under crates/ outside the frozen \
          paths of chaos/project.yaml, in {HELPER} and in the files that EXCEPTIONS of \
-         crates/kestrike-tools/tests/paths/count.rs lists, and nowhere else. Test code of the tools \
+         crates/kestrike-tools/tests/paths/count.rs lists, and nowhere else, and no other file \
+         takes a name as `Scratch` in a `use` item. Test code of the tools \
          crate takes `crate::paths::tests::Scratch`. A definition that stays is listed there, and the \
          line comment directly above it, of `//` or `///` lines, holds one sentence that begins \
          \"{OPENING}\", gives the reason and ends with a full stop.",
@@ -466,8 +524,10 @@ fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
     );
 }
 
-/// The scan takes each form of a definition and no use of the name, and reads a sentence that the
-/// comment wraps over lines and that attributes stand below, one of them wrapped.
+/// The scan takes each form of a definition and, of the uses of the name, an import that takes a
+/// name as `Scratch` alone, on the line of its `use` item that holds the words. It reads a
+/// sentence that the comment wraps over lines and that attributes stand below, one of them
+/// wrapped.
 #[test]
 fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
     for line in [
@@ -489,6 +549,29 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
         "pub(crate struct Scratch;",
     ] {
         assert!(!defines(line), "{line}");
+    }
+    for (text, found) in [
+        ("use Tree as Scratch;", vec![0]),
+        ("    pub(crate) use super::Tree as Scratch;", vec![0]),
+        ("use super::{Tree as Scratch, directory};", vec![0]),
+        (
+            "use super::{\n    directory,\n    Tree as Scratch,\n};",
+            vec![2],
+        ),
+        (
+            "use super::{\n    // taken as Scratch\n    Tree,\n};",
+            vec![],
+        ),
+        ("use crate::paths::tests::Scratch;", vec![]),
+        ("use crate::paths::tests::Scratch as Checked;", vec![]),
+        ("use super::Tree as Scratched;", vec![]),
+        ("use super::Canvas; // a canvas Scratch", vec![]),
+        ("// use Tree as Scratch;", vec![]),
+        ("use super::Tree;\nlet tree = other as Scratch;", vec![]),
+        ("user as Scratch;", vec![]),
+    ] {
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(renamed(&lines), found, "{text}");
     }
     let wrapped = [
         "/// A directory of one case. This `Scratch` stays apart from the tools",
@@ -543,8 +626,8 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
     }
 }
 
-/// One file is judged by its definitions and their sentences: each failure the count's case can
-/// give for a file, by its line, and the texts that give none.
+/// One file is judged by its definitions, their sentences and its imports under the name: each
+/// failure the count's case can give for a file, by its line, and the texts that give none.
 #[test]
 fn a_file_is_judged_by_its_definitions_and_their_sentences() {
     let sentence =
@@ -552,16 +635,20 @@ fn a_file_is_judged_by_its_definitions_and_their_sentences() {
     let defined = "use std::path::PathBuf;\n\nstruct Scratch(PathBuf);\n";
     let said = format!("{sentence}\nstruct Scratch(PathBuf);\n");
     let used = "fn moved(scratch: &mut Scratch) {\n    scratch.0 = PathBuf::new();\n}\n";
+    let aliased = "struct Tree(PathBuf);\nuse Tree as Scratch;\n";
     let case = "crates/kestrike-tools/tests/suite.rs";
     let other = "crates/kestrike/src/suite_tests.rs";
     let unlisted = format!("{other}:3: an unlisted definition");
     let unsaid = format!("{other}:3: no sentence above the definition");
+    let imported = format!("{case}:2: an unlisted import as `Scratch`");
     for (path, text, listed, expected) in [
         (other, defined, false, (true, vec![unlisted])),
         (other, defined, true, (true, vec![unsaid])),
         (other, said.as_str(), true, (true, vec![])),
         (case, used, false, (false, vec![])),
         (case, said.as_str(), true, (true, vec![])),
+        (case, aliased, false, (false, vec![imported])),
+        (other, aliased, true, (false, vec![])),
     ] {
         assert_eq!(judged(path, text, listed), expected, "{path}: {text}");
     }
