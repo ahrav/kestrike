@@ -185,7 +185,7 @@ fn a_page_mark_whose_second_word_is_nonzero_under_a_resealed_digest_is_refused_w
     both[SECOND_WORD..][..4].copy_from_slice(&9u32.to_be_bytes());
     assert!(
         Watermark::decode(&with_slot(file.clone(), 1, &both)).is_ok(),
-        "a shard's E takes any value"
+        "a shard's E takes a value up to its maximum"
     );
     for word in [1u32, 7, u32::MAX] {
         let mut worded = page.clone();
@@ -217,5 +217,139 @@ fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_e
         (admitted, loaded.as_ref()),
         (Ok(true), Ok(&watermark)),
         "control: the same key and version with a zero second word"
+    );
+}
+
+#[test]
+fn a_table_past_the_least_slots_that_no_whole_record_and_no_raise_leaves_is_refused_with_length() {
+    let header = |count: usize| {
+        let (_, file) = valid();
+        let mut header = file[..SLOT].to_vec();
+        header[6..HEAD_FIELDS].copy_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+        resealed_header(header)
+    };
+    let free = |from: usize, count: usize| -> Vec<u8> {
+        (from..count)
+            .flat_map(|index| sealed(index, [FREE]))
+            .collect()
+    };
+    let page = |n: u16| Entry::Page(Shard::new(1).unwrap(), n);
+    let filled = |marks: u16| {
+        let mut watermark = Watermark::default();
+        for n in 0..marks {
+            let mark = Mark {
+                version: Version::new(3).unwrap(),
+                value: (7, 0),
+                adopted: None,
+                seen: super::Presence::default(),
+            };
+            watermark.marks.insert(page(n), mark);
+        }
+        watermark
+    };
+    let least = [header(MIN_SLOTS), free(0, MIN_SLOTS)].concat();
+    assert_eq!(Watermark::decode(&least), Ok(Watermark::default()));
+    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
+        let all_free = [header(count), free(0, count)].concat();
+        assert_eq!(
+            Watermark::decode(&all_free),
+            Err(CodecError::Length),
+            "{count} free slots"
+        );
+    }
+    let (marks, slots) = (40, 80);
+    let whole = filled(marks).encode();
+    assert_eq!(whole.len(), SLOT * (1 + slots));
+    assert_eq!(Watermark::decode(&whole), Ok(filled(marks)));
+    let fewer = with_slot(whole.clone(), usize::from(marks) - 1, &[FREE]);
+    assert_eq!(
+        Watermark::decode(&fewer),
+        Err(CodecError::Length),
+        "one mark fewer than half the slots"
+    );
+    let odd = [
+        header(slots + 1),
+        whole[SLOT..].to_vec(),
+        free(slots, slots + 1),
+    ]
+    .concat();
+    assert_eq!(
+        Watermark::decode(&odd),
+        Err(CodecError::Length),
+        "an odd count of slots"
+    );
+    let mut raised = filled(marks);
+    let next = Mark {
+        version: Version::new(3).unwrap(),
+        value: (7, 0),
+        adopted: None,
+        seen: super::Presence::default(),
+    };
+    let entry = page(marks);
+    let slot = super::slot(usize::from(marks), entry, &next);
+    raised.marks.insert(entry, next);
+    let mut in_place = whole;
+    in_place[SLOT * (1 + usize::from(marks))..][..SLOT].copy_from_slice(&slot);
+    assert_eq!(
+        Watermark::decode(&in_place),
+        Ok(raised),
+        "control: one mark raised in place"
+    );
+}
+
+#[test]
+fn a_shard_mark_outside_its_generation_or_its_attempts_under_a_resealed_digest_is_refused_with_field()
+ {
+    const FIRST_WORD: usize = 1 + 4 + 2 + 8;
+    const SECOND_WORD: usize = FIRST_WORD + 8;
+    let (_, file) = valid();
+    let shard = entry(&file, 1);
+    assert_eq!(shard[0], 0, "the slot holds a shard's mark");
+    let with = |generation: u64, attempts: u32| {
+        let mut valued = shard.clone();
+        valued[FIRST_WORD..][..8].copy_from_slice(&generation.to_be_bytes());
+        valued[SECOND_WORD..][..4].copy_from_slice(&attempts.to_be_bytes());
+        Watermark::decode(&with_slot(file.clone(), 1, &valued)).map(drop)
+    };
+    let most = crate::failover::records::ATTEMPTS_MAX;
+    let rows = [
+        (1, 0, Ok(())),
+        (u64::from(u32::MAX), most, Ok(())),
+        (0, 1, Err(CodecError::Field)),
+        (1 << 32, 1, Err(CodecError::Field)),
+        (u64::MAX, 1, Err(CodecError::Field)),
+        (1, most + 1, Err(CodecError::Field)),
+        (1, u32::MAX, Err(CodecError::Field)),
+    ];
+    for (generation, attempts, decoded) in rows {
+        assert_eq!(
+            with(generation, attempts),
+            decoded,
+            "(g, E) = ({generation}, {attempts})"
+        );
+    }
+}
+
+#[test]
+fn a_shard_value_outside_its_generation_or_its_attempts_is_refused_at_its_observation_and_enters_no_encoding()
+ {
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let most = crate::failover::records::ATTEMPTS_MAX;
+    let mut watermark = Watermark::default();
+    for value in [(0, 1), (1 << 32, 1), (1, most + 1)] {
+        let refused = watermark.observe(key, (Version::FIRST, value));
+        assert_eq!(refused, Err(Regression::Value(key)), "{value:?}");
+        assert_eq!(watermark.held(&key), None, "{value:?}");
+    }
+    assert_eq!(
+        Watermark::decode(&watermark.encode()),
+        Ok(Watermark::default())
+    );
+    let admitted = watermark.observe(key, (Version::FIRST, (u64::from(u32::MAX), most)));
+    let loaded = Watermark::decode(&watermark.encode());
+    assert_eq!(
+        (admitted, loaded.as_ref()),
+        (Ok(true), Ok(&watermark)),
+        "control: the same key and version at the greatest generation and attempts"
     );
 }

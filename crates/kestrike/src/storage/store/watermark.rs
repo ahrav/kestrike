@@ -27,16 +27,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint,
+    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head,
+    put_checkpoint,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -98,6 +100,13 @@ impl Entry {
             Key::Shard(shard) => Some(Self::Shard(shard)),
             Key::Page(shard, page) => Some(Self::Page(shard, page)),
             Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => None,
+        }
+    }
+
+    fn holds(self, (first, second): Value) -> bool {
+        match self {
+            Self::Shard(_) => ShardGeneration::new(first).is_some() && second <= ATTEMPTS_MAX,
+            Self::Page(..) => second == 0,
         }
     }
 }
@@ -199,7 +208,7 @@ impl Watermark {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
         };
-        if matches!(entry, Entry::Page(..)) && at.1.1 != 0 {
+        if !entry.holds(at.1) {
             return Err(Regression::Value(key));
         }
         self.check(key, at)?;
@@ -402,6 +411,8 @@ impl Watermark {
     ///   zeroed or moved slot included. The header's digest is checked before any header field is read.
     /// - `Length` for input shorter than the header, a header that declares fewer than `MIN_SLOTS` slots, or input
     ///   whose byte count after the header differs from the declared slot count times `SLOT`.
+    /// - The decoder returns `Length` for a table above `MIN_SLOTS` when its layout falls outside the layouts a
+    ///   whole record or a raise can produce.
     /// - `Magic` or `Version` for a header of another magic or format version.
     /// - `Flag` for nonzero header padding, a mark after a free slot, a free slot with nonzero bytes, a kind or flag
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part.
@@ -442,6 +453,9 @@ impl Watermark {
                     indices.insert(entry, index);
                 }
             }
+        }
+        if count > MIN_SLOTS && (!count.is_multiple_of(2) || 2 * mark.marks.len() < count) {
+            return Err(CodecError::Length);
         }
         Ok((mark, indices, count))
     }
@@ -513,7 +527,7 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
     };
     let version = Version::new(r.u64()?).ok_or(CodecError::Field)?;
     let value = (r.u64()?, r.u32()?);
-    if matches!(entry, Entry::Page(..)) && value.1 != 0 {
+    if !entry.holds(value) {
         return Err(CodecError::Field);
     }
     let (named, generation) = (r.checkpoint()?, r.u32()?);
@@ -562,10 +576,10 @@ struct Table {
 
 impl FileLog {
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
-    /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
-    /// same checks as [`load`](WatermarkLog::load) and a sync of the log's file through the descriptor that read it
-    /// succeeds before the sweep unlinks the stage. Otherwise, the sweep retains the staged watermark. The sync
-    /// flushes the log's dirty pages.
+    /// the call. The sweep removes a staged watermark containing a mark only if its bytes equal the encoding of
+    /// the watermark they decode to, the log in `directory` passes the same checks as [`load`](WatermarkLog::load),
+    /// and the sweep successfully writes back and syncs the log before it unlinks the stage. Otherwise, the sweep
+    /// retains the staged watermark.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
@@ -574,6 +588,7 @@ impl FileLog {
             let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
             match Watermark::decode(&bytes) {
                 Ok(staged) if staged == Watermark::default() => Ok(true),
+                Ok(staged) if staged.encode() != bytes => Ok(false),
                 Ok(_) => self.loads_in(directory).map(|()| true),
                 Err(_) => Ok(false),
             }
@@ -598,26 +613,33 @@ impl FileLog {
         };
         let owner = std::fs::metadata("/proc/self")?.uid();
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular(&self.name, false).map_err(refused)?;
+        let file = held.regular(&self.name, true).map_err(refused)?;
         let bytes =
             crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
                 .map_err(refused)?;
         Watermark::decode(&bytes)
             .map(drop)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
-        let unsynced = |error: io::Error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "it holds marks and the sync of the log {:?} beside it failed: {error}",
-                    self.name
-                ),
-            )
+        let failed = |step: &'static str| {
+            move |error: io::Error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "it holds marks and the {step} of the log {:?} beside it failed: {error}",
+                        self.name
+                    ),
+                )
+            }
         };
-        crate::bind::record_step::step(crate::bind::record_step::RecordStep::FileSync, || {
+        step(RecordStep::Write, || file.write_all_at(&bytes, 0)).map_err(failed("write-back"))?;
+        let synced = step(RecordStep::FileSync, || {
+            #[cfg(test)]
+            if let Ok(meta) = file.metadata() {
+                SYNCED.with_borrow_mut(|synced| synced.push((meta.dev(), meta.ino())));
+            }
             file.sync_all()
-        })
-        .map_err(unsynced)
+        });
+        synced.map_err(failed("sync"))
     }
 
     /// A log at `path`.
@@ -757,16 +779,15 @@ impl WatermarkLog for FileLog {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
         let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        (&file).take(LOAD_LIMIT + 1).read_to_end(&mut bytes)?;
-        let (mark, slots, capacity) = Watermark::decode_slots(&bytes)
-            .ok()
-            .filter(|_| bytes.len() as u64 <= LOAD_LIMIT)
-            .ok_or(io::ErrorKind::InvalidData)?;
+        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+            #[cfg(test)]
+            if let Some(change) = ADMITTED.take() {
+                change();
+            }
+            private(meta, owner)
+        })?;
+        let (mark, slots, capacity) =
+            Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
         #[cfg(test)]
         if let Some(change) = DECODED.take() {
             change();
@@ -817,6 +838,8 @@ fn unshared(path: &Path, file: &File) -> io::Result<()> {
 #[cfg(test)]
 thread_local! {
     pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(super) static ADMITTED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `Linked::of` distinguishes a watermark file's hard-link refusal from other `InvalidData` errors.
