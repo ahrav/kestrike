@@ -20,8 +20,8 @@ use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check, judge,
-    linked, names_catalog, reference, sampled, text, texts, valued,
+    HELD_BOUNDED, JUDGE_FORM, Judge, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check,
+    judge, linked, names_catalog, reference, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
@@ -195,12 +195,38 @@ fn library_gap(inventory: &Value, package: &str) -> Option<String> {
     })
 }
 
+/// `module_gap` says why the module of `named`, the judge of a row whose record is of the
+/// judge's job, does not link the row: the module misfits the job, by [`Judge::unfit`], for a
+/// record and for exact tests alike; or, for a record of a keyed job, `record`, the module is
+/// another than the record's own `module`, or the record states none. A module whose run
+/// would credit the record under `credit`'s rule, as a `scheduled` profile's covers a `pr`
+/// record, is refused as another: a row names the module of its record. The record's module
+/// is any text of the catalog, so the refusal shows it quoted and cut, by [`shown`].
+fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
+    if let Some(unfit) = named.unfit("its judge names") {
+        return Some(unfit);
+    }
+    let (module, linked) = (named.module?, named.record()?);
+    match record.and_then(|record| text(record, "module")) {
+        Some(own) if own == module => None,
+        Some(own) => Some(format!(
+            "its judge names the module {module:?}, and its record {linked} states the module {}",
+            shown(own)
+        )),
+        None => Some(format!(
+            "its judge names the module {module:?}, and its record {linked} states no module"
+        )),
+    }
+}
+
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
 /// its judge holds a word that the command `row` refuses as an absolute path, by that
 /// command's reading of its own words ([`absolute`]), as a record's or a row's id that opens
 /// with `/` or holds a `/` behind a `:`; its
 /// judge names another ledger or row than its own or a project file that is no file of the
-/// tree, its record is none of the catalog under the named job, or its exact tests are selected
+/// tree, its record is none of the catalog under the named job, its module misfits its job or
+/// is another than its record's own, by [`module_gap`], behind that refusal of its record and
+/// ahead of each other refusal of its selection, or its exact tests are selected
 /// for another lane than `workspace` or of a target that the command `row` cannot map: the
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
@@ -262,6 +288,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             Selection::Record(linked) if held != Some(job) => format!(
                 "{CATALOG} holds no record {linked} of the job {job}, which its judge names"
             ),
+            _ if let Some(reason) = module_gap(&named, record) => reason,
             Selection::Record(_) if ![WORKSPACE, QUINT].contains(&job) => {
                 format!("the rule reads no link of a row to a record of the job {job}")
             }
