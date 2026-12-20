@@ -8,19 +8,19 @@ use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Holder, Reads, Verdict as Poll, poll};
 use crate::failover::record::{Binding, LocalRecord};
-use crate::failover::records::{EventKind, Host, VolumeId};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
 use crate::failover::restart::tests::Stored;
-use crate::failover::restart::{Driver, Failed, Restart, Restarted};
+use crate::failover::restart::{self, Driver, Failed, Restart, Restarted};
 use crate::failover::retire::Target;
-use crate::failover::takeover::{self, Refused, Takeover};
+use crate::failover::takeover::{self, Check, Refused, Takeover};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::Client;
 use crate::storage::store::sim::MemLog;
-use crate::storage::{CacheVersion, LineagePreempt};
+use crate::storage::{CacheVersion, HolderRefusal, LineagePreempt, SelfPreempt};
 
 use super::actuate::{Cell, shard};
 use super::directory::instance;
-use super::takeover_fence::nominating;
+use super::takeover_fence::{FRESH_US, fenced_cell, marked, nominated_tick, nominating};
 
 const TICKS: usize = 400;
 
@@ -53,10 +53,13 @@ struct Plane<'a> {
     host: Host,
     own: Pair,
     exhid: Option<Exhid>,
+    /// `log` records host commands in issue order, including those that fail the `lists` check.
+    log: Vec<&'static str>,
 }
 
 impl Plane<'_> {
-    fn command(&self) -> Result<(), Failed> {
+    fn command(&mut self, name: &'static str) -> Result<(), Failed> {
+        self.log.push(name);
         match lists(self.cell, self.volume, self.host) {
             true => Ok(()),
             false => Err(Failed(None)),
@@ -66,21 +69,21 @@ impl Plane<'_> {
 
 impl takeover::Device for Plane<'_> {
     fn start(&mut self) -> Result<(), Driver> {
-        self.command().map_err(|_| Driver::LiveQueues)
+        self.command("start").map_err(|_| Driver::LiveQueues)
     }
 
     fn ready(&mut self) -> Result<(), Failed> {
-        self.command()
+        self.command("ready")
     }
 
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
-        self.command()?;
+        self.command("host")?;
         self.exhid = Some(exhid);
         Ok(())
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        self.command()?;
+        self.command("report")?;
         let table = self.table.borrow();
         Ok(crate::storage::gate_fixture::encode_report(
             table.rtype,
@@ -89,7 +92,7 @@ impl takeover::Device for Plane<'_> {
     }
 
     fn register(&mut self, own: Pair) -> Result<(), Failed> {
-        self.command()?;
+        self.command("register")?;
         let mut table = self.table.borrow_mut();
         if table.entries.iter().all(|entry| entry.pair != own) {
             let cntlid = u16::try_from(table.entries.len() + 1).unwrap();
@@ -100,7 +103,7 @@ impl takeover::Device for Plane<'_> {
     }
 
     fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
-        self.command()?;
+        self.command("preempt")?;
         assert_eq!(preempt.pair(), self.own);
         let mut table = self.table.borrow_mut();
         let named = preempt.preempted();
@@ -116,6 +119,38 @@ impl takeover::Device for Plane<'_> {
     }
 }
 
+impl restart::Device for Plane<'_> {
+    fn start(&mut self) -> Result<(), Driver> {
+        takeover::Device::start(self)
+    }
+
+    fn ready(&mut self) -> Result<(), Failed> {
+        takeover::Device::ready(self)
+    }
+
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        takeover::Device::set_host_id(self, exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        takeover::Device::report(self)
+    }
+
+    fn preempt(&mut self, preempt: SelfPreempt) -> Result<(), Failed> {
+        self.command("self preempt")?;
+        assert_eq!(preempt.pair(), self.own);
+        Ok(())
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        takeover::Device::register(self, own)
+    }
+
+    fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
+        takeover::Device::preempt(self, preempt)
+    }
+}
+
 pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     let bound = instance(host.get());
     let binding = Binding {
@@ -127,42 +162,48 @@ pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     Stored(Ok(record.unwrap()))
 }
 
-pub(super) fn take_over(
-    cell: &Cell,
-    table: &RefCell<Table>,
-    (host, own): (Host, Pair),
-    local: &Stored,
-) -> Result<Restarted, Refused> {
-    let record = cell.shard(1);
+fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
     let holder = Holder {
-        volume: record.active,
+        volume: cell.shard(1).active,
         host,
         instance: instance(host.get()),
     };
-    let restart = Restart {
+    Restart {
         shard: shard(1),
         holder,
         bounds: *cell.bounds.bounds(),
         limits: crate::storage::gate_fixture::limits(),
         peers: &[],
         intervals: 4,
-    };
-    let witness = Revalidated {
-        shard: shard(1),
-        target: Target::of(&record),
-        until_us: u64::MAX,
-    };
-    let mut device = Plane {
+    }
+}
+
+fn plane<'a>(cell: &'a Cell, table: &'a RefCell<Table>, (host, own): (Host, Pair)) -> Plane<'a> {
+    Plane {
         cell,
         table,
-        volume: record.active,
+        volume: cell.shard(1).active,
         host,
         own,
         exhid: None,
+        log: Vec::new(),
+    }
+}
+
+pub(super) fn take_over(
+    cell: &Cell,
+    table: &RefCell<Table>,
+    (host, own): (Host, Pair),
+    local: &Stored,
+) -> Result<Restarted, Refused> {
+    let witness = Revalidated {
+        shard: shard(1),
+        target: Target::of(&cell.shard(1)),
+        until_us: u64::MAX,
     };
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
-    let takeover = Takeover::nominated(restart, &witness, 0).unwrap();
-    takeover.run(&mut client, local, &mut device)
+    let takeover = Takeover::nominated(restart_of(cell, host), &witness, 0).unwrap();
+    takeover.run(&mut client, local, &mut plane(cell, table, (host, own)))
 }
 
 fn invalidate(cell: &Cell, done: Restarted) -> bool {
@@ -179,19 +220,21 @@ fn invalidate(cell: &Cell, done: Restarted) -> bool {
     false
 }
 
-/// The successor C takes over only once the zone loop, at C's nomination, has detached the lost owner A and marked
-/// it. After the test removes C's registration and releases the reservation, A's detachment still fences A's medium
-/// command.
-#[test]
-fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it() {
-    let mut cell = Cell::new(6, 1);
-    let enrolled = |cell: &Cell| {
-        let named = cell.shard(1).standby;
-        named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
-    };
-    cell.run_until(80, enrolled);
+/// Shard 1's owner A and named standby C both have enrolled pairs on the active volume.
+struct Roles {
+    record: ShardRecord,
+    owner: Host,
+    standby: Host,
+    volume: VolumeId,
+    a_pair: Pair,
+    c_pair: Pair,
+}
+
+/// A and C are registrants of the returned table; A holds the type-2 reservation.
+fn seeded() -> (Cell, Roles, RefCell<Table>, Stored) {
+    let (cell, owner) = fenced_cell();
     let record = cell.shard(1);
-    let (owner, standby, volume) = (record.owner, record.standby.unwrap(), record.active);
+    let (standby, volume) = (record.standby.unwrap(), record.active);
     let held = cell.volume(1);
     let (a_pair, c_pair) = (
         held.enrolled(owner).unwrap(),
@@ -203,6 +246,31 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         rtype: 2,
     });
     let local = local_of(standby, volume, c_pair);
+    let roles = Roles {
+        record,
+        owner,
+        standby,
+        volume,
+        a_pair,
+        c_pair,
+    };
+    (cell, roles, table, local)
+}
+
+/// The successor C takes over only once the zone loop, at C's nomination, has detached the lost owner A and marked
+/// it. After the test removes C's registration and releases the reservation, A's detachment still fences A's medium
+/// command.
+#[test]
+fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it() {
+    let (mut cell, roles, table, local) = seeded();
+    let Roles {
+        record,
+        owner,
+        standby,
+        volume,
+        a_pair,
+        c_pair,
+    } = roles;
     let release = |table: &RefCell<Table>| {
         table
             .borrow_mut()
@@ -294,4 +362,105 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     let withdraws = matches!(verdict, Poll::Withdraw | Poll::Deposed | Poll::Retire(_));
     assert!(withdraws, "{verdict:?}");
     cell.clean();
+}
+
+type Release = fn(&mut Table, Pair);
+
+/// A releases its reservation at its detach and stays registered.
+fn holds_nothing(table: &mut Table, a_pair: Pair) {
+    let entries = table.entries.iter_mut();
+    for entry in entries.filter(|entry| entry.pair == a_pair) {
+        entry.holder = false;
+    }
+}
+
+/// A's registration leaves the table at its detach.
+fn unregisters(table: &mut Table, a_pair: Pair) {
+    table.entries.retain(|entry| entry.pair != a_pair);
+}
+
+/// HOST-LOSS-KEEPS-VOLUME: the detach releases A's reservation in the first round that omits A from the listing,
+/// whether A stays registered or unregisters. The loop still marks A, and C's takeover commits its CAS, then returns
+/// `Holder(Unresolved)` and preserves the reservation table. C's same-host restart returns `Unheld` on its first
+/// Report and preserves the committed shard record. C retains ownership of the unheld volume, and the shard stays
+/// unserved. Automatic takeover requires A's reservation to survive the detach.
+#[test]
+fn a_reservation_released_at_the_predecessor_s_detach_leaves_the_successor_owner_and_held() {
+    let variants: [(&str, Release); 2] = [
+        ("A registered", holds_nothing),
+        ("A unregistered", unregisters),
+    ];
+    for (name, release) in variants {
+        let (mut cell, roles, table, local) = seeded();
+        let Roles {
+            record,
+            owner,
+            standby,
+            volume,
+            a_pair,
+            c_pair,
+        } = roles;
+        assert!(lists(&cell, volume, owner), "{name}");
+        cell.lose(owner.get());
+        let mut released = None;
+        for _ in 0..TICKS {
+            let at = cell.now_us;
+            nominated_tick(&mut cell, standby, FRESH_US);
+            if released.is_none() && !lists(&cell, volume, owner) {
+                let mut held = table.borrow_mut();
+                release(&mut held, a_pair);
+                held.rtype = 0;
+                released = Some(at);
+            }
+            if marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        assert!(
+            marked(&cell.volume(1), owner),
+            "{name}: no mark within {TICKS} rounds"
+        );
+        assert!(released.is_some(), "{name}: A's detach never landed");
+        let cleared = table.borrow().entries.clone();
+        let own_target = Target {
+            owner: standby,
+            attempts: record.attempts + 1,
+            ..Target::of(&record)
+        };
+
+        let refused = take_over(&cell, &table, (standby, c_pair), &local).unwrap_err();
+        let unresolved = Refused {
+            check: Check::Holder(HolderRefusal::Unresolved),
+            recovery: Some(own_target),
+        };
+        assert_eq!(refused, unresolved, "{name}");
+        assert!(refused.restarts(), "{name}");
+        let taken = cell.shard(1);
+        assert_eq!(
+            (Target::of(&taken), taken.standby),
+            (own_target, None),
+            "{name}: C's CAS committed"
+        );
+        assert_eq!(table.borrow().entries, cleared, "{name}: no preempt");
+        assert_eq!(table.borrow().rtype, 0, "{name}");
+
+        let mut device = plane(&cell, &table, (standby, c_pair));
+        let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
+        let refused = restart_of(&cell, standby)
+            .run(&mut client, &local, &mut device)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (restart::Check::Unheld, None, Some(own_target)),
+            "{name}"
+        );
+        assert_eq!(
+            device.log,
+            ["start", "ready", "host", "report"],
+            "{name}: no Register or preempt"
+        );
+        assert_eq!(cell.shard(1), taken, "{name}: no bump");
+        assert_eq!(table.borrow().entries, cleared, "{name}");
+        cell.clean();
+    }
 }
