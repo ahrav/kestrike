@@ -260,7 +260,11 @@
   both runs' standard error as that rule has it, whole and unread to `{escalation_security}` alone by a
   protected channel, or withhold it where none is at hand; `{escalation_owner}` gets the status of each run
   and, where a run shows them, the opening words, and the record holds the status, standard output and where
-  each stream went.
+  each stream went. Where the further run's captured line opens with words of another line this step names
+  and with none of the three configuration phrases (`configuration file:`, `configuration field`,
+  `zone configuration refused:`), that run is classified by itself: read that line whole and take its own
+  branch, with its reports, its reads of metadata and its parties, and keep under the rule on a refused
+  `{config}` the first run's stream alone.
   A failed clock goes to `{escalation_owner}` with the line. A `sudo` that refuses the command or cannot start
   it started no run: its line is `sudo`'s own, where what the command prints on standard error opens with
   `kestrike-reconciler:`. Record it as no run of `verdict` and leave the run out, as the Action says of a
@@ -328,7 +332,8 @@
   goes to `{escalation_owner}`, `{escalation_security}` and `{key_custodian}`.
 - **Retry or reconcile:** one further run of `verdict` for a run that exits 2 or 1 with no line this step
   names, with standard error on the terminal for an exit 1 and captured whole in a new file that only the
-  operator's account can read for an exit 2, as the Deviation has it, and no run behind that one; none for
+  operator's account can read for an exit 2, a further run that a named line classifies taking that line's
+  branch, as the Deviation has it, and no run behind that one; none for
   every other branch.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, the status lines and the CLI call's error; the number of volumes and of
@@ -344,7 +349,8 @@
   each as read; for a run that ends with a status other than 0, 5, 2 and 1, or with an exit 1 and no
   line this step names, the status and what both streams printed, with no line read as a first line or a
   verdict; for an exit 2 and no line this step names, the status of each run, standard output, the opening
-  words where a run shows them and where each stream went, with no other part of standard error; for a
+  words where a run shows them and where each stream went, with no other part of standard error, a further
+  run that a named line classifies being recorded as that line's branch records it; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
   status key file,
   the path read, which for those two files is the value of `directory` or of `status_key` in `{config}`,
