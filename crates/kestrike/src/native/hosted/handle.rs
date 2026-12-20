@@ -187,11 +187,15 @@ impl Handle {
     }
 
     /// Reads and removes the completion of `ticket`'s request without waiting. At or after the request's deadline, with no terminal written, it writes the request's terminal and returns it: `Expired`, or `NotStarted` for a put that still waits in its entry, of which no send call was offered a frame.
+    ///
+    /// A put the polling thread has taken reads `Expired` at its deadline whether or not a frame of it was offered: the table does not learn at a deadline that the engine never admitted a put. A put reads `NotStarted` at its deadline only while it still waits in its entry, and so it does at a proven stop. A service treats each expired put as possibly published.
     pub fn take(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.take(ticket))
     }
 
-    /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
+    /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here at its deadline whether or not a frame of it was offered, and `NotStarted` only where it still waited in its entry; a service treats each expired put as possibly published.
+    ///
+    /// The wait does not spin ahead of its sleep: the caller's thread sleeps on its entry's condition and is woken at the completion, so each completion costs one wake of the caller's thread. A caller held to the product's latency polls [`take`](Self::take).
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }

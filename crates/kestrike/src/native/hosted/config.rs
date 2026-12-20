@@ -167,7 +167,9 @@ pub struct Config {
     /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both.
     pub metadata_cap: u32,
     pub body_cap: u32,
-    /// The longest the polling thread sleeps between two turns while it holds no request, in microseconds: the period at which an idle runtime services its device. Zero polls without sleeping.
+    /// The longest the polling thread sleeps between two turns while it holds no request, in microseconds: the period at which an idle runtime services its device. The service writes it, since the configuration has no default value, and zero is the product's value: the polling thread then holds one core and never sleeps, the form in which the product's latency is measured.
+    ///
+    /// A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it turns within the smaller of 100 microseconds, [`OUTSTANDING_PERIOD_US`](super::OUTSTANDING_PERIOD_US), and this value, so every reply is read up to that much late, beside the kernel's timer slack. And the value itself bounds how late an idle runtime services its device.
     pub idle_sleep_us: u64,
 }
 
