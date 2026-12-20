@@ -294,8 +294,9 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     }
     let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
     assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
-    // The tenure deposed unopened owes no sweep because the taker sweeps the same volume's retained set: without
-    // the taker's recovery and with its sweep one object short, the witness reads missing.
+    // `unswept` drops the taker's recovery, and `short` leaves the taker's sweep one object short of the retained
+    // set. Each trips the clause that the taker's tenure swept the bumped record's volume whole, and the
+    // superseded successor's witness reads missing.
     let unswept = altered(&taken, |r| r.shards[FAULTED].recoveries.truncate(1));
     assert_eq!(unswept, missing(hosts::SUPERSEDED_UNSERVED));
     let short = altered(&taken, |r| {
