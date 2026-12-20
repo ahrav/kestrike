@@ -764,9 +764,9 @@ parked, held or faulted, as the list below states, so neither row fires on such 
 deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
 predecessor's exit label on every status, the serving duties publish it
 and the host agent seals it. `owner-ended-fault` reads the label and no phase, so where a starter runs a
-successor behind a faulted incarnation, the row fires once on that successor's entry while it serves. That
+successor behind a faulted incarnation, the row fires once for that successor's tenure while it serves. That
 ticket reports a fault that a rerun cured, and step M1's Deviation ends it where the entry reads `serving`; it
-is no alarm for a bring-up that keeps faulting, which publishes no entry.
+is no alarm for a bring-up that keeps faulting, whose own entry no code of this tree publishes.
 The section rests on the root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on
 this tree), on the sealed root's encoding `SECTORED` beside it (`0x8005`), and on the root area of `failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes
 any of them changes what step M1 reads.

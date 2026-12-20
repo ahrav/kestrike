@@ -217,16 +217,17 @@ default build opens the gate, and step 13 decides it.
   it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
-  seals it. The other four read the entry the report contract carries for their state, and no code of this tree
-  publishes it
-  yet: a fresh acquisition's park publishes its exit's label with no entry, a refusal that reruns publishes
+  seals it. Three rows, `retirement-parked-fresh`, `fresh-refused` and `metadata-unsupported`, read an entry
+  that no production code of this tree publishes and seals: a fresh acquisition's park publishes its exit's
+  label with no entry, a refusal that reruns publishes
   nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up
-  that parked, held or faulted ships on no tree. None of the four fires in a deployment until a build seals its
-  entry. Once a build runs a starter, one label reaches a serving entry through code this tree holds: the next
-  incarnation carries its predecessor's exit label on every status, the serving duties publish it and the host
-  agent seals it, so `owner-ended-fault`, which reads the label and no phase, fires on the serving successor of
-  a faulted incarnation. That firing reports a fault a rerun cured; it is no alarm for a bring-up that keeps
-  faulting, which publishes no entry, and the state keeps the gate closed until a build seals that entry.
+  that parked, held or faulted ships on no tree. None of the three fires in a deployment until a build seals its
+  entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
+  predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
+  `owner-ended-fault`, which reads the label and no phase, fires once for the tenure of a successor that serves
+  behind a faulted incarnation. That firing reports a fault a rerun cured; it is no alarm for a bring-up that keeps
+  faulting, whose own entry no code of this tree publishes, and that state keeps the gate closed until a build
+  seals that entry.
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
   whose entry the build that runs on the deployment's owner hosts behind the change publishes and seals, the
