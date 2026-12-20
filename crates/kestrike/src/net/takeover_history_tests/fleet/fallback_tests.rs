@@ -486,6 +486,42 @@ fn a_recording_under_the_tag_ahead_of_the_supervised_runs_is_refused_ahead_of_it
     assert_eq!(replays(), before + 1, "the tape ran once");
 }
 
+/// A recording made under the tag the fleet's reports carried ahead of the carried `Held` label is refused. A
+/// successor of a hold now carries that label into its statuses, a scenario may state a reread of its zone's
+/// records, and the drawn cycles' slot ledger charges a stall the takeover of each shard its host holds, so a
+/// legal report of a hold and a drawn cycle's rounds under the earlier tag are not this build's. The damaged
+/// fallback's configuration is older than that change. Its recording under the earlier tag is refused by its
+/// identity ahead of the tape: with the tape the run recorded and with a tape no run could read, and no replay
+/// ran a tape for either. The run's own recording replays to an equal report, once.
+#[test]
+fn a_recording_under_the_tag_ahead_of_the_carried_held_label_is_refused_ahead_of_its_tape() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let earlier = config.identity_tagged(
+        b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish",
+    );
+    assert_ne!(earlier, config.identity());
+    let before = replays();
+    for tape in [recording.tape.clone(), vec![0xff; 3]] {
+        let recorded = Recording {
+            identity: earlier.clone(),
+            tape,
+        };
+        assert_eq!(
+            replay(&config, &recorded),
+            Err(Stopped::Identity {
+                recorded: earlier.clone(),
+                replayed: config.identity(),
+            })
+        );
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
 #[test]
 fn a_recording_under_the_tag_ahead_of_the_tail_s_second_read_is_refused_ahead_of_its_tape() {
     let config = Config::cold_fallback(1, true);
@@ -509,6 +545,38 @@ fn a_recording_under_the_tag_ahead_of_the_tail_s_second_read_is_refused_ahead_of
                 replayed: config.identity(),
             })
         );
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
+#[test]
+fn a_recording_under_either_tag_ahead_of_the_joined_changes_is_refused_ahead_of_its_tape() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let before = replays();
+    for tag in [
+        &b"fleet-v109-a-recovery-s-rounds-count-the-second-read-of-its-suffix-s-tail"[..],
+        b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds",
+    ] {
+        let earlier = config.identity_tagged(tag);
+        assert_ne!(earlier, config.identity());
+        for tape in [recording.tape.clone(), vec![0xff; 3]] {
+            let recorded = Recording {
+                identity: earlier.clone(),
+                tape,
+            };
+            assert_eq!(
+                replay(&config, &recorded),
+                Err(Stopped::Identity {
+                    recorded: earlier.clone(),
+                    replayed: config.identity(),
+                })
+            );
+        }
     }
     assert_eq!(replays(), before, "a refused recording runs no tape");
     assert_eq!(replay(&config, &recording), Ok(report));
