@@ -169,7 +169,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
+        COMMIT, PATCHES, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -848,6 +848,136 @@ mod on_files {
     /// The usage's text with each run of white space as one space.
     fn usage() -> String {
         USAGE.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `lines` prints no line of record from a file whose writer linked a native install of another patch set
+    /// than its commit's. The fixture pair, whose headers each state one digest as the install's and as the
+    /// commit's, gives the seven lines and the record. With the header of the volume's file or of the wire's
+    /// changed in its two patch sets alone, the other file as it was, the run ends at status 1 with the file's
+    /// path, line 1 and the sentence on standard error, standard output unwritten and no record made. A header
+    /// that lacks `install_patches`, `commit_patches` or both, or holds the two in the other order, holds
+    /// other facts, and the sentence names the two members and what the file states of each. A header that
+    /// states two digests that differ, in either member, and one that states `null` for the install's are
+    /// refused with both values and their cause. A member of another form names no patch set: a digest in
+    /// capitals or of 63 digits, a number, and `null` for the commit's. The usage states the members and the
+    /// refusals.
+    #[test]
+    fn lines_refuses_a_file_whose_writer_linked_another_patch_set_than_its_commit_s() {
+        let (scratch, paths) = planted("raw-pair-patches");
+        let record = scratch.0.join("record.json");
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()), "one patch set in both files");
+        fs::remove_file(&record).unwrap();
+        let text = |digest: &str| format!("\"{digest}\"");
+        let (held, other) = (text(PATCHES), text(&PATCHES.replace('9', "8")));
+        let (capitals, short) = (held.to_uppercase(), text(&PATCHES[1..]));
+        let installed = format!("\"install_patches\":{held},");
+        let committed = format!("\"commit_patches\":{held},");
+        let both = format!("{installed}{committed}");
+        let install = |value: &str| format!("\"install_patches\":{value},");
+        let commit = |value: &str| format!("\"commit_patches\":{value},");
+        let absent_member = "no member";
+        let causes = [
+            "its writer linked an install of another patch set than its commit's",
+            "the install its writer linked gave no patch set",
+            "a patch set is 64 lowercase hexadecimal digits, and the install's is null where the install gave \
+             none",
+        ];
+        // What stands in the header, what the row puts in its place, what the sentence says the file states
+        // of the install's patch set and of the commit's, and the cause, where the facts are the form's.
+        let rows: [(&str, String, [&str; 2], Option<&str>); 12] = [
+            (&installed, String::new(), [absent_member, &held], None),
+            (&committed, String::new(), [&held, absent_member], None),
+            (&both, String::new(), [absent_member, absent_member], None),
+            (
+                &both,
+                format!("{committed}{installed}"),
+                [&held, &held],
+                None,
+            ),
+            (
+                &installed,
+                install(&other),
+                [&other, &held],
+                Some(causes[0]),
+            ),
+            (&committed, commit(&other), [&held, &other], Some(causes[0])),
+            (
+                &installed,
+                install("null"),
+                ["null", &held],
+                Some(causes[1]),
+            ),
+            (
+                &installed,
+                install(&capitals),
+                [&capitals, &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install(&short),
+                [&short, &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install("7"),
+                ["another value", &held],
+                Some(causes[2]),
+            ),
+            (&committed, commit("null"), [&held, "null"], Some(causes[2])),
+            (
+                &both,
+                format!("{}{}", install("null"), commit("null")),
+                ["null", "null"],
+                Some(causes[2]),
+            ),
+        ];
+        let forms = [
+            (Which::Volume, "the volume's three, those of its arm"),
+            (Which::Wire, "the wire's datagram counts"),
+        ];
+        for (at, (which, form)) in [1, 2].into_iter().zip(forms) {
+            let whole = samples(which, 3);
+            for (from, to, [first, second], cause) in &rows {
+                assert!(whole.contains(*from), "{from}");
+                let mut changed = paths.clone();
+                changed[at] = scratch.0.join(format!("changed-{at}.samples"));
+                fs::write(&changed[at], whole.replacen(*from, to, 1)).unwrap();
+                let stated = format!("install_patches {first} and commit_patches {second}");
+                let sentence = match cause {
+                    Some(cause) => format!("states {stated}: {cause}"),
+                    None => format!(
+                        "holds other facts than {form}, install_patches, commit_patches and the digests of \
+                         its plan and its tape; it states {stated}"
+                    ),
+                };
+                let (status, out, err) = recorded_run(&changed, &record);
+                assert_eq!(
+                    (status, out.as_str()),
+                    (1, ""),
+                    "{to:?} in {:?}",
+                    changed[at]
+                );
+                assert_eq!(
+                    err,
+                    format!("measure-raw-pair: {:?}: line 1: {sentence}\n", changed[at])
+                );
+                assert!(absent(&record), "no record for a refused file");
+            }
+        }
+        let usage = usage();
+        let members = "ahead of those two its facts state install_patches, the SHA-256 on the Patches line of \
+                       the build record of the native install that the file's writer linked, or null where \
+                       that install gave none, and commit_patches, the SHA-256 of the patch set in the \
+                       commit that writer was built from, and the two are one digest";
+        assert!(usage.contains(members), "the usage states the two members");
+        let refusals = "it refuses a file whose facts lack install_patches or commit_patches, state null for \
+                        install_patches, the mark of an install that gave no patch set, or state two digests \
+                        that differ, with exit 1, standard output empty and no record created, whichever of \
+                        the two files it is";
+        assert!(usage.contains(refusals), "the usage states the refusals");
     }
 
     /// `lines` ends at status 1 at a volume's file whose objects in flight take more commands than the queue

@@ -18,7 +18,16 @@
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
 //!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true or whose
-//!   span is above [`SPAN_GIB_MAX`] GiB: the raw volume case refuses either plan. The `facts` end with
+//!   span is above [`SPAN_GIB_MAX`] GiB: the raw volume case refuses either plan. Ahead of their last two
+//!   members the `facts` state two patch sets of the native install, which a raw case takes from the constants
+//!   of the binding crate's library: `"install_patches"`, the digest on the `Patches` line of the build record
+//!   of the install the case's executable linked, or `null` where that install gave none, and
+//!   `"commit_patches"`, the digest of the patch set in the commit the executable was built from, each 64
+//!   lowercase hexadecimal digits. The reader refuses a file whose two digests differ and one that states
+//!   `null` for the install's: its writer linked an install of another patch set than its commit's, or one
+//!   whose patch set no build record states, and no line of record is printed from it. The refusal names both
+//!   members as the file states them, and so does the refusal of a header that lacks one of them, which holds
+//!   other facts. The `facts` end with
 //!   `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
 //!   hexadecimal digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by and of the
 //!   tape file it read. The reader holds the first to the SHA-256 of the plan `plan::text` prints for the
@@ -33,7 +42,7 @@
 //!   a plan whose objects in flight take more commands than the granted queue holds. That the span fits the
 //!   device and that the granted queue holds the objects stays the case's rule: the header names neither the
 //!   device's bytes nor the queue that the driver granted.
-//! - A volume's header states its run's arm between `large_commands` and the two digests, as the raw volume
+//! - A volume's header states its run's arm between `large_commands` and the two patch sets, as the raw volume
 //!   case writes it, and a header that states neither member is the default run's. `"held_read_offset_bytes"`
 //!   is the byte at the end of the workload's span: the run held one read of one block there in flight
 //!   through its open part. Its file holds one line behind the open part's closing line,
@@ -445,7 +454,53 @@ struct Arm {
     reads_only: bool,
 }
 
-/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and the digest of the plan the
+/// What the `facts` of a header state of the two patch sets, as a refusal names them: each member's text as
+/// written, `null`, that another value stands there, or that the facts hold no such member.
+fn patch_sets(facts: &Value) -> String {
+    let shown = |key: &str| {
+        let Value::Object(stated) = facts else {
+            return "no member".to_owned();
+        };
+        match stated.iter().find(|(name, _)| name == key) {
+            Some((_, Value::Text(text))) => format!("{text:?}"),
+            Some((_, Value::Null)) => "null".to_owned(),
+            Some(_) => "another value".to_owned(),
+            None => "no member".to_owned(),
+        }
+    };
+    format!(
+        "install_patches {} and commit_patches {}",
+        shown("install_patches"),
+        shown("commit_patches")
+    )
+}
+
+/// Holds the two patch sets that `facts` state, `installed` and `committed`, to one digest: the file's
+/// writer linked an install of the patch set of the commit it was built from.
+///
+/// # Errors
+///
+/// Two digests that differ, `null` for the install's, and a member of another form, each with both members
+/// as the file states them.
+fn patched(facts: &Value, installed: &Value, committed: &Value) -> Result<(), String> {
+    fn digest(value: &Value) -> Option<&str> {
+        word(value).filter(|text| sha256::is_hex(text))
+    }
+    let cause = match (installed, digest(installed), digest(committed)) {
+        (_, Some(linked), Some(built)) if linked == built => return Ok(()),
+        (_, Some(_), Some(_)) => {
+            "its writer linked an install of another patch set than its commit's"
+        }
+        (Value::Null, _, Some(_)) => "the install its writer linked gave no patch set",
+        _ => {
+            "a patch set is 64 lowercase hexadecimal digits, and the install's is null where the install gave none"
+        }
+    };
+    Err(format!("states {}: {cause}", patch_sets(facts)))
+}
+
+/// Checks a header's `facts` against the ceiling run's derivation for `workload`, the two patch sets they
+/// state against each other, and the digest of the plan the
 /// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
 /// tape the case read, each class's commands at the volume's stated block and transfer, which is empty
 /// for the wire, and the arm the facts of a volume state.
@@ -456,7 +511,7 @@ fn facts(
 ) -> Result<(String, Vec<u64>, Arm), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    let (planned, taped, commands, arm) = match which {
+    let (patches, planned, taped, commands, arm) = match which {
         Which::Volume => {
             if workload.raw_flush() {
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
@@ -468,11 +523,16 @@ fn facts(
                     "belongs to a workload with a span of {span} GiB, more than the {SPAN_GIB_MAX} GiB the raw volume case prefills"
                 ));
             }
-            let other = "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape";
+            let other = || {
+                format!(
+                    "holds other facts than the volume's three, those of its arm, install_patches, commit_patches and the digests of its plan and its tape; it states {}",
+                    patch_sets(facts)
+                )
+            };
             // The members in the case's order: the three of every run, the held read's byte and `reads_only`
-            // where the run's arm states them, and the two digests.
+            // where the run's arm states them, the two patch sets and the two digests.
             let Value::Object(stated) = facts else {
-                return Err(other.to_owned());
+                return Err(other());
             };
             let mut stated = stated.iter().peekable();
             let mut member = |key: &str| {
@@ -481,14 +541,22 @@ fn facts(
             };
             let three = ["sector_bytes", "transfer_bytes", "large_commands"].map(&mut member);
             let armed = (member("held_read_offset_bytes"), member("reads_only"));
-            let digests = (member("plan_sha256"), member("tape_sha256"));
-            let (Some(planned), Some(taped), None) = (digests.0, digests.1, stated.next()) else {
-                return Err(other.to_owned());
+            let last = [
+                "install_patches",
+                "commit_patches",
+                "plan_sha256",
+                "tape_sha256",
+            ]
+            .map(&mut member);
+            let ([Some(installed), Some(committed), Some(planned), Some(taped)], None) =
+                (last, stated.next())
+            else {
+                return Err(other());
             };
             let [Some(sector), Some(transfer), Some(commands)] =
                 three.map(|member| member.and_then(integer))
             else {
-                return Err(other.to_owned());
+                return Err(other());
             };
             if !sector.is_power_of_two() || !(512..=UNIT_BYTES).contains(&sector) {
                 return Err(format!("states a block of {sector} bytes"));
@@ -534,7 +602,7 @@ fn facts(
                         "states a held read at byte {stated}, and the raw volume case holds the block at the end of the span, byte {end}"
                     ));
                 }
-                Some(None) => return Err(other.to_owned()),
+                Some(None) => return Err(other()),
             };
             let reads_only = match armed.1 {
                 None => false,
@@ -548,17 +616,29 @@ fn facts(
                 held_read,
                 reads_only,
             };
-            (planned, taped, cuts, arm)
+            ((installed, committed), planned, taped, cuts, arm)
         }
         Which::Wire => {
-            let other = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-            let keys = ["data_datagrams", "plan_sha256", "tape_sha256"];
-            let [counts, planned, taped] = members(facts, keys).ok_or(other)?;
+            let other = || {
+                format!(
+                    "holds other facts than the wire's datagram counts, install_patches, commit_patches and the digests of its plan and its tape; it states {}",
+                    patch_sets(facts)
+                )
+            };
+            let keys = [
+                "data_datagrams",
+                "install_patches",
+                "commit_patches",
+                "plan_sha256",
+                "tape_sha256",
+            ];
+            let [counts, installed, committed, planned, taped] =
+                members(facts, keys).ok_or_else(other)?;
             let stated = match counts {
                 Value::Array(counts) => counts.iter().map(integer).collect(),
                 _ => None,
             };
-            let stated: Vec<u64> = stated.ok_or(other)?;
+            let stated: Vec<u64> = stated.ok_or_else(other)?;
             let derived: Vec<u64> = totals
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
@@ -574,9 +654,16 @@ fn facts(
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
                 ));
             }
-            (planned, taped, Vec::new(), Arm::default())
+            (
+                (installed, committed),
+                planned,
+                taped,
+                Vec::new(),
+                Arm::default(),
+            )
         }
     };
+    patched(facts, patches.0, patches.1)?;
     let printed = sha256::hex(plan::text(workload).as_bytes());
     match word(planned) {
         Some(stated) if stated == printed => {}

@@ -10,6 +10,9 @@
 //! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
+//! For `lines`, a samples file whose header lacks `install_patches` or `commit_patches`, states `null` for
+//! the first or states two digests that differ is a refused input as well, named with both members as it
+//! states them: no line is printed from a writer that linked another patch set than its commit's.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -41,7 +44,10 @@ members in the form's order and no white space around it; its header names the w
 one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
 its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
 the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
-plan or by another tape is refused; the workload asks for no flush and for no span of the volume above 95
+plan or by another tape is refused; ahead of those two its facts state install_patches, the SHA-256 on
+the Patches line of the build record of the native install that the file's writer linked, or null where
+that install gave none, and commit_patches, the SHA-256 of the patch set in the commit that writer was
+built from, and the two are one digest; the workload asks for no flush and for no span of the volume above 95
 GiB, which the raw volume case refuses, and holds no object of more than 64 DATA datagrams or of more than
 255 commands at the volume's stated block and transfer, which the raw cases refuse as well, also where the
 header's facts are those the sizes give; the workload's concurrency objects of the longest class take, at
@@ -127,7 +133,15 @@ that fails or is stopped while it settles the name can leave the file at the pat
 files of cases that exited 0, and no other.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
-A volume's file names the arm of its run in its facts, between large_commands and the two digests, and
+lines prints no line of record from a file whose writer linked a native install of another patch set than
+its commit's: it refuses a file whose facts lack install_patches or commit_patches, state null for
+install_patches, the mark of an install that gave no patch set, or state two digests that differ, with
+exit 1, standard output empty and no record created, whichever of the two files it is, so no line is
+printed from the other file either. The sentence on standard error names the file and both members as the
+file states them. A raw case takes the two from constants of its executable's build, which read the
+install's build record and the commit's patches, and reads no file for them at its run. The tool links no
+install: it holds a file to what its header states.
+A volume's file names the arm of its run in its facts, between large_commands and the two patch sets, and
 lines reads the file by the arm it names. held_read_offset_bytes, the byte at the end of the workload's
 span, is a run of the raw volume case under KESTRIKE_RAW_HELD_READ=1, which held one read of one block
 there in flight through its open part: behind the open part its file holds one line of the held reads by

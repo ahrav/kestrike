@@ -515,7 +515,7 @@ fn the_record_names_the_arm_of_the_volume_s_run() {
     assert_eq!(text(&workload(), &holding, &wire), named);
     let reads = read(Which::Volume, &armed(None, true)).unwrap();
     let record = text(&workload(), &reads, &wire);
-    assert!(record.contains(&format!("{large}\"reads_only\":true,\"plan_sha256\"")));
+    assert!(record.contains(&format!("{large}\"reads_only\":true,\"install_patches\"")));
     let ((volume, _), (whole, _)) = (recorded(&reads, &wire), recorded(&default, &wire));
     assert_eq!(
         parts(&volume)[1..],
