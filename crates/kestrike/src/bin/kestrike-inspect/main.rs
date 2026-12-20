@@ -1,8 +1,13 @@
 //! ```text
 //! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
+//! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
+//!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>
 //! ```
 //!
-//! The command exits 0 when all candidates verify, empty windows included.
+//! The first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! reads, as the `clock_probe` module states them; every other first argument, and none, runs the image scan.
+//!
+//! The image scan exits 0 when all candidates verify, empty windows included.
 //! The process exits with status 1 when a candidate fails and status 2 for
 //! a usage, open, size, read, or write error. Sizing accepts only a regular
 //! file or a block device.
@@ -15,6 +20,7 @@
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -24,6 +30,10 @@ use std::process::ExitCode;
 
 use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
 
+mod clock_probe;
+#[cfg(test)]
+mod clock_probe_tests;
+
 fn usage(message: &str) -> ExitCode {
     eprintln!(
         "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
@@ -32,7 +42,19 @@ fn usage(message: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    // The command words, one arm each; a first argument that is none of them belongs to the image scan.
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("clock-probe") => {
+            args.next();
+            clock_probe::run(args)
+        }
+        _ => scan(args),
+    }
+}
+
+/// The image scan over `args`, the command line behind the program's name.
+fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (mut image, mut chunk_len, mut range) = (None::<PathBuf>, None, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {

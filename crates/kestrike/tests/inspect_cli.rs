@@ -236,3 +236,459 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch
+/// directory before it starts the program. No case is ordered by a clock: the files stand whole before the run,
+/// the run takes one reading (`--wait-ms 0`), and the bracket limit is wider than any pause of the host. Each run
+/// is held to writing nothing: the directory's listing and each entry's bytes, mode and modification time are
+/// equal before and after it.
+///
+/// The reader trusts a snapshot only where the writer's update falls between the reader's construction and its
+/// reading, which no file written before the program's start can show. So no case here reads `trusted` or
+/// `UnorderedWriter`: the library's cases over the reader and the unit cases of the word's two functions hold
+/// those results.
+mod clock_probe {
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+
+    use super::{inspect, scratch, status};
+
+    const MARKER: u64 = 0xD15C;
+    const NANOS: u64 = 1_000_000_000;
+
+    /// The five words that have no default: one reading, no wait, and a bracket limit of an hour.
+    const SETTINGS: [&str; 10] = [
+        "--scale",
+        "utc-smeared",
+        "--read-attempts",
+        "3",
+        "--bracket-limit-ns",
+        "3600000000000",
+        "--max-uncertainty-ns",
+        "10000000",
+        "--wait-ms",
+        "0",
+    ];
+
+    fn monotonic_ns() -> u64 {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a `timespec` this frame owns, which the call fills.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        assert_eq!(read, 0, "the monotonic clock reads");
+        now.tv_sec as u64 * NANOS + now.tv_nsec as u64
+    }
+
+    /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of` at
+    /// this instant of the monotonic clock, void a day later, a bound of 500 µs, the marker `MARKER`, a drift
+    /// rate of 50,000 ppb, the status synchronized and disruption support on.
+    fn segment() -> Vec<u8> {
+        let mut bytes = vec![0; 80];
+        bytes[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
+        bytes[8..12].copy_from_slice(&80u32.to_le_bytes());
+        bytes[12..14].copy_from_slice(&2u16.to_le_bytes());
+        bytes[14..16].copy_from_slice(&4u16.to_le_bytes());
+        let as_of = monotonic_ns();
+        for (at, instant) in [(16, as_of), (32, as_of + 86_400 * NANOS)] {
+            bytes[at..at + 8].copy_from_slice(&((instant / NANOS) as i64).to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&((instant % NANOS) as i64).to_le_bytes());
+        }
+        bytes[48..56].copy_from_slice(&500_000i64.to_le_bytes());
+        bytes[56..64].copy_from_slice(&MARKER.to_le_bytes());
+        bytes[64..68].copy_from_slice(&50_000u32.to_le_bytes());
+        bytes[68..72].copy_from_slice(&1i32.to_le_bytes());
+        bytes[72] = 1;
+        bytes
+    }
+
+    /// The 24 bytes of a marker device that holds `marker`.
+    fn device(marker: u64) -> Vec<u8> {
+        let mut bytes = vec![0; 24];
+        bytes[..4].copy_from_slice(&0x4B4C_4356u32.to_le_bytes());
+        bytes[16..].copy_from_slice(&marker.to_le_bytes());
+        bytes
+    }
+
+    /// A scratch directory with the two paths a case gives the word.
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            Self(scratch(&format!("clock-probe-{name}")))
+        }
+
+        fn segment(&self) -> PathBuf {
+            self.0.join("shm0")
+        }
+
+        fn marker(&self) -> PathBuf {
+            self.0.join("vmclock0")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What a run may not change: the directory's own modification time, and each entry's name, bytes, mode
+    /// and modification time, in name order.
+    type Listing = (i64, i64, Vec<(OsString, Vec<u8>, u32, i64, i64)>);
+
+    fn listing(dir: &Path) -> Listing {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                (
+                    path.file_name().unwrap().to_owned(),
+                    fs::read(&path).unwrap(),
+                    meta.mode(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                )
+            })
+            .collect();
+        entries.sort();
+        let meta = fs::metadata(dir).unwrap();
+        (meta.mtime(), meta.mtime_nsec(), entries)
+    }
+
+    /// Runs `clock-probe` on the fixture's two paths with `words` behind them, and holds the run to leaving the
+    /// directory as it stood.
+    fn probe(fixture: &Fixture, words: &[&OsStr]) -> Output {
+        let (segment, marker) = (fixture.segment(), fixture.marker());
+        let mut args: Vec<&OsStr> = vec![
+            "clock-probe".as_ref(),
+            "--segment".as_ref(),
+            segment.as_os_str(),
+            "--marker".as_ref(),
+            marker.as_os_str(),
+        ];
+        args.extend(words);
+        let before = listing(&fixture.0);
+        let output = inspect(&args);
+        assert_eq!(
+            listing(&fixture.0),
+            before,
+            "the run changed the directory: {words:?}"
+        );
+        output
+    }
+
+    fn settings() -> Vec<&'static OsStr> {
+        SETTINGS.iter().map(OsStr::new).collect()
+    }
+
+    /// [`SETTINGS`] with `more` behind them.
+    fn settings_with(more: &[&'static str]) -> Vec<&'static OsStr> {
+        SETTINGS
+            .iter()
+            .chain(more)
+            .map(|word| OsStr::new(*word))
+            .collect()
+    }
+
+    /// [`SETTINGS`] with `value` in the place of the value of the word `name`.
+    fn settings_but(name: &str, value: &'static str) -> Vec<&'static OsStr> {
+        let mut words = settings();
+        let at = words.iter().position(|word| *word == name).unwrap();
+        words[at + 1] = OsStr::new(value);
+        words
+    }
+
+    /// The report of a run with [`SETTINGS`] that ended at `status`: its first line is the one the fixture's
+    /// paths and the settings give, and the three lines behind it are returned, the third without the
+    /// milliseconds it waited, which are digits.
+    fn reads(fixture: &Fixture, output: &Output, ended: i32) -> [String; 3] {
+        let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
+        assert_eq!(stderr, "", "a run that reports writes no diagnostic");
+        let lines: Vec<&str> = stdout.lines().collect();
+        let [first, read_1, read_2, read_3] = lines[..] else {
+            panic!("the report holds four lines: {stdout}");
+        };
+        assert_eq!(
+            first,
+            format!(
+                "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 wait-ms=0 arch={}",
+                fixture.segment(),
+                fixture.marker(),
+                std::env::consts::ARCH,
+            )
+        );
+        let (read_3, waited) = read_3.rsplit_once(" waited-ms=").expect("the time waited");
+        assert!(
+            !waited.is_empty() && waited.bytes().all(|byte| byte.is_ascii_digit()),
+            "{stdout}"
+        );
+        [read_1.to_owned(), read_2.to_owned(), read_3.to_owned()]
+    }
+
+    /// The third line of an untrusted reading taken once, without the time waited.
+    fn untrusted(cause: &str) -> String {
+        format!(
+            "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged readings=1"
+        )
+    }
+
+    /// With neither file the reader's two inputs are absent for its life: read 1 and read 2 read unreadable, read
+    /// 3 reads `Missing`, and the run ends 1. With the marker device alone, its marker has no snapshot to be
+    /// compared with and reads unjudged.
+    #[test]
+    fn absent_files_end_1_with_read_1_unreadable_and_the_cause_missing() {
+        let fixture = Fixture::new("absent");
+        let output = probe(&fixture, &settings());
+        assert_eq!(
+            reads(&fixture, &output, 1),
+            [
+                "read=1 unreadable".to_owned(),
+                "read=2 unreadable".to_owned(),
+                untrusted("Missing"),
+            ]
+        );
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let output = probe(&fixture, &settings());
+        assert_eq!(
+            reads(&fixture, &output, 1),
+            [
+                "read=1 unreadable".to_owned(),
+                "read=2 unjudged".to_owned(),
+                untrusted("Missing"),
+            ]
+        );
+    }
+
+    /// A whole segment with an equal marker, written before the program starts, passes reads 1 and 2 and every
+    /// check of read 3 that stands ahead of the reader's floor. The snapshot was written before the reader's
+    /// construction, so the one reading reads `NoWriterUpdate` and the run ends 1, on either architecture.
+    #[test]
+    fn a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor()
+    {
+        let fixture = Fixture::new("whole");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let output = probe(&fixture, &settings());
+        assert_eq!(
+            reads(&fixture, &output, 1),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 equal".to_owned(),
+                untrusted("NoWriterUpdate"),
+            ]
+        );
+    }
+
+    /// A marker device that holds another marker than the snapshot's prints read 2 `mismatch` and read 3
+    /// `MarkerMismatch`; a segment with no marker device prints read 2 `unreadable` and read 3
+    /// `MarkerUnavailable`. Both end 1.
+    #[test]
+    fn a_marker_that_differs_prints_read_2_mismatch() {
+        let fixture = Fixture::new("marker");
+        fs::write(fixture.segment(), segment()).unwrap();
+        let output = probe(&fixture, &settings());
+        assert_eq!(
+            reads(&fixture, &output, 1),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 unreadable".to_owned(),
+                untrusted("MarkerUnavailable"),
+            ]
+        );
+        fs::write(fixture.marker(), device(MARKER + 1)).unwrap();
+        let output = probe(&fixture, &settings());
+        assert_eq!(
+            reads(&fixture, &output, 1),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 mismatch".to_owned(),
+                untrusted("MarkerMismatch"),
+            ]
+        );
+    }
+
+    /// One changed byte of the segment's body ends 1 with the reader's cause for the changed field: the status,
+    /// the support flag, a support flag outside its domain, which the reader refuses whole and so leaves no
+    /// snapshot, and the marker. The unchanged segment reads another cause, so each cause is the changed byte's.
+    #[test]
+    fn one_changed_byte_of_the_segment_s_body_ends_1_with_the_reader_s_cause() {
+        let fixture = Fixture::new("changed-byte");
+        let whole = segment();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        for (at, byte, read_1, read_2, cause) in [
+            (68, 3, "readable", "equal", "Disrupted"),
+            (72, 0, "readable", "equal", "DisruptionSupportOff"),
+            (72, 2, "unreadable", "unjudged", "Malformed"),
+            (56, 0x5D, "readable", "mismatch", "MarkerMismatch"),
+        ] {
+            let mut changed = whole.clone();
+            assert_ne!(changed[at], byte, "premise: offset {at} changes");
+            changed[at] = byte;
+            fs::write(fixture.segment(), changed).unwrap();
+            let output = probe(&fixture, &settings());
+            assert_eq!(
+                reads(&fixture, &output, 1),
+                [
+                    format!("read=1 {read_1}"),
+                    format!("read=2 {read_2}"),
+                    untrusted(cause),
+                ],
+                "offset {at}"
+            );
+        }
+        fs::write(fixture.segment(), whole).unwrap();
+        let output = probe(&fixture, &settings());
+        assert_eq!(reads(&fixture, &output, 1)[2], untrusted("NoWriterUpdate"));
+    }
+
+    /// A refused command line ends 2 with one sentence and the word's usage on standard error and nothing on
+    /// standard output: each word that has no default left out, an unknown argument, a word with no value or
+    /// given twice, a count that is no decimal, another scale, a width of zero and a word that is not UTF-8.
+    #[test]
+    fn a_missing_word_ends_2_with_the_word_s_usage_and_no_report() {
+        let fixture = Fixture::new("words");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let refused = |words: &[&OsStr], sentence: &str| {
+            let output = probe(&fixture, words);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(status(&output), Some(2), "{words:?}: {stderr}");
+            assert!(
+                stderr.starts_with(&format!("kestrike-inspect: clock-probe: {sentence}")),
+                "{words:?}: {stderr}"
+            );
+            assert_eq!(
+                output.stdout, b"",
+                "{words:?}: a refused run reports nothing"
+            );
+            stderr.into_owned()
+        };
+        for word in 0..SETTINGS.len() / 2 {
+            let mut words = settings();
+            let name = words.remove(2 * word);
+            words.remove(2 * word);
+            let sentence = format!("{} is required; give clock-probe ", name.display());
+            refused(&words, &sentence);
+        }
+        let usage = "; give clock-probe ";
+        for (more, sentence) in [
+            (&["--bogus", "1"][..], "unknown argument --bogus"),
+            (&["--segment"][..], "--segment needs a value"),
+            (&["--wait-ms", "0"][..], "--wait-ms is given twice"),
+        ] {
+            refused(&settings_with(more), &format!("{sentence}{usage}"));
+        }
+        for (name, value, sentence) in [
+            (
+                "--read-attempts",
+                "three",
+                "--read-attempts needs a decimal count",
+            ),
+            ("--wait-ms", "-1", "--wait-ms needs a decimal count"),
+            ("--scale", "tai", "--scale needs utc-smeared or utc-stepped"),
+            (
+                "--max-uncertainty-ns",
+                "0",
+                "--max-uncertainty-ns needs a width above zero",
+            ),
+        ] {
+            refused(&settings_but(name, value), &format!("{sentence}{usage}"));
+        }
+        let mut words = settings();
+        words.push(OsStr::from_bytes(b"\xff"));
+        refused(&words, "unknown argument ");
+    }
+
+    /// A reader that refuses its construction, for no read attempt or no bracket limit, ends 2 with the reader's
+    /// error under its variant name and no report.
+    #[test]
+    fn a_reader_that_refuses_its_construction_ends_2() {
+        let fixture = Fixture::new("refused-reader");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        for (name, error) in [
+            ("--read-attempts", "ZeroReadAttempts"),
+            ("--bracket-limit-ns", "ZeroBracketLimit"),
+        ] {
+            let output = probe(&fixture, &settings_but(name, "0"));
+            assert_eq!(status(&output), Some(2), "{name}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "kestrike-inspect: clock-probe: the reader refuses its construction: {error}\n"
+                )
+            );
+            assert_eq!(output.stdout, b"", "{name}");
+        }
+    }
+
+    /// `clock-probe` is a command word as the first argument alone. Behind another argument it is the image
+    /// scan's unknown argument and ends 2 with the scan's usage.
+    #[test]
+    fn clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument() {
+        let output = inspect(&[
+            "--chunk-len".as_ref(),
+            "4096".as_ref(),
+            "clock-probe".as_ref(),
+        ]);
+        assert_eq!(status(&output), Some(2));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "kestrike-inspect: unknown argument clock-probe; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
+        );
+    }
+
+    /// The directory's listing and each file's bytes are equal before and after a run that reports, a run that
+    /// refuses its command line and a run over a changed byte; [`probe`] compares them around every run of
+    /// this module. The comparison sees one byte: the same listing differs once the case itself changes one
+    /// byte of the segment in place.
+    #[test]
+    fn no_run_changes_the_directory_s_listing_or_a_file_s_bytes() {
+        let fixture = Fixture::new("no-write");
+        let whole = segment();
+        fs::write(fixture.segment(), &whole).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let before = listing(&fixture.0);
+        assert_eq!(status(&probe(&fixture, &settings())), Some(1));
+        assert_eq!(status(&probe(&fixture, &[])), Some(2));
+        assert_eq!(listing(&fixture.0), before, "two runs left the directory");
+        assert_eq!(
+            before.2,
+            [
+                (
+                    OsString::from("shm0"),
+                    whole.clone(),
+                    before.2[0].2,
+                    before.2[0].3,
+                    before.2[0].4
+                ),
+                (
+                    OsString::from("vmclock0"),
+                    device(MARKER),
+                    before.2[1].2,
+                    before.2[1].3,
+                    before.2[1].4
+                ),
+            ],
+            "premise: the listing holds the two files with their bytes"
+        );
+        let mut changed = whole;
+        changed[68] = 3;
+        fs::write(fixture.segment(), changed).unwrap();
+        assert_ne!(
+            listing(&fixture.0).2[0].1,
+            before.2[0].1,
+            "premise: the listing's bytes show one changed byte"
+        );
+        assert_eq!(status(&probe(&fixture, &settings())), Some(1));
+    }
+}

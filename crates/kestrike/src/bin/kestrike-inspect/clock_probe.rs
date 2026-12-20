@@ -1,0 +1,307 @@
+//! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
+//!
+//! ```text
+//! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
+//!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>
+//! ```
+//!
+//! The word opens one reader by `SegmentV2::open` on the two paths, by default the reader's `DEFAULT_SEGMENT` and
+//! `DEFAULT_MARKER`, with the scale, the read attempts and the bracket limit it is given, takes its `read`, and
+//! prints on standard output what each read gave:
+//!
+//! - a first line with the words it took and the target architecture, written once the reader stands;
+//! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
+//! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
+//!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
+//! - `read=3` with the reading's `trust`, its `cause` (the reader's `Untrusted` variant, or `none`), its
+//!   `earliest` and `latest` bounds, its `width` (`inside` for a trusted reading no wider than
+//!   `--max-uncertainty-ns`, `wider` for a trusted reading past it, `unjudged` for an untrusted reading, whose
+//!   bounds mean nothing), the count of `readings` and the whole milliseconds waited from the word's start.
+//!
+//! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
+//! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. On AArch64,
+//! where the reader trusts no reading, and where the segment or the marker device did not open at the reader's
+//! construction, it takes one reading and waits for none.
+//!
+//! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width; 1 for every other
+//! reading; 2 for a refused command line, a reader that refuses its construction and a report that cannot be
+//! written.
+//!
+//! The word opens the two files for reading and writes to its two standard streams alone: it creates no file and
+//! changes no byte, and it takes no gate. Its reading is its own reader's and says nothing of the reading an
+//! owner's reader takes.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
+
+use kestrike::storage::portable::{
+    DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+};
+use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
+
+const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>";
+
+/// The time between two readings of a wait.
+pub(super) const PAUSE: Duration = Duration::from_millis(10);
+
+/// The words of one run.
+struct Words {
+    segment: PathBuf,
+    marker: PathBuf,
+    /// The scale's word and the scale it names.
+    scale: (&'static str, ClockScale),
+    read_attempts: u32,
+    bracket_limit_ns: u64,
+    max_uncertainty_ns: u64,
+    wait_ms: u64,
+}
+
+/// Puts `value` into `slot`, or names a word given twice.
+fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
+    match slot.replace(value) {
+        None => Ok(()),
+        Some(_) => Err(format!("{name} is given twice")),
+    }
+}
+
+/// The decimal count `value` holds for the word `name`.
+fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
+    value
+        .to_str()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| format!("{name} needs a decimal count"))
+}
+
+/// The words of `args`, the command line behind `clock-probe`, or the sentence that refuses it.
+fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+    let (mut segment, mut marker, mut scale) = (None, None, None);
+    let (mut read_attempts, mut bracket_limit_ns) = (None, None);
+    let (mut max_uncertainty_ns, mut wait_ms) = (None, None);
+    while let Some(arg) = args.next() {
+        let name = arg
+            .to_str()
+            .ok_or_else(|| format!("unknown argument {}", arg.display()))?;
+        let mut value = || args.next().ok_or_else(|| format!("{name} needs a value"));
+        match name {
+            "--segment" => set(&mut segment, name, PathBuf::from(value()?))?,
+            "--marker" => set(&mut marker, name, PathBuf::from(value()?))?,
+            "--scale" => {
+                let named = match value()?.to_str() {
+                    Some("utc-smeared") => ("utc-smeared", ClockScale::UtcSmeared),
+                    Some("utc-stepped") => ("utc-stepped", ClockScale::UtcStepped),
+                    _ => return Err("--scale needs utc-smeared or utc-stepped".into()),
+                };
+                set(&mut scale, name, named)?;
+            }
+            "--read-attempts" => set(&mut read_attempts, name, count(name, &value()?)?)?,
+            "--bracket-limit-ns" => set(&mut bracket_limit_ns, name, count(name, &value()?)?)?,
+            "--max-uncertainty-ns" => {
+                set(&mut max_uncertainty_ns, name, count(name, &value()?)?)?;
+            }
+            "--wait-ms" => set(&mut wait_ms, name, count(name, &value()?)?)?,
+            _ => return Err(format!("unknown argument {name}")),
+        }
+    }
+    let needed = |name: &str| format!("{name} is required");
+    let words = Words {
+        segment: segment.unwrap_or_else(|| PathBuf::from(DEFAULT_SEGMENT)),
+        marker: marker.unwrap_or_else(|| PathBuf::from(DEFAULT_MARKER)),
+        scale: scale.ok_or_else(|| needed("--scale"))?,
+        read_attempts: read_attempts.ok_or_else(|| needed("--read-attempts"))?,
+        bracket_limit_ns: bracket_limit_ns.ok_or_else(|| needed("--bracket-limit-ns"))?,
+        max_uncertainty_ns: max_uncertainty_ns.ok_or_else(|| needed("--max-uncertainty-ns"))?,
+        wait_ms: wait_ms.ok_or_else(|| needed("--wait-ms"))?,
+    };
+    // A clock contract refuses a zero width, so no reading could lie inside one.
+    if words.max_uncertainty_ns == 0 {
+        return Err("--max-uncertainty-ns needs a width above zero".into());
+    }
+    Ok(words)
+}
+
+/// Whether a reading's width lies inside the width the word was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// A trusted reading no wider than the given width.
+    Inside,
+    /// A trusted reading wider than the given width.
+    Wider,
+    /// An untrusted reading, whose bounds mean nothing.
+    Unjudged,
+}
+
+fn width(reading: &Reading, max_uncertainty_ns: u64) -> Width {
+    match reading.trust {
+        Trust::Untrusted(_) => Width::Unjudged,
+        Trust::Trusted if reading.latest.saturating_sub(reading.earliest) <= max_uncertainty_ns => {
+            Width::Inside
+        }
+        Trust::Trusted => Width::Wider,
+    }
+}
+
+/// The last reading a run took, the count of readings, and the time from the run's start to that reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Taken {
+    pub(super) reading: Reading,
+    pub(super) readings: u64,
+    pub(super) waited: Duration,
+}
+
+/// What decides how long a run takes readings.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wait {
+    /// Whether the target is one on which the reader can trust a reading: x86-64 alone.
+    pub(super) ordered: bool,
+    /// Whether the segment and the marker device both opened at the reader's construction.
+    pub(super) opened: bool,
+    pub(super) max_uncertainty_ns: u64,
+    /// The time from the run's start at which the wait ends: no reading follows one taken at or behind it.
+    pub(super) bound: Duration,
+}
+
+/// Takes readings until the wait's rule ends and returns the last.
+///
+/// A wait applies on an ordered target whose two inputs opened: the function then reads again, [`PAUSE`] apart, until
+/// a trusted reading no wider than the given width stands or `elapsed` reaches the bound, and a wider trusted reading
+/// does not end it. Where no wait applies the function takes one reading. `read` takes one reading, `elapsed` gives
+/// the time since the run's start and `pause` waits the time it is given: the function reads no clock and no file of
+/// its own.
+pub(super) fn take(
+    wait: &Wait,
+    mut read: impl FnMut() -> Reading,
+    mut elapsed: impl FnMut() -> Duration,
+    mut pause: impl FnMut(Duration),
+) -> Taken {
+    let mut readings = 0;
+    loop {
+        let reading = read();
+        readings += 1;
+        let waited = elapsed();
+        let stands = width(&reading, wait.max_uncertainty_ns) == Width::Inside;
+        if !(wait.ordered && wait.opened) || stands || waited >= wait.bound {
+            return Taken {
+                reading,
+                readings,
+                waited,
+            };
+        }
+        pause(PAUSE.min(wait.bound - waited));
+    }
+}
+
+/// The report's three lines, each with its line feed, and the exit status they stand for: 0 where the segment gave
+/// a snapshot, the marker device gave an equal marker and the reading is trusted inside `max_uncertainty_ns`, and
+/// 1 for every other reading.
+pub(super) fn report(
+    inputs: SegmentV2Inputs,
+    taken: &Taken,
+    max_uncertainty_ns: u64,
+) -> (String, u8) {
+    let reading = &taken.reading;
+    let read_1 = if inputs.snapshot {
+        "readable"
+    } else {
+        "unreadable"
+    };
+    let read_2 = match inputs.marker {
+        MarkerRead::Equal => "equal",
+        MarkerRead::Mismatch => "mismatch",
+        MarkerRead::Unreadable => "unreadable",
+        MarkerRead::Unjudged => "unjudged",
+    };
+    let (trust, cause) = match reading.trust {
+        Trust::Trusted => ("trusted", "none".to_owned()),
+        Trust::Untrusted(cause) => ("untrusted", format!("{cause:?}")),
+    };
+    let width = width(reading, max_uncertainty_ns);
+    let judged = match width {
+        Width::Inside => "inside",
+        Width::Wider => "wider",
+        Width::Unjudged => "unjudged",
+    };
+    let lines = format!(
+        "read=1 {read_1}\nread=2 {read_2}\nread=3 trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={}\n",
+        reading.earliest,
+        reading.latest,
+        taken.readings,
+        taken.waited.as_millis(),
+    );
+    let passes = inputs.snapshot && inputs.marker == MarkerRead::Equal && width == Width::Inside;
+    (lines, u8::from(!passes))
+}
+
+/// Runs the word over `args`, the command line behind `clock-probe`, and returns its exit status.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the word runs on an operator's host and on no simulated path: it counts its wait on the host's monotonic clock and pauses between two readings"
+)]
+pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let start = Instant::now();
+    let words = match words(args) {
+        Ok(words) => words,
+        Err(message) => {
+            eprintln!("kestrike-inspect: clock-probe: {message}; {USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut reader = match SegmentV2::open(
+        &words.segment,
+        &words.marker,
+        words.scale.1,
+        words.read_attempts,
+        words.bracket_limit_ns,
+    ) {
+        Ok(reader) => reader,
+        Err(error) => {
+            eprintln!(
+                "kestrike-inspect: clock-probe: the reader refuses its construction: {error:?}"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let wait = Wait {
+        ordered: cfg!(target_arch = "x86_64"),
+        opened: reader.inputs().opened,
+        max_uncertainty_ns: words.max_uncertainty_ns,
+        bound: Duration::from_millis(words.wait_ms),
+    };
+    let mut out = io::stdout().lock();
+    // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly.
+    let written = writeln!(
+        out,
+        "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={}",
+        words.segment,
+        words.marker,
+        words.scale.0,
+        words.read_attempts,
+        words.bracket_limit_ns,
+        words.max_uncertainty_ns,
+        words.wait_ms,
+        std::env::consts::ARCH,
+    )
+    .and_then(|()| out.flush())
+    .and_then(|()| {
+        let taken = take(
+            &wait,
+            || reader.read(),
+            || start.elapsed(),
+            std::thread::sleep,
+        );
+        let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
+        out.write_all(lines.as_bytes())
+            .and_then(|()| out.flush())
+            .map(|()| status)
+    });
+    match written {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => {
+            eprintln!("kestrike-inspect: clock-probe: writing the report: {error}");
+            ExitCode::from(2)
+        }
+    }
+}

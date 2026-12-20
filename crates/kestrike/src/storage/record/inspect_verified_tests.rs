@@ -1,7 +1,7 @@
-//! "The command exits 0 when all candidates verify, empty windows included. The process
+//! "The image scan exits 0 when all candidates verify, empty windows included. The process
 //! exits with status 1 when a candidate fails and status 2 for a usage, open, size, read, or write error."
-//! `main` of kestrike-inspect maps `Ok(report) if report.verified()` to exit 0, any other `Ok` to exit 1
-//! and `Err` to exit 2. A library test cannot run `main`, so these tests judge the two library facts that
+//! `scan` of kestrike-inspect maps `Ok(report) if report.verified()` to exit 0, any other `Ok` to exit 1
+//! and `Err` to exit 2. A library test cannot run that function, so these tests judge the two library facts that
 //! match rests on: `Report::verified()` and whether `inspect` returns a report or an error.
 //!
 //! The image is built here with `encode_header`: two units that hold no record magic (zeros, then 0xA5),

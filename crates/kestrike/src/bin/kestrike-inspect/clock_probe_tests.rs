@@ -1,0 +1,216 @@
+//! The word's two decisions, over readings the cases write out and a clock that only the cases move: the lines
+//! `report` prints with the exit status they stand for, and how long `take` goes on reading.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use kestrike::storage::portable::{MarkerRead, Reading, SegmentV2Inputs};
+use kestrike::storage::{Trust, Untrusted};
+
+use crate::clock_probe::{PAUSE, Taken, Wait, report, take};
+
+/// The width the cases give the word, in nanoseconds.
+const WIDTH: u64 = 1_000_000;
+const EARLIEST: u64 = 1_700_000_000_000_000_000;
+
+fn trusted(width: u64) -> Reading {
+    Reading {
+        earliest: EARLIEST,
+        latest: EARLIEST + width,
+        trust: Trust::Trusted,
+    }
+}
+
+fn inputs(snapshot: bool, marker: MarkerRead) -> SegmentV2Inputs {
+    SegmentV2Inputs {
+        opened: true,
+        snapshot,
+        marker,
+    }
+}
+
+/// One reading, taken at the run's start.
+fn once(reading: Reading) -> Taken {
+    Taken {
+        reading,
+        readings: 1,
+        waited: Duration::ZERO,
+    }
+}
+
+const PASSING: SegmentV2Inputs = SegmentV2Inputs {
+    opened: true,
+    snapshot: true,
+    marker: MarkerRead::Equal,
+};
+
+/// A trusted reading exactly as wide as the given width, behind a snapshot and an equal marker, is the one report
+/// that ends 0, and its three lines are exact.
+#[test]
+fn a_trusted_reading_inside_the_width_behind_two_passing_reads_ends_0() {
+    let (lines, status) = report(PASSING, &once(trusted(WIDTH)), WIDTH);
+    assert_eq!(
+        lines,
+        "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+    );
+    assert_eq!(status, 0);
+}
+
+/// A trusted reading one nanosecond wider than the given width ends 1 and prints its bounds as trusted.
+#[test]
+fn a_trusted_reading_wider_than_the_width_ends_1() {
+    let (lines, status) = report(PASSING, &once(trusted(WIDTH + 1)), WIDTH);
+    assert_eq!(
+        lines,
+        "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider readings=1 waited-ms=0\n"
+    );
+    assert_eq!(status, 1);
+}
+
+/// The reading an AArch64 reader gives behind a writer's update, `UnorderedWriter`, ends 1 beside two passing
+/// reads, under its variant name and with no width judged.
+#[test]
+fn an_unordered_writer_s_reading_ends_1_beside_two_passing_reads() {
+    let reading = Reading::untrusted(Untrusted::UnorderedWriter);
+    let (lines, status) = report(PASSING, &once(reading), WIDTH);
+    assert_eq!(
+        lines,
+        "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+    );
+    assert_eq!(status, 1);
+}
+
+/// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
+/// snapshot or the marker device gave no equal marker, and each answer prints its own word.
+#[test]
+fn a_failed_first_or_second_read_ends_1_whatever_the_reading() {
+    for (snapshot, marker, first, second) in [
+        (false, MarkerRead::Unjudged, "unreadable", "unjudged"),
+        (false, MarkerRead::Unreadable, "unreadable", "unreadable"),
+        (true, MarkerRead::Unreadable, "readable", "unreadable"),
+        (true, MarkerRead::Mismatch, "readable", "mismatch"),
+    ] {
+        let (lines, status) = report(inputs(snapshot, marker), &once(trusted(1)), WIDTH);
+        let expected = format!("read=1 {first}\nread=2 {second}\nread=3 trust=trusted ");
+        assert!(lines.starts_with(&expected), "{lines}");
+        assert_eq!(status, 1, "{lines}");
+    }
+}
+
+/// The third line counts the readings and prints the time waited in whole milliseconds.
+#[test]
+fn the_report_prints_the_count_of_readings_and_the_whole_milliseconds_waited() {
+    let taken = Taken {
+        reading: Reading::untrusted(Untrusted::NoWriterUpdate),
+        readings: 7,
+        waited: Duration::from_micros(2_345_999),
+    };
+    let (lines, status) = report(PASSING, &taken, WIDTH);
+    assert!(
+        lines.ends_with(
+            "read=3 trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=7 waited-ms=2345\n"
+        ),
+        "{lines}"
+    );
+    assert_eq!(status, 1);
+}
+
+/// Runs `take` over `script`, one reading a call with the last one repeated, and a clock that only the pauses
+/// move. Returns what `take` returned and each pause it asked for.
+fn taken(wait: Wait, script: &[Reading]) -> (Taken, Vec<Duration>) {
+    let clock = Cell::new(Duration::ZERO);
+    let pauses = RefCell::new(Vec::new());
+    let mut at = 0;
+    let taken = take(
+        &wait,
+        || {
+            let reading = script[at.min(script.len() - 1)];
+            at += 1;
+            reading
+        },
+        || clock.get(),
+        |pause| {
+            clock.set(clock.get() + pause);
+            pauses.borrow_mut().push(pause);
+        },
+    );
+    (taken, pauses.into_inner())
+}
+
+fn waiting(bound: Duration) -> Wait {
+    Wait {
+        ordered: true,
+        opened: true,
+        max_uncertainty_ns: WIDTH,
+        bound,
+    }
+}
+
+/// Inside its bound a wait ends at the first trusted reading no wider than the width: an untrusted reading and a
+/// wider trusted one are each followed by one pause and another reading.
+#[test]
+fn a_wider_trusted_reading_does_not_end_the_wait_and_one_inside_the_width_does() {
+    let script = [
+        Reading::untrusted(Untrusted::NoWriterUpdate),
+        trusted(WIDTH + 1),
+        trusted(WIDTH),
+        Reading::untrusted(Untrusted::Stale),
+    ];
+    let (taken, pauses) = taken(waiting(Duration::from_secs(1)), &script);
+    assert_eq!(
+        taken,
+        Taken {
+            reading: trusted(WIDTH),
+            readings: 3,
+            waited: 2 * PAUSE,
+        }
+    );
+    assert_eq!(pauses, [PAUSE, PAUSE]);
+}
+
+/// A wait with no such reading ends with the reading taken at its bound: the last pause is cut to the time left,
+/// and no reading follows the bound.
+#[test]
+fn a_wait_with_no_passing_reading_ends_with_the_reading_taken_at_its_bound() {
+    let bound = 2 * PAUSE + PAUSE / 2;
+    let script = [Reading::untrusted(Untrusted::NoWriterUpdate)];
+    let (taken, pauses) = taken(waiting(bound), &script);
+    assert_eq!(
+        taken,
+        Taken {
+            reading: script[0],
+            readings: 4,
+            waited: bound,
+        }
+    );
+    assert_eq!(pauses, [PAUSE, PAUSE, PAUSE / 2]);
+}
+
+/// No wait applies on a target whose reader trusts no reading, or where an input did not open: one reading is
+/// taken and no pause, however long the bound, and a passing reading that would follow is never read.
+#[test]
+fn one_reading_is_taken_where_no_wait_applies() {
+    let script = [Reading::untrusted(Untrusted::Missing), trusted(WIDTH)];
+    for (ordered, opened) in [(false, true), (true, false), (false, false)] {
+        let wait = Wait {
+            ordered,
+            opened,
+            ..waiting(Duration::from_secs(3_600))
+        };
+        let (taken, pauses) = taken(wait, &script);
+        assert_eq!(taken, once(script[0]), "ordered {ordered}, opened {opened}");
+        assert_eq!(pauses, [], "ordered {ordered}, opened {opened}");
+    }
+}
+
+/// A bound of zero takes one reading where a wait applies as well.
+#[test]
+fn a_bound_of_zero_takes_one_reading() {
+    let script = [
+        Reading::untrusted(Untrusted::NoWriterUpdate),
+        trusted(WIDTH),
+    ];
+    let (taken, pauses) = taken(waiting(Duration::ZERO), &script);
+    assert_eq!(taken, once(script[0]));
+    assert_eq!(pauses, []);
+}
