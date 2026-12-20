@@ -22,6 +22,10 @@ use kestrike_tools::text::{Text, strip_str};
 
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::{judged, scratch_root};
+// The bound of a child of these cases. The pre-push fixture's one runner of git takes it as its own
+// bound, so the case on real git starts its children and its git under one value.
+#[cfg(target_os = "linux")]
+pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,

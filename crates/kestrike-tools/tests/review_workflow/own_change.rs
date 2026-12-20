@@ -123,17 +123,6 @@ fn committed_body() -> String {
     shell_text(&step.join("\n"))
 }
 
-/// `git_in` runs `git args paths` in `directory` with the history's environment and fails the case
-/// unless it passes. A path goes to git as an `OsStr`, as the file system holds it, so a name
-/// outside UTF-8 reaches git whole.
-fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Path]) {
-    let mut command = repository.command("git");
-    command.current_dir(directory).args(args).args(paths);
-    let output = command.output().expect("git starts");
-    let failure = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?} {paths:?}: {failure}");
-}
-
 /// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
 /// does, in a scratch directory under `root`, and writes an empty file named with the landed
 /// commit's id at the checkout's top, as a head
@@ -162,14 +151,14 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     let repository = &history.repository;
     let checkout = root.join("checkout");
     let (init, remote) = (["init", "-q", "--template="], ["remote", "add", "origin"]);
-    git_in(repository, root, &init, &[&checkout]);
+    repository.run(root, &init, &[&checkout]);
     // The step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
-    git_in(repository, &checkout, &remote, &[&repository.top]);
+    repository.run(&checkout, &remote, &[&repository.top]);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
-    git_in(repository, &checkout, &fetch, &[]);
+    repository.run(&checkout, &fetch, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];
-    git_in(repository, &checkout, &detach, &[]);
+    repository.run(&checkout, &detach, &[]);
     write(&checkout.join(&history.landed), "");
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
@@ -196,20 +185,6 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     Review(scratch)
-}
-
-/// `written` returns the standard output of `git args` in the history as git wrote it, with nothing
-/// trimmed.
-///
-/// # Panics
-///
-/// git does not start, fails, or writes bytes outside UTF-8.
-fn written(repository: &Repository, args: &[&str]) -> String {
-    let output = repository.command("git").args(args).output();
-    let output = output.expect("git starts");
-    let failure = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?}: {failure}");
-    String::from_utf8(output.stdout).expect("git writes UTF-8")
 }
 
 /// The base branch's tip holds the landed commit, so for the head that merged it the merge base is
@@ -262,9 +237,11 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             ("pr.diff", &["diff"][..]),
         ] {
             let diff = [options, &[base.as_str(), head.as_str()]].concat();
+            // The runner returns git's standard output as git wrote it, with nothing trimmed.
+            let written = String::from_utf8(repository.run(&repository.top, &diff, &[]));
             assert_eq!(
                 review.held(file),
-                written(repository, &diff),
+                written.expect("git writes UTF-8"),
                 "{file} for {arm}, against git's diff from the merge base {base}"
             );
         }

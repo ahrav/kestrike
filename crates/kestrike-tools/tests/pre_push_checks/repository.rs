@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::restart::{expect_child, started_again, unclaimed};
+#[cfg(target_os = "linux")]
+use crate::review_workflow::LIMIT;
 use crate::scratch_support::judged;
 
 /// The child uses the environment variable named by `ROLE` to locate and remove the row's start token.
@@ -136,15 +138,33 @@ impl Repository {
         command
     }
 
-    /// `git` runs `git args`, fails the row unless it passes, and returns its trimmed standard output.
+    /// `run` runs `git args paths` in `directory` with the repository's environment alone, fails
+    /// the row unless git passes, and returns git's standard output as git wrote it. A path goes
+    /// to git as an `OsStr`, as the file system holds it, so a name outside UTF-8 reaches git
+    /// whole. It is the fixture's one start of a git that must pass: [`Repository::git`] and the
+    /// cases of other modules call it.
+    ///
+    /// On Linux git runs under the test support's bounded start with [`LIMIT`], the bound of the
+    /// review workflow's children. A git that runs past it is killed with its process group, and
+    /// the panic of that start names the limit and the command with its arguments; a git that
+    /// ends by itself with another status than 0 fails the row by its arguments and its standard
+    /// error. On every other target git runs under no bound.
+    pub fn run(&self, directory: &Path, args: &[&str], paths: &[&Path]) -> Vec<u8> {
+        let mut command = self.command("git");
+        command.current_dir(directory).args(args).args(paths);
+        #[cfg(target_os = "linux")]
+        let output = crate::restart::bounded(command, LIMIT);
+        #[cfg(not(target_os = "linux"))]
+        let output = command.output().expect("git starts");
+        let failure = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?} {paths:?}: {failure}");
+        output.stdout
+    }
+
+    /// `git` runs `git args` in the repository through [`Repository::run`] and returns its trimmed
+    /// standard output.
     pub fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
+        String::from_utf8(self.run(&self.top, args, &[]))
             .expect("git writes UTF-8")
             .trim()
             .to_owned()
