@@ -91,7 +91,7 @@
 //!   row of the checkpoint and for an insert of an earlier suffix. An entry superseded by a fill in its slot alone
 //!   is charged as well: one history holds that charge with the superseding fill standing. Two histories are the
 //!   negative control. A refill, whose record names its incumbent, is charged nothing, and the fill to the capacity
-//!   itself behind it is acknowledged and served. Where no record named the earlier entry and the superseding fill
+//!   itself behind it is acknowledged and served. Where the second suffix named no incumbent and the superseding fill
 //!   stands, the tenure refuses a fill that brings its members alone to the capacity, which is the cost of the
 //!   charge; a sibling with the unit check skipped shows that the next load holds that fill.
 //!   The history of the removal stands for an entry in a row of the checkpoint and for one in an insert of an
@@ -990,7 +990,8 @@ struct Warm {
 }
 
 /// How a warm tenure ended: the outcome of its load; the loss record of its report, whose counts include the
-/// entries the load installed; the units the load's install handed to the tenure's suffix log, read from the warm
+/// entries installed, if the load committed;
+/// the units the load counted for the tenure's suffix log, read from the warm
 /// state's sum behind the load and ahead of the tenure's steps, `None` for a load that staged no warm state; the
 /// keys of the caller's list that the tenure does not serve with the bytes their
 /// fills published; those of them that no lookup found; whether its invalidation and its removal each removed an
@@ -4489,7 +4490,7 @@ fn judge_superseded_charge(tenure: &Tenure, units: u64, which: &str) {
 /// record, the third tenure's, supersedes key 1's entry by key 50's insert: its conversion omits nothing, it
 /// installs 49 entries, and its install hands its log the entry's one unit. The fourth tenure loads the same way
 /// and is handed the same unit. It removes key 50, runs its pool's service, as an owner does between its
-/// operations (without it the removed member's unit has not returned and the wide fill's reservation ends
+/// operations (the wide fill passes the reserve check rather than failing with
 /// `CleanReserve`), and attempts a wide fill of 16 units. The
 /// fill would leave 48 + 16 units in the membership, and the bound charges the superseded entry's unit beside
 /// them, 65 against the capacity of 64: the tenure refuses the fill `History`, with nothing recorded or published
@@ -5039,8 +5040,8 @@ fn standing_superseder() -> Capacity {
 /// unit key 1's entry names, and is handed that entry's one unit. The wide fill would leave 48 + 16 units, the
 /// capacity of 64 itself, and the bound adds the charged unit: the tenure refuses the fill `History` ahead of its
 /// acknowledgement, and the fill's claims return. The entry cap of 82 covers the pool's 64 slots and the pool
-/// holds 17 free units, so no other limit decides. The refusal lasts while the charge does: until the tenure's
-/// own checkpoint is published and a store step or an opening of its suffix reads a record that names it and no
+/// holds 17 free units, so no other limit decides. The charge lasts until the tenure's own checkpoint is
+/// published and a store step or an opening of its suffix updates inheritance from a record that names it and no
 /// foreign suffix, with no checkpoint slot still fenced from the tenure's start, or until the tenure ends. The
 /// fourth tenure loads warm and serves every judged key.
 #[test]
