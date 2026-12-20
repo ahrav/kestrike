@@ -36,6 +36,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const RUSTC: &str = r#"#!/bin/sh
@@ -120,6 +121,30 @@ const PROFDATA: &str = "#!/bin/sh\nfor last; do :; done\n: > \"$last\"\n";
 
 const COV: &str = "#!/bin/sh\necho '{}'\n";
 
+/// The launcher compiles the tools ahead of the first fixture's script, so that compilation falls
+/// outside each case's timeouts.
+///
+/// # Panics
+///
+/// `built` panics if `output()` returns an error or the launcher terminates with anything other than
+/// exit code 2, the usage refusal of `reach-measure`.
+fn built(launcher: &Path) {
+    static BUILT: OnceLock<()> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let output = Command::new("bash")
+            .arg(launcher)
+            .arg("reach-measure")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the launcher starts");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "the launcher's first start ends with the usage refusal of `reach-measure`: {output:?}"
+        );
+    });
+}
+
 struct Host {
     root: PathBuf,
     script: Option<Child>,
@@ -155,6 +180,7 @@ impl Host {
         // checkout, and it is committed, since the script measures no tree with an untracked file.
         let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
         let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        built(&launcher);
         let stand_in = host.root.join("repo/scripts/tool.sh");
         std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
         let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
