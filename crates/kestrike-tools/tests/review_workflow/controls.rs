@@ -1106,13 +1106,31 @@ fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
         "select(.type == \"result\")] | last) as $r",
         "select(.type == \"user\")] | first) as $r",
     )];
-    let rows: [Row; 3] = [
+    let shape: &[(&str, &str)] = &[(
+        r#"(if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.type | type) == "string")) then .[0] else error("no one array of messages") end) as $m"#,
+        r#"(.[0] | if type == "array" then . else [] end) as $m"#,
+    )];
+    let tail: &[(&str, &str)] = &[(
+        "else $m[$answered + 1:] end) as $tail",
+        "else $m end) as $tail",
+    )];
+    let paired: &[(&str, &str)] = &[(
+        "$r.api_error_status == null or $r.api_error_status == $attempt.error_status",
+        "true",
+    )];
+    let class = "`Class of a failed model call` changed";
+    let rows: [Row; 6] = [
         (&[(listing, guarded)], "`Existing review comments` changed"),
         (&[(made, &more)], "`Diff of the reviewed commits` changed"),
-        (result, "`Class of a failed model call` changed"),
+        (result, class),
+        (shape, class),
+        (tail, class),
+        (paired, class),
     ];
     refuses(held_bodies, &rows);
-    failed_class(&Workflow::of(changed(&Workflow::read().text, result)));
+    for accepted in [result, shape, tail, paired] {
+        failed_class(&Workflow::of(changed(&Workflow::read().text, accepted)));
+    }
 }
 
 /// jq diagnostics can quote input values.
@@ -1139,11 +1157,13 @@ fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
             (&[(harmless, "")], FRAMED),
             (&[(file, &token)], FRAMED),
             (&[(" 2>/dev/null) && [ -n", ") && [ -n")], call),
+            (&[("jq -rs '", "jq -r '")], call),
             (&[(" && [ -n \"$line\" ]; then", "; then")], call),
             (&[(locale, &second)], call),
             (&[(locale, &quoted)], call),
             (&[("$r.num_turns | count", "$r.stop_reason | word")], reads),
             (&[("{0,63}", "{0,6300}")], filters),
+            (&[(r#"{0,63}\\z"#, "{0,63}$")], filters),
             (
                 &[("def flag:", "def text: tostring;\n              def flag:")],
                 filters,

@@ -167,6 +167,20 @@ jobs:
       # (`result`, `errors`, message content), so a program reads a usage
       # limit apart from another account or provider error without full output.
       # The step runs only jq on that file, and it fails nothing.
+      #
+      # `execution_file=missing` covers an absent path and a path that fails
+      # `-f`, such as a directory. `execution_file=unreadable` covers a file
+      # that jq fails on, a top level other than an array of objects with a
+      # string `type`, an empty jq output, and a line with a character outside
+      # lower-case letters, digits, `_`, `=` and the space. An empty array
+      # prints `execution_file=read` with each of the five fields `none`.
+      # The jq program requires exactly one JSON document in the file.
+      #
+      # An `api_retry` message followed by an error-free assistant message is
+      # a failure the call recovered from, so jq reads the status and type
+      # fallbacks after the last error-free assistant message. jq uses the
+      # last retry there as the fallback where the result's status is null or
+      # equals the retry's status.
       - name: Class of a failed model call
         if: failure() && steps.review.outcome == 'failure'
         continue-on-error: true
@@ -178,15 +192,18 @@ jobs:
           class=execution_file=missing
           if [ -f "$file" ]; then
             class=execution_file=unreadable
-            if line=$(jq -r '
-              def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}$") then . elif . == null then "none" else "other" end;
+            if line=$(jq -rs '
+              def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}\\z") then . elif . == null then "none" else "other" end;
               def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;
               def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;
               def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;
-              (if type == "array" then . else [] end) as $m
-              | ([$m[] | objects | select(.type == "result")] | last) as $r
-              | ([$m[] | objects | select(.type == "system" and .subtype == "api_retry")] | last) as $retry
-              | ([$m[] | objects | select(.type == "assistant" and .error != null) | .error] | last) as $error
+              (if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.type | type) == "string")) then .[0] else error("no one array of messages") end) as $m
+              | ([$m[] | select(.type == "result")] | last) as $r
+              | ($m | map(.type == "assistant" and .error == null) | rindex(true)) as $answered
+              | (if $answered == null then $m else $m[$answered + 1:] end) as $tail
+              | ([$tail[] | select(.type == "system" and .subtype == "api_retry")] | last) as $attempt
+              | (if $r.api_error_status == null or $r.api_error_status == $attempt.error_status then $attempt else null end) as $retry
+              | ([$tail[] | select(.type == "assistant") | .error] | last) as $error
               | "subtype=\($r.subtype | word) is_error=\($r.is_error | flag) num_turns=\($r.num_turns | count) api_error_status=\(($r.api_error_status // $retry.error_status) | status) error_type=\(($error // $retry.error) | word)"
               ' "$file" 2>/dev/null) && [ -n "$line" ]; then
               class="execution_file=read $line"
