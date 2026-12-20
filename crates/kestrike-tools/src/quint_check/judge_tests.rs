@@ -1695,3 +1695,60 @@ fn a_lasso_is_read_for_a_temporal_property_s_violation_alone() {
         Err(Refused::Mismatch(NO_LASSO.into()))
     );
 }
+
+#[test]
+fn a_state_header_whose_label_is_no_number_is_refused_where_the_labels_go_unread() {
+    let temporal = stray(false);
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    assert_eq!(
+        traced(&temporal, &format!("{FIRST}{second}{COUNTS}")),
+        length(2)
+    );
+    let unnumbered = |label: &str| {
+        Err(Refused::Mismatch(format!(
+            "stray: the violation's trace holds the state header 'State {label}: ', whose label is no \
+             state number"
+        )))
+    };
+    let bad = "State bad: <step>\n/\\ x = 2\n\n";
+    let marker = "State 3: Stuttering\n";
+    let back = "Back to state 1: <step>\n";
+    for states in [
+        format!("{FIRST}{second}{bad}"),
+        format!("{FIRST}{bad}{second}"),
+        format!("{FIRST}{second}State bad: Stuttering\n"),
+        format!("{FIRST}{second}{marker}{bad}"),
+        format!("{FIRST}{second}{bad}{back}"),
+        format!("{FIRST}{second}{back}{bad}"),
+    ] {
+        let judged = traced(&temporal, &format!("{states}{COUNTS}"));
+        assert_eq!(judged, unnumbered("bad"), "{states}");
+    }
+    let third = format!("{FIRST}{second}State 3rd: <step>\n/\\ x = 2\n\n{COUNTS}");
+    assert_eq!(traced(&temporal, &third), unnumbered("3rd"));
+    let under = format!("{FIRST}State 2: <step>\n{bad}{COUNTS}");
+    assert_eq!(traced(&temporal, &under), empty(2));
+    let numbered = format!("{FIRST}{second}{marker}State 4: <step>\n/\\ x = 2\n\n{COUNTS}");
+    let follows = "stray: the trace's state 4 follows the stuttering marker of state 3";
+    assert_eq!(
+        traced(&temporal, &numbered),
+        Err(Refused::Mismatch(follows.into()))
+    );
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let headed = "broken-progress: the violation's trace holds the state header 'State bad: ', whose \
+                  label is no state number";
+    for edge in [format!("{bad}{BACK_EDGE}"), format!("{BACK_EDGE}{bad}")] {
+        assert_eq!(
+            rejudged(row, &log.replace(BACK_EDGE, &edge)),
+            Err(Refused::Mismatch(headed.into())),
+            "{edge}"
+        );
+    }
+    let labelled = "stray: the violation's trace holds 2 states labelled ['1', '2', 'bad'], not \
+                    states 1 to N in order";
+    assert_eq!(
+        traced(&stray(true), &format!("{FIRST}{second}{bad}{COUNTS}")),
+        Err(Refused::Mismatch(labelled.into()))
+    );
+}

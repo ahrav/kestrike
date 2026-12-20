@@ -139,7 +139,7 @@ patterns! {
     SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     SEARCHED = r"\A\n[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states generated)";
+    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states generated|State [^\s:]+: )";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }
@@ -212,6 +212,7 @@ struct Trace<'l> {
     states: BTreeMap<Integer, &'l str>,
     ending: Ending<'l>,
     rising: bool,
+    unnumbered: Option<&'l str>,
 }
 
 fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Refused> {
@@ -267,10 +268,18 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
     }
     let kept = printed.values();
     let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);
+    let numbered = |at: usize| {
+        HEADER
+            .find_at(log, at)
+            .is_some_and(|header| header.start() == at)
+    };
+    let mut labels = LABEL.find_iter(log);
+    let unnumbered = labels.find(|label| !numbered(label.start()));
     Ok(Trace {
         states,
         ending,
         rising,
+        unnumbered: unnumbered.map(|label| label.as_str()),
     })
 }
 
@@ -653,6 +662,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         let states = read.states.len();
         facts.insert("trace", Value::Integer(Integer::from(states)));
         violated(case, log, states, bound)?;
+        if let Some(header) = read.unnumbered {
+            let header = python::repr(&Value::String(header.into()));
+            refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
+        }
         trace = Some(read);
     }
     if f.lasso {
