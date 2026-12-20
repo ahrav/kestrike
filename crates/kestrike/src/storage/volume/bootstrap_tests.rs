@@ -19,7 +19,8 @@ use super::super::placement::NodeMask;
 use super::super::readiness::State;
 use super::super::record::Crc32c;
 use super::super::recovery::{
-    AreaRefusal, FormatId, Layout, MetadataOutcome, Root, Slot, TileRefusal, decode, encode,
+    AreaRefusal, FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, TileRefusal, decode,
+    encode,
 };
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -1730,6 +1731,81 @@ fn a_late_reset_write_from_a_dropped_volume_keeps_the_next_session_above_every_g
     assert_eq!(generations(&store), [Some(dropped), Some(next)]);
     drop(volume);
     assert!(storage_and_open(&arena_maintaining(1, 4096), &store) > next);
+}
+
+/// If a dropped volume's first RESET write lands after its successor formats under a different ID, slot A holds the old ID and slot B retains the successor's ID. The successor stays open. A fresh attach with `Committed(own)`, `Pending(own)`, or `Shared` returns `FormatMismatch` and closes admission without writing.
+#[test]
+fn a_late_format_write_from_a_dropped_volume_leaves_two_format_ids_and_the_attach_after_refuses() {
+    const DROPPED: FormatId = FormatId([0x11; 16]);
+    let labeled = |label: Labeled| crate::storage::ServingAuthority::fixture().labeled(label);
+    let store = media(MEDIA);
+    let (old_arena, old_storage) = (arena(), plain(2));
+    let (disk, old) = over(&store);
+    let mut volume = attach_with(&old_storage, &old_arena, disk, labeled(Labeled::Unlabeled));
+    assert_eq!(run(&mut volume, &old), MetadataOutcome::Unformatted);
+    volume
+        .format_from(|drawn| {
+            *drawn = DROPPED.0;
+            Ok(())
+        })
+        .unwrap();
+    let late = hold_write_at(&mut volume, &old, 0);
+    drop(volume);
+    assert_eq!(
+        generations(&store),
+        [None, None],
+        "premise: the dropped volume's first RESET write is held"
+    );
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach_with(&storage, &arena, disk, labeled(Labeled::Pending(DROPPED)));
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume.format_from(fixture_format).unwrap();
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    let own = volume.format_id().expect("the next attach's format ID");
+    assert_ne!(
+        own, DROPPED,
+        "premise: the next attach formats under its own ID"
+    );
+    old.release(late);
+    old.tick(64);
+    let [Some((first, dropped)), Some((second, kept))] = roots(&store) else {
+        panic!("both slots hold a valid root")
+    };
+    assert_eq!((first, second), (DROPPED, own), "the late write lands on A");
+    assert!(dropped.generation < kept.generation);
+    assert_eq!(kept.generation, volume.session());
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    assert!(!storage.is_closed(), "the successor's admission stays open");
+    assert!(
+        writes(&control).len() == 2,
+        "the successor writes no third root"
+    );
+    drop(volume);
+    let before = store.borrow().clone();
+    for label in [
+        Labeled::Committed(own),
+        Labeled::Pending(own),
+        Labeled::Shared,
+    ] {
+        let (arena, storage) = (arena_maintaining(1, 4096), plain(2));
+        let (disk, control) = over(&store);
+        let mut volume = attach_with(&storage, &arena, disk, labeled(label));
+        assert_eq!(
+            run(&mut volume, &control),
+            MetadataOutcome::FormatMismatch,
+            "{label:?}"
+        );
+        assert!(writes(&control).is_empty(), "{label:?}");
+        assert!(
+            storage.is_closed(),
+            "{label:?}: the refusal closes admission"
+        );
+        assert!(*store.borrow() == before, "{label:?}: the media unchanged");
+    }
 }
 
 /// A held RESET write retains the arena's sole maintenance buffer after the volume drops, so reattaching with that arena returns `MaintenanceShort { buffers: 0, buffer_len: 4096 }` before any device command; attaching with a fresh arena succeeds.
