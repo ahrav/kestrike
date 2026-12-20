@@ -27,6 +27,7 @@ use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 mod pointer;
 mod row;
+mod row_selection;
 mod runner;
 use runner::{Seam, control, document, escaping, planting, refusing, replayed};
 
