@@ -402,6 +402,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
+        // The table's build takes the driver by value and checks it there, so an unwind of that check would drop
+        // the driver in the build's frame with the state emptied, and the release would report no connect. The
+        // check runs here first, through a borrow, while the state still holds the driver: where it unwinds, the
+        // release returns the driver and the caller's stop still runs.
+        if CommandTable::<D>::check_driver(disk, depth).is_err() {
+            return Err(Failed(None));
+        }
         let State::Connected { disk, pair } =
             std::mem::replace(&mut self.state, State::Unconnected(None))
         else {

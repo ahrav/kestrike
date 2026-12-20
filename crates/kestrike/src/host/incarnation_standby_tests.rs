@@ -19,7 +19,7 @@ use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
 use crate::host::wait_tests::keyed;
 use crate::storage::HolderRefusal;
-use crate::storage::gate_fixture::bounds_of;
+use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, bounds_of};
 
 /// C's local record, the named standby's.
 fn c_record() -> LocalRecord {
@@ -1146,4 +1146,55 @@ fn a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still
         (ending.stopped, ran.custody),
         (Stopped::Custody(Ok(())), Some(Handed::Driver))
     );
+}
+
+/// Clears the driver double's plant of a geometry that unwinds when it drops, on return and on unwind.
+struct Unwinding;
+
+impl Drop for Unwinding {
+    fn drop(&mut self) {
+        GEOMETRY_UNWINDS.set(false);
+    }
+}
+
+/// A driver whose geometry unwinds inside the fencer's ready step, behind the connect that attached it, stays
+/// the fencer's: the step checks the driver through a borrow ahead of the table's build, so the unwind leaves
+/// the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the driver, and the
+/// caller's stop runs once with it, under a standby's takeover and under a restart. Without that check the
+/// build drops the driver in its own frame, the fencer releases as unconnected, and no stop runs.
+#[test]
+fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop() {
+    for takeover in [true, false] {
+        let world = match takeover {
+            true => World::standby(),
+            false => World::warm(false),
+        };
+        let link = Link::default();
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            if takeover {
+                let _ = link.inbox.deliver(Inbound::Nominate(witness));
+            }
+        };
+        let _cleared = Unwinding;
+        let role = match takeover {
+            true => nominated(&mut deliver),
+            false => Drive::plain(),
+        };
+        let drive = Drive {
+            connecting: Box::new(|| GEOMETRY_UNWINDS.set(true)),
+            ..role
+        };
+        let ran = incarnation(&world, &link, drive);
+        GEOMETRY_UNWINDS.set(false);
+        let ending = ran.ending.expect("the sequence ended the incarnation");
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver)),
+            "{takeover}: the stop ran once, with the driver"
+        );
+        let stops = ran.events.iter().filter(|event| **event == "stop").count();
+        assert_eq!(stops, 1, "{takeover}: {:?}", ran.events);
+    }
 }

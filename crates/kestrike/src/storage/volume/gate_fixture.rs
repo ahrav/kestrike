@@ -465,6 +465,8 @@ thread_local! {
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+    /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
+    pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
@@ -769,6 +771,9 @@ impl Reserving {
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
+        if GEOMETRY_UNWINDS.get() {
+            std::panic::resume_unwind(Box::new("the driver's geometry unwound"));
+        }
         self.inner.geometry()
     }
 
