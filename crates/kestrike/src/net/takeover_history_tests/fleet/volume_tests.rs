@@ -250,9 +250,10 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     assert_eq!(refused, missing(hosts::CURRENT_TAKEOVER));
     // The witness adds one to no attempt count itself: it takes the bump's and the takeover's records from
     // `flip::bumped` and `flip::taken_over`, which refuse at `ATTEMPTS_MAX`. A report whose bump version carries
-    // `u32::MAX` therefore reads the witness missing where a plain addition overflows. Three clauses miss on it,
-    // the bump's edge, the named target and the takeover's version, so it isolates none: `kept_standby` and
-    // `recut` below isolate the takeover's version.
+    // `u32::MAX` therefore reads the witness missing where a plain addition overflows. Three clauses miss on it:
+    // the bump's edge, the takeover's version and the taking period's row, whose nomination names another target
+    // and whose read is another record. So it isolates none. `kept_standby` and `recut` below alter the takeover's
+    // version and miss by two clauses, that version and the row's write, which stands as the run wrote it.
     let exhausted = altered(&taken, |r| {
         let mut histories = r.evidence.histories.iter_mut();
         let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
