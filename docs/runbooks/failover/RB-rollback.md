@@ -42,7 +42,7 @@ the store holds. A build's write range for the volume record holds every version
 2 to 4: its reconciler
 names the shard on the volume record that a replacement's create makes and on the record of the volume that a flip
 displaces, and a flip writes the record of the spare it activates, which already names the shard, as it read it
-(`Reconciler::create_replacement`, `Reconciler::flip`, `Reconciler::flip_for`). A volume record that names a shard is stored in format 4 and keeps the shard in every
+(`Reconciler::create_replacement`, `Reconciler::flip_to`, `Reconciler::flip_for`). A volume record that names a shard is stored in format 4 and keeps the shard in every
 later write, by every build that reads it. The gate refuses an artifact that reads volume formats 2 to 3 while a
 present build declares writes of format 4. It admits that artifact once every reported build declares writes of 2
 to 3, as a build that reads formats 2 to 4 and names no shard does, and the artifact's decoder then refuses each
