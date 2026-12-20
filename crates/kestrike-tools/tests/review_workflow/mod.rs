@@ -618,7 +618,7 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "54ffdb0b5dd85423a89856e97299952319187d014866145c414c02555af76db7";
+const DIFF_BODY: &str = "6ae7059dc961a60ce2ffc777256fa3f7f57f8d10e88892e45066b09699866d08";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "8ee784155778463b27f05c7b19e131c83a68da2ff3578410cbd7351b190d4341";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "8146cf1a4ed7aca0ec60bd7bd18409cccc7e8c403f96a12f0ceb4b45c8c7af44";
+const PROMPT: &str = "6b8b2910c7bae203ccad6010cb755e5d364646f5a138877e90a29e69d93918d6";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -763,10 +763,11 @@ fn generated_diff(workflow: &Workflow) {
         "the body diffs the merge base against the head: {body}"
     );
     // git shortens a long path in the stat, so the list of the changed files is a diff of its own.
-    let list = r#"git diff --ignore-submodules=none --name-only "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.files""#;
+    // With rename detection that list would hold a renamed file's new name alone.
+    let list = r#"git diff --ignore-submodules=none --name-only --no-renames "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.files""#;
     assert!(
         body.contains(list),
-        "the body lists the name of each changed file whole: {body}"
+        "the body lists every path the diff touches, none shortened: {body}"
     );
     // Without `--` git refuses a revision that is also the name of a file in the checkout, and the
     // step would end with no diff.
@@ -786,6 +787,19 @@ fn generated_diff(workflow: &Workflow) {
             "the prompt names {file}"
         );
     }
+    // The prompt names the list as the list and says how a renamed file and a quoted name stand in it.
+    let listed = format!(
+        "`{RUNNER_TEMP}/review/pr.files` lists every path the diff touches, one on each line and none \
+         shortened: a renamed file stands under both of its names, and a name with a byte outside \
+         ASCII, a control character, a double quote or a backslash stands in git's quoted form, as \
+         in the diff's headers. `{RUNNER_TEMP}/review/pr.diffstat` holds the diff's stat, which \
+         shortens a long path."
+    );
+    assert!(
+        workflow.prompt.contains(&listed),
+        "the prompt names pr.files as the list of the diff's paths and the stat as a stat: {}",
+        workflow.prompt
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -844,7 +858,15 @@ fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
         vec!["fetch", "--depth=1", "origin", merge_base],
         vec!["rev-parse", "--git-path", "info"],
         vec!["diff", OVERRIDE, "--stat", merge_base, head, "--"],
-        vec!["diff", OVERRIDE, "--name-only", merge_base, head, "--"],
+        vec![
+            "diff",
+            OVERRIDE,
+            "--name-only",
+            "--no-renames",
+            merge_base,
+            head,
+            "--",
+        ],
         vec!["diff", OVERRIDE, merge_base, head, "--"],
     ];
     calls
@@ -982,21 +1004,14 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
 
     let diff = r#"git diff --ignore-submodules=none "$merge_base" "$HEAD_SHA" -- > "#;
     let quoting = format!("# {diff}/dev/null\n{body}");
-    let live = quoting.split('\n').filter(|line| line.starts_with(diff));
-    assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
-    let made: Vec<String> = quoting
-        .split('\n')
-        .map(|line| match line.strip_prefix(diff) {
-            Some(rest) => {
-                format!(r#"git diff --ignore-submodules=none "$base_tip" "$HEAD_SHA" -- > {rest}"#)
-            }
-            None => line.to_owned(),
-        })
-        .collect();
-    let (other, transcript) = fetch(&made.join("\n"), token);
+    let made = rewritten(&quoting, diff, |line| {
+        line.replacen("$merge_base", "$base_tip", 1)
+    });
+    let (other, transcript) = fetch(&made, token);
     assert_eq!(other.code, Some(0), "{}", other.stderr);
     let mut moved = expected;
-    moved[4][2] = BASE_TIP.to_owned();
+    let last = moved.len() - 1;
+    moved[last] = diff_calls(BASE_TIP, HEAD_SHA).swap_remove(last);
     assert_eq!(
         recorded(&transcript.complete()),
         moved,
@@ -1694,17 +1709,19 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
-    // It can refuse a line at the head for the same cause, a file can have no line at the head, and
-    // a file can have no line that takes an anchor: each refusal has a stated place for its finding.
+    // It can refuse a line at the head for the same cause, and a file can have no line at the head.
+    // Each refusal has one stated place for its finding, and the summary takes a finding whose
+    // fallback anchor is refused as well, so no finding waits on a line that takes an anchor.
     let refused = [
         "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
          that exists at the head commit and names the deleted line.",
         "Where an anchor on a line that exists at the head commit is refused, the finding takes the \
-         same fallback: it anchors to the nearest line of the same file that takes an anchor and \
-         names its own line.",
-        "Where the file has no line at the head commit, as a deleted file has none, the finding \
-         goes into the summary of step 5 with the file and the deleted line, and so does a finding \
-         for which no line of its file takes an anchor, with the file and its own line.",
+         same fallback: it anchors to the nearest changed line of the same file and names its own \
+         line.",
+        "Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted \
+         file has none, the finding goes into the summary of step 5 with the file and the deleted \
+         line, and so does a finding whose fallback anchor is refused too, with the file and its \
+         own line.",
     ];
     let rule = refused.join(" ");
     assert!(workflow.prompt.contains(&rule), "{}", workflow.prompt);
