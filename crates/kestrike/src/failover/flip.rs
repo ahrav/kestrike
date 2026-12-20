@@ -28,8 +28,8 @@
 //! HOLD-UNDER-NAMED-SHARD: a volume has one owner, so [`volume_state`] refuses a volume record that names another
 //! shard than the shard record's (`reconcile::foreign`), in every state and whether or not the shard record names
 //! the volume. These judge a holder's volume by `volume_state`: the owner's poll, the spare and fresh checks, step
-//! 1 of the restart, the takeover and the single-reach sequences, and the host's role read.
-//! So none of them starts or goes on over a volume that another shard's record
+//! 1 of the restart, the takeover and the single-reach sequences, the host's role read and the standby writes of
+//! [`reconcile`](super::reconcile). So none of them starts or goes on over a volume that another shard's record
 //! owns, whatever write left the shard record naming it. A record that names no shard passes: a shard's first
 //! volume names none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`), so a name that lands
 //! on a record during a tenure refuses at the owner's next poll that reads both records.

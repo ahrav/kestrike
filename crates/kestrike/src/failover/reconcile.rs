@@ -263,6 +263,10 @@
 //!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
 //!   under that shard alone.
 //!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME).
+//!   The gated standby writes judge the active volume they are given by `flip::volume_state`, which refuses a
+//!   record that names another shard (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)): `serving` is
+//!   false for such a volume, so [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`]
+//!   refuse it before their write.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -295,7 +299,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::flip::{flipped, follows};
+use crate::failover::flip::{flipped, follows, volume_state};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
     CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, SettleError,
@@ -1186,8 +1190,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] when the shard record fails STANDBY-TENURE, when the
-    /// volume record fails the `serving` check, which requires a provisioned, unmodified fresh or active volume with
-    /// the owner's pair recorded and coverage page 0 fenced in the shard record's generation, when `host`'s live entry
+    /// volume record fails the `serving` check, which requires a provisioned, unmodified fresh or active volume whose
+    /// record names no other shard, with the owner's pair recorded and coverage page 0 fenced in the shard record's
+    /// generation, when `host`'s live entry
     /// differs in era or instance or binds none, when a retry's record fails `bindings_hold` or its live entry does
     /// not read [`Attach::Live`], or when a
     /// new attach does not read [`Attach::Open`], at the first check `Closed::of` names: `host` holds an ended entry
@@ -3255,8 +3260,9 @@ pub(crate) fn binding_refusal(
 }
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for
-/// `host` with no further read: STANDBY-TENURE, and a reservable volume record that holds the owner's pair. When
-/// this is false, `enroll_standby` over the same two records refuses [`StandbyRefusal::Tenure`], or
+/// `host` with no further read: STANDBY-TENURE, and a reservable volume record that names no other shard and holds
+/// the owner's pair ([`owner_recorded`]). When this is false, `enroll_standby` over the same two records refuses
+/// [`StandbyRefusal::Tenure`], or
 /// [`StandbyRefusal::SingleReach`] for a record of `Instance` or `Attached` reach, after its volume read and its
 /// shard read, before `persist`. When it is true, the fence of coverage page 0 decides.
 pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, host: Host) -> bool {
@@ -3328,10 +3334,13 @@ pub(crate) fn unused(held: &VolumeRecord, host: Host) -> bool {
     provisioned(held) && held.state == VolumeState::Fresh && held.attached_once(host)
 }
 
-/// The part of `serving` the two records decide: a reservable volume record that holds a pair of the tenure's
-/// owner, on a live attach or an ended entry.
+/// The part of `serving` the two records decide: the volume is the tenure's active volume by [`volume_state`],
+/// which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)),
+/// and its record is reservable and holds a pair of the tenure's owner, on a live attach or an ended entry.
 fn owner_recorded(held: &VolumeRecord, tenure: &ShardRecord) -> bool {
-    reservable(held) && held.records_pair_of(tenure.owner)
+    volume_state(tenure, held) == Ok(VolumeState::Active)
+        && reservable(held)
+        && held.records_pair_of(tenure.owner)
 }
 
 /// Whether `held` passes [`owner_recorded`] and page 0's fence supplies activation evidence: its high word matches
