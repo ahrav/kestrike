@@ -2140,7 +2140,9 @@ fn quiet_reads_the_delay_s_record_of_the_directory_it_took_where_the_path_names_
         (0, format!("\nQUIET {line}\n")),
         "quiet waits for the end and the latency of the record in the directory it took"
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    // The directory that took the path holds the delay's record the case put there and no entry of `quiet`.
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(dir).expect("quiet left no entry in the directory that took the path");
     std::fs::rename(&moved, dir).unwrap();
 }
 
@@ -3103,7 +3105,8 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 #[test]
 fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
     // The wire's own wait of 5 s holds both acts. A wait of 1 s ends the get as the wire ends an act past its
-    // wait, and the fill behind it ends on the owner's answer that the upload did not publish, ahead of any wait.
+    // wait. The fill behind it ends on the owner's answer that the upload did not publish, ahead of any wait,
+    // or in a rare run at that wait with the wire's error for an upload whose outcome it does not know.
     for wait_us in [None, Some(1_000_000)] {
         let given = late(TIMEOUT_US);
         let cycle = Cycle::new();
@@ -3782,7 +3785,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
     // so it does behind a start whose armed record names another instant. Behind `late` too, a refill that
     // the connection fails ends the pass, and its record counts no refill; and so does a refill answered
     // under another session, whatever the answer reads. A round under the delay that reads a hit with other
-    // bytes ends there with exit 1 at its own step and names the key; the tolerant run is its counterpart.
+    // bytes ends there with exit 0 at its own step and names the key; the tolerant run is its counterpart.
     let words = [Replied::Refused, Replied::Error];
     let exchanged = [Replied::Error, Replied::Refused];
     let runs = [
@@ -4952,7 +4955,7 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
     };
     let exit = reusing(exercise, own_euid(), swapping, &mut clock_us);
     let stray = dir.join(&name).exists();
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir(dir).expect("reuse left no entry in the directory that took the path");
     std::fs::rename(&moved, dir).unwrap();
     (exit, stray, dir.join(&name).exists())
 }
