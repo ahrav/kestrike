@@ -816,7 +816,10 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// recorded rows hold the manifest as it stood at their recording: they replay none of these
 /// profiles, whose own evidence is the hardware lane's comparison of the registry's rows with the
 /// profiles' cases. A profile enters this list with the change that adds it to the manifest, and
-/// leaves it when the rows are recorded again over a manifest that holds it.
+/// leaves it when the rows are recorded again over a manifest that holds it. One recorded value
+/// follows the committed manifest and not the recorded one: the receipt's `manifest_sha256` in the
+/// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
+/// file. The change that adds a profile here also writes that file's SHA-256 there.
 const ADDED_SINCE_THE_RECORDING: [&str; 1] = ["ena-failed-start"];
 
 /// `manifest` with the lines of the profile `id` taken out: the line that opens it at the profiles'
@@ -824,7 +827,8 @@ const ADDED_SINCE_THE_RECORDING: [&str; 1] = ["ena-failed-start"];
 ///
 /// # Panics
 ///
-/// Where `manifest` holds no such profile, or holds it twice, or the profile is not closed.
+/// Where `manifest` holds no such profile, or holds it twice, or no line `    }},` follows the line
+/// that opens it.
 fn without_profile(manifest: &str, id: &str) -> String {
     let opening = format!("    \"{id}\": {{");
     let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
@@ -853,9 +857,26 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
          scripts/hit-gate.py, with the changed manifest committed on top. The recorded rows replay \
          none of the listed profiles"
     );
+    let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
+    // The lines taken out end at a line's spelling, so the profiles' names are held as well: a
+    // profile that the list does not name fails here though the cut above took its lines too.
+    let names = |document: &Value| -> Vec<String> {
+        let profiles = members(at(members(document), "profiles"));
+        profiles.iter().map(|(name, _)| name.to_string()).collect()
+    };
+    let kept: Vec<String> = names(&manifest)
+        .into_iter()
+        .filter(|name| !ADDED_SINCE_THE_RECORDING.contains(&name.as_str()))
+        .collect();
+    let recording = json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
+    assert_eq!(
+        kept,
+        names(&recording),
+        "the committed profiles, less those of ADDED_SINCE_THE_RECORDING, are the recorded \
+         profiles in order"
+    );
     let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
-    let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     let qualification = members(at(members(&manifest), "qualification"));
     let obligation = at(members(at(qualification, "preservation")), "obligation");
     for path in [catalog.0.join("catalog.json"), top().join(OBLIGATIONS)] {

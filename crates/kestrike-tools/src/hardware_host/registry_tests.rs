@@ -7,8 +7,10 @@
 //! decides in the same change and names them there with its reason; the repository's history keeps
 //! the rows.
 //!
-//! One case lays nothing: it holds [`registry_rows`] to the checkout's own registry and manifest,
-//! so a hardware-privileged row that no profile names fails here, ahead of a device.
+//! The case `the_committed_profiles_name_exactly_the_committed_hardware_rows` reads no recorded row
+//! and lays no scratch checkout: it holds [`registry_rows`] to the checkout's own registry and
+//! manifest, so a registry row of cfg `ordinary`, target `kestrike` and class `hardware-privileged`
+//! that no profile names fails here, ahead of a device.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -584,12 +586,13 @@ fn without(profiles: &Value, dropped: &str) -> Value {
 
 /// The checkout's own registry and manifest name the same hardware cases. The lane's run and its
 /// judge make the comparison of [`registry_rows`] over the whole manifest, behind the manifest's own
-/// check and ahead of any case or receipt, so a hardware-privileged row of
-/// `scripts/test-registry.json` that no profile of `scripts/hardware-profiles.json` names as a case,
-/// or a case with no row, refuses every profile, whichever one the run or the judgment names. This
-/// case makes that comparison over the committed files, where the other cases lay fixtures. Its
-/// control takes one case out of the committed profiles, which leaves that case's row with no
-/// profile, and the comparison refuses with the case's id.
+/// check and ahead of any case or receipt, so a row of `scripts/test-registry.json` of cfg
+/// `ordinary`, target `kestrike` and class `hardware-privileged` that no profile of
+/// `scripts/hardware-profiles.json` names as a case, or a case with no such row, refuses every
+/// profile, whichever one the run or the judgment names. This case makes that comparison over the
+/// committed files, where the recorded-row cases lay fixtures. Its control takes one case out of the
+/// committed profiles, which leaves that case's row with no profile, and the comparison refuses with
+/// the case's id.
 #[test]
 fn the_committed_profiles_name_exactly_the_committed_hardware_rows() {
     let top = crate::hit_gate::test_support::top();

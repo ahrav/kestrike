@@ -21,17 +21,21 @@
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
 //! the custody it ends. Three more single-host tests fail a start on the
-//! device and require what the failed start leaves: a start whose view
-//! refuses and one whose port's attach refuses each end with their typed
-//! error and a complete release, and a start whose caller's check unwinds
-//! leaves the port unclosed; each test process must then exit with status
-//! 0, since the driver closes every bound device at the exit. The recovery
-//! test resets the device and runs only with `KESTRIKE_ALLOW_RESET=1`,
-//! under separate approval.
+//! device and require what the failed start leaves. A start whose view
+//! refuses ends with its typed error and a complete release, which closes
+//! the port ahead of the case's pass line. A start whose port's attach
+//! refuses ends with its typed error and a complete release that holds no
+//! port's close, so the driver closes the function the environment probed
+//! at the process's exit. A start whose caller's check unwinds runs no
+//! release and leaves the port unclosed, which the driver closes at the
+//! exit as well. Each test process must then exit with status 0. The
+//! recovery test resets the device and runs only with
+//! `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -155,8 +159,10 @@ fn object(n: usize) -> Vec<u8> {
 /// `KESTRIKE_MAPPINGS` names, with that directory's lock. Only root or the
 /// running user may write the state directory and each of its ancestors,
 /// the rule the binder holds the directory to before it writes the record,
-/// so no other user can replace the record or the lock's entry. The check
-/// rules out other writers; it proves nothing of the record's contents.
+/// so no other user can replace the record's entry or the lock's. The file
+/// itself is read through [`locked`], which admits it only where no other
+/// user can write it. Neither check proves anything of the record's
+/// contents.
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
@@ -195,6 +201,12 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 /// state path with either the stand-in directory or a symlink to it. The
 /// process retains the directory lock only after a successful read.
 ///
+/// The read admits the file it opened only where root or the running user
+/// owns it and it holds no write bit for its group or for others, the rule
+/// the hosted start holds the same file to: the record chooses the
+/// functions the environment probes as root, so its bytes are ones no
+/// other user could have written in place.
+///
 /// The lock is the process's from here on. A case that unwinds, or whose
 /// release held, leaves the device with this process, and the bring-up has
 /// its caller keep the lock for the life of the process then; a hardware
@@ -206,7 +218,10 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     );
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
     ahead_of_the_read();
-    let mappings = lock.mappings().unwrap();
+    let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
+    let mappings = lock
+        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
 
@@ -299,6 +314,47 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
         Ok(()),
         "the directory's lock has no holder behind the failed read"
     );
+}
+
+/// The hardware cases' record is a file no other user can write: in a
+/// state directory that passes the directory's rule, a `mappings` file with
+/// a write bit for its group or for others is refused and leaves the
+/// directory's lock with no holder, and the same file without the bit
+/// reads back. A fixture that read the file under no rule of owner and
+/// mode would return the record in both refused rows.
+#[test]
+fn the_fixture_refuses_a_mappings_file_another_user_can_write() {
+    use crate::bind::mappings_tests::sample;
+    use std::os::unix::fs::PermissionsExt;
+    let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let file = state.join("mappings");
+    let record = sample(None);
+    record.write(&file).unwrap();
+    let mode = |bits| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    let live = crate::bind::fixture::Live::enter();
+    let refused = [0o620, 0o602].map(|bits| {
+        mode(bits);
+        let read = std::panic::catch_unwind(|| locked(&file, || {}).0);
+        (bits, read, OwnerLock::acquire(&state).map(drop))
+    });
+    drop(live);
+    mode(0o600);
+    let private = locked(&file, || {}).0;
+    std::fs::remove_dir_all(&state).unwrap();
+    for (bits, read, second) in refused {
+        assert!(
+            read.is_err(),
+            "a record of mode {bits:o} was read: {read:?}"
+        );
+        assert_eq!(
+            second.map_err(|error| error.kind()),
+            Ok(()),
+            "mode {bits:o}: the directory's lock has no holder behind the refused read"
+        );
+    }
+    assert_eq!(private, record, "the record reads back at mode 600");
 }
 
 /// Three distinct valid `mappings` records tell the fixture's read apart.
@@ -750,10 +806,7 @@ fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
     };
     let Ended { body, release } = started(&refused, &mappings, lock, &mut ());
     let error = body.expect_err("the view refuses a reserve of every receive buffer");
-    assert!(
-        matches!(error, StartError::View(PacketPoolError::Reserve)),
-        "{error:?}"
-    );
+    assert_eq!(error, StartError::View(PacketPoolError::Reserve));
     let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
     assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
     eprintln!("observe: failed-start view release {:?}", report.stages);
@@ -779,8 +832,7 @@ impl CallerStage<TestPlatform> for Probed<'_> {
         if unsafe { spdk_sys::rte_eth_dev_get_port_by_name(name.as_ptr(), &mut id) } != 0 {
             return Ok(());
         }
-        // SAFETY: the info structure is plain data the call fills; all zeroes is a valid start.
-        let mut info: spdk_sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
+        let mut info = spdk_sys::rte_eth_dev_info::default();
         let mut mac = spdk_sys::rte_ether_addr::default();
         // SAFETY: `id` names a port, and `info` and `mac` are writable.
         let read = unsafe {
@@ -814,16 +866,20 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 
 /// A start whose port's attach refuses, on the device: the inventory names
 /// a MAC that is not the device's, so the port's qualification refuses it.
-/// The port gives one error for every identity it refuses, a function with
-/// no port and another driver's port among them, so the case first holds
-/// the premise: ahead of the port's attach, in this process, the recorded
-/// function is an ENA port whose MAC is the one the inventory recorded. The
-/// one bit the case then changes in the inventory's MAC is therefore what
-/// the port refuses.
+/// The case saves the MAC the inventory recorded, changes one bit of it in
+/// a copy of the record and starts from the copy. The port gives one error
+/// for every identity it refuses, a function with no port and another
+/// driver's port among them, so the case also holds a premise: its stage
+/// reads, ahead of the port's attach and in this process, the driver and
+/// the MAC of the port at the recorded function, and once the start has
+/// returned the case requires an ENA port with the saved MAC before it
+/// accepts the refusal. The changed bit is therefore what the port refused.
 /// The start gets the altered record with the lock it was read under: the
-/// case writes it into a private directory and reads it back through that
-/// directory's lock. The host's own record is not rewritten, and its lock
-/// stays with the process.
+/// case writes it into a private directory below the crate's checked
+/// scratch base, reads it back through that directory's lock, and removes
+/// the directory once the release has reported, so the lock's entry stands
+/// for as long as the start holds the lock. The host's own record is not
+/// rewritten, and its lock stays with the process.
 /// The start ends with the port's typed error and a complete release, and
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
@@ -835,10 +891,10 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
     let eni = altered.eni.as_mut().expect("the inventory records an ENI");
     let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
     eni.eni.mac[5] ^= 1;
-    let fixture = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let base = crate::bind::fixture::temp_base();
+    let fixture = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
     altered.write(&fixture.join("mappings")).unwrap();
     let (mappings, lock) = locked(&fixture.join("mappings"), || {});
-    std::fs::remove_dir_all(&fixture).unwrap();
     assert_eq!(mappings, altered, "the altered record reads back");
     let mut caller = Probed {
         bdf: &bdf,
@@ -848,14 +904,14 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
     assert_eq!(
         caller.seen,
         Some((c"net_ena".to_owned(), recorded)),
-        "ahead of the port's attach, {bdf} is an ENA port with the inventory's MAC"
+        "ahead of the port's attach, {bdf} is an ENA port with the inventory's MAC; the start \
+         ended {body:?}"
     );
     eprintln!("observe: failed-start port-attach premise held: an ENA port with the recorded MAC");
     let error = body.expect_err("the port refuses a MAC that is not its own");
-    let identity = DataplaneError::Port(PortError::Identity);
-    assert!(
-        matches!(&error, StartError::PortAttach(refusal) if *refusal == identity),
-        "{error:?}"
+    assert_eq!(
+        error,
+        StartError::PortAttach(DataplaneError::Port(PortError::Identity))
     );
     let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
     let stages = [
@@ -866,6 +922,7 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         ReleaseStage::ArenaRelease,
     ];
     assert_eq!(report.stages, stages);
+    std::fs::remove_dir_all(&fixture).unwrap();
     eprintln!(
         "observe: failed-start port-attach release {:?}",
         report.stages
@@ -916,10 +973,11 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// bound device through the driver's close, which reads each configured
 /// queue's slot. This is the case that reaches the driver's two null guards
 /// at the exit: on a native install without them the process faults there,
-/// behind this case's own pass line, so the run's verdict is the test
-/// binary's exit status. The case's entry in the hardware manifest holds
-/// that status: the lane fails a case whose process ends with any status
-/// but 0, and its judge refuses a receipt that records one.
+/// behind this case's own pass line, so the pass line alone is no verdict.
+/// The hardware lane and its judge credit the case only where its process
+/// ends with status 0, beside one passed test, no descendant left running
+/// and the witnesses that the case's entry in the hardware manifest
+/// declares.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
