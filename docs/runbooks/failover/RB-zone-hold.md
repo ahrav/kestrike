@@ -83,14 +83,15 @@ hold.
   The record gives its time, names each of the two different persons with the role held then, and identifies
   the execution and the hold that run recorded as relied on (zone and directory `version` at that read).
   Both record that the run will not go on, that no step of it is in flight and that nothing it started still
-  awaits its required verification. Name the run's last record, which both read, and what the run last issued;
-  cite the record or reading made after that last record that showed the outcome of that operation at
-  abandonment, with no step in flight and no required verification still due for work the run started.
-  A passed review interval, the run's silence, a true hold sample or a bare assertion by both persons does
-  not by itself show this. Without such a record or reading, record no abandonment: the hold stays set and the
-  question goes to this runbook's escalation owner, who decides nothing new. A run
-  so recorded goes on no further: work taken up again is a new run, which reads the hold under the lock by this
-  Action. A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
+  awaits its required verification.
+  Name the run's last record, which both read, or what the run last issued; cite the record or reading made
+  after it that showed, at abandonment, the outcome of any operation so named, no step in flight and no
+  required verification still due for work the run started. A passed review interval, the run's silence, a
+  true hold sample or a bare assertion by both persons does not by itself show this. Without such a record or
+  reading, record no abandonment: the hold stays set and the question goes to this runbook's escalation owner,
+  who decides nothing new. A run recorded as abandoned goes on no further: work taken up again is a new run,
+  which reads the hold under the lock by this Action.
+  A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
   records end a claim. Where Evidence since the change that set the hold cannot be read, or a record leaves it
   unknown whether a run relies on the hold or has recorded one of the three, the hold stays set. A review's
@@ -113,9 +114,10 @@ hold.
   another run set since.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
   clear comes first: the hold stays set while that read finds a run that has recorded neither completion nor
-  rollback, nor its abandonment. A restore that writes `false` over a set that the reads do not rule out as
-  admitted is a clear as well, and the same read comes first: while it finds such a run, or cannot show that
-  there is none, instead write the previous content with `zone_hold` `true` at a version above both and stop.
+  rollback, nor its abandonment.
+  A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
+  clear as well, and the same read comes first: while it finds such a run, or cannot show that there is none,
+  instead write the previous content with `zone_hold` `true` at a version above both and stop.
   A run that relies on an inherited hold records its rollback as its end, in its Evidence under this step.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document

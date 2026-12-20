@@ -240,12 +240,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   - `RetirementRequested`: [RB-retirement](RB-retirement.md).
   - `Unobserved`: the tick did not read the shard's records, so the row shows neither a loss nor a receipt of
     the shard, and step 2 has not passed for it. With `source` `Store`, open the store guide at its row
-    `store-unread` ([RB-route-store](RB-route-store.md)). With `source` `Directory` or `Succession`, the loop
-    admitted no directory file: open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
+    `store-unread` ([RB-route-store](RB-route-store.md)).
+    With `source` `Directory` or `Succession`, the loop admitted no directory file: open
+    [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
     where the refused file is step 1's own edit, [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag)
-    restores the content from before that edit, in which `zone_hold` reads as it did before step 1 set it. So a
-    repaired file can leave the hold cleared, and while a file is refused the document reports the hold of the
-    directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`). After the repair read
+    restores the content from before that edit, in which `zone_hold` reads as it did before step 1 set it, or
+    keeps the hold set where the read that its Rollback asks ahead of a restore that writes `false` requires
+    it. So a repaired file can leave the hold cleared, and while a file is refused the document reports the
+    hold of the directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`).
+    After the repair read
     `holds.operator`: where it reads false, set the hold again by step 1 and wait until it reads true. Only
     then run step 2 again on a tick that read the shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
