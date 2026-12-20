@@ -836,6 +836,32 @@ impl Timer for Signalled {
     }
 }
 
+/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. At the clock's own reading, which an idle sleep of zero asks for, and at a time behind it, the call returns without parking, over a timer whose wait fails the case. A time ahead of the clock still parks: over a clock that reads zero and a wait that returns at a signal alone, an idle to the clock's reading parks nothing and an idle one microsecond ahead parks until the close signals it.
+#[test]
+fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
+    let lock = Shared::new(Table::new(1, LIMITS), NoPark(Monotonic::start()));
+    lock.idle(lock.now_us());
+    lock.idle(0);
+    let hand = Arc::new(Hand::default());
+    let table = Table::new(1, LIMITS);
+    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+    lock.idle(0);
+    let parked = || hand.parked.load(Ordering::SeqCst);
+    assert_eq!(parked(), 0, "a time at the clock's reading parks nothing");
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(1))
+    };
+    let began = Instant::now();
+    while parked() == 0 {
+        assert!(began.elapsed() < PROMPT, "a time ahead of the clock parks");
+        thread::yield_now();
+    }
+    lock.close();
+    polling.join().expect("the close wakes the parked idle");
+    assert_eq!(parked(), 1);
+}
+
 /// The waiters of one case's ticket, three of them, and what each read once it returned: its request's outcome, or `None` for `Gone`.
 const WAITERS: usize = 3;
 type Parked = (mpsc::Receiver<Option<Outcome>>, Vec<JoinHandle<()>>);

@@ -339,10 +339,10 @@ impl<T: Timer> Shared<T> {
         returned
     }
 
-    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, else at a signal or at `until_us` on the timer's clock, whichever comes first.
+    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, and where `until_us` is not ahead of the timer's clock, with no timed wait; else at a signal or at `until_us` on that clock, whichever comes first. A polling thread whose idle sleep is zero asks for a time at its turn's own reading, so it turns again with no wait and no system call for one.
     pub(crate) fn idle(&self, until_us: u64) {
         let table = self.lock();
-        if !table.waiting() {
+        if !table.waiting() && until_us > self.timer.now_us() {
             drop(self.timer.wait(table, &self.polling, until_us));
         }
     }
