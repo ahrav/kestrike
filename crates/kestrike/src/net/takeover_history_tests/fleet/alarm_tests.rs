@@ -974,6 +974,45 @@ fn each_loss_scenario_states_shard_silent_exactly_where_a_silent_run_reaches_the
     assert_eq!(ran, 13);
 }
 
+/// The counter of the silent-run check over built series ([`silent_runs`]): seven statuses of one writer, each with
+/// one part of one zone that counts one silent shard and holds that shard's row. With the sixth in warm-up the
+/// zone's count and the shard's row each read six in a row, since a warm-up status neither counts nor ends a run.
+/// With the sixth quiet they read five.
+#[test]
+fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends_it() {
+    use crate::failover::report::status::{CLASSES, Class, ZonePart, tests as status};
+    let silent = CLASSES.iter().position(|class| *class == Class::Silent);
+    let silent = silent.expect("the table lists the silent class");
+    let part = || {
+        let mut part = status::sample(1, 4);
+        part.rows.retain(|row| row.class == Class::Silent);
+        part.classes = [0; CLASSES.len()];
+        part.classes[silent] = 1;
+        part
+    };
+    let (zone, shard) = (part().zone, part().rows[0].shard);
+    let runs = |sixth: &dyn Fn(&mut ZonePart)| {
+        let mut writer = status::writer();
+        let mut log = AlarmLog::default();
+        for at in 0..7u64 {
+            let mut part = part();
+            if at == 5 {
+                sixth(&mut part);
+            }
+            let (stamp, elapsed) = (1_750_000_000_000_000 + at, at * 1_000_000);
+            let sealed = writer.seal(&[part], stamp, elapsed);
+            log.receive(Source::Status, at, &sealed.expect("a sealed status"));
+        }
+        silent_runs(&log, (zone, shard))
+    };
+    assert_eq!(runs(&|part| part.flags.warm_up = true), (6, 6));
+    let quiet = |part: &mut ZonePart| {
+        part.classes[silent] = 0;
+        part.rows.clear();
+    };
+    assert_eq!(runs(&quiet), (5, 5));
+}
+
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
 /// zone loop with its tag altered, the loop refuses it and counts the refused tag, and H2's next report reaches it
 /// intact. The scenario's witness needs both halves: the altered report put before the loop, which the host log
