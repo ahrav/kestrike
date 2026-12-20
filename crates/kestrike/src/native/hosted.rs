@@ -431,6 +431,11 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            // A word of the step that stands where a value belongs is a value left out. Read as the value, it would move every later word by one, and the refusal would name a later word the line gave rightly.
+            if value.to_str().is_some_and(|value| known.contains(&value)) {
+                let word = value.display();
+                return Err(format!("{name} takes a value, not the word {word}"));
+            }
             options.push((name, value));
         }
         let rest = None;
@@ -466,14 +471,11 @@ impl Words {
         Self::value(name, self.one(name)?, read)
     }
 
-    /// Every value of `name`, each read by `read`; at least one.
+    /// Every value of `name`, each read by `read`. A start's line holds at
+    /// least one, which [`parse`] refuses a line without.
     fn each<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
         let values = self.all(name).map(|value| Self::value(name, value, &read));
-        let values = values.collect::<Result<Vec<T>, String>>()?;
-        if values.is_empty() {
-            return Err(format!("{name} is required"));
-        }
-        Ok(values)
+        values.collect()
     }
 
     /// `value` of the word `name`, read by `read`, or the refusal that names both.
@@ -509,8 +511,9 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step
-/// or outside its grammar, as a sentence for the program's error stream.
+/// The first word that is no step, repeated, unknown to its step, given
+/// where a value belongs or outside its grammar, or every word a start's
+/// line lacks, as a sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -519,6 +522,16 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
+        }
+        // A start takes each of its words, so one refusal names every word the line lacks, in the usage line's order.
+        let given = |word: &&str| words.all(word).next().is_some();
+        let absent: Vec<&str> = START_WORDS
+            .into_iter()
+            .filter(|word| !given(word))
+            .collect();
+        if !absent.is_empty() {
+            let verb = if absent.len() == 1 { "is" } else { "are" };
+            return Err(format!("{} {verb} required", absent.join(", ")));
         }
         let mappings = words.path("--mappings")?;
         if !crate::soak::names_mappings(&mappings) {

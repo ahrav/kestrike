@@ -390,6 +390,29 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let named = with("--pool", "packets:8x16384").unwrap_err();
     assert_eq!(named, "--pool does not take \"packets:8x16384\"");
     let line = |words: &[&str]| parse(words.iter().map(OsString::from));
+    // A start's line that lacks several words is refused once, with each of them named in the usage line's order: a refusal that names the first alone costs its operator one run a word.
+    let lacking = line(&["serve", "--state", "/s", "--page", "2M", "--port", "7000"]);
+    let each = "--mappings, --peer, --pool, --node, --reserve, --descriptors, --batch, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms, --no-iommu are required";
+    assert_eq!(lacking, Err(each.to_owned()));
+    let mut one = good.clone();
+    one.truncate(good.len() - 2);
+    assert_eq!(
+        name_of(good.len() - 2),
+        "--no-iommu",
+        "the line's last word"
+    );
+    assert_eq!(parse(one), Err("--no-iommu is required".to_owned()));
+    // A word of the step that stands where a value belongs is that value left out. The refusal names the word that lacks it: a reading that took `--node` as the page's size would refuse `0`, a value the line gave rightly.
+    let mut short = good.clone();
+    let page = short.iter().position(|word| word == "--page").unwrap();
+    assert_eq!(
+        name_of(page + 2),
+        "--node",
+        "the word behind the page's size"
+    );
+    short.remove(page + 1);
+    let left_out = "--page takes a value, not the word --node";
+    assert_eq!(parse(short), Err(left_out.to_owned()));
     for refused in [
         &[][..],
         &["run"],
