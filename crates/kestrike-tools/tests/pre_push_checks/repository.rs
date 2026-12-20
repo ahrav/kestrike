@@ -21,6 +21,12 @@ const PASSED: &str = "the row's child passed: ";
 
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
+/// The variables of the test process that a child of the repository keeps: `PATH` alone, by which
+/// a child finds `git` and the programs that git and a row's child start. Every other variable of
+/// the test process stays out of the children, its Git, code-host and row variables among them;
+/// [`Repository::made`] sets the repository's own Git variables beside it.
+const KEPT: [&str; 1] = ["PATH"];
+
 /// The stub every check script of the fixtures holds; the library starts no check, so its text is inert.
 pub const STUB: &str = "import sys\nsys.exit(0)\n";
 
@@ -104,10 +110,7 @@ impl Repository {
         let top = temp.join("repo");
         super::push::directory(&top, 0o755);
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| {
-                let key = key.to_string_lossy();
-                !key.starts_with("GIT_") && !key.starts_with("GITHUB_") && !key.starts_with("ROW_")
-            })
+            .filter(|(key, _)| KEPT.iter().any(|kept| key == *kept))
             .collect();
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
