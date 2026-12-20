@@ -51,25 +51,32 @@ pub(crate) fn wall_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_REALTIME).map(|ticks| ticks / 1_000)
 }
 
-/// `passed` returns the first reading of the wall clock at or past `until_us`, with pauses of at most [`WATCH`]
-/// between two readings.
+/// `passed` returns the first reading of the wall clock at or past `until_us` behind which the cell's clock
+/// reads inside `limit_us`, with pauses between two readings of at most [`WATCH`] and of at most the time left
+/// to the limit.
 ///
 /// # Errors
 ///
-/// `passed` returns an error for an unreadable wall clock and where the cell's clock passes `limit_us` first.
+/// `passed` returns an error for an unreadable wall clock, for a cell's clock that is unreadable behind a wall
+/// reading, and where that clock reads at or past `limit_us`: the limit wins over a wall reading at or past
+/// `until_us`.
 fn passed(waiting: &mut Waiting<'_>, until_us: u64, limit_us: u64) -> Result<u64, String> {
     loop {
         let now_us = (waiting.wall)().ok_or("the wall clock")?;
+        let clock_us = (waiting.clock)().ok_or("the clock")?;
+        let left_us = limit_us.checked_sub(clock_us);
+        let Some(left_us) = left_us.filter(|left_us| *left_us > 0) else {
+            return Err(match until_us.checked_sub(now_us) {
+                Some(short_us) if short_us > 0 => format!(
+                    "the wall clock reads {short_us} microseconds short of the awaited instant at the limit"
+                ),
+                _ => "the wall clock reads the awaited instant at the limit".to_owned(),
+            });
+        };
         if now_us >= until_us {
             return Ok(now_us);
         }
-        if !inside((waiting.clock)(), limit_us) {
-            return Err(format!(
-                "the wall clock reads {} microseconds short of the awaited instant at the limit",
-                until_us - now_us
-            ));
-        }
-        (waiting.pause)(Duration::from_micros(until_us - now_us).min(WATCH));
+        (waiting.pause)(Duration::from_micros((until_us - now_us).min(left_us)).min(WATCH));
     }
 }
 
@@ -158,8 +165,10 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// places every ask and publishes its record through that hold.
 ///
 /// In the form `settled` it reads the delay's record, waits until the wall clock reads at or past the delay's
-/// end, and then asks for the owner's record, again at most every [`ASK_AGAIN`], until one names no command
-/// outstanding; it prints `SETTLED` with that record. In the form `killed` it asks once and prints `ASKED` with
+/// end while the cell's clock reads inside the command's limit, and then asks for the owner's record, again
+/// behind a pause of [`ASK_AGAIN`] or of the time left to that limit where that is shorter, until one names no
+/// command outstanding; at or past the limit it asks no more. It prints `SETTLED` with that record. In the form
+/// `killed` it asks once and prints `ASKED` with
 /// the record, whatever it names outstanding, and waits for no terminal, so that the kill, a later command, can
 /// land inside the delay; nothing ties the record's counts to the instant of the signal.
 ///
@@ -172,7 +181,8 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// another session than the open record's, where the record it took holds no counts of `late` or is at odds
 /// with itself ([`disagreeing`]),
 /// and where the settle record or the line cannot be written. In the form `settled` alone it also exits 1 where
-/// the wall clock is unreadable, where that clock still reads short of the delay's end at the command's limit,
+/// the wall clock is unreadable, where that clock reads short of the delay's end, or first reads it, with the
+/// cell's clock at or past the command's limit,
 /// and where a command stays outstanding at that limit; the form `killed` reads no wall clock and exits 0 over a
 /// record that names commands outstanding. It exits 0 behind the printed line.
 pub(crate) fn settling(
@@ -231,12 +241,17 @@ pub(crate) fn settling(
             if form.takes(&record) {
                 return Ok(record);
             }
-            if !inside((waiting.clock)(), limit_us) {
+            let left_us = (waiting.clock)().and_then(|now| limit_us.checked_sub(now));
+            let mut ahead = left_us.is_some_and(|left_us| left_us > 0);
+            if let Some(left_us) = left_us.filter(|_| ahead) {
+                (waiting.pause)(ASK_AGAIN.min(Duration::from_micros(left_us)));
+                ahead = inside((waiting.clock)(), limit_us);
+            }
+            if !ahead {
                 return Err(format!(
                     "the owner's record names {left} commands outstanding at the limit"
                 ));
             }
-            (waiting.pause)(ASK_AGAIN);
         }
     });
     let record = match taken {
@@ -276,7 +291,8 @@ pub(crate) fn quiet_command(var: Var<'_>) -> i32 {
 }
 
 /// `quieting` runs `quiet`: it reads the delay's record and returns at the first reading of the host's wall
-/// clock at or past the delay's end plus its latency, the instant from which the delay's own statement holds no
+/// clock at or past the delay's end plus its latency behind which the cell's clock reads inside the command's
+/// limit; that instant is the one from which the delay's own statement holds no
 /// command. Nothing holds the host's clock to the delaying service's, and `quiet` observes no completion: its
 /// return is no witness that a held command ended. It prints `QUIET` with the record's end and latency and the
 /// reading it returned at. It holds the state directory once for `owner` and reads the delay's record through
@@ -284,7 +300,8 @@ pub(crate) fn quiet_command(var: Var<'_>) -> i32 {
 ///
 /// It exits 2 where [`held`] refuses the state directory, which cannot be held or holds no identity record of
 /// the command's run, cycle, device and byte count, and where the delay's record is refused, 1 where the
-/// cell's clock or the wall clock is unreadable, where the awaited reading lies behind the command's limit and
+/// cell's clock or the wall clock is unreadable, where the wall clock reads short of the awaited instant, or
+/// first reads it, with the cell's clock at or past the command's limit, and
 /// where the line cannot be written, and 0 behind the line.
 pub(crate) fn quieting(
     base: &Base,

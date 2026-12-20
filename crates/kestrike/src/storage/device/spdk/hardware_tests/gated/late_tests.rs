@@ -2018,6 +2018,132 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
     assert_eq!(settle(&Answering::of(dir, &[]), &[end_us], step_us).0, 1);
 }
 
+/// After `n` pauses, the cell clock reads `clocks[n]` if present. It repeats the final entry after exhaustion
+/// and returns `None` for an empty `clocks` slice.
+fn paced(
+    owner: &Answering<'_>,
+    walls: &[u64],
+    clocks: &[Option<u64>],
+    command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32,
+) -> Waited {
+    let paused = Cell::new(0usize);
+    scripted(owner, walls, 0, |waiting, out| {
+        let mut clock = || {
+            (waiting.clock)();
+            clocks
+                .get(paused.get())
+                .or(clocks.last())
+                .copied()
+                .flatten()
+        };
+        let mut pause = |pace: Duration| {
+            (waiting.pause)(pace);
+            paused.set(paused.get() + 1);
+        };
+        let mut waiting = Waiting {
+            wall: &mut *waiting.wall,
+            clock: &mut clock,
+            pause: &mut pause,
+        };
+        command(&mut waiting, out)
+    })
+}
+
+fn paces(waited: &Waited) -> Vec<Duration> {
+    waited.pauses.iter().map(|(pace, _)| *pace).collect()
+}
+
+/// A command whose first cell clock reading is 1,000 has its limit 160 s later.
+const LIMIT_US: u64 = 160_001_000;
+
+#[test]
+fn settle_settled_asks_at_the_delay_s_end_only_while_the_cell_s_clock_reads_inside_its_limit() {
+    let rows = [
+        (Some(LIMIT_US - 1), true),
+        (Some(LIMIT_US), false),
+        (Some(LIMIT_US + 1), false),
+        (None, false),
+    ];
+    for (behind, asks) in rows {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        assert_eq!(base.limit_s, 160);
+        cycle.started(1, &late(TIMEOUT_US));
+        opened(&cycle, 1, SESSION);
+        let end_us = STATED_US + 2_000_000;
+        delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+        let owner = Answering::of(dir, &[0]);
+        let clocks = [Some(1_000), behind];
+        let waited = paced(&owner, &[end_us - 1, end_us], &clocks, |waiting, out| {
+            settling(base, own_euid(), Form::Settled, waiting, out)
+        });
+        let asked = dir.join(record_name("ask", 1)).exists();
+        let settled = Settled::read(dir, base, 1).unwrap().is_some();
+        assert_eq!(
+            (waited.exit, waited.out.contains("SETTLED"), settled),
+            (i32::from(!asks), asks, asks),
+            "the pause ahead of the wall reading at the delay's end moves the cell's clock to {behind:?}: {}",
+            waited.out
+        );
+        assert_eq!(
+            (asked, owner.answered.get(), waited.walls),
+            (asks, u64::from(asks), 2),
+            "the cell's clock reads {behind:?}: an ask is placed only inside the limit of {LIMIT_US}"
+        );
+        let wait = asks.then_some(10 * MS);
+        let expected: Vec<Duration> = [Duration::from_micros(1)].into_iter().chain(wait).collect();
+        assert_eq!(
+            paces(&waited),
+            expected,
+            "the cell's clock reads {behind:?}"
+        );
+    }
+}
+
+#[test]
+fn settle_settled_waits_no_longer_than_the_time_left_behind_a_busy_answer_and_asks_no_more_at_its_limit()
+ {
+    let left = 40 * MS;
+    for behind in [LIMIT_US, LIMIT_US + 1] {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        assert_eq!(base.limit_s, 160);
+        cycle.started(1, &late(TIMEOUT_US));
+        opened(&cycle, 1, SESSION);
+        let end_us = STATED_US + 2_000_000;
+        delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+        let owner = Answering::of(dir, &[2]);
+        let clocks = [Some(1_000), Some(LIMIT_US - 40_000), Some(behind)];
+        let waited = paced(&owner, &[end_us], &clocks, |waiting, out| {
+            settling(base, own_euid(), Form::Settled, waiting, out)
+        });
+        let record = Record::read(dir, base, 1).unwrap().unwrap();
+        assert_eq!(
+            (record.ask, record.outstanding.total()),
+            (Some(1), 4),
+            "the owner's one answer names 4 commands outstanding"
+        );
+        assert_eq!(
+            paces(&waited),
+            [10 * MS, left],
+            "the wait behind the busy answer is the 40 ms left to the limit, which is shorter than 100 ms"
+        );
+        let settled = Settled::read(dir, base, 1).unwrap().is_some();
+        assert_eq!(
+            (waited.exit, waited.out.as_str(), settled),
+            (1, "", false),
+            "the cell's clock reads {behind} behind that wait, and the limit is {LIMIT_US}"
+        );
+        let ask = state::read(dir, &record_name("ask", 1)).unwrap().unwrap();
+        let ask: Value = serde_json::from_str(ask.trim_end()).unwrap();
+        assert_eq!(
+            (ask["ask"].as_u64(), owner.answered.get()),
+            (Some(1), 1),
+            "the ask that stands is the one placed ahead of the limit, and the owner answered it alone"
+        );
+    }
+}
+
 #[test]
 fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     let cycle = Cycle::new();
@@ -2224,6 +2350,53 @@ fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask()
     assert!(
         before <= read && read <= behind,
         "the wall clock reads {read} between {before} and {behind}"
+    );
+}
+
+#[test]
+fn quiet_takes_a_wall_reading_at_the_awaited_instant_only_while_the_cell_s_clock_reads_inside_its_limit()
+ {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    assert_eq!(base.limit_s, 160);
+    cycle.started(1, &late(TIMEOUT_US));
+    let end_us = STATED_US + 2_000_000;
+    let quiet_us = end_us + 300_000;
+    delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+    let owner = Answering::of(dir, &[]);
+    let line = json!({"end_us": end_us, "latency_ms": 300, "at_us": quiet_us});
+    let rows = [
+        (Some(LIMIT_US - 1), 0, format!("\nQUIET {line}\n")),
+        (Some(LIMIT_US), 1, String::new()),
+        (Some(LIMIT_US + 1), 1, String::new()),
+        (None, 1, String::new()),
+    ];
+    for (behind, exit, out) in rows {
+        let clocks = [Some(1_000), behind];
+        let waited = paced(
+            &owner,
+            &[quiet_us - 1, quiet_us],
+            &clocks,
+            |waiting, out| quieting(base, own_euid(), waiting, out),
+        );
+        let paced = paces(&waited);
+        assert_eq!(
+            (waited.exit, waited.out, waited.walls),
+            (exit, out, 2),
+            "the pause ahead of the wall reading at the awaited instant moves the cell's clock to \
+             {behind:?}, and the limit is {LIMIT_US}"
+        );
+        assert_eq!(paced, [Duration::from_micros(1)], "{behind:?}");
+    }
+    let clocks = [Some(1_000), Some(LIMIT_US - 3), Some(LIMIT_US)];
+    let waited = paced(&owner, &[quiet_us - 2_000_000], &clocks, |waiting, out| {
+        quieting(base, own_euid(), waiting, out)
+    });
+    assert_eq!(
+        (waited.exit, waited.out.as_str(), paces(&waited)),
+        (1, "", vec![10 * MS, Duration::from_micros(3)]),
+        "with the wall clock 2 s short, a pause lasts 10 ms at most and no longer than the 3 us left to \
+         the limit"
     );
 }
 
