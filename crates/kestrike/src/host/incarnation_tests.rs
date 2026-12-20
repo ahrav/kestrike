@@ -46,7 +46,8 @@ use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
 use crate::host::recover_tests::{
-    BitterClock, SourClock, fresh_own, inputs, own_holds, recovered_on,
+    BitterClock, CLOCK_THEN_CONNECTOR, SourClock, Watch, WatchedCapture, WatchedClock, fresh_own,
+    inputs, own_holds, recovered_on,
 };
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{

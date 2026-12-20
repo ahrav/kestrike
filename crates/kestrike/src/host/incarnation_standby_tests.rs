@@ -1571,3 +1571,138 @@ fn a_takeover_s_refused_start_up_leaves_its_driver_for_the_stop_where_the_unused
         "the stop and the custody of the quiet drop"
     );
 }
+
+/// What a case of an uncalled connector reads of one standby incarnation.
+struct Uncalled {
+    /// What `incarnate` returned, or the payload of an unwind that left it.
+    ran: Result<Ran, Option<&'static str>>,
+    /// The watched drops, in their order.
+    drops: Vec<(&'static str, bool)>,
+    /// Whether the shard record stands as it stood ahead of the incarnation.
+    stands: bool,
+    /// The device commands.
+    commands: Vec<String>,
+}
+
+/// One incarnation of a standby C under a watched serving clock and with a watched capture in its connector,
+/// each of which unwinds as it drops where its flag of `unwinds` is set. `nominate` delivers a witness at the
+/// first view period and makes the takeover's lookup unwind.
+fn standby_uncalled(nominate: bool, (clock_unwinds, connector_unwinds): (bool, bool)) -> Uncalled {
+    let (world, link) = (World::standby(), Link::default());
+    let (before, witness) = (shard_now(&world.store), witness_of(&world.store));
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let watch = Watch::default();
+    let held = WatchedCapture {
+        watch: Rc::clone(&watch),
+        unwinds: connector_unwinds,
+    };
+    let clock = Box::new(WatchedClock {
+        watch: Rc::clone(&watch),
+        unwinds: clock_unwinds,
+    });
+    let connecting = Box::new(move || {
+        let _held = &held;
+    });
+    let drive = match nominate {
+        true => Drive {
+            lookup_unwinds: true,
+            clock,
+            connecting,
+            ..nominated(&mut deliver)
+        },
+        false => Drive {
+            holder: c_holder(),
+            clock,
+            connecting,
+            ..Drive::plain()
+        },
+    };
+    let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+    let ran =
+        std::panic::catch_unwind(run).map_err(|payload| payload.downcast_ref::<&str>().copied());
+    let drops = watch.borrow().clone();
+    let stands = shard_now(&world.store) == before;
+    let commands = commands(&world.registry)
+        .iter()
+        .map(|command| format!("{command:?}"))
+        .collect();
+    Uncalled {
+        ran,
+        drops,
+        stands,
+        commands,
+    }
+}
+
+/// Behind an unwind of the caller's code inside a standby's wait the arm drops the clock and then the fencer,
+/// each inside an unwind boundary, ahead of the resume: the fencer holds no disk there, and its connector, which
+/// was never called, is the caller's value as the clock is. Beside a lookup that unwinds and a connector whose
+/// drop unwinds, with a clock that drops in quiet and with one whose drop unwinds, the caller of `incarnate`
+/// receives the lookup's own payload, the clock and the connector each drop while the thread is not panicking,
+/// the shard record stands as it stood and no device command ran. Where the fencer drops in the arm's frame as
+/// the resumed unwind passes it, the connector drops while its thread is panicking, which a capture whose drop
+/// always unwinds turns into a second panic.
+#[test]
+fn an_unwind_inside_a_standby_s_wait_reaches_the_caller_beside_a_connector_whose_drop_unwinds() {
+    for unwinds in [(false, true), (true, true)] {
+        let Uncalled {
+            ran,
+            drops,
+            stands,
+            commands,
+        } = standby_uncalled(true, unwinds);
+        let Err(payload) = ran else {
+            panic!("{unwinds:?}: the incarnation returned");
+        };
+        assert_eq!(
+            payload,
+            Some("the lookup unwound"),
+            "{unwinds:?}: the lookup's unwind leaves with its own payload"
+        );
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        assert!(stands, "{unwinds:?}: the shard record stands");
+        assert!(commands.is_empty(), "{unwinds:?}: {commands:?}");
+    }
+}
+
+/// A standby's wait that its stop ends connected nothing, so the connector of its fencer is never called. The
+/// arm drops the unused serving clock inside an unwind boundary ahead of the fencer's release, and the uncalled
+/// connector drops inside a boundary of its own. Where both drop in quiet the incarnation ends `Stopped`.
+/// Beside a connector whose drop unwinds, with a clock that drops in quiet and with one whose drop unwinds, no
+/// unwind leaves `incarnate`: the clock drops first and neither drops while its thread is panicking, the exit
+/// reads `Rerun(Unwound)`, the refused open keeps the wait's exit as its cause, and no stop and no device
+/// command ran.
+#[test]
+fn a_standby_s_stopped_wait_keeps_its_cause_beside_a_connector_whose_drop_unwinds() {
+    for unwinds in [(false, false), (false, true), (true, true)] {
+        let Uncalled {
+            ran,
+            drops,
+            commands,
+            ..
+        } = standby_uncalled(false, unwinds);
+        let ran = ran.unwrap_or_else(|payload| {
+            panic!("{unwinds:?}: an unwind left `incarnate` with {payload:?} behind {drops:?}")
+        });
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        let ending = ran.ending.expect("a standby's wait ends");
+        let exit = match unwinds.1 {
+            true => Exit::Rerun(Rerun::Unwound),
+            false => Exit::Stopped,
+        };
+        assert_eq!(ending.exit, exit, "{unwinds:?}");
+        assert_eq!(
+            ending.open,
+            Opening::Refused(Cause::Exit(Exit::Stopped)),
+            "{unwinds:?}: the refused open keeps its cause"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Nothing(()), None),
+            "{unwinds:?}: no stop ran"
+        );
+        assert!(commands.is_empty(), "{unwinds:?}: {commands:?}");
+    }
+}

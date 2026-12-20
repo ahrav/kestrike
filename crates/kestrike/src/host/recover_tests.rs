@@ -2635,3 +2635,173 @@ fn a_kept_command_s_discarded_authority_ends_unwound_with_the_held_exit_as_its_c
         "the commands and the attempt"
     );
 }
+
+/// The drops a case watches of the two values a recovery's caller gives it, in their order: which value dropped,
+/// and whether its thread was panicking as it did.
+pub(super) type Watch = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, bool)>>>;
+
+/// The watched drops of a recovery that used neither value: the serving clock and then the connector, each
+/// while its thread was not panicking.
+pub(super) const CLOCK_THEN_CONNECTOR: [(&str, bool); 2] = [("clock", false), ("connector", false)];
+
+/// A serving clock that enters its drop in `watch` and then unwinds where `unwinds` is set and its thread is not
+/// panicking. A drop it enters as panicking is the one a clock whose drop always unwinds turns into a second
+/// panic, which aborts the process: a case reads the entry and fails as a case.
+pub(super) struct WatchedClock {
+    pub(super) watch: Watch,
+    pub(super) unwinds: bool,
+}
+
+impl crate::storage::ServingClock for WatchedClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for WatchedClock {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("clock", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+        }
+    }
+}
+
+/// What a case's connect closure holds beside its driver, watched as [`WatchedClock`] is. A connector that was
+/// never called drops with what it holds.
+pub(super) struct WatchedCapture {
+    pub(super) watch: Watch,
+    pub(super) unwinds: bool,
+}
+
+impl Drop for WatchedCapture {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("connector", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the connector's capture unwound"));
+        }
+    }
+}
+
+/// What `recover` returned to a case of an uncalled connector: `None` for a role that waits, and the exit, the
+/// cause and the refusal's class of an end whose fencer released nothing connected.
+type Uncalled = Option<(Exit, Option<super::cause::Cause>, Option<Class>)>;
+
+/// One `recover` of `role` over `store` through a fencer whose connector is never called, under a watched
+/// serving clock and with a watched capture in the connector, each of which unwinds as it drops where its flag
+/// of `unwinds` is set. Returns what `recover` returned and the watched drops. An unwind that leaves `recover`,
+/// a connect that ran and a release of anything connected fail the case.
+fn recovered_uncalled(
+    role: Role,
+    store: &Shared,
+    (clock_unwinds, connector_unwinds): (bool, bool),
+) -> (Uncalled, Vec<(&'static str, bool)>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let watch = Watch::default();
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let held = WatchedCapture {
+        watch: std::rc::Rc::clone(&watch),
+        unwinds: connector_unwinds,
+    };
+    let connect = move || -> Connected<Reserving> {
+        let _held = &held;
+        panic!("a recovery that reaches no device step connected")
+    };
+    let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, &clock);
+    let serving = Box::new(WatchedClock {
+        watch: std::rc::Rc::clone(&watch),
+        unwinds: clock_unwinds,
+    });
+    let run = AssertUnwindSafe(|| {
+        let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+        traced_recovery_on(role, store, fencer, sources, serving).0
+    });
+    let recovery = catch_unwind(run).unwrap_or_else(|payload| {
+        panic!(
+            "an unwind left `recover` with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    let end = match recovery {
+        Recovery::Waits => None,
+        Recovery::Ended(ended) => {
+            let super::recover::Ended {
+                exit,
+                device,
+                refusal,
+                cause,
+                ..
+            } = *ended;
+            assert!(
+                matches!(device, Release::Unconnected),
+                "the fencer released nothing connected"
+            );
+            Some((exit, cause, class_of(refusal)))
+        }
+        Recovery::Tenure(_) => panic!("the recovery took a tenure"),
+    };
+    let drops = watch.borrow().clone();
+    (end, drops)
+}
+
+/// A restart that its first record read refuses reaches no device step, so its connector is never called.
+/// `recover` drops the unused serving clock inside an unwind boundary ahead of the fencer's release, and takes
+/// the uncalled connector out of the fencer and drops it inside a boundary of its own. So no unwind leaves
+/// `recover` beside a connector whose drop unwinds, with a clock that drops in quiet or one whose drop unwinds:
+/// the clock drops first and neither drops while its thread is panicking, the end's exit reads
+/// `Rerun(Unwound)` as the rule of a caller's value whose drop unwinds has it, and the end keeps the refusal's
+/// class, its cause and its unconnected release as the run with two quiet drops reads them.
+#[test]
+fn a_restart_refused_ahead_of_its_connect_keeps_its_end_beside_a_connector_whose_drop_unwinds() {
+    let refused = |unwinds: (bool, bool)| {
+        let records = store(shard_record(4), with_c());
+        records.schedule(Arm::Unavailable);
+        let (end, drops) = recovered_uncalled(Role::Restart, &records, unwinds);
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        end.expect("a refused restart ends")
+    };
+    let (exit, cause, class) = refused((false, false));
+    assert_ne!(exit, Exit::Rerun(Rerun::Unwound), "the quiet end's exit");
+    assert!(
+        matches!(cause, Some(super::cause::Cause::Restart(_))) && class.is_some(),
+        "the refusal's cause and class: {cause:?} {class:?}"
+    );
+    for unwinds in [(false, true), (true, true)] {
+        let burst = refused(unwinds);
+        assert_eq!(
+            burst,
+            (Exit::Rerun(Rerun::Unwound), cause.clone(), class),
+            "{unwinds:?}: the exit alone changes"
+        );
+    }
+}
+
+/// A waiting role runs no sequence, so the connector of the fencer it is given is never called. `recover` drops
+/// the unused serving clock inside an unwind boundary ahead of the fencer's release, and takes the uncalled
+/// connector out of the fencer and drops it inside a boundary of its own. The role waits where both drop in
+/// quiet. Beside a connector whose drop unwinds, with a clock that drops in quiet or one whose drop unwinds, no
+/// unwind leaves `recover` and no connect runs: the clock drops first and neither drops while its thread is
+/// panicking, and the role ends `Rerun(Unwound)` with nothing connected, no refusal and no cause.
+#[test]
+fn a_waiting_role_connects_nothing_and_ends_unwound_beside_a_connector_whose_drop_unwinds() {
+    let waited = |unwinds: (bool, bool)| {
+        let records =
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let (end, drops) = recovered_uncalled(Role::Unnamed, &records, unwinds);
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        end
+    };
+    assert_eq!(waited((false, false)), None, "the role waits");
+    for unwinds in [(false, true), (true, true)] {
+        assert_eq!(
+            waited(unwinds),
+            Some((Exit::Rerun(Rerun::Unwound), None, None)),
+            "{unwinds:?}"
+        );
+    }
+}

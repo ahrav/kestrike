@@ -412,10 +412,12 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
-/// success. Every end with no tenure drops it inside an unwind boundary behind that end's record: a drop that
-/// unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its device
-/// ([`Ended::cause`]), and a waiting role whose unused clock unwinds as it drops ends [`Rerun::Unwound`] with
-/// [`Release::Unconnected`] and no cause in the place of [`Recovery::Waits`].
+/// success. Every end with no tenure drops it inside an unwind boundary, behind the sequence's mapping of its
+/// refusal and ahead of the fencer's release, and a connector that was never called is taken from the fencer
+/// and drops inside a boundary of its own. A drop of either that unwinds changes the end's exit to
+/// [`Rerun::Unwound`] and keeps its refusal, its cause and its device ([`Ended::cause`]), and a waiting role
+/// where either unwinds as it drops ends [`Rerun::Unwound`] with [`Release::Unconnected`] and no cause in the
+/// place of [`Recovery::Waits`].
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
 /// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
@@ -547,12 +549,15 @@ where
         (Role::Standby { .. } | Role::Unnamed, _) => {
             return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
-                    let device = fencer.release();
-                    // A waiting role ends through no exit. Where the clock it never used unwinds as it drops,
-                    // that unwind is the role's end, with nothing connected.
-                    match contain(move || drop(clock)) {
-                        Ok(()) => Recovery::Waits,
-                        Err(_) => Recovery::Ended(Box::new(Ended {
+                    // A waiting role ends through no exit. Where the clock it never used or the connector that
+                    // was never called unwinds as it drops, that unwind is the role's end, with nothing
+                    // connected. The clock drops ahead of the fencer's release, and the connector inside a
+                    // boundary of its own.
+                    let sour = soured(clock);
+                    let (device, burst) = released(fencer);
+                    match sour || burst {
+                        false => Recovery::Waits,
+                        true => Recovery::Ended(Box::new(Ended {
                             exit: Exit::Rerun(Rerun::Unwound),
                             device,
                             refusal: None,
@@ -567,11 +572,19 @@ where
     };
     // An unwound sequence resumes nothing; the fencer's release keeps every command it still owns.
     let acquired = sequence.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
+    // No authority took the clock of an end with no tenure. It drops here, inside an unwind boundary, behind the
+    // sequence's mapping of its refusal and ahead of the fencer's release in `finish`, so that no unwind of that
+    // release passes a clock in this frame.
+    let sour = soured(clock);
     match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
-        // No authority took the clock of an end with no tenure. It drops here, behind the record of the
-        // refusal and the fencer's release, inside an unwind boundary.
-        Err(ended) => Recovery::Ended(discarded(clock, Box::new(Ended { bumped, ..*ended }))),
+        Err(ended) => {
+            let ended = Ended { bumped, ..*ended };
+            Recovery::Ended(match sour {
+                true => unwound(ended),
+                false => Box::new(ended),
+            })
+        }
     }
 }
 
@@ -583,7 +596,9 @@ where
 /// kept stands for a check that refused behind the failed connect and names no cause of its own: the ready step of
 /// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause. The authority
 /// and the fencing of a success whose fencer kept a command drop here through `discarded`, behind the end that
-/// holds the fencer's table.
+/// holds the fencer's table. A sequence that refused ahead of its connect never called its connector, which
+/// drops here inside an unwind boundary of its own (`released`): a drop that unwinds changes the end's exit to
+/// [`Rerun::Unwound`], and the refusal, its cause and the unconnected release stand.
 fn finish<'a, P, D, C>(
     acquired: Result<Taken, Unacquired>,
     fencer: Fencer<'a, P, D, C>,
@@ -595,7 +610,7 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
-    let (exit, device, refusal, cause) = match acquired {
+    match acquired {
         Ok(Taken {
             authority,
             fencing,
@@ -608,7 +623,7 @@ where
                     recovery.lineage();
                 }
                 recovery.complete();
-                return Ok(Box::new(Tenure {
+                Ok(Box::new(Tenure {
                     authority,
                     fencing,
                     disk,
@@ -616,7 +631,7 @@ where
                     lineage,
                     enrolled,
                     named,
-                }));
+                }))
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
             // No tenure takes what the sequence built, so it drops here, inside an unwind boundary, with the
@@ -630,7 +645,7 @@ where
                     cause: None,
                     bumped: false,
                 });
-                return Err(discarded((authority, fencing, enrolled, named), held));
+                Err(discarded((authority, fencing, enrolled, named), held))
             }
         },
         Err((exit, refused)) => {
@@ -650,16 +665,36 @@ where
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
-            (exit, fencer.release(), refusal, cause.or(check))
+            // A sequence that refused ahead of its connect never called its connector, which `released` drops
+            // inside a boundary of its own: an unwind of that drop changes the exit as the clock's does, and the
+            // refusal, its cause and the unconnected release stand.
+            let (device, burst) = released(fencer);
+            let ended = Ended {
+                exit,
+                device,
+                refusal,
+                cause: cause.or(check),
+                bumped: false,
+            };
+            Err(match burst {
+                true => unwound(ended),
+                false => Box::new(ended),
+            })
         }
-    };
-    Err(Box::new(Ended {
-        exit,
-        device,
-        refusal,
-        cause,
-        bumped: false,
-    }))
+    }
+}
+
+/// Releases `fencer` behind the drop of a connector that was never called. The connector is the caller's value,
+/// as the serving clock is, and its drop runs inside an unwind boundary of its own, apart from the clock's.
+/// Returns what the fencer released and whether that drop unwound.
+fn released<'a, P, D, C>(mut fencer: Fencer<'a, P, D, C>) -> (Release<'a, D>, bool)
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
+    let burst = soured(fencer.uncalled());
+    (fencer.release(), burst)
 }
 
 /// Drops what an end with no tenure leaves unused, inside an unwind boundary: the serving clock no authority
@@ -670,16 +705,30 @@ where
 /// the exit it had as its cause, so the refused open reads as it does behind a drop that returns. The
 /// incarnation's phases pass the ends they build ahead of a sequence through it as well, with nothing connected.
 pub(super) fn discarded<'a, D: Disk, U>(unused: U, ended: Box<Ended<'a, D>>) -> Box<Ended<'a, D>> {
-    if contain(move || drop(unused)).is_ok() {
-        return ended;
+    match soured(unused) {
+        true => unwound(*ended),
+        false => ended,
     }
+}
+
+/// Drops `unused` inside an unwind boundary and returns whether that drop unwound: the first half of
+/// [`discarded`], for an end whose fencer is yet to be released. The clock drops ahead of that release, so no
+/// unwind of it passes a clock in the frame, and `released` drops a connector that was never called the same
+/// way.
+fn soured<U>(unused: U) -> bool {
+    contain(move || drop(unused)).is_err()
+}
+
+/// `ended` as an end whose unused value unwound as it dropped: the second half of [`discarded`]. The exit
+/// reads [`Rerun::Unwound`], and the cause is the one the end carried, or the exit it had.
+fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
     let Ended {
         exit,
         device,
         refusal,
         cause,
         bumped,
-    } = *ended;
+    } = ended;
     Box::new(Ended {
         cause: cause.or(Some(Cause::Exit(exit))),
         exit: Exit::Rerun(Rerun::Unwound),
@@ -819,10 +868,11 @@ pub struct Signals<'w, W, N, T> {
 /// period.
 ///
 /// `clock` goes into the authority of a takeover's tenure. Every return with no tenure drops it inside an
-/// unwind boundary, behind the end that holds what the fencer released: a drop that unwinds changes that end's
-/// exit to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]). An unwind of the caller's
-/// code inside the wait is caught at the wait's call: the clock drops inside an unwind boundary, and the unwind
-/// goes on with its own payload.
+/// unwind boundary, ahead of the fencer's release, and a connector that was never called drops inside a
+/// boundary of its own: a drop of either that unwinds changes the exit of the end that holds what the fencer
+/// released to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]). An unwind of the
+/// caller's code inside the wait is caught at the wait's call: the clock and then the fencer, which holds no
+/// disk there, drop inside unwind boundaries, and the unwind goes on with its own payload.
 ///
 /// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
@@ -960,9 +1010,10 @@ where
     };
     // The caller's code that the wait calls outside its boundary may unwind through this call: the view period,
     // the witness clock, the persist step, a store request of the enrollment, the lookup a takeover asks. The
-    // clock would then drop in this frame as that unwind passes it, where a drop that unwinds is a second panic
-    // and aborts the process. So the unwind is caught with its payload kept, the clock is dropped inside an
-    // unwind boundary, and the same payload resumes; the fencer holds no disk on that path.
+    // clock would then drop in this frame as that unwind passes it, and the fencer with its connector that was
+    // never called, where a drop that unwinds is a second panic and aborts the process. So the unwind is caught
+    // with its payload kept, the clock and then the fencer are dropped, each inside an unwind boundary, and the
+    // same payload resumes; the fencer holds no disk on that path.
     let waited = catch_unwind(AssertUnwindSafe(|| {
         wait_with(
             host,
@@ -977,6 +1028,7 @@ where
         Ok(waited) => waited,
         Err(payload) => {
             let _ = contain(move || drop(clock));
+            let _ = contain(move || drop(fencer));
             resume_unwind(payload)
         }
     };
@@ -988,8 +1040,13 @@ where
         Err(exit) => (exit, None),
     };
     // No authority took the clock. The end may hold the driver or the table the takeover's fencer released, so
-    // the clock drops inside an unwind boundary behind that end, which reaches the caller's stop either way.
-    finish(Err(unacquired), fencer, recovery).map_err(|ended| discarded(clock, ended))
+    // the clock drops inside an unwind boundary, and ahead of that release, whose uncalled connector drops inside
+    // a boundary of its own: the end reaches the caller's stop either way, and no unwind passes the clock.
+    let sour = soured(clock);
+    finish(Err(unacquired), fencer, recovery).map_err(|ended| match sour {
+        true => unwound(*ended),
+        false => ended,
+    })
 }
 
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's

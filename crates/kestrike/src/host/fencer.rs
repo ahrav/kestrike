@@ -316,6 +316,17 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
+    /// Hands out the connect closure where it was never called, and `None` behind a connect that ran. The closure
+    /// is the caller's value, whose drop may unwind: the host's recovery takes it ahead of [`Fencer::release`] and
+    /// drops it inside an unwind boundary of its own. A fencer whose closure was handed out releases as
+    /// unconnected, as one whose closure it drops itself.
+    pub(super) fn uncalled(&mut self) -> Option<C> {
+        match &mut self.state {
+            State::Unconnected(connect) => connect.take(),
+            _ => None,
+        }
+    }
+
     /// Ends the fencer after its sequence succeeded or refused, before a volume attaches over the driver. Only a
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
