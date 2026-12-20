@@ -1402,8 +1402,12 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains(
-            "The owner runs from the kestrike test build; no shipped binary serves here."
+            "The owner runs from the kestrike test build or the measure binary; no shipped binary serves here."
         )
+    );
+    assert!(
+        USAGE.contains("\n  <binary> <case>\nwhere <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of\ncell::commands.\n"),
+        "the binary's form of the run"
     );
     let unwrapped = USAGE.replace('\n', " ");
     let budget = super::owner::ENGINE_BUDGET;
