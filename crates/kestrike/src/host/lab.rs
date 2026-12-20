@@ -39,7 +39,10 @@
 //! - [`lab_withheld_attach`]: the attach of the volume's controller that the owner's stage runs ahead of the
 //!   ownership sequence's records. It resets and connects this host's own controller, with both host identifiers
 //!   zero, no authority and the medium withheld, and sends no reservation command and no read or write (the
-//!   WITHHELD invariant of `storage::device::spdk::withheld`). It
+//!   WITHHELD invariant of `storage::device::spdk::withheld`). It connects only where the device entry carries
+//!   the mark of the instance its bind bound and the host shows that mark for the function at the recorded
+//!   address. The mappings file's format holds no mark, so the door's attach refuses every inventory read from
+//!   the file, ahead of every lock and native call, until a bind records one. It
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
 //!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
 //!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.

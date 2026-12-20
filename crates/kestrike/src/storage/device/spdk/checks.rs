@@ -30,6 +30,12 @@ pub enum IdentityPart {
     /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means the host, ahead of the
     /// connect, or SPDK, behind it, reported no pair.
     Pci { read: Option<(u16, u16)> },
+    /// The device entry records no mark of the instance its bind bound, so an attach ahead of the tenure's
+    /// admission cannot hold the function at the recorded address to that instance.
+    Unmarked,
+    /// The function at the recorded address shows another mark than the entry records, or none: it is not shown
+    /// to be the instance the bind bound.
+    Instance,
 }
 
 impl std::fmt::Display for IdentityPart {
@@ -48,6 +54,8 @@ impl std::fmt::Display for IdentityPart {
             Self::Model { read } => text(f, "model", read),
             Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", format_pci(*pci)),
             Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
+            Self::Unmarked => f.write_str("part=mark"),
+            Self::Instance => f.write_str("part=instance"),
         }
     }
 }

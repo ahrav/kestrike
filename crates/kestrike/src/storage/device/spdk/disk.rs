@@ -959,11 +959,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// current for the host, and the connect's options carry both host identifiers zero. The returned driver holds
     /// no authority and no pair, and withholds every read and write.
     ///
+    /// The attach stands ahead of the tenure's admission, so it connects only under a claim that holds the
+    /// function to the instance the entry's bind bound ([`DeviceClaim::bound`]): `mark` is the mark that bind
+    /// recorded. The mappings file's format holds no mark, so an entry read from it carries none and is refused.
+    ///
     /// # Errors
     ///
-    /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
+    /// `Identity(IdentityPart::Record)` for an inventory with no device entry,
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-    /// reservations, both ahead of every lock and native call; then the refusals of [`connect_locked`].
+    /// reservations and `Identity(IdentityPart::Unmarked)` for an entry with no mark, all ahead of every lock and
+    /// native call; the refusals of the device lock; `Identity(IdentityPart::Instance)` for a function that shows
+    /// another mark or none, ahead of every native call; then the refusals of [`connect_locked`].
     ///
     /// [`connect_locked`]: Self::connect_locked
     pub(super) fn attach_withheld(
@@ -971,7 +977,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        inventory: &crate::bind::Mappings,
+        (inventory, mark): (&crate::bind::Mappings, Option<crate::bind::InstanceMark>),
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         let nvme =
@@ -979,12 +985,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !reserves(nvme.kind, nvme.pci) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
+        let claim = DeviceClaim::bound(host, nvme, mark)?;
         let read = Checked::Read {
             instance: &inventory.instance,
             boot: &inventory.boot,
             nvme,
         };
-        let claimed = (Some(limits), None, None);
+        let claimed = (Some(limits), Some(claim), None);
         let mut disk = Self::connect_locked(host, lock, registration, config, read, claimed)?;
         disk.medium_withheld = true;
         Ok(disk)
@@ -1146,6 +1153,32 @@ impl DeviceClaim {
                 lock,
             })
             .map_err(SpdkAttachError::of_device_lock)
+    }
+
+    /// The claim of an attach that stands ahead of its tenure's admission: [`acquire`](Self::acquire) and, under
+    /// the lock it took, the continuity of the function at the recorded address with the instance the entry's
+    /// bind bound. Such an attach resets the function before any record of the tenure has passed, and the PCI
+    /// pair names a controller model alone, so another volume of that model at the address would be reset ahead
+    /// of the serial's check behind the connect. `mark` is the mark the bind recorded of the instance it bound;
+    /// the host shows the mark of the function that stands at the address now, with no access to the function.
+    ///
+    /// # Errors
+    ///
+    /// `Identity(IdentityPart::Unmarked)` for an entry with no mark, ahead of the lock; the refusals of
+    /// [`acquire`](Self::acquire); `Identity(IdentityPart::Instance)` where the host shows another mark or none,
+    /// with the lock released.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn bound(
+        host: &Host,
+        nvme: &NvmeBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
+        let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
+        let claim = Self::acquire(host, nvme)?;
+        if host.instance_mark(&nvme.bdf) != Some(recorded) {
+            return Err(SpdkAttachError::Identity(IdentityPart::Instance));
+        }
+        Ok(claim)
     }
 }
 
