@@ -1259,6 +1259,40 @@ fn a_marked_predecessor_that_lists_after_the_takeover_alarms_fence_on_the_next_s
 }
 
 #[test]
+fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(marked(&cell.volume(1), owner));
+    let standing = standby.unwrap();
+    plant_volume(&cell, 1, |held| {
+        let at = held.live(standing).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == at);
+        entry.unwrap().instance = Some(instance(owner.get()));
+    });
+    attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
+    let (survey, outcomes) = cell.tick();
+    let detach = Step::Detach {
+        shard: cell.shard(1).shard,
+        host: owner,
+    };
+    assert!(
+        survey.plan().refused.contains(&detach),
+        "{:?}",
+        survey.plan()
+    );
+    let refused = |outcome: &Outcome| {
+        outcome.step == detach && outcome.verdict == Verdict::Alarm(Reason::Binding)
+    };
+    assert!(outcomes.iter().any(refused), "{outcomes:?}");
+    assert_eq!(detach_calls(&cell, owner), 1, "no repeat detach");
+    cell.clean();
+}
+
+#[test]
 fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     use crate::net::takeover_history_tests::fleet::degraded::{Kind, Logged};
     let (mut cell, owner) = fenced_cell();
