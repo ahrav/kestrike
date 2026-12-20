@@ -2231,8 +2231,8 @@ fn way(
     }
 }
 
-/// Where a case's second check stands as the first one's rename begins: with a staging file of its own that
-/// holds no byte yet, or ended.
+/// Where a case's second check stands as the first one's rename begins: at the write of a report of its own,
+/// which is a publication at the same time as the first one's, or ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Second {
     Staged,
@@ -2242,11 +2242,11 @@ enum Second {
 /// Two checks of one state directory never publish at one time. The first check holds the ledger's lock from
 /// its standing check's read of the ledger to its one publication. A second check that starts between the
 /// first one's check of its staging file and its rename, on a thread of its own, is refused by its standing
-/// check with exit 2 and no line: it creates no staging file, so the rename installs the file the first check
+/// check with exit 2 and no line: it begins no publication, so the rename installs the file the first check
 /// wrote, and the entry under the report's name holds that check's whole report from the instant it becomes
 /// visible. Behind the first check's end the lock is free, and the same second check runs whole and leaves its
-/// own whole report. With a publication outside the lock the second check would unlink the first one's staging
-/// file and create its own, and the first one's rename would install that file with no byte in it.
+/// own whole report. Outside the lock two checks publish at one time, and the name then holds what the first
+/// check did not rule.
 #[test]
 fn a_check_that_starts_inside_another_one_s_publication_is_refused_by_the_ledger_s_lock_and_each_report_under_the_name_is_whole()
  {
@@ -2267,8 +2267,8 @@ fn a_check_that_starts_inside_another_one_s_publication_is_refused_by_the_ledger
             let overlapped = std::thread::scope(|threads| {
                 let staged = tell.clone();
                 let second = threads.spawn(move || {
-                    // The second check starts at the first one's word. Where it comes to write its own staging
-                    // file it says so and waits there, so that the first one's rename would meet that file.
+                    // The second check starts at the first one's word. Where it comes to write a report of its
+                    // own it says so and waits there: it then publishes at the same time as the first check.
                     gone.recv_timeout(SPAN).ok()?;
                     let mut resumed = Some(resumed);
                     let observe = move |step: RecordStep| {
@@ -2294,7 +2294,7 @@ fn a_check_that_starts_inside_another_one_s_publication_is_refused_by_the_ledger
                 let met = Rc::new(RefCell::new(None));
                 let noted = Rc::clone(&met);
                 // As the first check's rename begins, the second check starts, and the rename waits until that
-                // check stands with a staging file of its own or has ended.
+                // check has come to write a report of its own or has ended.
                 let renaming = move || {
                     go.send(()).unwrap();
                     *noted.borrow_mut() = told.recv_timeout(SPAN).ok();
@@ -2317,13 +2317,13 @@ fn a_check_that_starts_inside_another_one_s_publication_is_refused_by_the_ledger
         met,
         Some(Second::Ended),
         "the second check, started as the first one's rename began, ended ahead of that rename and never \
-         stood with a staging file of its own"
+         came to write a report of its own"
     );
     assert_eq!(
         second,
         Some(((2, String::new()), false)),
         "the second check is refused under the first one's hold of the ledger: exit 2, no line, and no \
-         staging file created"
+         file of a publication created"
     );
     for (which, way) in [
         ("the first check", &first),
