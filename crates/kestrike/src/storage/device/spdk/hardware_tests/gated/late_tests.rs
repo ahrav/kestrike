@@ -5912,6 +5912,88 @@ fn superseded_scans(
     (cut, report, through(None))
 }
 
+/// Two checks whose standing scan ends at a refill of its own: the read of `later` is answered as a miss, and
+/// the refill that the standing check then sends for that key is answered with an error. The first check runs
+/// through a connection that hands back other bytes in the hit of `key`, and the report it left is returned
+/// with it; the second reads no such hit.
+fn unfilled_scans(exercise: &Exercise, (key, later): (u64, u64)) -> (Checked, Value, Checked) {
+    let through = |other: Option<u64>| {
+        check_through(exercise, |exercise, acts, opening| {
+            let call = super::crash_tests::Changing {
+                call: commands::remote(exercise, acts, opening)?,
+                miss: Some(later),
+                other,
+                sent: None,
+            };
+            Ok(Erring {
+                call,
+                session: opening.session.unwrap(),
+                unread: None,
+                unfilled: vec![(later, Replied::Error)],
+                failing: None,
+                foreign: None,
+            })
+        })
+    };
+    let hit = through(Some(key));
+    let report = check_report(exercise.base.state.as_path(), 2);
+    (hit, report, through(None))
+}
+
+#[test]
+fn a_hit_with_other_bytes_ahead_of_a_refill_of_the_standing_check_that_ends_with_an_error_fails_the_cycle()
+ {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let dir = cycle.dir();
+    // The interrupted start, by its records alone: start 1 was armed with `late`, opened under a session of
+    // its own and left no end record. The tenure of this case is start 2, whose open is cold, so the standing
+    // check refills a key whose read missed.
+    cycle.started(1, &given);
+    opened(&cycle, 1, SESSION);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = Started {
+        ordinal: 2,
+        given: &given,
+        boot: None,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (second, (sent, scans)) = tenure(&cycle, (&mut rig, &mut kept), started, &delay, |_| {
+        let sent = fill(exercise, &given);
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let keys = filled(&held.expect("the fill's ledger").0);
+        let (key, later) = (keys[0].0, keys[keys.len() - 1].0);
+        assert!(key < later, "two filled keys");
+        (sent.0, (key, unfilled_scans(exercise, (key, later))))
+    });
+    assert_eq!(
+        (second.open, sent),
+        (Opened::Cold, 0),
+        "premise: the open is cold and the fill sent the pattern: {second:?}"
+    );
+    let (key, (hit, report, unanswered)) = scans;
+    assert!(
+        fails_on_bytes(hit.0, &hit.1),
+        "a hit with other bytes read ahead of a refill of the standing check that the owner answered with \
+         an error fails the cycle: {hit:?}"
+    );
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["scan_ended_at"]),
+        (&json!("unfinished"), &json!([key]), &Value::Null),
+        "the report says the scan did not finish and names no read as its end: {report}"
+    );
+    assert_eq!(
+        unanswered,
+        (1, Value::Null),
+        "a scan that ends at such a refill behind no hit with other bytes is no result"
+    );
+}
+
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
 /// the check's length, behind a last reuse record that names `key` as a hit with other bytes and with no check
 /// report in the directory. It returns the exit, the lines, and whether a report stands behind the check.

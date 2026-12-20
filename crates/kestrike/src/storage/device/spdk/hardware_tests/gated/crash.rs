@@ -53,7 +53,8 @@
 //!   other cycle passes. So `ok` true shows a cycle that reached its event, and a failing `RESULT` shows a
 //!   failure the cycle read, whether it reached its event or not, where behind every other instant an instant
 //!   that was not reached cuts ahead of a missed fill. A standing check whose scan ends at a read with no
-//!   answer, as at a bare error, exits 1 and judges nothing; where a hit with other bytes was read ahead of
+//!   answer, as at a bare error, or at a refill of its own that ends with an error or with no acknowledgment,
+//!   exits 1 and judges nothing; where a hit with other bytes was read ahead of
 //!   that end, [`unfinished`] prints a failing `RESULT` of the gated check's own and a report that says the
 //!   scan did not finish. Every other standing exit of 1 stays that exit, with no `RESULT` and no further
 //!   write, as behind a report whose publication failed. A
@@ -1298,8 +1299,9 @@ pub(crate) fn reusing<C: Call>(
 /// reply, and whether the open it connected behind was refused, so that the owner it reads is an adopted one;
 /// and, for a cycle behind `late` whose scan does not finish, the keys whose hit the owner's integrity check
 /// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
-/// under the open record's session the version whose bytes it holds, and the key of the
-/// first read that ended with an error, a refusal or no reply, at which a standing scan ends.
+/// under the open record's session the version whose bytes it holds, the key of the
+/// first read that ended with an error, a refusal or no reply, at which a standing scan ends, and whether a
+/// refill of the standing check ended with an error or with no acknowledgment, at which that check ends as well.
 #[derive(Default)]
 pub(super) struct Reads {
     read: BTreeSet<u64>,
@@ -1309,12 +1311,23 @@ pub(super) struct Reads {
     other: BTreeSet<u64>,
     versions: BTreeMap<u64, u64>,
     ended_at: Option<u64>,
+    unfilled: bool,
+}
+
+impl Reads {
+    /// Whether the standing check was seen to stop ahead of its report: at a read with no answer, or at a
+    /// refill of its own that ended with an error or with no acknowledgment. That check returns from its scan
+    /// at either, so it judged nothing and published nothing.
+    fn unfinished(&self) -> bool {
+        self.ended_at.is_some() || self.unfilled
+    }
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
 /// the reply unchanged, and notes the key of each read whose first answer is a miss, of each hit with other
 /// bytes that came under `session`, the open record's, the version of each other hit that came under it, and
-/// the key of the first read that ended with no answer.
+/// the key of the first read that ended with no answer, and whether a refill of the standing check ended with no
+/// acknowledgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
 struct Tap<'n, C> {
     call: C,
@@ -1377,12 +1390,16 @@ impl<'n, C> Tap<'n, C> {
 impl<C: Call> Call for Tap<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         let read = request.op == Op::Get;
+        // The standing check sends a fill only as the refill of a key whose read missed.
+        let refill = request.op == Op::Fill;
         let reply = match self.call.call(request) {
             Ok(reply) => reply,
             Err(why) => {
+                let mut reads = self.reads.borrow_mut();
                 if read {
-                    self.reads.borrow_mut().ended_at.get_or_insert(request.key);
+                    reads.ended_at.get_or_insert(request.key);
                 }
+                reads.unfilled |= refill;
                 return Err(why);
             }
         };
@@ -1408,6 +1425,7 @@ impl<C: Call> Call for Tap<'_, C> {
         if read && matches!(reply.replied, Replied::Error | Replied::Refused) {
             reads.ended_at.get_or_insert(request.key);
         }
+        reads.unfilled |= refill && reply.replied != Replied::Acked;
         Ok(reply)
     }
 }
@@ -1806,7 +1824,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
     Ok(None)
 }
 
-/// `unfinished` judges a cycle behind `late` whose standing check ended its scan at a read with no answer, so
+/// `unfinished` judges a cycle behind `late` whose standing check ended its scan at a read with no answer, or
+/// at a refill of its own with no acknowledgment, so
 /// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
 /// that end fails the cycle, as the first
 /// point of the late order of [`ruled`] has it. `tapped` holds the keys of such hits that the standing check
@@ -1820,8 +1839,10 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// the ledger. A ledger that cannot be reopened is told and proves no such
 /// hit. [`changed`] reads whether a reuse
 /// record of the cycle that is its start's own names a hit that a `reuse` read. A reuse record whose evidence
-/// [`changed`] could not read is told and proves no hit here. [`checking`] asks it only where `tapped` names
-/// the key of that read: behind every other standing exit of 1, one that follows a failed publication of the
+/// [`changed`] could not read is told and proves no hit here. [`checking`] asks it only where the tap saw the
+/// scan end at such a read or at a refill of the standing check's own that ended with an error or with no
+/// acknowledgment ([`Reads::unfinished`]): behind every other standing exit of 1, one that follows a failed
+/// publication of the
 /// standing report among them, and behind a standing exit of 2, which is that check's refusal of the state
 /// directory or of an input, it is not asked and nothing more is written.
 ///
@@ -1829,7 +1850,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// `cell-check.<ordinal>` of its own, whose `scan` reads `unfinished`, which names the keys of the hits with
 /// other bytes that the scan read in `other`,
 /// states in `reuse_other` whether a reuse record names such a hit and, in `scan_ended_at`, the key of the read
-/// that got no answer, and returns the `RESULT` object, which reads `ok` false and `check:1`, with the `CLOCK`
+/// that got no answer, which reads null where the scan ended at a refill, and returns the `RESULT` object, which
+/// reads `ok` false and `check:1`, with the `CLOCK`
 /// text, which names no source since no hit was timed. It returns `None` for a cycle with no
 /// such hit and for one whose interrupted start was not armed with `late`: such a check ends as the standing
 /// check ended, with no result. The interrupted start is the latest earlier start with an accepted open, as
@@ -2779,7 +2801,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// report holds, or the report publication error. `checking` returns `failed(&why)` for either cause and
 /// publishes no more under the report's name. It calls [`void`], which publishes the report, only for an outer
 /// `Err` of [`judged`].
-/// Behind a standing exit of 1 whose scan the [`Tap`] saw end at a read with no answer, the standing check
+/// Behind a standing exit of 1 whose scan the [`Tap`] saw end at a read with no answer, or at a refill of the
+/// standing check's own that ended with an error or with no acknowledgment, the standing check
 /// printed no `RESULT` and wrote no report, and [`unfinished`] judges a cycle behind `late` in the same pinned
 /// directory, for the last start that `checking` read ahead of the standing check and for no other: where a
 /// hit with other bytes was read ahead of that end, `checking` prints that `RESULT` and
@@ -2835,11 +2858,12 @@ pub(crate) fn checking<C: Call>(
                 Err(why) => Err((None, why)),
             }
         }
-        // A standing exit of 1 judges nothing. Where the tap saw the scan end at a read with no answer, that
-        // check stopped ahead of its report: behind `late`, a hit with other bytes that was read ahead of that
-        // end fails the cycle. Every other exit of 1 stays as it is: one of them follows a report whose
-        // publication failed, behind which nothing publishes again.
-        1 if reads.borrow().ended_at.is_some() => {
+        // A standing exit of 1 judges nothing. Where the tap saw the scan end at a read with no answer, or at a
+        // refill of that check's own that ended with an error or with no acknowledgment, that check stopped
+        // ahead of its report: behind `late`, a hit with other bytes that was read ahead of that end fails the
+        // cycle. Every other exit of 1 stays as it is: one of them follows a report whose publication failed,
+        // behind which nothing publishes again.
+        1 if reads.borrow().unfinished() => {
             match unfinished(&exercise, start, &reads.borrow(), seen) {
                 Ok(own) => Ok(own.map(Ok)),
                 Err(why) => {
