@@ -92,7 +92,9 @@ fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
 }
 
 /// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
-/// projected join case by its position, its name and its module.
+/// projected join case by its position, its name and its module. A row whose text has another digest
+/// is a directed reach twin, frozen with a null `trace`, or a reach case of the session family, frozen
+/// with a null `after`.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
@@ -124,7 +126,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         })
         .collect();
     assert_eq!(names, recorded);
-    let mut departed = 0;
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listing.iter().zip(&digests) {
         let [name, digest] = array(row) else {
             panic!("a digest row has a name and digest");
@@ -133,12 +135,15 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         if digest_of(&json::text(case)) == text(digest) {
             continue;
         }
-        let untraced = recorded_tests::untraced_text(case);
-        let frozen = untraced.as_deref().map(digest_of);
+        let (frozen, departed) = match recorded_tests::untraced_text(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (recorded_tests::unfloored_text(case), &mut floored),
+        };
+        let frozen = frozen.as_deref().map(digest_of);
         assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
-        departed += 1;
+        *departed += 1;
     }
-    assert_eq!(departed, 176);
+    assert_eq!((twins, floored), (176, 29));
     let modules = listing
         .iter()
         .enumerate()

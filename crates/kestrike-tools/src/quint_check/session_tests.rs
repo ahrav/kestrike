@@ -46,6 +46,24 @@ fn session_case(name: &str) -> Case {
         .unwrap()
 }
 
+/// The witnesses of the model in its order, as the recorded least traces name them.
+fn witnesses() -> Vec<String> {
+    let recorded = include_str!("session_least_recorded.json");
+    let recorded = crate::json::parse_unique(recorded).unwrap();
+    let witness = |row: &Value| text(&array(row)[0]).to_owned();
+    array(get(&recorded, "traces"))
+        .iter()
+        .map(witness)
+        .collect()
+}
+
+/// A made model text that declares each of [`witnesses`] once, each line ended by `end`. The family
+/// lists its cases for a model that declares these witnesses and no other.
+fn witnessed(end: &str) -> String {
+    let line = |witness: String| format!("  val {witness} = true{end}");
+    witnesses().into_iter().map(line).collect()
+}
+
 fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
     let held = expected
         .iter()
@@ -150,10 +168,13 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
         &recorded_tests::noticed,
     );
     let notices = RefCell::new(Vec::new());
-    compare(
-        b"  val witnessOther = true\r\n  action step = any {\r\n    a,\r\n  }\r\n",
-        &|line| notices.borrow_mut().push(line.to_owned()),
+    let made = format!(
+        "{}  action step = any {{\r\n    a,\r\n  }}\r\n",
+        witnessed("\r\n")
     );
+    compare(made.as_bytes(), &|line| {
+        notices.borrow_mut().push(line.to_owned())
+    });
     let mut expected = Vec::new();
     for f in rows("cases").iter().map(fields) {
         if f.name == "simulation" {
@@ -441,7 +462,17 @@ fn a_different_recorded_row_fails_the_comparison() {
 fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let dir = Scratch::new("session-witness");
     let path = dir.0.join("session.qnt");
-    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7\n  action step = any {\n    a,\n  }\n";
+    let names = witnesses();
+    let ends = ["\r\n", "\r", "\n"];
+    let declared = names.iter().zip(ends.iter().cycle());
+    let declared: String = declared
+        .map(|(witness, end)| format!("  val {witness} = 1{end}"))
+        .collect();
+    let again = &names[0];
+    let raw = format!(
+        "{declared}  val witness = 2\r   val witnessExtra = 3\n  val {again} = 4\n  action step = any {{\n    a,\n  }}\n"
+    );
+    let listed: Vec<&str> = names.iter().chain([again]).map(String::as_str).collect();
     fs::write(&path, raw).unwrap();
     let family = session_dispatch();
     let loaded = family.load_cases(&dir.0).unwrap();
@@ -450,10 +481,9 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
         generated
             .iter()
             .map(Case::fields)
-            .filter(|f| f.name.starts_with("reach-"))
-            .map(|f| f.name.as_str())
+            .filter_map(|f| f.name.strip_prefix("reach-"))
             .collect::<Vec<_>>(),
-        ["reach-witness²", "reach-witnessα", "reach-witness²"]
+        listed
     );
     let sim = generated
         .iter()
@@ -465,11 +495,13 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     );
     fs::write(path, "new\rtext\r\n").unwrap();
     assert_eq!(DISPATCH.inputs(sim, &dir.0).unwrap()[0].1, "new\ntext\n");
+    let mut named = vec![OsString::from("--witnesses")];
+    named.extend(listed.iter().map(OsString::from));
     assert!(
         loaded
             .command(sim, OsStr::new("quint"), Path::new("/evidence"), None)
             .unwrap()
-            .ends_with(&["--witnesses", "witness²", "witnessα", "witness²"].map(OsString::from))
+            .ends_with(&named)
     );
     assert_eq!(
         DISPATCH
@@ -484,9 +516,9 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
 fn a_session_model_without_a_step_block_lists_no_case() {
     let dir = Scratch::new("session-step");
     let path = dir.0.join("session.qnt");
-    let witnesses = "  val witnessHello = 1\n";
+    let witnesses = witnessed("\n");
     let session = session_dispatch();
-    fs::write(&path, witnesses).unwrap();
+    fs::write(&path, &witnesses).unwrap();
     let sentence = "the model has no `step` action";
     assert_eq!(session.cases(&dir.0).unwrap_err().to_string(), sentence);
     assert_eq!(

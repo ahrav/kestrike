@@ -113,8 +113,31 @@ fn untraced(case: &Value) -> Option<String> {
     Some(json::text(&Value::Object(frozen)))
 }
 
+/// For a listed reach case of the session family that declares an `after`, `unfloored` returns the JSON
+/// text the frozen listing digests: the same members with a null `after`.
+fn unfloored(case: &Value) -> Option<String> {
+    let Value::Object(members) = case else {
+        return None;
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(value @ Value::String(_)) => Some(text(value)),
+        _ => None,
+    };
+    let witness = stated("name")?.strip_prefix("reach-")?;
+    let extra = format!("  val unreached = not({witness})\n");
+    let floored = matches!(members.get("after"), Some(Value::Integer(_)));
+    if stated("family") != Some("session") || stated("extra") != Some(extra.as_str()) || !floored {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("after", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
 /// The frozen listing holds 176 directed reach twins with a null `trace`; each lists with its recipe's
-/// length plus one, and its text with a null `trace` has the frozen digest.
+/// length plus one, and its text with a null `trace` has the frozen digest. It holds the 29 reach cases
+/// of the session family with a null `after`; each lists with a floor under its trace, and its text with
+/// a null `after` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     let listing = cases(&tree(), &[]);
@@ -129,7 +152,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     assert_eq!(recorded.len(), 2723);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
-    let mut departed = 0;
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
         let Value::Object(members) = case else {
@@ -139,11 +162,15 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         if digest_of(&json::text(case)) == digest {
             continue;
         }
-        let frozen = untraced(case).map(|text| digest_of(&text));
+        let (frozen, departed) = match untraced(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (unfloored(case), &mut floored),
+        };
+        let frozen = frozen.map(|text| digest_of(&text));
         assert_eq!(frozen.as_deref(), Some(digest), "{name}");
-        departed += 1;
+        *departed += 1;
     }
-    assert_eq!(departed, 176);
+    assert_eq!((twins, floored), (176, 29));
 }
 
 #[test]

@@ -200,6 +200,28 @@ pub(super) fn untraced_text(listed: &Value) -> Option<String> {
     Some(json::text(&Value::Object(frozen)))
 }
 
+/// For a listed reach case of the session family that declares an `after`, `unfloored_text` returns the
+/// JSON text the frozen digest row covers, with the `after` set to null: the frozen listing holds each
+/// of those cases with no floor under its trace.
+pub(super) fn unfloored_text(listed: &Value) -> Option<String> {
+    let Value::Object(members) = listed else {
+        return None;
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(Value::String(text)) => text.to_str(),
+        _ => None,
+    };
+    let witness = stated("name")?.strip_prefix("reach-")?;
+    let extra = format!("  val unreached = not({witness})\n");
+    let floored = matches!(members.get("after"), Some(Value::Integer(_)));
+    if stated("family") != Some("session") || stated("extra") != Some(extra.as_str()) || !floored {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("after", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
 #[test]
 fn a_departure_is_a_reach_twin_s_exact_trace_over_a_frozen_null_one_and_nothing_else() {
     let mut frozen = forms::declaration("gate", "gate-run-given-reached".into());
