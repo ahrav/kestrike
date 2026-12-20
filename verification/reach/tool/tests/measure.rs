@@ -3081,39 +3081,50 @@ const REFUSING: [(&str, &str); 2] = [
 /// A write to the FIFO raises SIGPIPE and a write to the file raises SIGXFSZ. The `DEBUG`
 /// trap creates `refused` if the probe ignores both signals and its write fails. If any of the
 /// four diagnostic writes fails, the script still exits with status 125 and leaves its
-/// temporary directory empty.
+/// temporary directory empty. A signal that the script inherits as ignored or as blocked ends
+/// no process, so the launcher's `env` unblocks both signals and sets them to their default
+/// action, and the case requires both at the script's entry. Each stand-in for `reach-measure hold` leaves what the script's next phase
+/// reads, so a script that goes on behind the missing answer makes the next phase's path.
 #[test]
 fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
-    let silent = "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
     let mut wrong = Vec::new();
     for (sink, lines) in REFUSING {
-        let starts = HOLDS.map(|(word, test, next)| (word, Some(test), next, "gave no status"));
+        let starts = HOLDS.into_iter().zip(NEXT);
+        let starts = starts.map(|((word, test, _), (leaves, next))| {
+            (word, Some((test, leaves)), next, "gave no status")
+        });
         let answer = ("answer", None, "state", "cannot be read or is empty");
-        for (word, test, next, line) in starts.into_iter().chain([answer]) {
+        for (word, test, next, line) in starts.chain([answer]) {
             let mut host = Host::new(&format!("refused-{sink}-{word}"));
             match test {
-                Some(test) => host.ahead_where(test, silent),
+                Some((test, leaves)) => {
+                    host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+                    host.ahead_where(test, &stand_in(leaves, Report::Silent));
+                }
                 None => {
                     host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"))
                 }
             }
             let entry = format!(
-                "grep \"^SigIgn:\" /proc/$$/status > \"$REACH_FIXTURE/entry\"\n\
+                "grep -E \"^Sig(Ign|Blk):\" /proc/$$/status > \"$REACH_FIXTURE/entry\"\n\
                  trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {lines}\n  \
                  (trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
                  : > \"$REACH_FIXTURE/refused\"\nfi' DEBUG"
             );
             let mut command = host.measure_behind(&entry);
+            command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
             let (code, _, stderr) = within(&mut host, &mut command, 120);
             let mut fail = |what: String| wrong.push(format!("{sink} {word}: {what}: {stderr}"));
-            let ignored = std::fs::read_to_string(host.root.join("entry")).unwrap_or_default();
-            let mask = ignored.split_whitespace().nth(1);
-            let mask = mask.and_then(|digits| u64::from_str_radix(digits, 16).ok());
+            let entry = std::fs::read_to_string(host.root.join("entry")).unwrap_or_default();
             let both = (1 << (libc::SIGPIPE - 1)) | (1 << (libc::SIGXFSZ - 1));
-            if mask.is_none_or(|mask| mask & both != 0) {
-                fail(format!(
-                    "premise: the script starts with PIPE or XFSZ ignored: {ignored:?}"
-                ));
+            for (field, held) in [("SigIgn:", "ignored"), ("SigBlk:", "blocked")] {
+                let mask = entry.lines().find_map(|line| line.strip_prefix(field));
+                let mask = mask.and_then(|digits| u64::from_str_radix(digits.trim(), 16).ok());
+                if mask.is_none_or(|mask| mask & both != 0) {
+                    fail(format!(
+                        "premise: the script starts with PIPE or XFSZ {held}: {entry:?}"
+                    ));
+                }
             }
             if !host.root.join("refused").exists() {
                 fail("premise: the script's standard error took a write".to_owned());
@@ -3139,8 +3150,9 @@ const STALLED: &str = "mkfifo \"$REACH_FIXTURE/sink\" && exec {reach_end}<> \"$R
     { dd if=/dev/zero of=\"$REACH_FIXTURE/sink\" oflag=nonblock bs=1 2> /dev/null || :; } && \
     exec 2> \"$REACH_FIXTURE/sink\" && : > \"$REACH_FIXTURE/full\"";
 
-/// A script whose builtin write blocks sits in `write` on descriptor 1. A script whose
-/// external command blocks sits in `wait4`.
+/// A script whose builtin write blocks sits in `write` on descriptor 1, where the line's
+/// redirection puts the full FIFO. A script that waits for a child sits in `wait4`, which
+/// `stalled` reads as no stall: the line is then no write of the script's own shell.
 fn stalled(pid: u32) -> bool {
     let record = Process::open(pid).and_then(|process| process.file("syscall"));
     let text = String::from_utf8_lossy(&record.unwrap_or_default()).into_owned();
@@ -3148,8 +3160,7 @@ fn stalled(pid: u32) -> bool {
     let call = fields
         .next()
         .and_then(|number| number.parse::<libc::c_long>().ok());
-    let write = call == Some(libc::SYS_write) && fields.next() == Some("0x1");
-    write || call == Some(libc::SYS_wait4)
+    call == Some(libc::SYS_write) && fields.next() == Some("0x1")
 }
 
 /// `stopped_once` sends one SIGTERM to the script after its diagnostic write stalls and
@@ -3852,6 +3863,17 @@ fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_echo
         "echo() { local status=1; builtin echo \"$@\"; :; }",
     );
     wrong.extend(stopped_under("echo-disabled", "enable -n echo"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A signal inside a function named `printf` would exit with that function's local `status`.
+/// The script writes each diagnostic with the builtin, so no such function runs.
+#[test]
+fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_printf() {
+    let wrong = stopped_under(
+        "printf-local-status",
+        "printf() { local status=1; builtin printf \"$@\"; :; }",
+    );
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
