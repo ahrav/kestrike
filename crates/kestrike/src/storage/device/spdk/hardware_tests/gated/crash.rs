@@ -12,7 +12,10 @@
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
-//!   acknowledgment under the open record's session.
+//!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
+//!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
+//!   act of the pattern and the ledger lacks an act of the pattern: no refill is sent in the tenure of a fill
+//!   that did not end whole.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
 //!   of those records and
@@ -29,7 +32,8 @@
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   reopen fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A record at a start behind no interrupted start that names no
-//!   hit reopens no ledger, since no rule judges its misses: it is held to its own list and to the exercise's
+//!   hit reopens no ledger, since no rule judges its misses: it is held to the filled keys of the ledger that
+//!   an earlier record of the same judgment reopened, and else to its own list, and to the exercise's
 //!   count of keys, and where it names an earlier start or a range, or those rules refuse it, the miss that it
 //!   carries is unread and the cycle is no result. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
@@ -56,7 +60,10 @@
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
 //!   the reuse record or an owner's record is refused or is not the judged cycle's own; where the hold's
 //!   record of the start that wrote the pattern's rows names another act in flight than the pattern's first
-//!   act with no ledger row, an invalidation; where an interrupted
+//!   act with no ledger row, an invalidation; where that hold's record names no act in flight and counts more
+//!   acknowledged acts than its session has rows, the ledger lacks an act of the pattern and a reuse record or
+//!   a check report stands at that start's own ordinal, so the acknowledgment beyond the rows can be a refill
+//!   whose row was lost; where an interrupted
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
 //!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
@@ -102,8 +109,6 @@ const WATCH: Duration = Duration::from_millis(10);
 const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
-/// The name of the cell's stop mark in the state directory, which holds the id of the boot that set it.
-const STOP_MARK: &str = "cell-unstopped";
 /// The cell's refusal of a stop mark that holds this boot's id, as [`marked`] returns it. The standing release
 /// hands that text on behind its own word, and `kill` takes a release as refused under this boot's mark by it.
 pub(super) const UNPROVEN_STOP: &str =
@@ -117,8 +122,8 @@ pub(super) const NODE_LATE: &str = "; the volume's block node did not return ins
 pub(super) const NO_IDENTITY: &str = "the state directory holds no identity record";
 
 thread_local! {
-    /// `MARKED` runs in [`kill_run`] between its read of the stop mark through [`marked`] and its read of the
-    /// mark's bytes. It holds nothing unless a case installed a hook on the calling thread.
+    /// `MARKED` runs in [`kill_run`] between its two reads of the stop mark through [`marked`]. It holds
+    /// nothing unless a case installed a hook on the calling thread.
     pub(super) static MARKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
@@ -1292,9 +1297,10 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// a range, of which the recovery's owner adopts none. It exits 2 for a state directory it cannot
 /// hold and for a refused input or record of the cycle: behind a serving owner also for an absent pattern
 /// record, a ledger that cannot be opened, a ledger whose rows are not the pattern's acts and refills of them,
-/// a ledger that holds a row under a session above the last open's, and a ledger that holds a row under a
+/// a ledger that holds a row under a session above the last open's, a ledger that holds a row under a
 /// session that no accepted open of the cycle up to the last start names, as [`accepted_opens`] lists them and
-/// [`unbound`] reads the rows. It exits 0 once every recorded range is
+/// [`unbound`] reads the rows, and a ledger that lacks an act of the pattern where the session of the last
+/// start's open wrote an act of it, as [`unended`] reads the rows. It exits 0 once every recorded range is
 /// covered, behind its one pass with none to cover, and behind a hit with other bytes, which it names and its
 /// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
 /// open was refused, whose owner has ended or whose end record is refused, each decided ahead of an absent
@@ -1379,6 +1385,12 @@ pub(crate) fn reusing<C: Call>(
         // under, so a row under any other session is no row of a command of the cycle.
         if let Some((ledger, _)) = &ledger
             && let Some(why) = unbound(ledger, &accepted_opens(dir, base, last)?)
+        {
+            return Err(why);
+        }
+        // No refill is sent in the tenure of a fill that did not end whole.
+        if let Some((ledger, _)) = &ledger
+            && let Some(why) = unended(&pattern, ledger, session)
         {
             return Err(why);
         }
@@ -1798,6 +1810,10 @@ pub(super) fn misses(
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
 ///
+/// That count above the rows stands for a tenure that left no reuse record and no check report: the callers
+/// stand [`unplaced`] ahead of this reading, and where one of the two stands at that start's own ordinal the
+/// acknowledgment beyond the rows can be a refill's, and the cycle is no result.
+///
 /// Limit: an idle record does not show that the owner took no invalidation behind its last acknowledgment. An
 /// invalidation that the wire took and ended with no acknowledgment, late or refused, leaves the same three
 /// members, and the owner's record holds no count of the acts its wire took. `check` can therefore read
@@ -1886,7 +1902,9 @@ pub(super) enum Lacking {
 /// holds no row of the pattern, one whose session holds no row, counts one more acknowledged act than its
 /// session has rows, with an `owed` above those rows. The kill, or a call that ended with no reply, cost the
 /// ledger that one row: the owner acknowledged the act, and its journal record lies inside the persisted prefix.
-/// Every other record, and an absent one, names no such act.
+/// Every other record, and an absent one, names no such act. [`judged`] stands [`unplaced`] ahead of this
+/// reading: beside a reuse record or a check report of the tenure of a hold with no act in flight, the
+/// acknowledgment beyond the rows can be a refill's, and the cycle is no result.
 pub(super) fn owing(
     pattern: &Pattern,
     ledger: &Ledger,
@@ -2070,7 +2088,8 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// recovery's own `check`, and `changed` returns
 /// the sum of those that fail. The record of `last` itself carries none: the rules of its own `check` read it.
 /// A record of a start behind no interrupted start carries none either: no rule of that start's own `check`
-/// reads its misses, so such a record that names no hit is held to its own list and opens no ledger.
+/// reads its misses, so such a record that names no hit opens no ledger: it is held to the filled keys of the
+/// ledger that `held` holds where an earlier record of the same call opened it, and else to its own list.
 /// A record that names no key with other bytes and, below `last`, no key that missed is read no further, and
 /// opens no ledger.
 ///
@@ -2160,9 +2179,13 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
                 ));
             }
             // A hit is held to the ledger's filled keys where the ledger opens. No rule judges a miss of
-            // this record, so a record that names none but misses is held to its own list and opens no
-            // ledger.
-            let filled = hit.then(|| held.ledger().ok().map(domain)).flatten();
+            // this record, so a record that names none but misses opens no ledger: it is held to the ledger
+            // that an earlier record of this call opened, and else to its own list.
+            let filled = match hit {
+                true => held.ledger().ok(),
+                false => held.opened.get().and_then(|opened| opened.as_ref().ok()),
+            };
+            let filled = filled.map(domain);
             return match written(&reused, filled.as_ref()) {
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) => Ok(Carried::Misses(0)),
@@ -2276,6 +2299,7 @@ fn unserved(
     // The record is admitted against the interruptions that its misses are judged by, and not against an
     // earlier read of them alone.
     admitted(latest, Some(reused), Some(&domain(ledger)))?;
+    unplaced(dir, pattern, ledger, &interrupted)?;
     let read = (ledger, stream_of(pattern, ledger));
     if let Some(why) = withheld((&interrupted, opens), Some(reused), read) {
         return Err(format!(
@@ -2286,6 +2310,83 @@ fn unserved(
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
     Ok(failing)
+}
+
+/// `unended` names the refusal of a command that refills in the tenure of a fill that did not end whole, where
+/// it is one: `ledger` lacks an act of the pattern, and `session`, the session of the last start's open, wrote
+/// an act of the pattern. `reuse` refills each key that hit, and the standing check refills a key that missed
+/// behind a cold open that owes no warm one; each sends its refill ahead of the append of its row. An
+/// acknowledged refill whose reply or row is lost then leaves one acknowledgment of that session and no row,
+/// as an act of the pattern whose row a kill cost the ledger does, and the owner's record counts both alike.
+/// So `reuse` and `check` each exit 2 ahead of their connection there, and no acknowledgment of that tenure
+/// beyond the rows is a refill's.
+fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
+    let act = unwritten(pattern, ledger)?;
+    let rows = pattern.steps().position(|step| step == act)?;
+    let wrote = (ledger.lines.iter().take(rows)).any(|line| line.session == session);
+    wrote.then(|| {
+        format!(
+            "the ledger lacks the {} of key {}, an act of the pattern, and session {session} of the last \
+             start's open wrote an act of the pattern: no refill is sent in the tenure of a fill that did \
+             not end whole",
+            act.op.word(),
+            act.key
+        )
+    })
+}
+
+/// `unplaced` refuses a cycle in which a hold's record counts an acknowledged act that no record places. It
+/// returns an error where three things hold together. `ledger` lacks an act of the pattern. The hold's record
+/// of the pattern's writer, the interrupted start whose session wrote the pattern's last ledger row, names no
+/// act in flight and counts more acknowledged acts than its session has rows. A record stands under the name
+/// `cell-reuse.<ordinal>` or `cell-check.<ordinal>` at that start's own ordinal, whatever it reads, admitted
+/// or refused: an entry whose kind cannot be read stands too. A `reuse` or a `check` that ran in that tenure
+/// can have sent a refill that the owner acknowledged and whose reply or row was lost, as [`unended`] states
+/// it, so the acknowledgment beyond the rows is a refill's or the pattern's next act's, and the count alone
+/// tells neither. [`judged`] and [`unserved`] stand this refusal ahead of [`in_flight`] and of [`owing`]: on
+/// that count `check` neither excuses a miss of the invalidation's key nor charges a miss of the fill's. In a
+/// tenure that left neither record both readings stand as those two functions state them.
+///
+/// # Errors
+///
+/// `unplaced` returns an error that names the hold's start, its two counts and the record that stands.
+fn unplaced(
+    dir: &Path,
+    pattern: &Pattern,
+    ledger: &Ledger,
+    interrupted: &[Interrupted],
+) -> Result<(), String> {
+    let lacking = unwritten(pattern, ledger);
+    let rows = lacking.and_then(|act| pattern.steps().position(|step| step == act));
+    let last = rows.and_then(|rows| ledger.lines.get(rows.checked_sub(1)?));
+    let Some(writer) = last.map(|line| line.session) else {
+        return Ok(());
+    };
+    for start in interrupted {
+        let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
+        let idle = hold.filter(|hold| start.session == Some(writer) && hold.in_flight.is_none());
+        let acted = |line: &&Line| line.session == writer;
+        let written = ledger.lines.iter().filter(acted).count() as u64;
+        let Some(hold) = idle.filter(|hold| hold.acked > written) else {
+            continue;
+        };
+        let stands = |kind: &&str| {
+            let entry = std::fs::symlink_metadata(dir.join(record_name(kind, start.ordinal)));
+            !matches!(entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        };
+        if let Some(kind) = ["reuse", "check"].into_iter().find(stands) {
+            return Err(format!(
+                "the hold's record of start {} names no act in flight and counts {} acknowledged acts \
+                 beside the {written} rows of its session, the ledger lacks an act of the pattern, and \
+                 {} stands: a refill of that tenure whose row was lost is counted as an act of the \
+                 pattern is, so the count places no act",
+                start.ordinal,
+                hold.acked,
+                record_name(kind, start.ordinal)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The shape of the cycle's stream as `ledger` holds the pattern's acts.
@@ -2496,6 +2597,7 @@ fn judged(
             false => None,
         };
         let ledger = held.ledger()?;
+        unplaced(dir, &pattern, ledger, &interrupted)?;
         let flight = in_flight(&pattern, ledger, &interrupted)?;
         let lacking = flight
             .map(|(rows, key)| Lacking::Flight(rows, key))
@@ -2851,7 +2953,9 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// and for the start that [`read_start`] names: the one the standing check judged. Where [`judged`] refuses the
 /// cycle with an outer error, `checking` voids the report of that start and of no other; where the start that
 /// the standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
-/// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits as
+/// input that lies inside it and for a start history it cannot read ahead of the standing check, and, ahead of
+/// the standing check and its connection, where the session of the last start's open wrote an act of the
+/// pattern and the ledger lacks an act of the pattern, as [`unended`] reads the rows. It exits as
 /// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
@@ -2891,6 +2995,23 @@ pub(crate) fn checking<C: Call>(
         Ok(start) => start,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
+    // The standing check refills a key that missed ahead of the append of its row, so a `check` is refused
+    // ahead of it in the tenure of a fill that did not end whole, as a `reuse` is. A read that fails here is
+    // the standing check's to refuse.
+    let refilling = || -> Result<Option<String>, String> {
+        let workload = exercise.snapshot()?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
+        let (_, opening) = last_open(&exercise, &workload)?;
+        let session = match (opening.open, opening.session) {
+            (Opened::Warm | Opened::Cold, Some(session)) => session,
+            _ => return Ok(None),
+        };
+        let ledger = Book::open(&exercise.base.state, &exercise.header())?;
+        Ok(ledger.and_then(|(ledger, _)| unended(&pattern, &ledger, session)))
+    };
+    if let Ok(Some(why)) = refilling() {
+        return usage(&why);
+    }
     let reads = RefCell::new(Reads::default());
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
@@ -3142,8 +3263,12 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// them and beside a release that answered that the device is released: the mark is no cut beside that one
 /// refusal alone. `CUSTODY` states `released` as the release
 /// answered, and null where it did not run. It clears no mark, so the next bind waits for the host's next boot.
-/// A mark of another kind stays a cut. Between its read of the mark through [`marked`] and its read of the
-/// mark's bytes, `kill_run` runs the thread's [`MARKED`] hook, which holds nothing unless a case installed one.
+/// A mark of another kind stays a cut. `kill_run` reads the mark twice through [`marked`], the second time
+/// where no IOMMU is allowed and the boot's id is read, and a mark that stands and does not read at the second
+/// read is a read that failed and no absent mark: it is a cut, beside a release that answered that the device
+/// is released too. An error of the first read is no cut beside that one refusal only where it is the refusal
+/// of this boot's mark; a first read that failed for another cause stays a cut there. Between the two reads
+/// `kill_run` runs the thread's [`MARKED`] hook, which holds nothing unless a case installed one.
 pub(crate) fn kill_run<S: Signals, R>(
     base: &Base,
     held: &std::fs::File,
@@ -3227,10 +3352,10 @@ where
             hook();
         }
     });
-    let own = boot.filter(|_| no_iommu).is_some_and(|boot| {
-        let standing = state::read_bounded(&base.state, STOP_MARK, boot.len() + 1);
-        standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))
-    });
+    // The second read goes through the typed read of the first: a mark that does not read there is a read
+    // that failed, and no absent mark.
+    let again = (boot.filter(|_| no_iommu)).map(|boot| marked(&base.state, boot));
+    let own = matches!(&again, Some(Err(mark)) if mark == UNPROVEN_STOP);
     drop(cycle);
     let freed: Option<Result<(), String>> = freed.into_inner();
     let mut lines = Vec::new();
@@ -3271,11 +3396,14 @@ where
     };
     // The mark is no cut beside that refusal alone: beside a release that answered that the device is
     // released, that did not run or that failed for another cause, a mark of this boot is a cut as any other,
-    // at whichever of the two reads it stood.
-    let standing = mark.or_else(|| own.then(|| UNPROVEN_STOP.to_owned()));
+    // at whichever of the two reads it stood. Beside that refusal the mark's own refusal alone is waived: a
+    // read of the mark that failed for another cause stays a cut.
+    let standing = mark.or_else(|| again.and_then(Result::err));
+    let waived = |mark: &String| refused && mark == UNPROVEN_STOP;
     let custody = [
         unfreed.map(str::to_owned),
-        (standing.filter(|_| !refused)).map(|mark| format!("a custody mark stands: {mark}")),
+        (standing.filter(|mark| !waived(mark)))
+            .map(|mark| format!("a custody mark stands: {mark}")),
     ];
     let cuts = [
         unstood,
