@@ -1777,9 +1777,7 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 /// stands whatever the standing verdict reads.
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason if publication succeeds or the publication error if it fails.
-/// `judged` returns that error inside `Ok`: [`checking`] calls [`void`] for an `Err` of `judged`, and a
-/// second publication under the report's name would begin by unlinking the staging entry, which can be another
-/// writer's.
+/// `judged` returns the publication error inside `Ok` because [`checking`] calls [`void`] on `Err`.
 /// A publication error leaves the report's bytes unconfirmed because [`state::publish`] can fail after the rename.
 ///
 /// # Errors
