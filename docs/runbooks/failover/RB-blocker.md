@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 72 |
+| Revision | 73 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -777,17 +777,17 @@ Which unread unit or block holds, and which block reads as the tail (`records` i
 - A unit of the named slot holds: unit 0, which carries the counts, and each data unit.
 - A suffix block below its suffix's certified end holds. So does a block that a block of its suffix behind it
   follows with its identity and crc checks passed, and a block that a completed read of the same load returned.
-- The first hole of the record's last suffix holds where its read failed: the block directly behind the last
-  block that verified, or the suffix's first block. There a block that the tenure wrote and the store has not
-  certified and a block that the tenure left unwritten read alike. A delta block names no later block, and the
-  shard record holds a suffix's `start`, `certified` and `end` alone, so nothing on the medium or in the record
-  tells the two apart, and the block may hold acknowledged records.
+- A block of the record's last suffix holds where its read failed: the suffix's first hole and each block behind
+  it. There a block that the tenure wrote and the store has not certified and a block that the tenure left
+  unwritten read alike. A delta block names no later block, and the shard record holds a suffix's `start`,
+  `certified` and `end` alone, so nothing on the medium or in the record tells the two apart, and the block may
+  hold acknowledged records. A first hole that a completed read returned and that failed its identity or crc
+  check is a block the tenure left unwritten or a block that landed and was damaged later, and behind a block
+  that landed the tenure may have written the blocks that follow, so a block behind such a hole holds as well.
 - A block at or above its suffix's certified end that the device fails on every one-block read of the budget
-  reads as the tail in two cases, and the load then opens warm with the records before the suffix's first hole.
-  In the first, the suffix's first hole is an earlier block that a completed read returned and that failed its
-  identity or crc check on both reads: the tenure takes a block only after the block before it ended `Written`.
-  In the second, a later suffix follows in the record's ancestry: that tenure's open certified the suffix to the
-  end its completed load read, behind the fence that ended the suffix's writer. The entry of such a load reads
+  reads as the tail where a later suffix follows in the record's ancestry, and the load then opens warm with the
+  records before the suffix's first hole: that tenure's open certified the suffix to the end its completed load
+  read, behind the fence that ended the suffix's writer. The entry of such a load reads
   no refusal and no unread count; the owner's recovery report counts the block
   (`WarmReport::suffix_tail_unreadable`), and no report field or alarm row carries that count.
 

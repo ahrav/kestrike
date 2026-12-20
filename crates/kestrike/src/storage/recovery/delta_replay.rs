@@ -136,8 +136,6 @@ struct FirstHole {
     hole: Hole,
     damaged: bool,
     limited: bool,
-    /// `seen` is true when a completed read returned the hole's block and the block failed its identity or crc check.
-    seen: bool,
 }
 
 #[cfg(test)]
@@ -635,8 +633,7 @@ fn records<F: Into<Fetch>>(
             load.missed += u64::from(missed);
             // UNREADABLE-TAIL: the suffix's first hole determines where the LSNs of `tail` go: `unread` if it is
             // damage, `tail_unreadable` otherwise.
-            let placed = followed || first.is_some_and(|first| first.seen);
-            if fetched == Fetch::Unreadable && !below && placed {
+            if fetched == Fetch::Unreadable && !below && followed {
                 tail.push(lsn);
             } else {
                 load.unread.extend(missed.then_some(lsn));
@@ -691,7 +688,6 @@ fn records<F: Into<Fetch>>(
                     hole,
                     damaged,
                     limited,
-                    seen: fetched == Fetch::Read && !passed && !crossed,
                 });
                 #[cfg(test)]
                 if planted(Plant::PartialRecord) {
@@ -712,7 +708,6 @@ fn records<F: Into<Fetch>>(
                 hole,
                 damaged: true,
                 limited,
-                ..
             }) => {
                 load.damage.push(hole);
                 load.limited += u64::from(limited);

@@ -144,17 +144,22 @@ pub(super) fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Ve
 }
 
 pub(super) fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
-    let prefix = Layout {
-        units: FIRST_SLOT_UNIT + end,
-        ..no_suffix()
-    };
-    let ancestry = [Suffix {
+    let last = Suffix {
         session: SESSION,
         start: 0,
         certified,
         end,
-    }];
-    let mut decode = decode_over(units.len(), prefix, &ancestry);
+    };
+    chain_decode(units, &[last])
+}
+
+pub(super) fn chain_decode(units: &[Unit], ancestry: &[Suffix]) -> SlotDecode {
+    let end = ancestry.last().map_or(0, |last| last.end);
+    let prefix = Layout {
+        units: FIRST_SLOT_UNIT + end,
+        ..no_suffix()
+    };
+    let mut decode = decode_over(units.len(), prefix, ancestry);
     land(&mut decode, 0, units);
     decode
 }

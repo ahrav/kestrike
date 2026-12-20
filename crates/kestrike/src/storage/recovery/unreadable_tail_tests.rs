@@ -1,6 +1,6 @@
 use super::capture::CaptureEntry;
 use super::checkpoint::{CONFIRM_ROUNDS, Reread};
-use super::confirm_read_tests::{chunk_torn, feed, removals, suffix_decode};
+use super::confirm_read_tests::{chain_decode, chunk_torn, feed, removals};
 use super::delta::{BlockHole, Record, UNIT_LEN};
 use super::delta_replay::{Fetch, Hole, SuffixLoad, replay};
 use super::delta_replay_tests::limits;
@@ -50,40 +50,43 @@ fn one(lsn: u64, fetch: Fetch) -> impl Fn(u64) -> Fetch {
 }
 
 #[test]
-fn an_unreadable_block_behind_a_first_hole_that_failed_its_check_joins_the_tail() {
+fn an_unreadable_block_behind_a_first_hole_holds_in_the_last_suffix() {
     let (units, inserts) = written();
-    let (units, inserts) = (&units[..3], &inserts[..3]);
-    for certified in [5, 8] {
-        let ancestry = [suffix(5, certified, 11)];
-        let load = replayed(units, &ancestry, one(9, Fetch::Unreadable));
-        let report = &load.report;
-        assert_eq!(report.tail_unreadable, [9], "certified {certified}");
-        assert_eq!(
-            (&report.unread[..], report.missed),
-            (&[][..], 1),
-            "certified {certified}"
-        );
-        let [tail] = report.tails[..] else {
-            panic!("certified {certified}: one tail: {:?}", report.tails);
+    let mut damaged = units.clone();
+    damaged[2][UNIT_LEN / 2] ^= 0xFF;
+    for (landed, certified) in [(false, 5), (false, 8), (true, 5), (true, 7)] {
+        let what = format!("landed {landed} certified {certified}");
+        let (units, hole, applied) = match landed {
+            true => (&damaged[..], 7, 2),
+            false => (&units[..3], 8, 3),
         };
-        assert!(
-            tail.lsn == 8 && matches!(tail.cause, BlockHole::Header(_)),
-            "certified {certified}: {tail:?}"
-        );
-        assert!(report.damage.is_empty(), "certified {certified}");
-        assert!(load.installable(), "certified {certified}");
-        assert_eq!(load.entries, inserts, "certified {certified}");
-
-        let unknown = replayed(units, &ancestry, one(9, Fetch::Unread));
+        let ancestry = [suffix(5, certified, 11)];
+        let load = replayed(units, &ancestry, one(hole + 1, Fetch::Unreadable));
+        let report = &load.report;
         assert_eq!(
             (
-                &unknown.report.unread[..],
-                &unknown.report.tail_unreadable[..]
+                &report.unread[..],
+                &report.tail_unreadable[..],
+                report.missed
             ),
-            (&[9][..], &[][..]),
-            "certified {certified}: a read that ended unknown holds"
+            (&[hole + 1][..], &[][..], 1),
+            "{what}"
         );
-        assert!(!unknown.installable(), "certified {certified}");
+        let [tail] = report.tails[..] else {
+            panic!("{what}: one tail: {:?}", report.tails);
+        };
+        let failed = match landed {
+            true => tail.cause == BlockHole::Chunk,
+            false => matches!(tail.cause, BlockHole::Header(_)),
+        };
+        assert!(tail.lsn == hole && failed, "{what}: {tail:?}");
+        assert!(report.damage.is_empty(), "{what}");
+        assert!(!load.installable(), "{what}");
+        assert_eq!(
+            load.entries,
+            inserts[..applied],
+            "{what}: the replay holds no record of the unreadable block"
+        );
     }
 }
 
@@ -203,8 +206,11 @@ fn confirm_holes(decode: &mut super::checkpoint::SlotDecode) {
 fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed_read_as_unread() {
     let (entries, units, written) = removals(2);
     let kept = entries[2..].to_vec();
-    for marked in [true, false] {
-        let mut decode = suffix_decode(&units, (0, 5));
+    let followed = [suffix(0, 0, 5), suffix(5, 5, 6)];
+    for (suffixes, marked) in [(2, true), (2, false), (1, true)] {
+        let what = format!("{suffixes} suffixes, marked {marked}");
+        let ancestry = &followed[..suffixes];
+        let mut decode = chain_decode(&units, ancestry);
         feed(&mut decode, 0, &written[0][..]);
         feed(&mut decode, 1, &written[1][..]);
         feed(&mut decode, 2, &zeros());
@@ -212,22 +218,25 @@ fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed
             decode.unreadable(3);
         }
         feed(&mut decode, 3, &[]);
-        feed(&mut decode, 4, &zeros());
+        for lsn in 4..ancestry[suffixes - 1].end {
+            feed(&mut decode, lsn, &zeros());
+        }
         confirm_holes(&mut decode);
-        assert!(decode.done(), "marked {marked}");
+        assert!(decode.done(), "{what}");
         let load = decode.finish().expect("no helper failed");
-        let (tail, unread): (&[u64], &[u64]) = match marked {
+        let placed = marked && suffixes == 2;
+        let (tail, unread): (&[u64], &[u64]) = match placed {
             true => (&[3], &[]),
             false => (&[], &[3]),
         };
         assert_eq!(
             (&load.suffix.tail_unreadable[..], &load.suffix.unread[..]),
             (tail, unread),
-            "marked {marked}"
+            "{what}"
         );
-        assert_eq!(load.suffix.missed, 1, "marked {marked}");
-        assert_eq!(load.installable(), marked, "marked {marked}");
-        if marked {
+        assert_eq!(load.suffix.missed, 1, "{what}");
+        assert_eq!(load.installable(), placed, "{what}");
+        if placed {
             let whole = super::checkpoint_tests::whole(load);
             let canonical = super::checkpoint_tests::canonical(kept.clone());
             assert_eq!(whole, super::GuardedLoad::Warm(canonical));
@@ -238,11 +247,12 @@ fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed
 #[test]
 fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_unreadable() {
     let (_, units, written) = removals(2);
+    let followed = [suffix(0, 0, 5), suffix(5, 5, 6)];
     for first in [zeros(), chunk_torn(&written[1]).to_vec()] {
-        let mut decode = suffix_decode(&units, (0, 5));
+        let mut decode = chain_decode(&units, &followed);
         feed(&mut decode, 0, &written[0][..]);
         feed(&mut decode, 1, &first);
-        for lsn in 2..5 {
+        for lsn in 2..6 {
             feed(&mut decode, lsn, &zeros());
         }
         let again = Reread::Blocks { lsn: 1, count: 1 };
