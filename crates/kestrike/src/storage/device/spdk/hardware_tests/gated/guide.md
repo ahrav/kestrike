@@ -378,15 +378,24 @@ place only behind the durable mark: where the mark is not proven durable, or an 
 stands at its name, which stays, no trip record is installed, and the owner ends 1 with no park. A
 `cell-trip` is a hold's record only beside no `cell-trip-pending`: `start`, the owner's admission, the
 reading and the check each look for the mark behind their look at the trip record, and refuse a trip
-record beside an entry at the mark's name, of any kind, or beside a name that does not read. `start` and
+record beside an entry at the mark's name, of any kind, or beside a name that does not read. They refuse
+one as well beside the mark moved aside, an entry `cell-trip-pending.<pid>.aside` of the state directory,
+or in a state directory that does not list: the mark's removal holds the mark at that name between the
+step that takes it from its name and its unlink, and returns an entry to the mark's name where it finds
+that the entry it took is not the mark. So each reader looks at the mark's name, then for such an entry,
+then at the mark's name again, and takes no trip record while a removal of its mark can still return the
+mark. `start` and
 the owner exit 2, the reading states no unit and its reason, and the check reads `check:reading`, also
 beside a report that an earlier reading made of that trip record. One fact comes ahead of that code: where
 a completed write's piece fails its comparison, the check reads `check:completed-write`. The held unit is
 credited in neither case. No step takes a mark away but the
 publish that made it, behind its own return, and a wipe; nothing promotes a trip record that stands
 beside one. An owner that ends inside the mark's removal, behind a publish that returned and behind the
-step that takes the mark from its name, leaves a trip record that a reader takes with no call of the
-park behind it; the device stands as the hold left it.
+unlink of the mark, leaves a trip record that a reader takes with no call of the
+park behind it; the device stands as the hold left it. An owner that ends there ahead of that unlink, or
+a removal whose unlink fails, leaves the mark aside as `cell-trip-pending.<pid>.aside`: every reader
+refuses the trip record until that entry is taken away, by a wipe or, where the trip record is to be
+read, by an operator who removes that one entry once no owner of the state directory runs.
 The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
@@ -440,11 +449,13 @@ line at once, past the queue in which the cell's owner keeps its lines until its
 owner that is ended inside its tenure has still printed it; the line is a notice that may not reach a
 reader, and the mark is what holds the record out. Where the mark's own removal does not return behind a
 publish that returned, the owner looks at the mark's name. That removal moves the mark from its name
-ahead of the steps that can fail, and a trip record beside no mark is one a reader takes: with no entry
+ahead of the steps that can fail, and a trip record beside no mark and beside no mark moved aside is one
+a reader takes: with no entry
 seen at the name the owner parks, so that a record a reader takes has a park behind it, and says so in a
 line it writes at once. Beside an entry at the name, which holds the trip record out of every reader, the
 owner does not park, ends 1, and says in such a line that `cell-trip` and `cell-trip-pending` must both
-be removed. Ahead of that line it withdraws the trip record its publish installed: it cuts that file to
+be removed. No reader took the record while the removal held the mark aside, ahead of the entry's return
+to the name, since a reader refuses a trip record beside the mark moved aside. Ahead of that line it withdraws the trip record its publish installed: it cuts that file to
 no byte while the record's name still holds it at one link, and removes the name where the name still
 holds it. An entry of another writer at the record's name stays as it is.
 

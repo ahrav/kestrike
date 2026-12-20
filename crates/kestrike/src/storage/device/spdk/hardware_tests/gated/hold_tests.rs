@@ -2245,8 +2245,9 @@ fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() 
 /// fails ahead of the mark's removal leaves no park. Where the mark is not proven durable, no rename is
 /// reached and no trip record is installed. Where a step of the trip record's own publish fails, no
 /// trip record stands and the mark does. Where a step of the mark's removal fails behind a publish that
-/// returned, the mark has left its name and a reader takes the trip record: the owner has parked
-/// behind it. A hold's line that does not append, here over a
+/// returned, the mark has left its name and the owner has parked behind the trip record: behind the
+/// sync that failed a reader takes the record, and behind the unlink that failed the mark stands
+/// aside and a reader refuses the record beside it. A hold's line that does not append, here over a
 /// record that left its name, leaves no line of a hold, no mark and no trip record.
 #[test]
 fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_beside_no_mark() {
@@ -2337,9 +2338,16 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_b
                     }
                     _ => {
                         // The cell's removal moved the mark from its name ahead of the step that
-                        // failed, so the trip record is one a reader takes, behind the park.
+                        // failed, so the owner has parked. Behind the sync that failed the mark
+                        // is unlinked and a reader takes the trip record; behind the unlink that
+                        // failed the mark stands aside and a reader refuses the record.
                         assert_eq!(stands.1, Ok(false), "{failing:?}: the mark left its name");
-                        assert!(case.trip().is_some(), "{failing:?}: a reader takes it");
+                        let taken = Trip::standing(&dir);
+                        let aside = format!("beside {PENDING}.{}.aside,", std::process::id());
+                        match taken {
+                            Ok(taken) => assert!(at == 5 && taken.is_some(), "{failing:?}"),
+                            Err(why) => assert!(at == 4 && why.contains(&aside), "{why}"),
+                        }
                     }
                 }
             }
@@ -2368,7 +2376,10 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_b
 /// behind that unlink. The withdrawal of the trip record is kept from both of its steps: another name
 /// holds the record's file, as where an operator kept it by a hard link, so the cut refuses it, and the
 /// unlink of the record's name fails. No entry then stands at the mark's name and the whole trip record
-/// stands, so a reader takes it: the owner has parked. Where another writer's entry stands at the
+/// stands: the owner has parked. Behind the sync that failed, the mark is unlinked and a reader takes
+/// the record. Behind the unlink that failed, the mark stands at the name the removal moved it to, and
+/// a reader refuses the record beside it, with a reason that names that entry; the park stands behind
+/// the record all the same. Where another writer's entry stands at the
 /// mark's name when the removal is reached, the removal leaves it and the owner does not park. The
 /// withdrawal there moved the trip record's file from its name ahead of the unlink that failed, so no
 /// record stands at that name and a reader takes none; the file is whole under its other names.
@@ -2436,7 +2447,14 @@ fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_re
                 assert_eq!(pending(&dir), Ok(false), "{row:?}: premise: {reached:?}");
                 let step = if row == Row::Unlink { unlink } else { sync };
                 assert_eq!(failed.first(), Some(&step), "{row:?}: premise: {reached:?}");
-                assert_eq!(taken, Ok(whole), "{row:?}: a reader takes the record");
+                if row == Row::Sync {
+                    assert_eq!(taken, Ok(whole), "{row:?}: a reader takes the record");
+                } else {
+                    let aside = format!("{PENDING}.{}.aside", std::process::id());
+                    assert!(dir.join(&aside).exists(), "premise: the mark stays aside");
+                    let refused = taken.expect_err("a reader refuses beside the mark moved aside");
+                    assert!(refused.contains(&format!("beside {aside},")), "{refused}");
+                }
                 assert_eq!(
                     parks, 1,
                     "{row:?}: the record a reader takes has a park behind it"
@@ -2453,6 +2471,67 @@ fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_re
                 assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
                 assert_eq!(taken, Ok(None), "no record stands at its name");
             }
+        }
+        case.stopped();
+    }
+}
+
+/// No reader takes a trip record while a removal of its mark can still return the mark. The cell's
+/// removal moves the mark aside ahead of its comparison, and returns an entry to the mark's name where
+/// that comparison fails: between the two the mark's name is empty. A reader asked there refuses the
+/// whole record, with a reason that names the mark moved aside, which also holds the name a reader
+/// looks for to the name the cell's removal makes. Behind a removal that returned, a reader takes the
+/// record and the owner has parked, once. In the second row another writer's file takes the name the
+/// mark was moved to, so the removal returns that file to the mark's name and fails: the owner sees
+/// the entry, does not park and withdraws the record, which no reader took. A reader that looked at
+/// the record's name in the span, and looks for the mark behind it, refuses beside the entry at the
+/// mark's name, and a reader behind the withdrawal finds no record.
+#[test]
+fn no_reader_takes_a_trip_record_while_the_mark_s_removal_holds_the_mark_aside() {
+    use super::super::cell::state::COMPARING;
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for returned in [false, true] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let name = format!("{PENDING}.{}.aside", std::process::id());
+        type Asked = (
+            Result<Option<(String, Option<Trip>)>, String>,
+            Result<Option<Trip>, String>,
+        );
+        let asked: Rc<RefCell<Option<Asked>>> = Rc::default();
+        let (answer, at, aside) = (Rc::clone(&asked), dir.clone(), dir.join(&name));
+        COMPARING.set(Some(Box::new(move || {
+            assert_eq!(pending(&at), Ok(false), "premise: the mark's name is empty");
+            *answer.borrow_mut() = Some((Trip::found(&at), Trip::standing(&at)));
+            if returned {
+                std::fs::remove_file(&aside).unwrap();
+                std::fs::write(&aside, b"another writer's\n").unwrap();
+            }
+        })));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        assert!(kept.is_err(), "returned {returned}: the write is kept");
+        assert!(COMPARING.take().is_none(), "premise: the comparison");
+        let (found, inside) = asked.borrow_mut().take().expect("a reader was asked");
+        let whole = Trip::stated(found.clone()).expect("the record's name reads");
+        assert!(
+            whole.is_some(),
+            "premise: the whole record stood in the span"
+        );
+        let refused = inside.expect_err("a reader in the span refuses the record");
+        assert!(refused.contains(&format!("beside {name},")), "{refused}");
+        let behind = Trip::standing(&dir);
+        if returned {
+            assert_eq!(pending(&dir), Ok(true), "an entry is returned to the name");
+            assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
+            let late = Trip::confirmed(&dir, found).expect_err("beside the returned entry");
+            assert!(late.contains(&format!("beside {PENDING}:")), "{late}");
+            assert_eq!(behind, Ok(None), "the record is withdrawn");
+        } else {
+            assert_eq!(behind, Ok(whole), "a reader takes the record");
+            assert_eq!(case.stands(), (true, true, 1), "a park behind it");
         }
         case.stopped();
     }

@@ -59,7 +59,8 @@
 //!   one synced act ([`Trip`]), and takes the mark away once that act returned: the trip record is
 //!   renamed into place only behind the durable mark, and where the mark is not proven durable no trip
 //!   record is installed. A trip record is taken as a hold's only beside no mark ([`Trip::confirmed`]):
-//!   the start, the owner's admission, the reading and the check refuse one beside the mark or beside a
+//!   the start, the owner's admission, the reading and the check refuse one beside the mark, beside
+//!   the mark that a removal moved aside and can still return, or beside a
 //!   mark's name that does not read. No step promotes a trip record that a failed publish left, and the
 //!   wrapper removes no mark but its own. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
@@ -881,19 +882,34 @@ impl Trip {
 
     /// `confirmed` is the trip record that `found`, one look at the record's name in `dir`, gave
     /// ([`Trip::stated`]), taken only as a record whose publish is confirmed: no entry stands at the
-    /// name of the pending mark ([`PENDING`]). The wrapper makes that entry durable ahead of the trip
+    /// name of the pending mark ([`PENDING`]), and none is that mark moved aside. The wrapper makes
+    /// the mark durable ahead of the trip
     /// record's rename and takes it away only behind a publish that returned, so a trip record beside
     /// it is one whose publish failed, was cut by the owner's end, or is still under way: it is no
     /// proof of a hold that stands, and the start, the owner's admission, the reading and the check
     /// each refuse it here. The mark is looked for behind the look that gave `found`: a trip record
     /// that stood at that look, beside no mark now, is one whose publish returned in between. An owner
-    /// that ends inside the mark's removal, behind the step that takes the mark from its name, leaves
+    /// that ends inside the mark's removal, behind the unlink of the mark, leaves
     /// such a record with no call of the park behind it; the device stands as the hold left it.
+    ///
+    /// The record is taken where three looks agree, in this order: no entry stands at the mark's
+    /// name; no entry of `dir` is the mark moved aside ([`moved_aside`]); and again no entry stands
+    /// at the mark's name. The cell's removal of the mark renames it aside ahead of its comparison,
+    /// and returns an entry to the mark's name where that comparison fails, so the mark's name is
+    /// empty from that rename until the entry is unlinked aside or returned. A reader that saw the
+    /// name empty and no entry aside looked behind the unlink, where nothing can be returned, or
+    /// behind the return, where the name holds an entry again and the third look refuses. So no
+    /// reader takes a trip record while a removal of its mark can still return the mark, and an
+    /// owner that sees an entry at the mark's name behind a removal that failed withdraws a record
+    /// that no reader took ([`unmarked`]).
+    /// A mark left aside, by an owner that ended inside its removal or by a removal whose unlink
+    /// failed, holds the record out of every reader until that entry is taken away.
     ///
     /// # Errors
     ///
-    /// The reason, as [`Trip::stated`], and for a trip record beside an entry at the mark's name or
-    /// beside a name that does not read: a publish that is not shown as confirmed is taken as pending.
+    /// The reason, as [`Trip::stated`], and for a trip record beside an entry at the mark's name,
+    /// beside the mark moved aside, or beside a name or a directory that does not read: a publish
+    /// that is not shown as confirmed is taken as pending.
     pub(crate) fn confirmed(
         dir: &Path,
         found: Result<Option<(String, Option<Self>)>, String>,
@@ -901,8 +917,8 @@ impl Trip {
         let Some(trip) = Self::stated(found)? else {
             return Ok(None);
         };
-        match pending(dir) {
-            Ok(false) => Ok(Some(trip)),
+        let unmarked = || match pending(dir) {
+            Ok(false) => Ok(()),
             Ok(true) => Err(format!(
                 "{TRIP} stands beside {PENDING}: its publish is not confirmed, and it is no record \
                  of a hold that stands"
@@ -911,7 +927,26 @@ impl Trip {
                 "{TRIP} stands and the name of {PENDING} does not read ({why}): its publish is not \
                  shown as confirmed"
             )),
+        };
+        unmarked()?;
+        match moved_aside(dir) {
+            Ok(None) => {}
+            Ok(Some(entry)) => {
+                return Err(format!(
+                    "{TRIP} stands beside {entry}, the entry of {PENDING} that a removal moved \
+                     aside and can still return: its publish is not confirmed, and it is no \
+                     record of a hold that stands"
+                ));
+            }
+            Err(why) => {
+                return Err(format!(
+                    "{TRIP} stands and the state directory does not list ({why}), so no entry of \
+                     {PENDING} moved aside is ruled out: its publish is not shown as confirmed"
+                ));
+            }
         }
+        unmarked()?;
+        Ok(Some(trip))
     }
 }
 
@@ -920,6 +955,34 @@ impl Trip {
 /// that failed or that the owner's end cut: a trip record beside it is none a reader takes
 /// ([`Trip::confirmed`]). A wipe removes it with every entry of the directory.
 pub(crate) const PENDING: &str = "cell-trip-pending";
+
+/// The end of the name that the cell's removal gives the mark while it holds it aside,
+/// `cell-trip-pending.<pid>.aside`, behind the mark's name, a point and the removing process's id. The
+/// cell names no such entry for its callers, so the end is stated here, and a case holds it to the
+/// name the removal makes.
+const ASIDE: &str = ".aside";
+
+/// `moved_aside` is the name of an entry of `dir` that is the pending mark moved aside by a removal
+/// of any process ([`ASIDE`]), or `None` where `dir` holds none. The whole name of the mark is matched
+/// ahead of the point, so the trip record's own entry moved aside is none.
+///
+/// # Errors
+///
+/// The kind of the error, where the directory does not list.
+fn moved_aside(dir: &Path) -> Result<Option<String>, String> {
+    let kind = |error: io::Error| format!("{:?}", error.kind());
+    for entry in std::fs::read_dir(dir).map_err(kind)? {
+        let name = entry.map_err(kind)?.file_name();
+        let pid = name.to_str().and_then(|name| {
+            let behind = name.strip_prefix(PENDING)?.strip_prefix('.')?;
+            behind.strip_suffix(ASIDE)
+        });
+        if pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())) {
+            return Ok(name.to_str().map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
 
 /// `pending` is whether an entry stands at the name of the pending mark in `dir`, of any kind and
 /// whatever its bytes: the wrapper's own mark, and any other entry there, which no reader can tell from
@@ -977,12 +1040,16 @@ fn marked(dir: &Path, of: &Header) -> bool {
 /// where it is the file [`marked`] installed in this process. Behind a removal that returned, by the
 /// directory's sync, the owner parks.
 ///
-/// Behind a removal that did not return it looks at the mark's name, the one fact a reader takes a trip
-/// record by ([`Trip::confirmed`]): the cell's removal moves the entry from its name ahead of the steps
-/// that can fail. Where an entry stands there, the owner does not park: the entry holds the record out
-/// of every reader, and the caller withdraws the record ([`withdrawn`]). Where no entry is seen there,
-/// or the look fails, a reader takes the record, so the owner parks behind it: a record that a reader
-/// takes has a park behind it, and an owner that does not park leaves an entry at the mark's name.
+/// Behind a removal that did not return it looks at the mark's name, the first fact a reader takes a
+/// trip record by ([`Trip::confirmed`]): the cell's removal moves the entry from its name ahead of the
+/// steps that can fail. Where an entry stands there, the owner does not park: the entry holds the
+/// record out of every reader, and the caller withdraws the record ([`withdrawn`]). No reader took the
+/// record while that removal held the mark aside, ahead of the entry's return to the name: a reader
+/// refuses a trip record beside the mark moved aside. Where no entry is seen there,
+/// or the look fails, a reader may take the record, so the owner parks behind it: a record that a
+/// reader takes has a park behind it, and an owner that does not park leaves an entry at the mark's
+/// name. Where the removal's unlink left the mark aside, the owner has parked and a reader refuses the
+/// record until that entry is taken away.
 /// A removal that the directory's sync did not confirm may be undone by a power loss: the trip record
 /// then stands beside its mark again, and every reader refuses it.
 /// Either way the owner says at once, past a deferral of its lines, which of the two it found: where it
@@ -1003,8 +1070,8 @@ fn unmarked(dir: &Path) -> bool {
         seen => {
             said::written(&format_args!(
                 "cell: {TRIP} is published and the removal of {PENDING} did not return: {kind:?}; \
-                 no entry is seen at the mark's name ({seen:?}), so a reader takes the trip record \
-                 and the owner parks behind it"
+                 no entry is seen at the mark's name ({seen:?}), so a reader may take the trip \
+                 record and the owner parks behind it"
             ));
             true
         }
@@ -1811,7 +1878,7 @@ impl<D: Disk> HoldAt<D> {
     /// mark ([`Trip::confirmed`]), so a record that a failed publish left, or one that stands where the
     /// owner ended between the rename and the publish's return, is taken by no start, reading or check.
     /// Where the mark's removal does not return, the owner parks exactly where no entry is seen at the
-    /// mark's name, since a reader then takes the record; where an entry stands there, the trip record
+    /// mark's name, since a reader may then take the record; where an entry stands there, the trip record
     /// is withdrawn ([`withdrawn`]) and the owner does not park ([`unmarked`]).
     /// The record is latched from the hold's line on, so no later
     /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
