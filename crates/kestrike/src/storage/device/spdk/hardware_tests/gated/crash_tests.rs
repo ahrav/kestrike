@@ -4060,15 +4060,17 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
     );
 }
 
+/// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
+/// record.
+type Returned = ([(i32, String); 2], Result<Option<Reused>, String>);
+
 /// `returned` runs the `check` of a judged start whose open was refused as superseded, under the event `return`,
 /// with a verdict of the standing check that holds. Start 1 fills and is killed. Start 2 is a former owner's
 /// return: its open record reads refused with the reason of a superseded recovery, and no owner listens, so the
 /// standing check reads no hit and its verdict holds. It returns the exit and the lines of that `check` with no
 /// reuse record at start 2, then with `planted` there, the text of a record for the first filled key, and
 /// how the reader of a reuse record reads that text.
-fn returned(
-    planted: impl FnOnce(&Exercise, u64) -> String,
-) -> ([(i32, String); 2], Result<Option<Reused>, String>) {
+fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
     let given = Given::default();
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
