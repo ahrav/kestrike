@@ -1599,11 +1599,12 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   diagnosis, on a return from step T2, or once `health` reads `healthy` again. At a repeat, take both reads over
   the last `{stall_window}` that ends at the latest report of the tenure, in the place of the span from the
   baseline, and confirm a stall on reads for the shard outstanding and unanswered through that window, `pending`
-  above zero, and `io` and `completions` no higher than the counts that a take of this step recorded at least
-  `{stall_window}` earlier; counts that rose earlier in the run then do not hide a stall that starts later, and
-  a repeat confirms a stall on no less than the row's own window. A repeat that has no such earlier take, or
-  whose unanswered reads were not outstanding through that window, confirms no stall and repeats at the next
-  report of the tenure.
+  above zero, and `io` and `completions` no higher than the counts that the latest take of this step at least
+  `{stall_window}` earlier recorded; counts that rose earlier in the run then do not hide a stall that starts
+  later, and a repeat confirms a stall on no less than the row's own window. Every repeat that confirms no stall
+  and meets no branch of the Deviation repeats at the next report of the tenure, among them one that has no such
+  earlier take, one whose unanswered reads were not outstanding through that window, and one whose `io` or
+  `completions` read higher than that take's with no rise shown inside that window.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
   outstanding and stay unanswered, and the owner's process holds work outstanding with no progress.
 - **Timeout:** `{stall_window}`, the window of `owner-stalled`: six consecutive reports of one tenure behind a
@@ -1631,7 +1632,8 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   idle either; record the report entries, the client-side read and the owner-side read where it was made,
   escalate to `{escalation_owner}` and stop, and step T2 does not run.
 - **Retry or reconcile:** the repeats the Action and the Deviation state: behind an idle diagnosis, once
-  `health` reads `healthy` again and, as the third, on a return from step T2; otherwise none.
+  `health` reads `healthy` again and, as the third, on a return from step T2, each taken again at the next
+  report where the Action says so; otherwise none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report entries over the span with the baseline report's and the firing report's
   `sealed_at_us`; the client-side read of the reads for the shard that were outstanding inside it, with those
