@@ -2359,14 +2359,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(self.client.replace(&read, next)?)
     }
 
-    /// `latch` records a correlated hold on the receipt for `request` using an exact-version write. A receipt already
-    /// held, or one the operator released, retains its version. `latch` accesses only the receipt store and reads
-    /// neither the shard record nor any volume: its caller has observed the shard's active volume lost beside another
-    /// impaired or lost volume of the AZ (CORRELATED-HOLD).
+    /// `latch` records a correlated hold on the receipt for `request` using an exact-version write, then writes the
+    /// shard record back unchanged by an exact-version write of a read taken behind the hold (HOLD-BARRIER). A
+    /// receipt already held, or one the operator released, retains its version. The caller must have observed the
+    /// shard's active volume lost alongside another impaired or lost volume in the same AZ (CORRELATED-HOLD).
     ///
     /// # Errors
     ///
-    /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement.
+    /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement;
+    /// [`ReconcileError::Retry`] with the hold written.
     pub fn latch(
         &mut self,
         _gate: &StandbyGate,
@@ -2386,7 +2387,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             held: true,
             ..current.clone()
         };
-        Ok(self.client.replace(&read, next)?)
+        let latched = self.client.replace(&read, next)?;
+        for _ in 0..FLIP_ROUNDS {
+            let shard = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
+            match self.client.replace(&shard, *shard.value()) {
+                Ok(_) => return Ok(latched),
+                Err(StoreError::Refused(Refusal::Condition)) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(ReconcileError::Retry)
     }
 
     /// Creates the replacement named by `shard`'s receipt and records its volume:

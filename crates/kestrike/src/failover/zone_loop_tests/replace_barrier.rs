@@ -1034,7 +1034,12 @@ fn a_loop_restarted_in_the_unconfirmed_wait_behind_the_fence_s_detach_alarms_fen
     cell.fixture.world.volume(lost.active, in_use());
     let fence = Some(Verdict::Alarm(Reason::Fence));
     let waited = turn(&mut cell);
-    assert_eq!(verdict(&waited), fence, "the survey behind the detach");
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    assert_eq!(
+        verdict(&waited),
+        settling,
+        "the kept loss evidence behind the detach"
+    );
     cell.restart();
     let mut alarms = 0;
     for _ in 0..6 {
@@ -1319,7 +1324,10 @@ impl Ahead {
     fn hold(self, cell: &mut Cell, lost: &Lost, spare: (VolumeId, Host)) {
         use crate::failover::rollout::{Bounds, MoveId};
         match self {
-            Self::Unconfirmed => cell.fixture.world.volume(lost.active, in_use()),
+            Self::Unconfirmed => {
+                cell.fixture.world.volume(lost.active, in_use());
+                cell.restart();
+            }
             Self::Unhealthy => cell.fixture.world.volume(spare.0, super::warning()),
             Self::Unlisted => {
                 cell.fixture.world.faults.unlisted.insert(spare.0);
@@ -1784,14 +1792,53 @@ fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_
         let (detached, flip_at, behind) = flip_behind_a_peer_s_detach(Some(ahead));
         let fence = Verdict::Alarm(Reason::Fence);
         assert!(!behind.is_empty(), "{ahead:?}");
-        assert!(
-            behind.iter().all(|verdict| *verdict == fence),
-            "{ahead:?}: {behind:?}"
-        );
+        let alarmed = |verdict: &Verdict| *verdict == fence;
+        match ahead {
+            Ahead::Unconfirmed => assert!(!behind.iter().any(alarmed), "{behind:?}"),
+            _ => assert!(behind.iter().all(alarmed), "{ahead:?}: {behind:?}"),
+        }
         assert!(
             flip_at >= bound(detached),
             "{ahead:?}: the flip {} behind the second loop's detach",
             flip_at.saturating_sub(detached)
         );
     }
+}
+
+#[test]
+fn a_peer_s_hold_latched_after_the_flip_s_last_receipt_read_refuses_the_flip_s_shard_commit() {
+    use crate::failover::reconcile::OperatorRelease;
+    let (mut cell, lost) = flip_tick();
+    let request = super::receipt(&cell, 1).unwrap().request;
+    let store = cell.store().clone();
+    let latched: Box<dyn FnOnce()> = Box::new(move || {
+        let client = Client::open(AsReconciler(store), MemLog::default()).unwrap();
+        let mut peer = Reconciler::new(client);
+        let held = peer.latch(&StandbyGate::qualified(), request).unwrap();
+        assert!(held.value().held);
+    });
+    *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), latched));
+    let before = shard_commits(&cell);
+    let refused = turn(&mut cell);
+    assert!(cell.hook.borrow().is_none(), "the hook ran");
+    assert!(
+        !flipped(&cell, &lost),
+        "the flip commits behind a latched hold"
+    );
+    assert_ne!(verdict(&refused), Some(Verdict::Advance));
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the hold's write-back is the step's one shard commit"
+    );
+    assert!(super::receipt(&cell, 1).unwrap().held);
+    for _ in 0..4 {
+        let held = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{}", held.at);
+        assert_eq!(held.detaches, [], "{}", held.at);
+    }
+    let released = super::peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
+    assert!(released.unwrap().value().released);
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
 }

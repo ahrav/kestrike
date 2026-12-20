@@ -547,33 +547,31 @@ fn an_abandon_behind_the_fence_drops_its_listings() {
 }
 
 #[test]
-fn a_loss_that_stops_reading_confirmed_behind_the_fence_s_detach_keeps_its_fence_and_alarms_on_each_survey()
- {
-    use super::super::observe::error;
+fn a_loss_that_stops_reading_confirmed_behind_the_fence_s_detach_flips_on_its_kept_loss_evidence() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     let at = kept(&mut cell);
     cell.fixture.world.volume(lost.active, in_use());
-    let bound = first.at + TICK_US + 3 * SETTLE_US;
-    let unconfirmed = cell.now_us + 2 * TICK_US;
-    let mut alarms = 0;
-    while cell.now_us <= bound + TICK_US {
-        let waited = turn(&mut cell);
-        if waited.at > unconfirmed {
-            let fence = Some(Verdict::Alarm(Reason::Fence));
-            assert_eq!(verdict(&waited), fence, "{}", waited.at);
-        }
-        alarms += usize::from(verdict(&waited) == Some(Verdict::Alarm(Reason::Fence)));
-        assert!(waited.detaches.is_empty());
-        assert!(!flipped(&cell, &lost));
-        assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
-    }
-    assert!(alarms > 2, "{alarms}");
-    cell.fixture.world.volume(lost.active, error());
     let turns = turns_to_flip(&mut cell, &lost);
-    assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
+    for turn in &turns {
+        assert_ne!(
+            verdict(turn),
+            Some(Verdict::Alarm(Reason::Fence)),
+            "{}",
+            turn.at
+        );
+        assert_ne!(
+            verdict(turn),
+            Some(Verdict::Wait(Reason::Unconfirmed)),
+            "{}",
+            turn.at
+        );
+        assert!(turn.detaches.is_empty(), "{}", turn.at);
+    }
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= at + SETTLE_US, "{flip_at} {at}");
+    assert!(flip_at < first.at + TICK_US + 3 * SETTLE_US, "{flip_at}");
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -619,7 +617,7 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     let at = kept(&mut cell);
-    cell.fixture.world.volume(lost.active, in_use());
+    cell.fixture.world.faults.unlisted.insert(lost.active);
     let bound = first.at + TICK_US + 3 * SETTLE_US;
     let bounds = cell.bounds.clone();
     let spent = bounds.clone().spent();
@@ -640,6 +638,7 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
     }
     assert_eq!(alarms, 2);
     (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
+    cell.fixture.world.faults.unlisted.remove(&lost.active);
     cell.fixture.world.volume(lost.active, error());
     let turns = turns_to_flip(&mut cell, &lost);
     assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
@@ -3207,9 +3206,9 @@ fn a_spare_that_lists_warning_behind_the_fence_s_detach_alarms_fence_on_every_su
 }
 
 #[test]
-fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_alarms_fence_on_every_survey()
+fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_flips_on_its_kept_loss_evidence()
  {
-    use super::super::observe::{condition, error};
+    use super::super::observe::condition;
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
@@ -3218,22 +3217,26 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_ala
     let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(lost.active, unread);
     let from = cell.fixture.world.events().len();
-    let bound = TICK_US + 3 * SETTLE_US;
-    let unconfirmed = cell.now_us + 2 * TICK_US;
-    while cell.now_us <= first.at + 3 * bound {
-        let waited = turn(&mut cell);
-        if waited.at > unconfirmed {
-            let fence = Some(Verdict::Alarm(Reason::Fence));
-            assert_eq!(verdict(&waited), fence, "{}", waited.at);
-        }
-        assert!(waited.detaches.is_empty(), "{}", waited.at);
-        assert!(!flipped(&cell, &lost), "{}", waited.at);
-        assert!(listed(&cell, lost.active).is_empty(), "{}", waited.at);
-    }
-    assert_eq!(attaches_since(&cell, from, lost.active), 0);
-    cell.fixture.world.volume(lost.active, error());
     let turns = turns_to_flip(&mut cell, &lost);
-    assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
+    for turn in &turns {
+        assert_ne!(
+            verdict(turn),
+            Some(Verdict::Alarm(Reason::Fence)),
+            "{}",
+            turn.at
+        );
+        assert_ne!(
+            verdict(turn),
+            Some(Verdict::Wait(Reason::Unconfirmed)),
+            "{}",
+            turn.at
+        );
+        assert!(turn.detaches.is_empty(), "{}", turn.at);
+    }
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= first.at + TICK_US + 2 * SETTLE_US, "{flip_at}");
+    assert!(flip_at < first.at + TICK_US + 3 * SETTLE_US, "{flip_at}");
+    assert_eq!(attaches_since(&cell, from, lost.active), 0);
     generation_once(&cell, &lost);
     cell.clean();
 }
