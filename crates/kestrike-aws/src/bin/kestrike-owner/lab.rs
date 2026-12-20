@@ -70,7 +70,7 @@ const SESSION: u32 = 60;
 
 /// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
 /// open none.
-struct Service;
+pub(crate) struct Service;
 
 impl Metadata for Service {
     fn get(&self, path: &str) -> io::Result<String> {

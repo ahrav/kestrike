@@ -1,0 +1,86 @@
+//! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
+//! line, and the one in front of standard error, which takes its recovery line, its clock line and the run's
+//! own last lines.
+//!
+//! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
+//! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
+//! the handoffs' tallies at its end: an end whose lines were not all taken and written whole says so by its
+//! status. The three signals a write to a descriptor can be answered with are ignored for the process ahead
+//! of the owner lock, by the start, so a refused write fails as a write on every thread.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::time::Duration;
+
+use kestrike::native::{Handoff, Tally};
+
+use super::exits::End;
+
+/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line and one clock
+/// line, and a run a few lines of its own.
+const LINES: usize = 16;
+/// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
+const LINE_BYTES: usize = 4096;
+/// How long a run's end waits for the two drain threads to write what they hold.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// The two handoffs of one run.
+pub(crate) struct Lines {
+    /// In front of standard output: the open lines.
+    pub(crate) out: Handoff,
+    /// In front of standard error: the recovery line, the clock line and the run's own lines.
+    pub(crate) err: Handoff,
+}
+
+impl Lines {
+    /// The handoffs over `out` and `err`, each with a drain thread of its own.
+    ///
+    /// # Errors
+    ///
+    /// The error of a drain thread that could not start.
+    pub(crate) fn over(
+        out: impl Write + Send + 'static,
+        err: impl Write + Send + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
+            err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+        })
+    }
+
+    /// The handoffs over duplicates of the process's standard output and standard error, which the drain
+    /// threads own: no write of a run takes a lock of the process's standard streams.
+    ///
+    /// # Errors
+    ///
+    /// The error of a descriptor that could not be duplicated, or of a drain thread that could not start.
+    pub(crate) fn standard() -> io::Result<Self> {
+        let out = io::stdout().as_fd().try_clone_to_owned()?;
+        let err = io::stderr().as_fd().try_clone_to_owned()?;
+        Self::over(File::from(out), File::from(err))
+    }
+
+    /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
+    /// handoff refuses is counted there and offered no second time.
+    pub(crate) fn say(&self, line: impl std::fmt::Display) {
+        let _ = (&self.err).write(format!("kestrike-owner: run: {line}\n").as_bytes());
+    }
+
+    /// Ends both handoffs, each behind a wait of at most [`DRAIN`] for its drain thread, and returns the
+    /// tallies of standard output and of standard error.
+    pub(crate) fn finish(self) -> (Tally, Tally) {
+        (self.out.finish(DRAIN), self.err.finish(DRAIN))
+    }
+}
+
+/// The end of an incarnation that ended `end` and whose handoffs counted `tallies`: [`End::Unwritten`] where
+/// a line was refused, failed or was left unwritten, except behind the end of a store cycle, which keeps its
+/// own status, and `end` otherwise.
+pub(crate) fn written(end: End, (out, err): (Tally, Tally)) -> End {
+    match end {
+        End::Cycle => end,
+        _ if out.whole() && err.whole() => end,
+        _ => End::Unwritten,
+    }
+}

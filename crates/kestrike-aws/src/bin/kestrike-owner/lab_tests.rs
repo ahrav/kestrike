@@ -186,7 +186,7 @@ fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
 /// under this package's directory where the environment names no absolute home. The directory is made with
 /// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
 /// shares the root: a name another entry holds is passed over, and that entry stays as it is.
-fn state_dir(row: &str) -> PathBuf {
+pub(crate) fn state_dir(row: &str) -> PathBuf {
     let base = scratch_base(std::env::var_os("HOME"));
     let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
@@ -749,12 +749,12 @@ const ARMED: &str = "armed";
 static CHILDREN: RwLock<()> = RwLock::new(());
 
 /// Held by a case from ahead of its first owner lock to its end.
-fn locking() -> RwLockReadGuard<'static, ()> {
+pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
     CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held across the start of a child process alone.
-fn spawning() -> RwLockWriteGuard<'static, ()> {
+pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -904,12 +904,15 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
 }
 
 /// The instance the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const INSTANCE: &str = "i-0123456789abcdef0";
+pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
 /// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
-fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn lab_host(
+    row: &str,
+    keys: Option<&dyn Fn(&Path) -> PathBuf>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state) = (
         state_dir(&format!("{row}-files")),
         state_dir(&format!("{row}-state")),
@@ -976,14 +979,14 @@ fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
 }
 
 /// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
 /// The zone the lab host of the `init` and `reset` cases reads from its metadata.
-const ZONE: &str = "lab-1a";
+pub(crate) const ZONE: &str = "lab-1a";
 
 /// A metadata reader that knows the zone's path alone. Its body is the zone with the line's end a service
 /// may send, and the read fails where it holds none.
-struct Reader(Option<&'static str>);
+pub(crate) struct Reader(pub(crate) Option<&'static str>);
 
 impl Metadata for Reader {
     fn get(&self, path: &str) -> io::Result<String> {
@@ -1012,7 +1015,10 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// tree's `sys` and a `proc` mount at its `proc`, each on the mount the trees stand on, so each file reads as
 /// the kernel's own text; and, where `covered` names a path below the trees, a mount at that path above the
 /// tree it stands in, which the reader the binder stamps by refuses to read past.
-fn identity_host(identity: Option<(&str, &str)>, covered: Option<&str>) -> (Host, PathBuf) {
+pub(crate) fn identity_host(
+    identity: Option<(&str, &str)>,
+    covered: Option<&str>,
+) -> (Host, PathBuf) {
     let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
     let (sys, proc) = (trees.join("sys"), trees.join("proc"));
     let texts = [
