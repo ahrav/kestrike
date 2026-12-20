@@ -10900,13 +10900,19 @@ fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passe
             unsafe { held.submit_write(token(2), unit(delta), memory(1)) }
         }));
         assert!(unwound.is_err(), "the second write of the delta unit");
+        let calls = control.driver_calls();
         let again = reused.then(|| {
             let memory = read.range(UNIT as u32).unwrap();
             // SAFETY: As for the first write, with the read's own buffer.
             unsafe { held.submit_read(token(2), unit(elsewhere), memory) }
         });
+        // The wrapper refuses the reused token's read ahead of the device: the driver saw no call of
+        // it, and the pick behind it hands on no completion of it.
+        let reached = control.driver_calls() - calls;
+        assert_eq!(reached, 0, "reused: {reused}: no call of the driver");
         control.tick(64);
         held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "reused: {reused}: no further completion");
         if reused {
             media.borrow_mut()[place.clone()].copy_from_slice(&earlier);
         }
