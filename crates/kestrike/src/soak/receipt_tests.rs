@@ -3383,3 +3383,51 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
          behind the open)"
     );
 }
+
+#[test]
+fn a_stage_that_every_attempt_interrupts_is_refused_once_its_retries_are_spent_and_one_fewer_publishes()
+ {
+    use crate::bind::{INTERRUPTED, OPEN_RETRIES};
+    let state = state("receipt-stage-interrupted");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let mut seen = Vec::new();
+    for scripted in [OPEN_RETRIES + 1, OPEN_RETRIES] {
+        let path = outside.join(format!("fresh-{scripted}"));
+        let entry = Entry::of(&path).unwrap();
+        INTERRUPTED.set(scripted);
+        let staged = entry.stage();
+        let made = scripted - INTERRUPTED.replace(0);
+        let refusal = staged
+            .as_ref()
+            .err()
+            .map(|error| (error.kind(), unstaged(&path, error)));
+        let published = staged.ok().map(|file| {
+            entry
+                .publish(&file)
+                .map(|()| entry.directory.links(entry.name, &file).ok())
+                .map_err(|error| error.kind())
+        });
+        seen.push((scripted, made, refusal, published, lookup(&path)));
+    }
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    let interrupted = std::io::ErrorKind::Interrupted;
+    let refused = outside.join(format!("fresh-{}", OPEN_RETRIES + 1));
+    assert_eq!(
+        seen,
+        [
+            (
+                OPEN_RETRIES + 1,
+                OPEN_RETRIES + 1,
+                Some((interrupted, cannot(&refused))),
+                None,
+                Some(std::io::ErrorKind::NotFound)
+            ),
+            (OPEN_RETRIES, OPEN_RETRIES, None, Some(Ok(Some(true))), None),
+        ],
+        "(the attempts scripted to end with EINTR, the interrupted attempts the stage made, the stage's error \
+         and the open's refusal for it, the publish with whether the name links the staged file, the lookup \
+         of the receipt's name)"
+    );
+}

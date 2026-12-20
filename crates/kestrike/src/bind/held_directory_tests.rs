@@ -241,7 +241,7 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
 fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
     use super::held_directory::INTERRUPTED;
     type Open = fn(&HeldDirectory) -> std::io::Result<()>;
-    let opens: [(&str, Open); 8] = [
+    let opens: [(&str, Open); 9] = [
         ("entry", |held| {
             held.entry(OsStr::new("record"), libc::O_RDONLY, 0)
                 .map(drop)
@@ -261,6 +261,7 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         }),
         ("parent", |held| held.parent().map(drop)),
         ("readable", |held| held.readable().map(drop)),
+        ("unnamed", |held| held.unnamed(0o600).map(drop)),
         ("names", |held| held.names().map(drop)),
     ];
     let attempts = 9;
@@ -292,6 +293,33 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         seen, expected,
         "(the open, the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, \
          whether the created entry stands)"
+    );
+}
+
+#[test]
+fn an_unnamed_file_takes_writes_and_holds_no_name_in_the_held_directory() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("unnamed");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut file = held.unnamed(0o600).unwrap();
+    let written = file.write_all(b"staged").map_err(|error| error.kind());
+    let own = file.metadata().unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    let refused = held
+        .entry(OsStr::new("."), libc::O_WRONLY | libc::O_TMPFILE, 0o600)
+        .map(drop)
+        .map_err(|error| error.kind());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (written, own.is_file(), own.len(), own.nlink(), entries),
+        (Ok(()), true, 6, 0, 0),
+        "(the write, a regular file, its length, its link count, the directory's entries)"
+    );
+    assert_eq!(
+        refused,
+        Err(ErrorKind::InvalidInput),
+        "an entry name of `.` is refused, so the unnamed open is the method's alone"
     );
 }
 

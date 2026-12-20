@@ -23,7 +23,7 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
@@ -224,11 +224,7 @@ impl<'p> Entry<'p> {
     fn stage(&self) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .mode(0o666)
-            .custom_flags(libc::O_TMPFILE)
-            .open(self.directory.anchored())
+        self.directory.unnamed(0o666)
     }
 
     fn publish(&self, file: &File) -> io::Result<()> {

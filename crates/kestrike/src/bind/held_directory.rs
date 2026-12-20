@@ -337,6 +337,13 @@ impl HeldDirectory {
         self.openat(c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)
     }
 
+    /// # Errors
+    ///
+    /// `unnamed` propagates `openat` errors, including `EOPNOTSUPP` from a file system without `O_TMPFILE`.
+    pub(crate) fn unnamed(&self, mode: libc::mode_t) -> io::Result<File> {
+        self.openat(c".", libc::O_WRONLY | libc::O_TMPFILE, mode)
+    }
+
     /// `names` preserves the order in which [`Directory::rest`] yields names.
     ///
     /// # Errors
