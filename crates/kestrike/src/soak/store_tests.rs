@@ -2429,9 +2429,58 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     remove(&state);
 }
 
-/// Over a store whose shard record stands, a reset leaves that record as the guard of every cut: the
+/// A reset removes a staged spelling of the authority record's name only where the name is plain ASCII, as
+/// its text lists the spellings. A regular file whose name holds a byte outside ASCII within the staging
+/// suffix or behind it is no local record: the record writer's reservation of
+/// staging names matches such a name through the bytes it drops, which keeps a writer off it, and the reset
+/// leaves it byte for byte. The authority record, its staging entry and the staged spellings of plain ASCII
+/// beside them go, so a reset that removed no local record at all does not pass.
+#[test]
+fn a_reset_leaves_a_name_with_a_byte_outside_ascii_in_its_staged_spelling_standing() {
+    let state = state("reset-spelled");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let stands = [
+        "authority.tm\u{e9}p",
+        "authority.tmp\u{e9}",
+        "authority.t\u{ad}mp",
+    ];
+    let goes = ["authority", "authority.tmp", "authority.TMP."];
+    for name in stands.iter().chain(&goes) {
+        fs::write(state.join(name), name).unwrap();
+    }
+    // The wider reservation stands for a writer: each of the names is a staging name to it.
+    for name in stands {
+        let reserved = crate::bind::check_record_name(std::ffi::OsStr::new(name));
+        assert!(reserved.is_err(), "{name:?} is reserved for staging");
+    }
+    let store = state.join(STORE_DIR);
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    assert_eq!(
+        emptied(&mut lock, &[]),
+        Ok(6),
+        "three records and three local"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    for name in stands {
+        let bytes = fs::read(state.join(name)).ok();
+        assert_eq!(bytes.as_deref(), Some(name.as_bytes()), "{name:?} stands");
+    }
+    for name in goes {
+        assert!(!state.join(name).exists(), "{name:?} is removed");
+    }
+    drop(lock);
+    for name in stands {
+        fs::remove_file(state.join(name)).unwrap();
+    }
+    remove(&state);
+}
+
+/// Over a store whose shard record stands, a reset leaves that record as the guard of every cut behind its
+/// first removal: the
 /// watermark goes first and the shard record last, behind the local records, of which the authority record
-/// goes ahead of what was retained for it. Where no shard record stands, the watermark goes last, which the
+/// goes ahead of what was retained for it. A reset stopped at its first removal removed nothing, and the
+/// open takes the store as it took it before. Where no shard record stands, the watermark goes last, which the
 /// order's rows hold and no cut on disk: such a store guards a cut only where its watermark holds the
 /// shard's mark. The order
 /// tells a record by what its exact name resolves to, so each row gives the place of the listed entry that
@@ -2443,7 +2492,7 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
 /// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
 /// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.
 #[test]
-fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuses_until_it_completes()
+fn a_reset_cut_behind_its_first_removal_over_a_shard_record_leaves_a_store_the_open_refuses_until_it_completes()
  {
     let listed = [
         "page-1-0",
@@ -2494,6 +2543,24 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
     }
     let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
     let unlink = RecordStep::Unlink;
+    // A reset stopped at its first removal, the watermark's, removed nothing, and the open takes the store
+    // as it took it before the reset.
+    let (cut, _) = scripted_run(&[(unlink, fail)], |_| {}, || emptied(&mut lock, &[]));
+    let cut = cut.unwrap_err();
+    assert!(
+        cut.contains("the entry \"watermark\" is not removed"),
+        "{cut}"
+    );
+    assert_eq!(
+        names(&store),
+        ["page-1-0", "shard-1", "watermark"],
+        "nothing is removed"
+    );
+    let taken = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        taken.is_ok(),
+        "the open takes the store a reset left at its first removal: {taken:?}"
+    );
     // Each row: the removals that pass ahead of the one that fails, the entry the error names, and what
     // stands behind the cut in the store directory and of the local records.
     type Row<'r> = (usize, &'r str, &'r [&'r str], &'r [&'r str]);
@@ -2781,6 +2848,209 @@ fn a_reset_cut_over_a_marked_watermark_beside_a_stray_of_the_shard_record_s_name
         "watermark",
         "shard 1 is absent while the watermark holds its mark",
     );
+}
+
+/// A complete first coverage page as the session's create of the shard writes it: the empty page at its
+/// first version, in the file's first slot.
+fn empty_first_page() -> Vec<u8> {
+    use crate::failover::records::CoveragePage;
+    let item = Item {
+        version: Version::FIRST,
+        value: CoveragePage::default().encode(),
+    };
+    slot(0, &item)
+}
+
+/// Writes the first coverage page's file in the store directory `store` with `bytes` and exactly `mode`.
+fn plant_first_page(store: &Path, bytes: &[u8], mode: u32) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = store.join("page-1-0");
+    let mut page = (fs::OpenOptions::new().write(true).create_new(true))
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    page.write_all(bytes).unwrap();
+    page.set_permissions(fs::Permissions::from_mode(mode))
+        .unwrap();
+}
+
+/// A locked state directory whose store holds no shard record and a watermark with no mark, as a first run
+/// leaves when it stops ahead of its shard create.
+fn shardless(name: &str) -> (PathBuf, Held) {
+    let state = state(name);
+    let lock = lock(&state);
+    let (dir, _) = store_dir(&lock).unwrap();
+    FileLog::new(dir.at("watermark"))
+        .unwrap()
+        .record(&Watermark::default())
+        .unwrap();
+    (state, lock)
+}
+
+/// A reset with a stop set behind its first removal: the first removal passes and the second fails. Returns
+/// how the reset ended and whether it reached a removal.
+fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, String>, bool) {
+    use crate::bind::record_step::{SCRIPT, Script};
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::Unlink, Scripted::Pass),
+            (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+        ],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let ended = emptied(lock, &[]);
+    let script = SCRIPT.take().expect("the script this case set");
+    let removal = (script.reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
+    (ended, removal)
+}
+
+/// Over a store with no shard record and an unmarked watermark, beside standing local records, the next open
+/// refuses the store for `entry` alone, which `plant` places and whose path it returns: the session's open
+/// refuses with `refusal`, and with `both` the gated client's open does too. The reset's order would remove
+/// that entry ahead of the local records, so a reset stopped behind its first removal would leave a store the
+/// open takes for a first run beside a local record. The reset refuses the plan instead: it reaches no
+/// removal, every entry of both directories stands, its line names the entry, and the open that refused
+/// before still refuses, writing nothing. With the entry removed by hand, as the line says, the reset
+/// completes and the next run is a first run.
+fn plan_refused(
+    name: &str,
+    plant: impl FnOnce(&Path, &Path) -> PathBuf,
+    entry: &str,
+    (refusal, both): (&str, bool),
+) {
+    let (state, mut lock) = shardless(name);
+    let store = state.join(STORE_DIR);
+    let planted = plant(&state, &store);
+    let before = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(before.contains(refusal), "before the reset: {before}");
+    let stood = [names(&store), names(&state)];
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let stands = [names(&store), names(&state)];
+    let refused = match volume_session(&mut lock, "vol-0a") {
+        Err(refused) => refused,
+        Ok(session) => panic!(
+            "the open took the store a reset left at its stop, with {stands:?} standing, for a run at session epoch {}; the reset ended: {ended:?}",
+            session.epoch().get()
+        ),
+    };
+    assert!(refused.contains(refusal), "behind the reset: {refused}");
+    if both {
+        let gated = gated_client(&lock).map(drop).unwrap_err();
+        assert!(gated.contains(refusal), "the gated client's open: {gated}");
+    }
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.starts_with("soak store: with no shard record the next open refuses this store for ")
+            && ended.contains(entry)
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    assert_eq!(stands, stood, "every entry stands");
+    assert_eq!([names(&store), names(&state)], stood, "no open writes");
+    fs::remove_file(planted).unwrap();
+    let left = names(&store).len() + names(&state).len() - ["bind.lock", STORE_DIR].len();
+    assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
+/// A second name of the watermark's file, for which both opens refuse the store: in the store directory,
+/// where the reset's order removes it first, and under the authority record's name in the state directory,
+/// where it goes ahead of what was retained for the record. Each is refused as a plan, with nothing removed.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_second_name_of_the_watermark()
+ {
+    let linked = ("remove its other names", true);
+    let stored = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let second = store.join("watermark-2");
+        fs::hard_link(store.join("watermark"), &second).unwrap();
+        second
+    };
+    plan_refused(
+        "reset-plan-stored",
+        stored,
+        "the entry \"watermark-2\" of the store directory",
+        linked,
+    );
+    let recorded = |state: &Path, store: &Path| {
+        let retained = state.join("authority-refused-0a1b");
+        fs::write(retained, b"a retained refusal").unwrap();
+        let second = state.join("authority");
+        fs::hard_link(store.join("watermark"), &second).unwrap();
+        second
+    };
+    plan_refused(
+        "reset-plan-recorded",
+        recorded,
+        "the entry \"authority\" of the state directory",
+        linked,
+    );
+}
+
+/// A first coverage page that the session's create of the shard refuses: one whose contents hold no slot,
+/// and a complete empty page at its first version whose mode is not the owner's 0600, which a create under
+/// a mask that takes the owner's write bit publishes. The session's open refuses the store for the page, the
+/// reset's order removes the page first, and the reset refuses the plan with nothing removed.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first_page_the_create_refuses()
+ {
+    let rejected = ("soak store: Refused(Rejected)", false);
+    let page = "its first coverage page \"page-1-0\"";
+    let malformed = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(store, &[0xff; 64], 0o600);
+        store.join("page-1-0")
+    };
+    plan_refused("reset-plan-malformed", malformed, page, rejected);
+    let closed = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(store, &empty_first_page(), 0o400);
+        store.join("page-1-0")
+    };
+    plan_refused("reset-plan-mode", closed, page, rejected);
+}
+
+/// The control: a complete empty first page of the owner's mode 0600 beside an unmarked watermark and no
+/// shard record, the store a first run leaves when it stops between its first page and its shard record. The
+/// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset
+/// stopped behind its first removal removed the page and left the local record, and the next open takes what
+/// stands for a first run, as it took the store before the reset.
+#[test]
+fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_open_takes_the_store()
+{
+    let (state, mut lock) = shardless("reset-plan-control-open");
+    let store = state.join(STORE_DIR);
+    plant_first_page(&store, &empty_first_page(), 0o600);
+    let resumed = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(resumed.epoch().get(), 2, "the open takes the page");
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    drop(lock);
+    remove(&state);
+
+    let (state, mut lock) = shardless("reset-plan-control");
+    let store = state.join(STORE_DIR);
+    plant_first_page(&store, &empty_first_page(), 0o600);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let ended = ended.unwrap_err();
+    assert!(
+        removal && ended.contains("the entry \"authority\" is not removed"),
+        "{ended}"
+    );
+    assert_eq!(names(&store), ["watermark"], "the page went first");
+    assert!(state.join("authority").exists(), "the local record stands");
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run, as before the reset");
+    drop(lock);
+    fs::remove_file(state.join("authority")).unwrap();
+    remove(&state);
 }
 
 /// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the

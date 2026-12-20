@@ -13,12 +13,18 @@
 //!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
-//!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
+//!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
+//!   last component is a link, which the loader does not follow and whose target's directory no walk
+//!   judged; and a key file's name that its directory cannot hold with the staging suffix behind it, looked
+//!   up through a descriptor of that directory as the key file's write stages it: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
-//!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
-//!   with the directory under the store's name ahead of its first removal: where a store directory stood at
-//!   the admission, a reset that finds another one under the name removes nothing. The comparison reads the
+//!   directory and, where one stands, the store directory by a descriptor each, and a reset compares the
+//!   directory under the store's name with the held one ahead of its first removal: where a store directory
+//!   stood at the admission, a reset that finds another one under the name removes nothing. While the
+//!   descriptor stands, the admitted store directory's device and inode numbers are given to no other
+//!   directory, so one made under the name behind the admitted one's removal is another one, whatever
+//!   numbers a file system would hand out again. The comparison reads the
 //!   name once, and the removals open it again; a store directory made where none stood at the admission
 //!   passes it, and was judged against no place. A move of the configuration, of the key file's directory or
 //!   of the store directory between the comparison and the removals,
@@ -49,34 +55,44 @@
 //!   publication holds the rule itself: each file is published by the record writer's create-only form, a
 //!   rename that leaves a standing entry, so a name that an entry took between the look and the publication,
 //!   under the lock or outside it, ends the provision there (`Taken`): that entry stands byte for byte as it
-//!   stood, no staging file is left, nothing is written behind it, and the provision neither loads that
+//!   stood, the write unlinks its own staging file where the staging name still links it, nothing is written
+//!   behind it, and the provision neither loads that
 //!   entry nor goes on with it. On a file system that refuses that rename the write ends with the rename's
 //!   error and no replacing rename follows. It
 //!   creates no directory. The lock it writes under is the lock of the state directory whose places were
 //!   admitted; under another directory's lock it writes nothing.
 //! - KEPT-LOADS: a file that stands is kept only where a start accepts it. Ahead of the first write the key
 //!   source loads a key file that stands, for the configuration's clients and its PUT grant, and the host key
-//!   that stands verifies an assignment that stands, which names this host's instance, the zone its caller
-//!   read and the volume of its
-//!   mappings; where either refuses, the provision ends there, names the
+//!   that stands verifies an assignment that stands, which the admission a start runs over it
+//!   (`failover::admission::admit`) then takes for this host's instance, the volume and the reach of its
+//!   mappings and the zone its caller read: its instance, its volume, its deletion observation and its
+//!   zone; where either refuses, the provision ends there, names the
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
-//!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place
-//!   only where its name links nothing, and the directory synced behind the rename. The principal key file
+//!   created exclusively and closed to group and others ahead of its first byte, synced, held to mode 0600
+//!   through a descriptor of it ahead of the rename, whatever the creation left of that mode, renamed into
+//!   place only where its name links nothing, and the directory synced behind the rename. The principal key file
 //!   is written first.
 //! - WHAT-STANDS: a write that failed is reported by what its name links behind it. A name that links nothing is
-//!   a file not written. A name that links a file is a publication that is unconfirmed: the file stands and is
-//!   not reported as absent. A name whose look fails otherwise than by finding nothing is reported as unread,
+//!   a file not written. A name that links a file is a file that stands behind a failed write, and whose it is
+//!   the provision does not know: the write may have failed behind its rename, at the directory's sync, with
+//!   its own file under the name and that publication unproven, or ahead of its rename, with a file another
+//!   writer placed under the name meanwhile and nothing of this run's published. The record writer's
+//!   create-only forms return one error for both and no word on whether their rename completed, so the line
+//!   says what holds for both: a file stands, this run's write failed and may have published nothing, and
+//!   the file is compared before any removal. It is reported neither as absent nor as this run's
+//!   publication. A name whose look fails otherwise than by finding nothing is reported as unread,
 //!   and not as absent either. A run that keeps a file syncs that file's
 //!   directory, which covers a sync that an earlier run did not reach. It proves no publication whose own sync
-//!   reported a failure, since what that write-back lost may be gone from the cache: such a file is proven by
-//!   removing it, with an assignment signed under an unconfirmed host key, and running the provision again.
-//!   That advice is for a file the failed run itself wrote. A file that a run only kept, and whose directory's
+//!   reported a failure, since what that write-back lost may be gone from the cache: a file of a failed run's
+//!   own is proven only by a new write behind its removal, with an assignment signed under such a host key,
+//!   and a removal is for a file its operator has compared and knows to be that run's.
+//!   A file that a run only kept, and whose directory's
 //!   sync failed in that run, is reported apart (`Unsynced`): it stands as it stood, and that failure is no
 //!   ground to remove it, since the provision writes no kept file again as it was: a kept key file may hold
-//!   other keys than the lab's, and a new host key is another identity. Where an earlier run reported the
-//!   same file's own publication as unconfirmed, that run's line stands beside it.
+//!   other keys than the lab's, and a new host key is another identity. Where an earlier run reported a
+//!   failed write under the same file's name, that run's line stands beside it.
 //! - PROVISION-LOADS: the key file's bytes are ones the key source's rules accepted for the configuration's
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
 //!   it signed.
@@ -108,10 +124,10 @@ use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME,
     Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
-    check_record_name, private_canonical_outside_proc,
+    check_record_name, identity_reach, private_canonical_outside_proc,
 };
 use crate::entropy::EntropyError;
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError, Content};
 use crate::failover::identity::{Generation, Incarnation};
 use crate::net::KEY_LEN;
@@ -171,6 +187,13 @@ enum Unplaced {
     /// directory under a name the owner uses there or under a staging name, or an entry of the store
     /// directory.
     Through(Place, PathBuf),
+    /// The path's last component is a link, which the loader does not follow: the path names no file a start
+    /// reads, whatever the link names.
+    Link(Place, PathBuf),
+    /// The file's staging name, its name with the record writer's suffix, cannot be looked up in the file's
+    /// directory, with the look's error: a name the directory's file system cannot hold with the suffix
+    /// behind it is one no record write stages a file under.
+    Unstaged(Place, String),
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
     /// The file stands in the state directory under a name that is not plain ASCII or that ends in a period
@@ -205,6 +228,15 @@ impl fmt::Display for Unplaced {
                 f,
                 "the path of {place} runs through {}, an entry that a record write or a reset removes",
                 entry.display()
+            ),
+            Self::Link(place, link) => write!(
+                f,
+                "the path of {place} ends in a link at {}, which no start follows",
+                link.display()
+            ),
+            Self::Unstaged(place, error) => write!(
+                f,
+                "the staging name of {place}, its name with {STAGING_SUFFIX:?} behind it, cannot be looked up in its directory ({error}), so no record write stages a file under it"
             ),
             Self::Entry(place) => {
                 write!(
@@ -352,7 +384,9 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// ([`emptied`]); for a file that does not stand yet the state
 /// directory stands on a file system with no such rule, and no code checks that. The path is split as the record
 /// writer splits it, the file's directory is held to a directory, and the file's own path to no mount of a
-/// `proc` file system. The store directory's identity is the one the admission read ahead of this walk: a
+/// `proc` file system and, behind the read of its resolution, to no link: the loader follows no final link,
+/// and the walk judged the directory the link stands in and not the one its target does. The store
+/// directory's identity is the one the admission read ahead of this walk: a
 /// store directory that an owner's open makes between that read and this walk is not compared here. A reset
 /// holds each entry of the store directory it empties against both files by identity, whenever that
 /// directory was made.
@@ -407,9 +441,18 @@ fn placed(
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
     // place itself keeps the refusal that says which.
     match removed_entry(path, places) {
-        Ok(None) => Ok(()),
-        Ok(Some(entry)) => Err(Unplaced::Through(place, entry)),
-        Err(_) => Err(Unplaced::Above(place, path.to_path_buf())),
+        Ok(None) => {}
+        Ok(Some(entry)) => return Err(Unplaced::Through(place, entry)),
+        Err(_) => return Err(Unplaced::Above(place, path.to_path_buf())),
+    }
+    // The loader opens the file with no final link followed, so a path whose last component is a link names
+    // no file a start reads, and the walk above judged the link's own directory and not its target's: a link
+    // that names nothing is refused with one that names a file. A name that links nothing is a file to write.
+    match std::fs::symlink_metadata(&leaf) {
+        Ok(entry) if entry.file_type().is_symlink() => Err(Unplaced::Link(place, leaf)),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Unplaced::Above(place, leaf)),
     }
 }
 
@@ -464,8 +507,9 @@ enum Unprovisioned {
     /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
     KeptKeys(KeysError),
     /// KEPT-LOADS: the assignment that stands does not verify under the host key that stands, or verifies and
-    /// names another instance or another volume than this host's and its mappings' (`Binding`), or another
-    /// zone than the host's (`Az`).
+    /// is one the admission of a start refuses: it names another instance or another volume than this host's
+    /// and its mappings' (`Binding`), holds a deletion observation that admission refuses for the reach of
+    /// the mappings' volume (`DeleteOnTermination`), or names another zone than the host's (`Az`).
     KeptAssignment(AdmissionError),
     /// The host key that stands is no private file of 32 bytes of the directory's owner.
     HostKey,
@@ -474,13 +518,15 @@ enum Unprovisioned {
     /// The signer refused the assignment's fields.
     Assignment(AssignmentError),
     /// ONLY-WHEN-ABSENT: an entry took this file's name between the look that found it absent and the
-    /// publication. The entry stands as it stood, the write's staging file is unlinked, and nothing is
+    /// publication. The entry stands as it stood, the write unlinked its staging file where the staging name
+    /// still linked it, and nothing is
     /// written behind it.
     Taken(File),
     /// WHAT-STANDS: the write failed and the file's name links nothing.
     Unwritten(File, String),
-    /// WHAT-STANDS: the write or the sync failed and the file's name links a file, whose publication is
-    /// unconfirmed.
+    /// WHAT-STANDS: the write or the sync failed and the file's name links a file: this run's own, published
+    /// and unproven, where the failure stood behind the write's rename, and another writer's where it stood
+    /// ahead of it. The error does not say which.
     Unconfirmed(File, String),
     /// WHAT-STANDS: the run kept the file, which stands, and the sync of its directory failed in this run.
     Unsynced(File, String),
@@ -529,11 +575,11 @@ impl fmt::Display for Unprovisioned {
             Self::Unwritten(file, error) => write!(f, "{file} is not written: {error}"),
             Self::Unconfirmed(file, error) => write!(
                 f,
-                "{file} stands in its place and its publication is unconfirmed: {error}; it is not reported as absent, and a later run's sync of its directory does not prove it: to have it proven, remove it, with an assignment signed under an unconfirmed host key, and run init again"
+                "{file} stands under its name behind a write of this run that failed: {error}; the write may have published nothing, so the file may be another writer's: it is reported neither as absent nor as this run's publication, a later run's sync of its directory does not prove it, and it is compared with what its writer holds before any removal"
             ),
             Self::Unsynced(file, error) => write!(
                 f,
-                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; this failure is no ground to remove it, since init writes no kept file again as it was, and where an earlier run reported this file's own publication as unconfirmed, that run's line stands; the next run syncs its directory again, and nothing is written behind it in this run"
+                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; this failure is no ground to remove it, since init writes no kept file again as it was, and where an earlier run reported a failed write under this file's name, that run's line stands; the next run syncs its directory again, and nothing is written behind it in this run"
             ),
             Self::Unread(file, error, look) => write!(
                 f,
@@ -556,7 +602,9 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
 /// of the kept file's directory. A write that found the file's name taken is reported as `Taken`
 /// (ONLY-WHEN-ABSENT); every other error is reported by what `look`, the look at the file's name, finds
-/// behind it, a kept file that stands apart from one the run wrote. Returns whether the file was written.
+/// behind it, a kept file that stands apart from one the run tried to write: the write's error does not say
+/// whether its rename completed, so a file under the name behind a failed write is reported as standing and
+/// as no publication of this run's. Returns whether the file was written.
 fn settled(
     file: File,
     absent: bool,
@@ -583,15 +631,16 @@ fn settled(
 }
 
 /// A provision whose places [`Provision::admitted`] accepted: the state directory they were admitted for, held
-/// by a descriptor from the admission on, with its identity as that descriptor read it; the identity of the
-/// store directory the places were judged against, `None` where none stood; the key file's path
+/// by a descriptor from the admission on, with its identity as that descriptor read it; the store directory
+/// the places were judged against, held by a descriptor from the admission on as well, `None` where none
+/// stood; the configuration's path; the key file's path
 /// and its bytes; and the configuration's
 /// clients and PUT grant, under which a key file that stands is loaded.
 #[derive(Debug)]
 struct Provision {
     held: HeldDirectory,
     state: Identity,
-    store: Option<Identity>,
+    store: Option<HeldDirectory>,
     config: PathBuf,
     keys: PathBuf,
     text: Vec<u8>,
@@ -640,24 +689,32 @@ impl Provision {
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store` and `Through`; then `Keys`.
+    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store`, `Through` and `Link`; for the key file, `Unstaged`;
+    /// then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
         let canonical =
             private_canonical_outside_proc(&config.state, user, &procs).map_err(Unplaced::State)?;
-        // Both identities are read once, here. The admitted directory is held from here on: while the
-        // descriptor stands its device and inode numbers are given to no other directory, so the pair the
-        // lock is compared with names this directory alone, whatever is removed or made at its path. A store
-        // directory that is absent is no store yet; one that cannot be read refuses the configuration.
+        // Both directories are read once, here, and held from here on: while a descriptor stands, the device
+        // and inode numbers of its directory are given to no other, so the pair the lock is compared with
+        // names the admitted state directory alone, and the pair a reset compares the store's name with
+        // names the admitted store directory alone, whatever is removed or made at either path. The store
+        // directory is opened through the held state directory with no link followed. One that is absent
+        // is no store yet; an entry there that is no directory, or that cannot be opened or read, refuses
+        // the configuration.
         let unheld = |_| Unplaced::State(canonical.clone());
         let held = HeldDirectory::open(&canonical).map_err(unheld)?;
         let state = held.metadata().map_err(unheld)?;
         let state = (state.dev(), state.ino());
         let named = canonical.join(STORE_DIR);
-        let store = match identity(&named) {
-            Ok(store) => Some(store),
+        let stored = match held.subdirectory(OsStr::new(STORE_DIR)) {
+            Ok(stored) => Some(stored),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Unplaced::State(named)),
+        };
+        let store = match stored.as_ref().map(HeldDirectory::metadata).transpose() {
+            Ok(store) => store.map(|store| (store.dev(), store.ino())),
             Err(_) => return Err(Unplaced::State(named)),
         };
         // The key file's staging name, which the key file's write removes first, beside the key file.
@@ -679,6 +736,22 @@ impl Provision {
         }
         placed(Place::Configuration, path, &places, user, &procs)?;
         placed(Place::Keys, &config.keys, &places, user, &procs)?;
+        // The key file's write stages its bytes under the file's name with the staging suffix, an entry it
+        // creates through a descriptor of the file's directory. The admission looks that name up as the write
+        // does, by the held directory and the name, so the look fails where the write's would and nowhere
+        // else: a name that the directory's file system cannot hold with the suffix behind it is refused
+        // here, for both commands, and a path that passes a path's limit only with the suffix written behind
+        // it is admitted, since the write names no such path. The rule is the name's and not the file's: a
+        // key file that stands under such a name is one no write of the provision could have staged.
+        let unstaged = |error: io::Error| Unplaced::Unstaged(Place::Keys, error.to_string());
+        let (above, name) = HeldDirectory::containing(&config.keys).map_err(unstaged)?;
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        match above.link_metadata(&staging) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unstaged(error)),
+        }
         let principals: Vec<u32> = (config.clients.iter())
             .map(|client| client.principal)
             .collect();
@@ -693,7 +766,7 @@ impl Provision {
         Ok(Self {
             held,
             state,
-            store,
+            store: stored,
             config: path.to_path_buf(),
             keys: config.keys.clone(),
             text,
@@ -734,10 +807,13 @@ impl Provision {
         }
     }
 
-    /// Whether the store directory a reset under `lock` empties is the one the places were admitted against,
-    /// by the identity the admission read: the entry under the store's name in the directory `lock` holds,
-    /// read with no link followed. A store directory that took the name since, and one that another view of
-    /// the state directory shows under it, is another directory, whose entries no place was judged against.
+    /// Whether the store directory a reset under `lock` empties is the one the places were admitted against:
+    /// the entry under the store's name in the directory `lock` holds, read with no link followed, against
+    /// the store directory the provision holds from its admission, by the device and inode numbers the held
+    /// descriptor reads now. While that descriptor stands the pair is given to no other directory, so a
+    /// store directory made under the name behind the admitted one's removal is another directory, whatever
+    /// numbers a file system would hand out again, and so is one that took the name since and one that
+    /// another view of the state directory shows under it: no place was judged against its entries.
     /// Where no store stood at the admission no place could stand in one then, and a store directory made
     /// since passes with no place judged against it; where none stands now a reset removes nothing of one.
     /// The look reads the name once: the removals open it again, so a store directory exchanged between
@@ -745,36 +821,46 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// `Store` for another directory under the store's name and for an entry there that cannot be read.
+    /// `Store` for another directory under the store's name, for an entry there that cannot be read and for
+    /// a held store directory that cannot be read.
     fn stored(&self, lock: &OwnerLock) -> Result<(), Unprovisioned> {
-        let named = lock.directory().link_metadata(OsStr::new(STORE_DIR));
-        match (self.store, named) {
-            (None, _) => Ok(()),
-            (Some(_), Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            (Some(admitted), Ok(named)) if (named.dev(), named.ino()) == admitted => Ok(()),
+        let Some(admitted) = &self.store else {
+            return Ok(());
+        };
+        match lock.directory().link_metadata(OsStr::new(STORE_DIR)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(named) if admitted.is(&named).is_ok_and(|same| same) => Ok(()),
             _ => Err(Unprovisioned::Store),
         }
     }
 
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
-    /// descriptor reads them and the words a refusal names it by: the configuration and the key file, each
-    /// where it stands, opened by its path with links followed, as a path the loader reads. The descriptor
+    /// descriptor reads them and the words a refusal names it by: the configuration, and the key file where
+    /// it stands, each opened by its path with links followed, as a path the loader reads. The descriptor
     /// names the file and reads none of it. It is held, and not only read, because a file system may give an
     /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
     /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
-    /// keeps the answer. A key file that does not stand has no numbers to compare an entry with.
+    /// keeps the answer. A key file that does not stand has no numbers to compare an entry with, and `init`
+    /// may not have written it yet, so the reset goes on without it. The configuration is no such file: the
+    /// loader read it at its path ahead of the admission, so a path that links nothing by now is a
+    /// configuration moved since, under a name the reset removes for all the numbers could tell, and the
+    /// reset refuses. That refusal sees a path that links nothing and no more: a configuration moved away
+    /// with another file placed at its path is held as that other file, since the admission keeps no
+    /// descriptor of the file the loader read.
     ///
     /// # Errors
     ///
-    /// As a line for the operator: a file that cannot be opened or read, other than as absent.
+    /// As a line for the operator: a configuration that cannot be opened or read, an absent one among them,
+    /// and a key file that cannot be opened or read other than as absent.
     fn kept(&self) -> Result<Vec<(std::fs::File, Identity, &'static str)>, String> {
         use std::os::unix::fs::OpenOptionsExt;
+        // Each file with whether a reset goes on where it does not stand.
         let files = [
-            (&self.config, "the configuration"),
-            (&self.keys, "the principal key file"),
+            (&self.config, "the configuration", false),
+            (&self.keys, "the principal key file", true),
         ];
         let mut kept = Vec::new();
-        for (path, what) in files {
+        for (path, what, optional) in files {
             let named = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_PATH)
@@ -785,7 +871,7 @@ impl Provision {
             });
             match held {
                 Ok(held) => kept.push(held),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if optional && error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
                         "{what} cannot be read, and nothing is removed: {error}"
@@ -806,7 +892,8 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; a kept file that cannot be read; then the
+    /// The line of `Lock` or of `Store`, with nothing removed; a configuration that does not stand at its
+    /// path, or a kept file that cannot be read, with nothing removed; then the
     /// failures of [`emptied`].
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
@@ -856,9 +943,11 @@ impl Provision {
         let mappings = lock
             .mappings_where(binders)
             .map_err(|_| Unprovisioned::Mappings)?;
-        let volume = (mappings.nvme.as_ref())
-            .map(|nvme| nvme.volume.clone())
-            .ok_or(Unprovisioned::Mappings)?;
+        let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
+        let volume = nvme.volume.clone();
+        // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI
+        // identity state.
+        let reach = identity_reach(nvme.kind, nvme.pci);
         // The mappings are this instance's and this boot's, as the owner's own check asks: a mapping of an
         // earlier boot records a binding this boot may not have, and nothing is signed from it.
         match mappings.check_current(instance, signs.boot) {
@@ -877,13 +966,15 @@ impl Provision {
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
-        // A record write removes the entry under its file's staging name first. The look is the write's own:
-        // the key file's by its path, the two files of the state directory through the held descriptor.
+        // A record write removes the entry under its file's staging name first. The look is the write's own,
+        // by a held directory and the name: the key file's through a descriptor of its directory, as the
+        // write creates the staging file, and the two files of the state directory through the lock's.
         let staged = |file: File, name: &OsStr| -> Result<(), Unprovisioned> {
             let mut staging = name.to_owned();
             staging.push(STAGING_SUFFIX);
             let looked = match file {
-                File::Keys => std::fs::symlink_metadata(self.keys.with_file_name(&staging)),
+                File::Keys => HeldDirectory::containing(&self.keys)
+                    .and_then(|(above, _)| above.link_metadata(&staging)),
                 File::HostKey | File::Assignment => directory.link_metadata(&staging),
             };
             match looked {
@@ -911,14 +1002,17 @@ impl Provision {
             let verified = lock
                 .verified_assignment()
                 .map_err(Unprovisioned::KeptAssignment)?;
-            let fields = verified.fields();
-            // An assignment of another instance, volume or zone verifies and is one this host's start refuses.
-            if &*fields.instance != instance || &*fields.volume != volume.as_str() {
-                return Err(Unprovisioned::KeptAssignment(AdmissionError::Binding));
-            }
-            if &*fields.az != signs.az {
-                return Err(Unprovisioned::KeptAssignment(AdmissionError::Az));
-            }
+            // The assignment is held to the admission a start runs over it, with the zone the caller read
+            // and the volume and the reach of the mappings read above: its instance, its volume, its
+            // deletion observation and its zone, in that order. One that names another instance or volume
+            // keeps the one line of a binding that is not this host's.
+            let zone = || Ok(signs.az.to_owned());
+            admit(&verified, instance, zone, (volume.as_str(), reach)).map_err(|refusal| {
+                Unprovisioned::KeptAssignment(match refusal {
+                    AdmissionError::Instance | AdmissionError::Volume => AdmissionError::Binding,
+                    other => other,
+                })
+            })?;
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
@@ -1048,7 +1142,9 @@ impl LabProvision {
     /// only where a start accepts it (KEPT-LOADS). Returns the line for the caller's
     /// operator: each of the three files, in the order written, with whether it was written or kept.
     ///
-    /// The caller reads `instance` and `boot` in one read of the host's identity. The provision takes them as
+    /// The caller reads `instance` and `boot` in one read of the host's identity, by the reader the binder
+    /// stamps its record by and a start compares it by ([`Host::shown_instance_and_boot`]), ahead of the
+    /// lock. The provision takes them as
     /// given and holds them to the instance and the boot the mappings under `lock` were written on, and to
     /// nothing else: a caller that passed the mappings' own pair would sign for a state directory carried
     /// from another host or left by another boot. The mappings name the volume the assignment is signed for,
@@ -1056,7 +1152,9 @@ impl LabProvision {
     /// the state directory's owner or root owns, or that group or others can write, ends the provision with
     /// nothing written. The zone is the caller's word too, read from the host's
     /// metadata: admission takes the assignment only where it names the zone that metadata reports, so an
-    /// assignment that stands for another zone is refused and never kept.
+    /// assignment that stands for another zone is refused and never kept. An assignment that stands is held
+    /// to the whole admission a start runs over it, so one whose deletion observation that admission refuses
+    /// for the reach of the mappings' volume is refused as well.
     ///
     /// # Errors
     ///
@@ -1075,12 +1173,15 @@ impl LabProvision {
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it. The admitted places stood outside the store directory at
+    /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
+    /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
+    /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
     /// directory is held to the lock, through the descriptor the provision holds of it, and the store
-    /// directory to the identity the admission read of it: where a store directory stood at the admission,
-    /// a reset that finds another one under the store's name removes nothing. The store directory is
+    /// directory, where one stood at the admission, to the descriptor the provision holds of it from then on:
+    /// a reset that finds another directory under the store's name, one made there behind the admitted
+    /// one's removal among them, removes nothing. The store directory is
     /// resolved by its name under the lock, once for that comparison and again by the removals, and the
     /// key file's directory by its path; a store directory made where none stood at the admission was judged
     /// against no place. Whatever was judged, the reset compares each entry it is about to remove, of the
@@ -1100,7 +1201,8 @@ impl LabProvision {
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
-    /// store directory than the admitted one under the lock, with nothing removed; then
+    /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
+    /// longer stands at its path, with nothing removed; then
     /// the failures of [`emptied`].
     pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.0.reset(lock)

@@ -172,6 +172,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was
   lab_tests::a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock
   lab_tests::init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock
+  lab_tests::init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
@@ -1048,7 +1049,7 @@ workspace() {
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
-  step build-storage deadline 10m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
@@ -1123,13 +1124,15 @@ workspace() {
   # target and build directory in the lane's output.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
-  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # The deadlines of `lab-clippy` and `lab-test` each hold twice the step's run and at most three times it, as
+  # a build step's holds its build: one minute for the 24 s and three for the 65 s.
   # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
   # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
   # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
   # runner's
-  # cgroup. Its minute comes from `build-storage`, whose ten minutes still hold twice its 281 s.
+  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s. `build-storage`
+  # keeps its 11 minutes, which hold twice the 325 s that step took behind the steps ahead of it in one target
+  # directory, the figure the guides size it by, so the lane's sum stands at 298 minutes.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1139,7 +1142,7 @@ workspace() {
   lab=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS RUSTFLAGS="$lab_flags" RUSTDOCFLAGS="$lab_flags"
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab" CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
   echo "lab: RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, packages kestrike-aws and kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab"
-  step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
+  step lab-clippy deadline 1m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \

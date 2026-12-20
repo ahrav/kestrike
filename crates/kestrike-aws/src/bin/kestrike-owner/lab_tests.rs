@@ -927,18 +927,100 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
     invoked_on(words, identity, &Reader(Some(ZONE)))
 }
 
+/// A host for the `init` and `reset` cases: the running host's root and devices, with a `sys` and a `proc`
+/// tree of its own under a new directory, which the second value names for its removal. The trees hold the
+/// two files a host's identity is read from, with `identity` as their text where it gives one, and the mount
+/// table the readers judge them by: the running thread's own table and, behind it, a `sysfs` mount at the
+/// tree's `sys` and a `proc` mount at its `proc`, each on the mount the trees stand on, so each file reads as
+/// the kernel's own text; and, where `covered` names a path below the trees, a mount at that path above the
+/// tree it stands in, which the reader the binder stamps by refuses to read past.
+fn identity_host(identity: Option<(&str, &str)>, covered: Option<&str>) -> (Host, PathBuf) {
+    let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
+    let (sys, proc) = (trees.join("sys"), trees.join("proc"));
+    let texts = [
+        (
+            sys.join("devices/virtual/dmi/id/board_asset_tag"),
+            identity.map(|(instance, _)| instance),
+        ),
+        (
+            proc.join("sys/kernel/random/boot_id"),
+            identity.map(|(_, boot)| boot),
+        ),
+    ];
+    for (path, text) in texts {
+        let above = path.parent().expect("the file's directory");
+        std::fs::create_dir_all(above).expect("the tree");
+        if let Some(text) = text {
+            // The kernel ends each text with a line feed.
+            std::fs::write(&path, format!("{text}\n")).expect("an identity file");
+        }
+    }
+    let table = std::fs::read_to_string("/proc/thread-self/mountinfo").expect("the mount table");
+    let field = |record: &str, at: usize| record.split(' ').nth(at).map(str::to_owned);
+    // The mount the trees stand on: of the records whose mount point is above them, the last of the longest.
+    let above = |record: &&str| {
+        let point = field(record, 4)?;
+        trees.starts_with(&point).then_some(point.len())
+    };
+    let stood = table.lines().filter(|record| above(record).is_some());
+    let stood = stood
+        .max_by_key(|record| above(record))
+        .expect("a mount above the trees");
+    let parent = field(stood, 0).expect("the mount's ID");
+    // IDs past every ID of the table, so no record of the trees is taken for one of the host's.
+    let ids = table
+        .lines()
+        .filter_map(|record| field(record, 0)?.parse::<u64>().ok());
+    let first = ids.max().expect("a mount ID") + 1;
+    let record = |id: u64, parent: &str, at: &Path, kind: &str| {
+        format!(
+            "{id} {parent} 0:{id} / {} rw - {kind} {kind} rw\n",
+            at.display()
+        )
+    };
+    let mut records = format!("{}\n", table.trim_end());
+    records += &record(first, &parent, &sys, "sysfs");
+    records += &record(first + 1, &parent, &proc, "proc");
+    if let Some(covered) = covered {
+        let under = match covered.starts_with("sys/") {
+            true => first,
+            false => first + 1,
+        };
+        records += &record(first + 2, &under.to_string(), &trees.join(covered), "tmpfs");
+    }
+    std::fs::create_dir_all(proc.join("thread-self")).expect("the tree");
+    std::fs::write(proc.join("thread-self/mountinfo"), records).expect("the mount table");
+    let host = Host {
+        root: "/".into(),
+        sys,
+        proc,
+        dev: "/dev".into(),
+    };
+    (host, trees)
+}
+
 /// As [`invoked_in`], on a host whose metadata reads as `metadata`.
 fn invoked_on(
     words: &[&str],
     identity: Option<(&str, &str)>,
     metadata: &dyn Metadata,
 ) -> (Option<u8>, String, String) {
-    let host = Host::system();
-    let identity = || identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned()));
+    let (host, trees) = identity_host(identity, None);
+    let ended = invoked_with(words, &host, metadata);
+    std::fs::remove_dir_all(trees).expect("the trees' removal");
+    ended
+}
+
+/// The status and the text of the two streams of one invocation with `words` on `host`, whose metadata reads
+/// as `metadata`.
+fn invoked_with(
+    words: &[&str],
+    host: &Host,
+    metadata: &dyn Metadata,
+) -> (Option<u8>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
-        host: &host,
-        identity: &identity,
+        host,
         metadata,
         out: &mut out,
         err: &mut err,
@@ -1123,7 +1205,9 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
 /// directory, as a file of the store directory, which a reset empties, by a path that continues past its
-/// file's name, or by one whose directory is a regular file, which the record writer refuses. A command line of one of the two
+/// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
+/// last component is a link, which no start follows, or by a name whose staging name its directory cannot
+/// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
@@ -1163,6 +1247,22 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         std::fs::write(&plain, b"a file").expect("a regular file");
         plain.join("principals.1")
     };
+    // A key path whose last component is a link to a file under a directory another user can write: the
+    // admission judged the link's own directory, and the loader follows no final link.
+    let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let open = state.join("open");
+        std::fs::create_dir(&open).expect("a directory");
+        let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
+        std::fs::set_permissions(&open, wide).expect("the directory's mode");
+        let exposed = open.join("keys");
+        std::fs::write(&exposed, b"a file another user can replace").expect("a file");
+        let link = state.join("principals.1");
+        std::os::unix::fs::symlink(&exposed, &link).expect("a link");
+        link
+    };
+    // A key file's name of 252 bytes, which the directory holds and whose staging name, four bytes longer,
+    // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
+    let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -1177,6 +1277,12 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         // The refusal names the file in the directory's place, where the admission ends, and not the path
         // below it.
         ("under", Some(under), "/plain\n"),
+        ("ended", Some(ended), "ends in a link at"),
+        (
+            "named",
+            Some(named),
+            "the staging name of the principal key file",
+        ),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);
@@ -1267,6 +1373,50 @@ fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() 
     );
     assert_eq!(snapshot([&files, &state]), before);
     for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` reads the host's instance and boot through the reader the binder stamps its record by, which reads
+/// past no mount. On a host where a mount covers the boot ID's directory, and on one where a mount covers
+/// the instance ID's file, each with a readable text under the cover that matches the mappings, `init` fails
+/// with status 1 ahead of the owner lock, with the line of an identity that cannot be read, and publishes
+/// nothing: a start reads past no cover either, so an assignment signed for the covered text is one it would
+/// not find its host in. On the same host with no cover `init` writes the three files.
+#[test]
+fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("covered", None);
+    let before = snapshot([&files, &state]);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let unread = "kestrike-owner: init: the host's instance or its boot cannot be read\n";
+    let covers = [
+        "proc/sys/kernel/random",
+        "sys/devices/virtual/dmi/id/board_asset_tag",
+    ];
+    for covered in covers {
+        let (host, trees) = identity_host(Some((INSTANCE, BOOT)), Some(covered));
+        // The text under the cover is the mappings' own: the reader that reads past a cover takes it.
+        let readable = host.instance_and_boot();
+        let named = (INSTANCE.to_owned(), BOOT.to_owned());
+        assert_eq!(readable, Some(named), "{covered}");
+        assert_eq!(
+            invoked_with(&words, &host, &Reader(Some(ZONE))),
+            (Some(FAILED), String::new(), unread.to_owned()),
+            "{covered}"
+        );
+        assert_eq!(snapshot([&files, &state]), before, "{covered}");
+        std::fs::remove_dir_all(trees).expect("the trees' removal");
+    }
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)), None);
+    let wrote =
+        "init: the principal key file written, the host key written, the assignment written\n";
+    assert_eq!(
+        invoked_with(&words, &host, &Reader(Some(ZONE))),
+        (Some(DONE), wrote.to_owned(), String::new()),
+        "no cover"
+    );
+    for dir in [files, state, trees] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }
