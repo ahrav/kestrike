@@ -5,7 +5,8 @@
 //! After the grant, closing the script's end of `STOP`, writing a further byte to that end, or
 //! sending SIGHUP, SIGINT or SIGTERM to the tool requests a stop. The tool blocks the three
 //! signals outside its waits. A signal that arrives between waits remains pending until `ppoll`
-//! unblocks it. A separate thread launches the command, and the tool watches `STOP` during the
+//! unblocks it, and ahead of its first status the tool takes one pending signal of the three
+//! without waiting and reads it as a stop request. A separate thread launches the command, and the tool watches `STOP` during the
 //! launch. A stop request that the tool reads before launch prevents the tool from starting the
 //! command. If the tool reads a stop request during launch handoff, it sends SIGKILL to the child
 //! in both direct and group modes, and it reaps the child if the launch returns within [`REAP`].
@@ -1341,6 +1342,11 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
         heard(stop, &mut asked)?;
         Ok(open)
     });
+    // A group's drain takes no `ppoll`, so a stop signal that reached the tool there is still
+    // pending, and the handler has recorded none.
+    if let Some(signal) = pending() {
+        INTERRUPT.record(signal);
+    }
     let requested = asked.byte || asked.closed || INTERRUPT.recorded().is_some();
     let mut last = if requested {
         stopped(asked.named)
@@ -1366,6 +1372,19 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
         }
     }
     if delivered { last } else { UNREAD }
+}
+
+/// `pending` takes one pending signal of `process::SIGNALS` off the calling thread's queue and
+/// the process's, without waiting, and returns its number. It returns `None` where none is
+/// pending and where the call fails.
+fn pending() -> Option<libc::c_int> {
+    let handled = process::handled_set();
+    let now = timespec(Duration::ZERO);
+    // SAFETY: `sigtimedwait` reads the initialized set `handled` and the timeout `now`, which
+    // both outlive the call, and the null pointer asks for no `siginfo_t`.
+    let signal =
+        unsafe { libc::sigtimedwait(&raw const handled, std::ptr::null_mut(), &raw const now) };
+    (signal > 0).then_some(signal)
 }
 
 /// `by_id` signals the child `pid`, or with `group` the process group that `pid` leads. The caller

@@ -941,6 +941,64 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     assert_eq!(code, Some(125));
 }
 
+/// `pauses` returns whether the first thread of `pid` stands in a sleep, the call of the pause
+/// between two scans of a group. The tool's waits for a stop are `ppoll` calls.
+fn pauses(pid: u32) -> bool {
+    let record = fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+    let call = record.split_whitespace().next();
+    let call = call.and_then(|number| number.parse::<libc::c_long>().ok());
+    matches!(call, Some(libc::SYS_clock_nanosleep | libc::SYS_nanosleep))
+}
+
+/// The member ignores HUP, INT and TERM and ends by itself 4 seconds behind its start, and the
+/// leader exits with 0 once the member runs. The drain of the group so lasts until the member's
+/// end, with the three signals blocked in the tool and no `ppoll` that admits them.
+#[test]
+fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
+    own_proc();
+    let case = Case::new();
+    let (pid, member) = (case.path("pid"), case.path("member"));
+    let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\" && exec sleep 4' sh \"$2\") & \
+                 echo $$ > \"$1\"; until [ -s \"$2\" ]; do sleep 0.05; done; exit 0";
+    let words = [
+        "--group",
+        "3",
+        "4",
+        "sh",
+        "-c",
+        lines,
+        "sh",
+        text(&pid),
+        text(&member),
+    ];
+    let err = File::create(case.path("err")).expect("the log");
+    let mut hold = Hold::started(&case, &words, false, err.into());
+    let (leader, member) = (case.written("pid"), case.written("member"));
+    let tool = hold.tool.id();
+    let draining = within(PROMPT, || state(leader) == Some(b'Z') && pauses(tool));
+    let running = state(member).is_some_and(|state| state != b'Z');
+    hold.signal(libc::SIGTERM);
+    let line = hold.line_within(PROMPT + Duration::from_secs(4));
+    let log = case.logged();
+    assert!(
+        draining,
+        "premise: the leader {leader} ended and the tool pauses between two scans: {log}"
+    );
+    assert!(
+        running,
+        "premise: the member {member} runs at the signal: {log}"
+    );
+    assert_eq!(line.as_deref(), Some("143\n"), "{log}");
+    let gone = state(member).is_none_or(|state| state == b'Z');
+    assert!(
+        gone,
+        "the member {member} outlives the tool's answer: {log}"
+    );
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143), "{log}");
+}
+
 fn children(pid: u32) -> Vec<u32> {
     let tasks = fs::read_dir(format!("/proc/{pid}/task"))
         .into_iter()

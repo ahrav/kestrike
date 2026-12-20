@@ -2908,7 +2908,11 @@ else, so an in-process call closes no descriptor of its caller, marks them close
 the tool's standard streams on a thread of its own and holds the child by a process descriptor from
 the start's return to its reap. That thread lives until the reap, since the kernel sends a child the
 parent-death signal it asked for when the thread that forked it ends. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
-and each wait is a `ppoll` that admits them and watches the stop end at once. A thread of the tool
+and each wait is a `ppoll` that admits them and watches the stop end at once. The drain of a
+group takes no such wait, so ahead of its first answer the tool takes one pending signal of the
+three off its queue without waiting (`sigtimedwait` with a zero timeout) and reads it as a stop:
+a signal that reached the tool during the drain gets 125 or 128 plus its number, where the
+command's own status would have stood. A thread of the tool
 writes a line feed to the status end whenever it finds that end empty, each 0.1 seconds once the
 script has read the first one, so at most one line feed stands unread, each `read` of the script's
 wait ends within 0.1 seconds, and Bash runs there a trap that it queued ahead of that read's
