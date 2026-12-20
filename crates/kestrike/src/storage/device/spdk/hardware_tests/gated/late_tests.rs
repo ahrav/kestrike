@@ -6121,8 +6121,7 @@ fn superseded_scans(
 /// pattern's last fill of a key below `later`, a key's second fill: that fill, whose acknowledgment took no
 /// row, is the first act of the pattern that the ledger does not hold. The second ledger ends one row
 /// earlier, ahead of that key's invalidation, so the first act it does not hold is no fill of the key. It
-/// returns both checks and the key. The first scan refills a key whose invalidation the cut ledger lacks, so
-/// the case runs these two behind its other checks.
+/// returns both checks and the key. Neither scan reaches a refill: each ends in its reads.
 fn owed_fill_scans(exercise: &Exercise, acts: &Acts, later: u64) -> (Checked, Checked, u64) {
     use super::super::cell::ledger::LEDGER;
     let steps = acts.acts();
