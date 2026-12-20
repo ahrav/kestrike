@@ -488,10 +488,14 @@ is private to the service's user:
 `journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
 Each start of the unit is one invocation, so the match prints the running
 service's line alone and leaves out the line of an earlier run, a run of
-another build among them. Where the match prints no line, read the schema
-from `status.sealed` with the `od` command above: a build whose `run`
-prints no such line leaves none, and the journal can drop the line of a
-long run.
+another build among them. That line is the one read of the schema the
+running service seals. Where the match prints no line, record the running
+schema as unread: the run has published no sealed status yet, its build
+prints no such line, or the journal has dropped the line of a long run.
+The `od` command above reads the schema of the file it is given, and
+`status.sealed` is a leftover file: it stays in the state directory from
+the run that last published one, an ended run and a run of another build
+among them, until a later tick replaces or removes it.
 
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
@@ -500,8 +504,9 @@ accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before you
 start another build on a reconciler host, compare the `schema` of that
-build's contract with the schema the running service seals, read as the
-paragraph above states. Where they differ, see first that the evaluator
+build's contract with the schema the running service seals, read from the
+running invocation's line as the paragraph above states. Where they
+differ, or where the running schema is unread, see first that the evaluator
 holds a reader for the schema the new build seals, built from that build's
 contract, beside its reader for the schema the running service seals, and
 keep the earlier reader while a reconciler still seals its schema.

@@ -1383,5 +1383,14 @@
           "A run that ends before it publishes a sealed status prints no such line.",
           "it refuses a status of another by name, `Schema { found: <n> }`",
           "The deploy gate compares no status schema."],
-   "out": ["`Family::Status`", "`journalctl -u kestrike-reconciler | grep status_schema=`", "the running service's last start", "behind the open of the store table"]}
+   "out": ["`Family::Status`", "`journalctl -u kestrike-reconciler | grep status_schema=`", "the running service's last start", "behind the open of the store table"]},
+  {"case": "the_committed_reconciler_guide_reads_the_running_schema_from_the_running_invocations_line_and_names_status_sealed_a_leftover_file",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "### The sealed status's schema"}],
+   "in": ["That line is the one read of the schema the running service seals.",
+          "Where the match prints no line, record the running schema as unread: the run has published no sealed status yet, its build prints no such line, or the journal has dropped the line of a long run.",
+          "The `od` command above reads the schema of the file it is given, and `status.sealed` is a leftover file: it stays in the state directory from the run that last published one, an ended run and a run of another build among them, until a later tick replaces or removes it.",
+          "compare the `schema` of that build's contract with the schema the running service seals, read from the running invocation's line as the paragraph above states",
+          "Where they differ, or where the running schema is unread, see first that the evaluator holds a reader for the schema the new build seals"],
+   "out": ["read the schema from `status.sealed`"]}
 ]}
