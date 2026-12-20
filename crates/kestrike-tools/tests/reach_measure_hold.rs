@@ -1941,16 +1941,24 @@ fn a_mount_case_reads_its_option_on_the_row_of_its_own_mount_alone() {
     }
 }
 
-/// `drained_under` mounts a procfs with `option` at `/proc` in namespaces of the case, with the
-/// name of the case's scratch directory as the mount's source, and fails the case unless
-/// [`shows`] finds one of `shown` on the row of that source. It returns `None` if the probe
-/// fails to create the namespaces, mount `/proc`, or find a line containing ` /proc ` in
-/// `/proc/self/mountinfo`.
+const SPACES: [&str; 5] = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+
+/// `spaced` probes whether `unshare` can run `true` with [`SPACES`].
+fn spaced() -> bool {
+    let mut probe = SPACES.to_vec();
+    probe.push("true");
+    unshared(&probe)
+}
+
+/// A mount that fails, and a row of the case's own mount that shows none of `shown`, fail the
+/// case.
 fn drained_under(
     option: &str,
     shown: &[&str],
 ) -> Option<(Option<String>, Duration, String, Option<i32>)> {
-    let spaces = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+    if !spaced() {
+        return None;
+    }
     let case = Case::new();
     let source = case.0.file_name().and_then(|name| name.to_str());
     let source = source.expect("the name of the scratch directory is UTF-8");
@@ -1958,17 +1966,19 @@ fn drained_under(
         "mount -t proc -o {option} {source} /proc && grep ' /proc ' /proc/self/mountinfo >&2 && \
          exec \"$0\" \"$@\""
     );
-    let mut probe = spaces.to_vec();
-    probe.extend(["sh", "-c", &mounted, "true"]);
-    if !unshared(&probe) {
-        return None;
-    }
     let mut command = Command::new("unshare");
-    command.args(spaces).args(["sh", "-c", &mounted, BINARY]);
+    command.args(SPACES).args(["sh", "-c", &mounted, BINARY]);
     command.args([".", "reach-measure", "hold", "--group", "3", "4", "true"]);
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::through(&case, command, (false, err.into()), pipe(), |_| {});
-    hold.grant();
+    let tick = hold.read_within(PROMPT, |bytes| !bytes.is_empty());
+    assert_eq!(
+        tick.as_deref(),
+        Some(&b"\n"[..]),
+        "premise: the fixture mounts a procfs with {option} and the tool writes its first line \
+         feed: {}",
+        case.logged()
+    );
     let began = Instant::now();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
@@ -1980,6 +1990,25 @@ fn drained_under(
         "premise: the row of the case's own mount {source} at `/proc` shows one of {shown:?}: {log}"
     );
     Some((line, took, log, code))
+}
+
+#[test]
+fn a_mount_case_whose_mount_fails_fails_where_unshare_makes_its_namespaces() {
+    if !spaced() {
+        return;
+    }
+    let drained = std::panic::catch_unwind(|| drained_under("hidepid=none-such", &[]).is_some());
+    let ended = match drained {
+        Ok(true) => "a drain".to_owned(),
+        Ok(false) => "no drain and no failure".to_owned(),
+        Err(panic) => panic
+            .downcast::<String>()
+            .map_or_else(|_| "a panic with no text".to_owned(), |text| *text),
+    };
+    assert!(
+        ended.contains("premise: the fixture mounts a procfs with hidepid=none-such"),
+        "a fixture whose mount fails ends its case with {ended}"
+    );
 }
 
 #[test]
