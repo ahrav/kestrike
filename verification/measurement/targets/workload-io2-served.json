@@ -3,7 +3,7 @@
  "inputs": [
   {
    "path": "verification/measurement/targets/value-rules-io2-served.md",
-   "sha256": "17e29c5e257ef36772920bc10560ddea013ed843dedb6ecaf12ad487569dbcf1"
+   "sha256": "0d95b282d24efa5f58af057c117a7631b0f1e4b91afa80386e0fc1fb2a215d17"
   }
  ],
  "sizes": {
