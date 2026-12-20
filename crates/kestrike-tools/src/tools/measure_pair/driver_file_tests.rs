@@ -1,10 +1,9 @@
 //! The command against the program that writes a driver's file: a run of the measuring driver
 //! on its stand-in client, read by `measure-pair lines`. The command's other cases read
 //! fixture files written by hand in the form's text, which follow no edit of the driver. Here
-//! the driver's own writer makes the file, so a change of the driver's header, phase lines,
-//! rows or closing line that the reader does not take fails a case of this crate, for the forms
-//! a clean run on the stand-in writes: no member of the client, the owner 0 on every row, each
-//! request a hit, a miss or an acknowledged fill, and a closing line of a run that closed.
+//! the driver's own writer makes the file. The reader must consume the header, the phase lines,
+//! the rows and the closing line from the driver's clean stand-in run.
+//! The samples header identifies `stand_in` as the sole member. Every request row names owner 0.
 
 use super::super::super::fixtures::{Desk, held, recorded, text};
 use crate::measure::tape;
@@ -27,6 +26,8 @@ const WORKLOAD: &str = r#"{
 
 /// The driver runs the workload's tape on its stand-in, stated as a build without debug
 /// assertions, and the command takes the file it wrote: exit 0, with both throughput lines.
+/// `measure-pair` copies `members` from the samples header into every output line and the
+/// `--record` file.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
 /// 4 for both.
@@ -66,4 +67,11 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
+    let named = r#", "members": {"stand_in": 1}}"#;
+    let printed: Vec<&str> = ended.out.lines().collect();
+    assert!(!printed.is_empty(), "{:?}", ended.err);
+    for line in printed {
+        assert!(line.ends_with(named), "{line}");
+    }
+    assert_eq!(held(&record, &["members"]), r#"{"stand_in": 1}"#);
 }

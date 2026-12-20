@@ -42,7 +42,10 @@ line. The samples header's last member, debug_assertions, is true where this too
 debug assertions on; measure-pair prints no line of the kind from such a file. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
-every object of the run in memory. The driver writes the rows of a phase when the phase closes, so
+every object of the run in memory. It names itself in the samples header as the run's one member,
+stand_in with the value 1, whatever build the tool is: measure-pair writes a file's members into
+every line it prints from the file and into the record of --record. The driver writes the rows
+of a phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
 the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
 mode 0644 at most, so that no group and no other account can write it.

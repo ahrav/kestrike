@@ -1,13 +1,18 @@
 //! The stand-in client of the dry run and of the driver's cases: an in-memory store that admits
 //! every request, decides it at the next turn in the order of admission, steps its own clock by
-//! [`TURN_US`] a turn, names the owner 0, holds no member and reads the wall clock as 0. It keeps
-//! every published object in memory.
+//! [`TURN_US`] a turn, names the owner 0, names itself as the one member [`MEMBER`] of the run and
+//! reads the wall clock as 0. It keeps every published object in memory.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::client::{Admission, Client, Decided, Decision};
 
 pub const TURN_US: u64 = 1_000;
+
+/// The member the stand-in names in the samples header, with the value 1. A file of a dry run
+/// holds it, so each line and the record that the pair's judge writes from the file name the
+/// stand-in, whatever build the driver ran in.
+pub const MEMBER: &str = "stand_in";
 
 /// An object's metadata and its body.
 type Object = (Vec<u8>, Vec<u8>);
@@ -55,7 +60,7 @@ impl Client for StandIn {
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
-        BTreeMap::new()
+        BTreeMap::from([(MEMBER.to_owned(), 1)])
     }
 
     fn now_us(&self) -> u64 {
