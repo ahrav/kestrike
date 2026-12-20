@@ -533,10 +533,14 @@ that executable and the schema the running service seals, read from the
 running invocation's line as the paragraph above states. The `schema` of
 a checkout's `status_contract.json` is no read of the schema an
 executable seals. The
-evaluator keeps the earlier reader until no reconciler seals its schema
-and no status sealed in it waits for collection, the `status.sealed` that
-an ended or failed run left in its state directory among them, on a step
-up of the schema and on a return to the earlier one alike.
+evaluator keeps the earlier reader until no reconciler executable that a
+zone's deployment can start seals its schema, the installed executable of
+a unit that is stopped, held after an exit or between two restarts and a
+retained rollback executable among them, and the evaluator has read each
+status sealed in it or that status is discarded on record, the
+`status.sealed` that an ended or failed run left in its state directory
+and a copy the collector holds among them, on a step up of the schema and
+on a return to the earlier one alike.
 
 The deploy gate compares no status schema. Its format table lists the
 formats that one build of the fleet reads from another, and the status is

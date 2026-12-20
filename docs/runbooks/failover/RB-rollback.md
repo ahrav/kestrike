@@ -104,19 +104,21 @@ the gate admits a rollback, and a wave, between this build and a build that seal
 direction, and step 1 compares no status. The status schema's steps from 1 to 2 and from 2 to 3 are recorded
 breaks, each with no reader of both sides, and their migration is the evaluator's: before the first start of a
 reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
-the status contract of its build, beside its
-reader for the schema the running service seals, and it keeps the earlier reader until no reconciler seals its
-schema and no status sealed in it waits for collection, the `status.sealed` that an ended or failed run left in
-its state directory among them, on a step up of the schema and on a return to the earlier one alike
-([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). The check ahead of a
+the status contract of its build, beside its reader for the schema the running service seals, and it keeps the
+earlier reader until no reconciler executable that a zone's deployment can start seals its schema, the installed
+executable of a unit that is stopped, held after an exit or between two restarts and a retained rollback
+executable among them, and the evaluator has read each status sealed in it or that status is discarded on
+record, the `status.sealed` that an ended or failed run left in its state directory and a copy the collector
+holds among them, on a step up of the schema and on a return to the earlier one alike
+([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). The reads of the
+collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check ahead of a
 first start is the default of every such start, a zone whose running schema is unread, a zone with no running
 service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
 equal, the executable's read from that executable.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-makes that check its own and
-leaves the status row of an artifact built while the status was a family out of its comparison of a listed set
-with that artifact, so the format comparison record holds that row as left out and step 1 reads no mismatch in
-it.
+makes that check its own and leaves the status row of an artifact built while the status was a family out of
+its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
+and step 1 reads no mismatch in it.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and

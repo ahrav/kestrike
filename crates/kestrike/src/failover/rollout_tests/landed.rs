@@ -84,7 +84,8 @@ ahead of the first start of a reconciler executable in a zone, the operator's ev
 schema that executable seals, built from the status contract of its build, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
 that executable, and \
-keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection \
+keeps the earlier reader until no reconciler executable that a zone's deployment can start seals its schema and \
+the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
 const BREAKS: [Break; 3] = [
