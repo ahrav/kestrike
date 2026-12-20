@@ -3173,8 +3173,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::ImpairedReread => {
-            let taken: Vec<(bool, bool, bool)> = (stalled_rows.iter())
-                .map(|&row| taken_behind_bump(report, row))
+            // Each stalled shard's witness takes that shard's stall window; a shard with no window reaches none.
+            let taken: Vec<(bool, bool, bool)> = (volumes.stalled.iter().zip(&stalled_rows))
+                .map(|(&shard, &row)| {
+                    let window = (volumes.stall_versions.iter()).find(|&&(of, ..)| of == shard);
+                    window.map_or((false, false, false), |&(_, from, until)| {
+                        taken_behind_bump(report, row, (from, until))
+                    })
+                })
                 .collect();
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
@@ -6474,7 +6480,16 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
 /// exemption to a run in which a later tenure swept the same volume's set. The third: the warm restart is the
 /// taker's own, the recovery of the taker's tenure on the taker's host, which swept every object and stands behind
 /// a crash.
-fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool, bool) {
+///
+/// `window` is the shard's stall, as [`VolumeLog::stall_versions`](super::volumes::VolumeLog::stall_versions)
+/// keeps it: the versions the record held when the stall began and, once it closed, the versions it held then. The
+/// record the bump wrote and the takeover's version both stand inside it, so a bump ahead of the stall is not the
+/// held restart's; versions at the bumped count may stand between the two.
+fn taken_behind_bump(
+    report: &super::Report,
+    row: usize,
+    (from, until): (usize, Option<usize>),
+) -> (bool, bool, bool) {
     use crate::failover::flip;
     use crate::failover::retire::Target;
     let shard = &report.shards[row];
@@ -6488,13 +6503,17 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool, bool) {
         return (false, false, false);
     };
     let (bump, taken) = (&pair[0], &pair[1]);
+    let stall = from..until.unwrap_or(versions.len());
     // The restart's bump is the last write at or ahead of the takeover's that raised the attempt count: the whole
     // record `flip::bumped` gives for the version it read, with no member taken from the version under check.
     // Versions at the bumped count may follow it, a designation among them; the owner and the generation stand.
-    let raised = (versions[..=at].windows(2)).rfind(|edge| edge[0].attempts != edge[1].attempts);
-    let bumped = raised.is_some_and(|edge| {
+    let mut edges = versions[..=at].windows(2).enumerate();
+    let raised = edges.rfind(|(_, edge)| edge[0].attempts != edge[1].attempts);
+    let bumped = raised.is_some_and(|(read, edge)| {
         flip::bumped(&edge[0]).ok() == Some(edge[1])
             && (edge[1].generation, edge[1].owner) == (bump.generation, bump.owner)
+            && stall.contains(&(read + 1))
+            && stall.contains(&(at + 1))
     });
     // The takeover's write is the whole record `flip::taken_over` gives for the version ahead of it: the named
     // standby as owner, one attempt above, no standby, and every other member kept.

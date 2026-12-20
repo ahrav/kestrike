@@ -275,6 +275,20 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         }
     });
     assert_eq!(bound, missing(hosts::CURRENT_TAKEOVER));
+    // The held restart's bump and the takeover both stand inside the stall's window. A window that opens at the
+    // takeover's version leaves the bump ahead of the stall, and one that opens behind the owner change leaves
+    // the takeover ahead of it as well.
+    for behind in [0, 1] {
+        let outside = altered(&taken, |r| {
+            let at = takeover_of(history(r, S3));
+            r.volumes.stall_versions[0].1 = at + behind;
+        });
+        assert_eq!(
+            outside,
+            missing(hosts::CURRENT_TAKEOVER),
+            "a window that opens {behind} behind the takeover's version"
+        );
+    }
     let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
     assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
     // The tenure deposed unopened owes no sweep because the taker sweeps the same volume's retained set: without
