@@ -33,7 +33,7 @@ use super::state;
 use super::tape::Tape;
 use crate::failover::evidence::Pair;
 use crate::native::EnvConfig;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
@@ -428,6 +428,7 @@ impl BuildScratch {
         left
     }
 
+    /// `removed` propagates a `boundary` error before descending into `dir`. `boundary` refuses `dir` where its device differs from `device`, and where `mounted` answers `Ok(true)` or an error for it.
     /// `mounted` receives `dir`, so `boundary` reads `dir`'s device and inode on both sides of that call and requires the two reads to agree.
     fn boundary(dir: &std::fs::File, device: u64, mounted: Mounted<'_>) -> Result<(), String> {
         let before = Self::identity(dir)?;
@@ -495,6 +496,7 @@ struct Walk<'m> {
 impl<'m> Walk<'m> {
     /// `ENTRIES` bounds the total names listed across the walk. The fourfold margin lets cleanup handle test fixtures that exceed `SCAN_ENTRIES`.
     const ENTRIES: usize = 4 * super::exercise::SCAN_ENTRIES;
+    /// `LEVELS` bounds the depth of the walk below the root: `removed` returns an error for a directory below that depth and leaves it.
     const LEVELS: usize = 16;
 
     fn new(device: u64, mounted: Mounted<'m>) -> Self {
@@ -613,6 +615,77 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+/// Running this test alone in the child isolates its descriptor allocations from other tests.
+#[test]
+fn a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree",
+        std::time::Duration::from_secs(60),
+        walked_with_one_descriptor_a_level,
+    );
+}
+
+fn walked_with_one_descriptor_a_level() {
+    const DEPTH: usize = 6;
+    let scratch = BuildScratch::new();
+    let mut depths = std::collections::HashMap::new();
+    depths.insert(scratch.inode, 0);
+    let mut deepest = scratch.path().to_owned();
+    for level in 1..=DEPTH {
+        let side = deepest.join(format!("side-{level}"));
+        std::fs::create_dir(&side).unwrap();
+        put(&side.join("leaf"), b"made").unwrap();
+        depths.insert(std::fs::metadata(&side).unwrap().ino(), level);
+        deepest.push(format!("level-{level}"));
+        std::fs::create_dir(&deepest).unwrap();
+        depths.insert(std::fs::metadata(&deepest).unwrap().ino(), level);
+    }
+    put(&deepest.join("leaf"), b"made").unwrap();
+    let open = || {
+        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let names: std::io::Result<Vec<_>> = listing.collect();
+        names.unwrap().len()
+    };
+    let counts = std::cell::RefCell::new(Vec::new());
+    let mounted = |dir: &std::fs::File| {
+        let inode = dir.metadata()?.ino();
+        counts.borrow_mut().push((inode, depths[&inode], open()));
+        super::owner::mount_root(dir)
+    };
+    let before = open();
+    let left = scratch.walked(Walk::new(scratch.device, &mounted));
+    assert!(left.is_empty(), "{left:?}");
+    assert!(absent(scratch.path()), "the walk removes the tree");
+    assert_eq!(
+        open(),
+        before,
+        "the walk holds no descriptor behind its return"
+    );
+    let counts = counts.into_inner();
+    let visited = 2 * DEPTH + 1;
+    let (mut admitted, mut entered) = (std::collections::HashSet::new(), None);
+    for &(inode, depth, count) in &counts {
+        if admitted.insert(inode) {
+            let at = "one descriptor a level at an admission";
+            assert_eq!(count, before + depth, "{at}: {counts:?}");
+            entered = Some(depth);
+            continue;
+        }
+        let entered = entered.expect("an admission ahead of each name's read");
+        let named = "a name's read of an ancestor of the entered directory";
+        assert!(depth < entered, "{named}: {counts:?}");
+        let held = "one descriptor a level and the name's own";
+        assert_eq!(count, before + entered + 1, "{held}: {counts:?}");
+    }
+    assert_eq!(
+        admitted.len(),
+        visited,
+        "the root and each directory: {counts:?}"
+    );
+    assert_eq!(counts[0].1, 0, "the root first: {counts:?}");
+    std::mem::forget(scratch);
 }
 
 /// `moves` counts the completed setup moves that `restored` has yet to undo. Where a destination holds an entry, `state::aside` refuses the move and keeps both entries.
@@ -2043,7 +2116,7 @@ struct Stored<'a, 'b> {
 
 impl<'a, 'b> Stored<'a, 'b> {
     fn new(
-        arena: &'a BufferArena<crate::storage::owner_fixture::TestPlatform>,
+        arena: &'a BufferArena<crate::storage::test_platform::TestPlatform>,
         plan: &Plan,
         lock: &'b mut OwnerLock,
         dir: &'b Path,
@@ -2483,6 +2556,66 @@ fn admitted<'a, B: Bench<'a>>(bench: &B, dir: &Path) -> Result<PathBuf, Cut> {
 
 fn private() -> Cut {
     Cut::new("the state directory is no private directory")
+}
+
+#[test]
+fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_line_of_its_clean_stop()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (plan, ours) = (plan(), BuildScratch::new());
+    let (locked, aside) = (ours.path().join("state"), ours.path().join("aside"));
+    let private = || std::fs::DirBuilder::new().mode(0o700).create(&locked);
+    private().unwrap();
+    let stored = ours.with_state(|held| stored_at(&locked, held));
+    let (mut lock, _) = stored.unwrap();
+    let (armed, swapped) = (Cell::new(false), Cell::new(false));
+    let arm = || armed.set(true);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, &locked, (&now, &left));
+    bench.retarget = Some((1, &arm));
+    bench.interrupt = Some((2, 0));
+    let (media, prefix) = (Rc::clone(&bench.sim.media), bench.prefix);
+    let published = std::cell::RefCell::new(None);
+    let mut tick = ticking(&now, &left);
+    let clock = || {
+        let formatted = || media.borrow()[..prefix].iter().any(|&byte| byte != 0);
+        if armed.get() && !swapped.get() && formatted() {
+            let unpublished = state::read(&locked, state::OWNER).unwrap();
+            assert_eq!(unpublished, None, "the swap stands ahead of the clean stop");
+            std::fs::rename(&locked, &aside).unwrap();
+            private().unwrap();
+            swapped.set(true);
+        }
+        if swapped.get() && published.borrow().is_none() {
+            *published.borrow_mut() = state::read(&aside, state::OWNER).unwrap();
+        }
+        tick()
+    };
+    let ran = five_phases(&mut bench, &locked, &plan, &tape, clock);
+    assert!(swapped.get(), "the swap stands behind the load's format");
+    assert_eq!(ran.cut, Some(Cut::new("clock")), "the second zeroing");
+    let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
+    assert_eq!(bench.stretches, order);
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&locked), none, "the substitute");
+    let opens: Vec<_> = (ran.opens.iter())
+        .map(|open| (open.open, open.owner_file, open.fallback))
+        .collect();
+    let read = [(Opened::Cold, false, false), (Opened::Cold, true, true)];
+    assert_eq!(opens, read, "the restart finds the owner file");
+    let retired = state::read(&aside, state::OWNER).unwrap();
+    assert_eq!(retired, None, "the restart retires the held owner file");
+    let owner: Option<String> = published.into_inner();
+    let owner = owner.expect("the held directory's owner line");
+    let scope = state::read(&aside, state::SCOPE).unwrap();
+    let scope = scope.expect("the held directory's scope line");
+    let scope = super::owner::OwnerScope::parse(&scope);
+    let digest = super::tools::sha256_of(owner.as_bytes());
+    assert_eq!(scope.map(|scope| scope.owner_sha256), Some(digest));
 }
 
 /// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
@@ -4556,15 +4689,15 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
     }
 }
 
-/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. `with` watches each path in `dirs` for events matching `mask`. Inotify can coalesce identical unread events.
-pub(crate) struct Opens(std::fs::File);
+/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. Inotify can coalesce identical unread events.
+struct Opens(std::fs::File);
 
 impl Opens {
     fn of(dirs: &[&Path]) -> Self {
         Self::with(dirs, libc::IN_OPEN | libc::IN_ACCESS)
     }
 
-    pub(crate) fn with(dirs: &[&Path], mask: u32) -> Self {
+    fn with(paths: &[&Path], mask: u32) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
@@ -4572,8 +4705,8 @@ impl Opens {
         assert!(fd >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `fd` is an open descriptor that this function alone owns.
         let watch = unsafe { std::fs::File::from_raw_fd(fd) };
-        for dir in dirs {
-            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        for path in paths {
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
             // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
             let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
             assert!(added >= 0, "{}", std::io::Error::last_os_error());
@@ -4582,7 +4715,7 @@ impl Opens {
     }
 
     /// `taken` drains the queue and returns the number of events it held.
-    pub(crate) fn taken(&mut self) -> usize {
+    fn taken(&mut self) -> usize {
         use std::io::Read;
         const HEADER: usize = 16;
         let (mut events, mut buffer) = (0, [0_u8; 4096]);
@@ -5855,22 +5988,24 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
-    let authorities = authorities(&mut lock, 1);
-    let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
-    let authority = rig.authority().unwrap();
-    let accepted = rig.admitted(&authority);
-    assert_eq!(accepted, Ok(own));
-    rig.pair = foreign;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(own),
-        "the binding's pair, against the pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
+    for serial in ["", "vol0123456789abcdef0"] {
+        let authorities = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
+        rig.serial = serial.to_owned();
+        let authority = rig.authority().unwrap();
+        let accepted = rig.admitted(&authority);
+        assert_eq!(accepted, Ok(own), "{serial:?}");
+        rig.pair = foreign;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(own),
+            "the binding's pair, against the pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5885,28 +6020,47 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
     let session = crate::storage::recovery::session_at(3, 0);
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
-    let accepted = rig.admitted(&authority);
-    if !head {
-        assert_eq!(super::binding::authority_pair(&authority), Some(own));
-        assert_eq!(accepted, Err(Refused::new("pair")));
-        return;
+    for serial in ["", "vol0123456789abcdef0"] {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
+        rig.serial = serial.to_owned();
+        let accepted = rig.admitted(&authority);
+        if !head {
+            assert_eq!(super::binding::authority_pair(&authority), Some(own));
+            assert_eq!(accepted, Err(Refused::new("pair")), "{serial:?}");
+            continue;
+        }
+        assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
+        assert_eq!(accepted, Ok(foreign), "{serial:?}");
+        let gated = Cell::new(None);
+        let refused = rig.start_under(
+            &authority,
+            |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+            |_, _, _, _, pair, _| {
+                gated.set(Some(pair));
+                Err(crate::storage::SpdkAttachError::Config)
+            },
+        );
+        assert_eq!(
+            gated.get(),
+            Some(foreign),
+            "the bind step's pair through start_under, serial {serial:?}"
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && !rig.unstopped, "{serial:?}");
+        rig.pair = own;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(foreign),
+            "the binding's pair, against the foreign pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
     }
-    assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
-    assert_eq!(accepted, Ok(foreign));
-    rig.pair = own;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(foreign),
-        "the binding's pair, against the foreign pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5947,6 +6101,134 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
             "{row}"
         );
         assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
+    }
+}
+
+#[test]
+fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owner_s_stop_reads_it()
+{
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    for (registered, unstopped) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = format!("registered {registered}, unstopped {unstopped}");
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        rig.unstopped = unstopped;
+        if registered {
+            let registration = crate::native::registration_tests::registered(&env, &arena);
+            rig.registration = Some(registration);
+        }
+        assert_eq!(rig.idle(), !registered && !unstopped, "{row}");
+        if let Some(registration) = rig.registration.take() {
+            let _ = crate::native::registration_tests::undone(registration);
+            assert_eq!(rig.idle(), !unstopped, "behind the undo, {row}");
+        }
+    }
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+
+    let commands = include_str!("commands.rs");
+    let body = &commands[commands.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let idle = rig.idle();\n",
+        "    drop(rig);\n",
+        "    drop(unwound);\n",
+        "    drop(guard);\n",
+        "    let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    for (call, count) in [("finish(", 1), ("tenure_stopped_by(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+}
+
+#[test]
+fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock",
+        std::time::Duration::from_secs(60),
+        the_owner_s_stop_with_and_without_the_latch,
+    );
+}
+
+fn the_owner_s_stop_with_and_without_the_latch() {
+    use super::commands::{tenure_stopped_by, yielded};
+    use super::device::finish_by;
+    use super::measure::Stopped;
+    use crate::storage::test_platform::Op;
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    for retained in [false, true] {
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        let arena = plan.shape.arena(platform);
+        let env = crate::native::Environment::detached();
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| Err(registration_refused(retained)),
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("registration"), "{retained}");
+        assert!(rig.registration.is_none(), "{retained}");
+        let idle = rig.idle();
+        drop(rig);
+        let ranges = log.mapped();
+        assert!(!ranges.is_empty(), "the arena's mappings");
+        let mut finished = 0;
+        let stopped = tenure_stopped_by(idle, (env, arena), |pair| {
+            finish_by(pair, |env| {
+                finished += 1;
+                drop(env);
+                Ok(())
+            })
+        });
+        let unmapped = log.calls(Op::Unmap);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let spans: Vec<(usize, usize)> = (maps.lines())
+            .filter_map(|line| line.split(' ').next()?.split_once('-'))
+            .map(|(from, to)| {
+                let address = |text| usize::from_str_radix(text, 16).unwrap();
+                (address(from), address(to))
+            })
+            .collect();
+        let mapped = |&(base, len): &(usize, usize)| {
+            let within = |&(from, to): &(usize, usize)| from <= base && base + len <= to;
+            spans.iter().any(within)
+        };
+        match retained {
+            true => {
+                assert!(matches!(stopped, Stopped::Unproven(_)), "{stopped:?}");
+                assert!(unmapped.is_empty(), "the kept arena stays mapped");
+                assert!(ranges.iter().all(mapped), "the kept arena's ranges stand");
+                assert_eq!(finished, 0, "the kept environment is not finished");
+            }
+            false => {
+                assert_eq!(stopped, Stopped::Clean, "the idle rig's stop finishes both");
+                assert!(!unmapped.is_empty(), "the released arena unmaps");
+                assert_eq!(finished, 1, "the idle rig's pair is finished once");
+            }
+        }
+        let custody = (0, Some(BOOT.to_owned()), false);
+        let release = |_: OwnerLock| -> Result<(), String> { panic!("no release runs") };
+        assert!(!yielded(dir, custody, stopped, lock, release, |_| {}));
+        let again = OwnerLock::acquire(dir)
+            .map(drop)
+            .map_err(|error| error.kind());
+        let held = Err(std::io::ErrorKind::WouldBlock);
+        match retained {
+            true => assert_eq!(again, held, "the lock stays held behind the latch"),
+            false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
+        }
     }
 }
 

@@ -57,7 +57,7 @@ pub(super) struct Loaded<'a> {
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
 
-pub(super) const RULES: [Rule; 17] = [
+pub(super) const RULES: &[Rule] = &[
     registry_causes,
     miri_classes,
     put_census,
@@ -75,6 +75,7 @@ pub(super) const RULES: [Rule; 17] = [
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
+    super::catalog_form::catalog_form,
 ];
 
 pub(super) fn command(
@@ -177,7 +178,11 @@ fn rust_source(path: &Path) -> Result<String, Error> {
     }
 }
 
-fn read(path: &Path) -> Result<String, Error> {
+/// `read` opens `path` once with `O_NOFOLLOW` and returns the bytes of a regular file as the UTF-8
+/// they are, with no change to a line ending. It returns an `Error::Fault` that names `path` where
+/// the open, the status or the read fails, the opened entry is no regular file, it holds more than
+/// `READ_BYTES` bytes or it is no UTF-8.
+pub(super) fn read(path: &Path) -> Result<String, Error> {
     let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut file = fs::File::options()
         .read(true)
@@ -899,6 +904,10 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+/// The directory of the tool `baseline-executor`. Each file of it may name the measure tick's variable,
+/// and its `environment.rs`, which sets the variable on the one build of a baseline's executor, must:
+/// a setter that no longer names it would build that executor at the test build's tick.
+const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
@@ -964,6 +973,21 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 /// that contain the complete variable name.
 const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
 
+const MEASURE_CLEARING: [(&str, &[&str]); 1] = [(
+    "scripts/rust-lane.sh",
+    &[
+        "unset -n {tick} && unset -v {tick} &&",
+        "  [[ ! -R {tick} && -z ${{tick}+set} ]] || {",
+        "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2 || :",
+    ],
+)];
+
+const MEASURE_CLEARING_TEXTS: [&str; 3] = [
+    "crates/kestrike-tools/tests/launcher.rs",
+    "crates/kestrike-tools/tests/rust_lane_miri.rs",
+    "docs/agents/tools.md",
+];
+
 /// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
 fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
     let finder = regex::bytes::Regex::new(&regex::escape(name))
@@ -983,6 +1007,7 @@ fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
 fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let name = MEASURE_NAME.concat();
     let found = holders(loaded.top, &name)?;
+    let setting = measure_setters(loaded.top, &found, &name)?;
     let holding: Vec<String> = loaded
         .registry
         .rows()
@@ -990,25 +1015,81 @@ fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         .filter(|row| json::line(&Value::Object(row.object().clone())).contains(&name))
         .map(|row| row.key().id.to_str().unwrap_or_default().to_owned())
         .collect();
-    Ok(measure_problems(&found, &holding))
+    Ok(measure_problems(&found, &setting, &holding))
+}
+
+fn measure_setters(
+    top: &Path,
+    found: &BTreeSet<String>,
+    name: &str,
+) -> Result<BTreeSet<String>, Error> {
+    let mut setting = BTreeSet::new();
+    for (path, clearing) in MEASURE_CLEARING {
+        if !found.contains(path) {
+            continue;
+        }
+        let clearing: Vec<String> = clearing
+            .iter()
+            .map(|line| line.replace("{tick}", name))
+            .collect();
+        let sets = match regular_bytes(&top.join(path))? {
+            Some(bytes) => {
+                let mut joined = Vec::with_capacity(bytes.len());
+                let mut at = 0;
+                while let Some(&byte) = bytes.get(at) {
+                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
+                        at += 2;
+                    } else {
+                        joined.push(byte);
+                        at += 1;
+                    }
+                }
+                joined.split(|&byte| byte == b'\n').any(|line| {
+                    line.windows(name.len()).any(|part| part == name.as_bytes())
+                        && !clearing.iter().any(|kept| kept.as_bytes() == line)
+                })
+            }
+            None => true,
+        };
+        if sets {
+            setting.insert(path.to_owned());
+        }
+    }
+    Ok(setting)
 }
 
 /// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
 /// of the registry rows `holding` it.
-fn measure_problems(found: &BTreeSet<String>, holding: &[String]) -> Vec<Text> {
+fn measure_problems(
+    found: &BTreeSet<String>,
+    setting: &BTreeSet<String>,
+    holding: &[String],
+) -> Vec<Text> {
     let mut problems = Vec::new();
     for path in found {
-        if path != WARM && path != "scripts/test-registry.json" && !path.starts_with(CELL_DIRECTORY)
+        if MEASURE_CLEARING.iter().any(|(clearer, _)| clearer == path) {
+            if setting.contains(path) {
+                problems.push(text!(
+                    path.as_str(),
+                    " names the measure tick's variable on a line outside the clearing lines the rule holds"
+                ));
+            }
+        } else if path != WARM
+            && path != "scripts/test-registry.json"
+            && !path.starts_with(CELL_DIRECTORY)
+            && !path.starts_with(BASELINE_TOOL)
+            && !MEASURE_CLEARING_TEXTS.contains(&path.as_str())
         {
             problems.push(text!(
                 path.as_str(),
-                " names the measure tick's variable outside the seam, the rig and the registry"
+                " names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
             ));
         }
     }
     for holder in [
         WARM.to_owned(),
         format!("{CELL_DIRECTORY}start-commit-recipe.md"),
+        format!("{BASELINE_TOOL}environment.rs"),
     ] {
         if !found.contains(&holder) {
             problems.push(text!(
@@ -1881,12 +1962,14 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles.
-const ORDINARY_LINES: [&str; 4] = [
+/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles. The ordinary build
+/// accepts `cfg(any(test,feature="measure"))` because `test` alone satisfies the predicate.
+const ORDINARY_LINES: [&str; 5] = [
     "cfg(test)",
     "cfg(all(test,target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+    "cfg(any(test,feature=\"measure\"))",
 ];
 
 /// `LOOM_LINES` identifies module files that the Loom build alone compiles.
@@ -2212,8 +2295,9 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 34] = [
+const STORAGE_LIBRARY: [(&str, &str); 35] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
+    ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
     ("credit_model.rs", "storage::credit_model::"),
     ("device/arena_tests.rs", "storage::device::arena_tests::"),

@@ -15,7 +15,7 @@ use crate::fis_support::episode::{CREATED, Scene, multi_attach, volume};
 use crate::fis_support::fis::{LanePlan, Lost, Plan};
 use crate::fis_support::service::{Aws, Cleaned, Page, Phase, Run, Seen};
 use crate::fis_support::steps::Steps;
-use crate::fis_support::{Scratch, VOLUME, delivered, operator, value};
+use crate::fis_support::{Folder, VOLUME, delivered, operator, value};
 
 const LIST: &str = "fis list-experiments";
 const STOP: &str = "fis stop-experiment";
@@ -2366,12 +2366,12 @@ fn the_stop_check_flags_a_stop_no_earlier_reply_named() {
     assert_eq!(refused.listed, [(0, "EXP0".to_owned())]);
 
     let clock = Clock::at(1000.0);
-    let scratch = Scratch::new("fis-cut-stop");
+    let scratch = Folder::new("fis-cut-stop");
     let (seen, mut service) = Aws {
         hang: vec![("stop-experiment", 5.0)],
         ..Aws::default()
     }
-    .service(clock, scratch.0.join("receipt"));
+    .service(clock, scratch.path().join("receipt"));
     let quiet = Delivered::new();
     let mut record = Record::new(&quiet);
     let words: Vec<OsString> = ["fis", "stop-experiment", "--id", "EXPX"]
@@ -2391,12 +2391,12 @@ fn the_stop_check_flags_a_stop_no_earlier_reply_named() {
 fn a_signal_inside_a_hung_service_call_returns_at_its_time_under_an_armed_record() {
     for armed in [true, false] {
         let clock = Clock::at(1000.0);
-        let scratch = Scratch::new("fis-hung-signal");
+        let scratch = Folder::new("fis-hung-signal");
         let (seen, mut service) = Aws {
             hang: vec![("delete-experiment-template", 2.0)],
             ..Aws::default()
         }
-        .service(clock.clone(), scratch.0.join("receipt"));
+        .service(clock.clone(), scratch.path().join("receipt"));
         let store = delivered();
         clock.signal_at(1000.5, Signal::Terminate, store);
         let mut record = Record::new(store);
@@ -2507,7 +2507,7 @@ enum Mark {
 }
 
 fn published(mark: Mark, signalled: bool) -> (Result<(), Failure>, Vec<String>) {
-    let scratch = Scratch::new("clean-published");
+    let scratch = Folder::new("clean-published");
     if matches!(mark, Mark::Whole) {
         fs::create_dir(scratch.path().join("art")).expect("the directory is made");
         fs::write(scratch.path().join("art/f.json"), "old\n").expect("the old version");

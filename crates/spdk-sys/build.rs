@@ -470,7 +470,7 @@ fn rustflags() -> Vec<String> {
 /// The one record under `src/generated/installs` of `target`, `sanitizer`
 /// and the install's compile flags, its include root normalized. An aarch64
 /// install's flags name the core DPDK compiled for (`-mcpu=neoverse-v1` on
-/// Graviton3, `-mcpu=neoverse-v2` on Graviton4 and on Graviton5, which share
+/// Graviton3; Graviton4 and Graviton5 builds with `-mcpu=neoverse-v2` share
 /// one record) and an x86_64 install's name
 /// `-march=native` or the portable `-march=x86-64-v2`, and an ASan install
 /// records its sanitizer, so each keeps its own record; the header digest is

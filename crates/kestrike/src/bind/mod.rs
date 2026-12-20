@@ -45,7 +45,10 @@
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
 //!   owner refuse a file naming any other. The owner refuses a file from another
-//!   instance or boot and re-identifies the device before any payload I/O.
+//!   instance or boot and re-identifies the device before any payload I/O. Its
+//!   admission, its restart authority, its fresh records and its storage
+//!   connect hold the file to the host's instance and boot as the binder
+//!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
 //!   for it, inside its subnet and on its device. Its permanent MAC names
@@ -141,7 +144,30 @@
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
+//!   or entries at the covered path. One bind among them shows the kernel's
+//!   own entries where it is the one mount below `/proc` on the way to an
+//!   entry: the runtime's read-only bind of `/proc/sys` on itself, whose
+//!   record names the `sys` directory of the `proc` instance mounted whole
+//!   at `/proc` by its root, its parent and its device, shows the
+//!   directory path lookup reaches without it, and `Host::shown` passes
+//!   the paths below it as the kernel's own. The record's place, type,
+//!   root, parent and device make the layout, not its access mode: the
+//!   same bind ahead of its read-only remount passes as well. A path that
+//!   names a `..` or that is not absolute is refused under the bind. Every
+//!   other
+//!   bind of a subtree covers, the runtime's read-only binds of other
+//!   directories on themselves included. The admission is derived: its
+//!   evidence is the kernel's path lookup, the runtimes' sources and runs
+//!   of their two mount calls on one kernel family (6.12, aarch64). A
+//!   mount table read inside a container is outside that evidence, and the
+//!   table's other records there, the container's root, the runtime's
+//!   other binds and masks and the mount at `/sys` among them, are judged
+//!   as every record is. A path under a base that the table lists no mount
+//!   at or below is evidence only where the base is the root of a mount,
+//!   the table names that mount by its ID as the whole file system of the
+//!   base's kind, and `Host::shown` passes the path from that mount's
+//!   place.
+//!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
@@ -233,7 +259,7 @@ mod expected_identity_tests;
 mod fake_disk;
 #[cfg(test)]
 mod fault_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
@@ -293,6 +319,8 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+#[cfg(test)]
+mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
 #[cfg(test)]
@@ -368,9 +396,9 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-#[cfg(test)]
-pub(crate) use held_directory::UNREPORTED;
 pub(crate) use held_directory::{HeldDirectory, Place};
+#[cfg(test)]
+pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -386,7 +414,6 @@ pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
-#[cfg(test)]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};

@@ -15,28 +15,43 @@
 //! recorded digest.
 //!
 //! Every other row is compared strictly, so a change that moves the registry's cases removes the
-//! rows that rest on them in the same change and names them with the reason.
+//! rows that rest on them in the same change and names them with the reason. [`MOVED`] names the
+//! rows that left that way.
+//!
+//! A family listed in `tests/quint_starts/born_in_rust.json` adds cases and preserves every recorded
+//! row: [`started`] runs each row on evidence that also holds those cases, and [`historical`] maps each
+//! output back to the recorded form.
 //!
 //! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
 //! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
 //! text on both sides. Digest records compare the length and SHA-256 of normalized text before
 //! the incidental step.
 //!
-//! Each word's replay, and the control that alters a verdict, runs in a process of its own through
-//! [`apart`]: a start of this executable with the case's exact name. That process holds the
-//! document, each case's input texts and the threads that start the rows, at most [`STARTS`] at one
-//! time.
+//! Nine cases run in a process of their own through [`apart`], a start of this executable with the
+//! case's exact name: each word's replay, the replay of the departed rows, and three cases of one
+//! row, the control that alters a verdict among them. That process holds the document, each case's
+//! input texts and the threads that start the rows, at most [`STARTS`] at one time.
 //!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
 //!
 //! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses at a reach twin's four-state log,
 //! where the script credited that log.
+//!
+//! Where the checkout's registry declares a case that neither the recorded fixture nor a listed
+//! family holds, [`started`] makes each row's files from the enlarged fixture as [`completed`]: with
+//! a made result of that case,
+//! which this module builds from the runner's declaration of the case. No start recorded a made
+//! result, the document holds nothing of one, and it is no evidence of a model run or of a lane.
+//! [`started`] returns the tool's end without what the made cases add to it
+//! ([`Completed::taken_out`]), so each row's comparison holds for every other line of the end.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -45,12 +60,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
+use kestrike_tools::json::Integer;
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
+use kestrike_tools::judge_quint::{model_digests, model_files, shard_manifest, with_judge};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
-use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::quint_check::{Case, CaseFields, Command as Form, Expected, LoadedCases};
 
+use crate::paths::tests::Scratch;
 use crate::quint_replay_report::swept;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -65,19 +82,48 @@ const CLEAN: &str = r#"assert git("status", "--porcelain", "--untracked-files=al
 const STEP: &str = "step 5 of command";
 const PROGRAM: &str = "91fa760c57b4239f4db6ca75c2f0c9a229c08ca9991d24f240fb0b4bb06342ff";
 
-/// `ROWS` pairs each word with the count of rows the document holds for it.
-const ROWS: [(&str, usize); 6] = [
-    ("shard", 6),
-    ("judge", 85),
-    ("pins", 85),
-    ("derive", 83),
-    ("outcomes", 1),
+/// `ROWS` pairs each word with the count of rows the document holds for it. The word `outcomes`
+/// held one row, which [`MOVED`] names.
+const ROWS: [(&str, usize); 5] = [
+    ("shard", 5),
+    ("judge", 70),
+    ("pins", 70),
+    ("derive", 68),
     ("properties", 48),
 ];
 
 /// [`held`] compares `NAMES` with the SHA-256 hex digest of the document's `<word> <name>` lines,
 /// one per row in document order.
-const NAMES: &str = "ce0648f2114458c9279411ece887d523a5ecf76aa82da98efa9d9ba9fdf20c72";
+const NAMES: &str = "03aa575bf585a7656987fcd792660b042cdd208bb5d0fa7d5d6af37eba92ae2c";
+
+/// `MOVED` names the rows, recorded at [`COMMIT`], that the document held and holds no longer. Each
+/// rested on the set of cases the registry named when it was recorded, and left in the change that
+/// gave the capture family its replay case, `capture-replay`, which that set lacks.
+/// `shard_1_lists_its_cases` held the listing of the shard the new case joins, and
+/// `the_runner_s_cases_stand_with_their_outcomes`, the one row of the word `outcomes`, held every
+/// case with its outcome. Each other name stood once for each of `judge`, `pins` and `derive`, over
+/// evidence recorded for that set, on which the tool's output under the registry's present cases is
+/// no longer the recorded one: a shard's evidence names the cases of its recorded command, and a
+/// whole run's holds no result for the new case.
+const MOVED: [&str; 17] = [
+    "shard_1_lists_its_cases",
+    "the_runner_s_cases_stand_with_their_outcomes",
+    "a_case_without_its_files_is_a_tool_failure",
+    "a_case_without_its_log_is_a_mismatch",
+    "a_loop_on_a_case_that_declares_none_is_a_mismatch",
+    "a_missing_case_is_a_tool_failure",
+    "a_negative_time_is_malformed_evidence",
+    "a_repeated_case_is_a_tool_failure",
+    "a_retained_input_that_differs_is_a_tool_failure",
+    "a_summary_other_than_the_log_s_is_a_mismatch",
+    "a_time_that_is_no_number_is_malformed_evidence",
+    "a_tlc_case_without_a_port_is_a_mismatch",
+    "an_exit_status_against_the_outcome_is_a_mismatch",
+    "an_exit_status_that_is_no_integer_is_a_mismatch",
+    "an_extra_case_is_a_tool_failure",
+    "another_command_is_a_mismatch",
+    "other_inputs_are_a_tool_failure",
+];
 
 /// `LANE` lists the lane's file names in an evidence directory and in a shard's directory.
 const LANE: [&str; 9] = [
@@ -108,8 +154,11 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// The six replays of a word and the control that alters a verdict each run in a process of their
-/// own, so the cases of this module together run at most seven times as many.
+/// Nine cases of this module run in a process of their own ([`apart`]): the five replays of a word and
+/// the replay of the departed rows start up to `STARTS` rows at one time, and the three cases of one
+/// row start one. The case of the shards' listings starts the judge in the test's own process, one
+/// start at a time. The cases of this module together therefore run at most six times `STARTS` and
+/// four more starts of the judge at one time, 46.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
@@ -119,8 +168,21 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "a3daac1221b953547d1f64c0b999ffbda31acfb4036e87ee8602ebbe93956de5";
+const REGISTRY_SHA256: &str = "695eeefea877c8e0bc675a8a9e42ae6ee71e41f761b6c58d5accf46bb0ec1855";
+const ENTRIES_SHA256: &str = "42c0734b945544e200aab8925a49241c8f22b0f56506bb12e307a4a6eadfb160";
+/// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
+/// from, where it stood beside the paths of `over`.
+const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
+/// `LOSS_CHECK` is the loss check program's path and the blob it held in that tree: the base's
+/// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
+const LOSS_CHECK: (&str, &str) = (
+    "quint/loss_check.py",
+    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+);
+/// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
+const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
+const RECORDED_SHA256: &str = "a45957d2c5bfbbb1ddefe84420747f90a1b9571e2835f46b405fdb5eb57540f4";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -464,6 +526,9 @@ fn invocation(
         .iter()
         .map(|(path, blob)| format!("{path} {blob}"))
         .collect();
+    let (model, model_blob) = LOSS_MODEL;
+    let (check, check_blob) = LOSS_CHECK;
+    let (traces, count) = LOSS_TRACES;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -472,12 +537,17 @@ fn invocation(
          crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
          program's is the lines of \
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
-         feed behind it, and the registry is the one of the commit that holds these rows. \
+         feed behind it, and the registry is the one of the commit that holds these rows. Then \
+         the loss family's files, which the head's note states: {model} and each of the {count} \
+         traces of {traces} written as the commit that holds these rows holds them, and at \
+         {check} the base's text with the declarations of \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry} and for each path of over.paths, and no other line; `git hash-object PATH` \
-         gives the blob over.blobs names for each path: {pinned}; `sha256sum {registry}` gives \
-         {sha256}. \
+         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
+         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
+         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
+         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
@@ -631,9 +701,7 @@ fn top() -> &'static Path {
 }
 
 fn recorded() -> Document {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
-    let text = fs::read_to_string(&path).expect("the recorded document reads");
-    document(&text).unwrap_or_else(|refusal| panic!("{refusal}"))
+    document(&text()).unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
 /// `git` returns the standard output of `git -C <top> <words>`, which must exit 0.
@@ -1214,7 +1282,9 @@ fn the_receipt_model_group_requires_every_remaining_model() {
         .filter(|path| ending(path) == ".qnt")
         .collect();
     let kept = "quint/session.qnt";
-    assert_eq!(models.len(), 47);
+    let born = crate::quint_starts::born_in_rust();
+    let born: usize = born.iter().map(|family| family.models.len()).sum();
+    assert_eq!(models.len(), 47 + born);
     assert!(models.contains(kept));
     assert_eq!(
         stands_for(kept, &models, &mut HashMap::new()),
@@ -1259,22 +1329,1520 @@ fn most() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
 }
 
-struct Scratch(PathBuf);
+pub(crate) fn shard_of(name: &str) -> usize {
+    let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
+    usize::from(hexdigest(name.as_bytes()).ends_with(odd))
+}
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+fn pins() -> Object {
+    let text = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+    match json::parse_unique(&text) {
+        Ok(Value::Object(mut registry)) => match registry.remove("cases") {
+            Some(Value::Object(pins)) => pins,
+            _ => panic!("the registry holds no cases"),
+        },
+        _ => panic!("the registry is no JSON object"),
     }
 }
 
+/// `evidence` returns the result tail and the log that the judge credits for the declared case `f`.
+///
+/// # Panics
+///
+/// `evidence` panics, naming the case, for a form its sample does not cover: a case that is no TLC
+/// check of an invariant without a loop, and a violation whose sample trace is not longer than the
+/// `after` the case declares. The judge would refuse such evidence where the case's form is at fault.
+fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
+    if f.command == Form::Typecheck {
+        return (String::new(), "typecheck completed\n".into());
+    }
+    let invariant = f.invariant.as_deref().is_some_and(|text| !text.is_empty());
+    let plain = f.command == Form::Tlc && invariant && !f.lasso;
+    assert!(plain, "{}: no evidence of this form", f.name);
+    let steps = f.recipe.len() + 1;
+    let explored = "states left on queue\nThe depth of the complete state graph search is";
+    if f.expected == Expected::Ok {
+        let distinct = match pin {
+            Some(Value::Object(pin)) => pin.get("distinct").map(json::line),
+            _ => None,
+        };
+        let distinct = distinct.unwrap_or_else(|| panic!("{}: the registry pins no count", f.name));
+        let depth = match &f.depth {
+            Some(declared) => declared.as_str().to_owned(),
+            None if f.recipe.is_empty() => "5".to_owned(),
+            None => steps.to_string(),
+        };
+        let log = format!(
+            "{distinct} states generated, {distinct} distinct states found, 0 {explored} {depth}\n\
+             Model checking completed. No error has been found.\n[ok] No violation found\n"
+        );
+        let tail = format!(", \"states\": [{distinct}, {distinct}, 0], \"depth\": {depth}");
+        return (tail, log);
+    }
+    let trace = match &f.trace {
+        Some(trace) => trace.to_string().parse().expect("a trace length counts"),
+        None if f.recipe.is_empty() => 4,
+        None => steps,
+    };
+    let short = |after: &&Integer| **after >= Integer::from(trace);
+    if let Some(after) = f.after.as_ref().filter(short) {
+        panic!(
+            "{}: no evidence of this form: the sample trace of {trace} states is not longer than \
+             the {after} the case declares",
+            f.name
+        );
+    }
+    let states: String = (1..=trace)
+        .map(|at| format!("State {at}: fixture\n"))
+        .collect();
+    let log = format!(
+        "17 states generated, 7 distinct states found, 0 {explored} 5\n\
+         Error: Invariant q_inv is violated.\n[violation] Found an issue\n{states}"
+    );
+    let tail = format!(", \"states\": [17, 7, 0], \"depth\": 5, \"trace\": {trace}");
+    (tail, log)
+}
+
+/// `born` returns the cases of the listed families as a fixture with its own tables.
+fn born() -> &'static Fixture {
+    static BORN: OnceLock<Fixture> = OnceLock::new();
+    BORN.get_or_init(|| {
+        let families = crate::quint_starts::born_in_rust();
+        let loaded = DISPATCH.load_cases(&top().join("quint"));
+        let loaded = loaded.unwrap_or_else(|refusal| panic!("{refusal}"));
+        let pins = pins();
+        let mut born = Fixture {
+            commands: Vec::new(),
+            tails: Vec::new(),
+            logs: Vec::new(),
+            cases: Vec::new(),
+        };
+        for case in loaded.cases() {
+            let f = case.fields();
+            if !families.iter().any(|family| family.family == f.family) {
+                continue;
+            }
+            let at = born.cases.len();
+            let port = (f.command == Form::Tlc).then(|| 50_000 + at as u16);
+            let argv = loaded.command(case, OsStr::new("quint"), Path::new("<case>"), port);
+            let argv = argv.unwrap_or_else(|refusal| panic!("{refusal}"));
+            let word =
+                |word: &std::ffi::OsString| Value::String(word.to_string_lossy().as_ref().into());
+            let (tail, log) = evidence(f, pins.get(&f.name));
+            born.commands.push(json::line(&Value::Array(
+                argv[1..].iter().map(word).collect(),
+            )));
+            born.tails.push(tail);
+            born.logs.push(log);
+            born.cases.push(Made {
+                name: f.name.clone(),
+                shard: shard_of(&f.name),
+                violation: f.expected == Expected::Violation,
+                port: port.map(|port| port.to_string()),
+                command: at,
+                tail: at,
+                log: at,
+            });
+        }
+        born
+    })
+}
+
+fn enlarged(fixture: &Fixture) -> Fixture {
+    let born = born();
+    let mut whole = fixture.clone();
+    let (commands, tails, logs) = (whole.commands.len(), whole.tails.len(), whole.logs.len());
+    whole.commands.extend(born.commands.iter().cloned());
+    whole.tails.extend(born.tails.iter().cloned());
+    whole.logs.extend(born.logs.iter().cloned());
+    whole.cases.extend(born.cases.iter().map(|case| Made {
+        command: case.command + commands,
+        tail: case.tail + tails,
+        log: case.log + logs,
+        ..case.clone()
+    }));
+    whole
+}
+
+type Tally = [(usize, String); 2];
+
+fn tally(fixture: &Fixture) -> Tally {
+    [0, 1].map(|shard| {
+        let cases = fixture.cases.iter().filter(|case| case.shard == shard);
+        (cases.count(), shard_logs(fixture, shard))
+    })
+}
+
+/// `Added` holds the recorded fixture's case names and each shard's tally before and after [`enlarged`].
+struct Added<'a> {
+    frozen: BTreeSet<&'a str>,
+    was: Tally,
+    is: Tally,
+}
+
+/// The rows of one replayed document share one `Prepared` value.
+struct Prepared<'a> {
+    fixture: Fixture,
+    added: Added<'a>,
+}
+
+fn prepared(frozen: &Fixture) -> Prepared<'_> {
+    let fixture = enlarged(frozen);
+    let added = Added {
+        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
+        was: tally(frozen),
+        is: tally(&fixture),
+    };
+    Prepared { fixture, added }
+}
+
+/// For a credited document, `names` must match the case names in `born().cases`. Any other document
+/// must leave `names` empty.
+fn listed(mut names: Vec<String>, credited: bool) -> Result<usize, String> {
+    let mut born: Vec<&str> = born().cases.iter().map(|case| case.name.as_str()).collect();
+    born.sort_unstable();
+    names.sort_unstable();
+    let wanted = if credited { born.as_slice() } else { &[] };
+    if names == wanted {
+        Ok(names.len())
+    } else {
+        Err(format!(
+            "the cases beside the fixture's are {names:?}, and the listed ones {wanted:?}"
+        ))
+    }
+}
+
+fn kept(members: &mut Object, added: &Added) -> Result<usize, String> {
+    let names = members.iter().map(|(name, _)| name.to_string());
+    let beside: Vec<String> = names
+        .filter(|name| !added.frozen.contains(name.as_str()))
+        .collect();
+    for name in &beside {
+        members.remove(name);
+    }
+    listed(beside, !members.is_empty())
+}
+
+/// `moved` requires each shard entry to hold the tally of `from` and gives it the tally of `to`.
+fn moved(shards: &mut Object, from: &Tally, to: &Tally) -> Result<(), String> {
+    let names: Vec<String> = shards.iter().map(|(name, _)| name.to_string()).collect();
+    for name in names {
+        let index = match name
+            .strip_prefix("quint-shard-")
+            .map(|rest| rest.as_bytes())
+        {
+            Some([b'0', b'-', ..]) => 0,
+            Some([b'1', b'-', ..]) => 1,
+            _ => return Err(format!("{name} names no shard")),
+        };
+        let Some(Value::Object(entry)) = shards.get_mut(&name) else {
+            return Err(format!("{name} is no shard's entry"));
+        };
+        let held = ["cases", "case_logs_sha256"].map(|key| entry.get(key).map(json::line));
+        let (count, logs) = &from[index];
+        if held != [Some(count.to_string()), Some(format!("\"{logs}\""))] {
+            return Err(format!(
+                "{name} holds {held:?}, and its evidence {:?}",
+                from[index]
+            ));
+        }
+        entry.insert("cases", Value::Integer(to[index].0.into()));
+        entry.insert(
+            "case_logs_sha256",
+            Value::String(to[index].1.as_str().into()),
+        );
+    }
+    Ok(())
+}
+
+fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
+    if let Some(Value::Object(cases)) = document.get_mut("cases") {
+        kept(cases, added)?;
+    }
+    if let Some(Value::Object(shards)) = document.get_mut("shards") {
+        moved(shards, &added.is, &added.was)?;
+    }
+    if let Some(Value::Object(bounds)) = document.get_mut("bounds")
+        && let Some(Value::Object(cases)) = bounds.get_mut("cases")
+    {
+        kept(cases, added)?;
+    }
+    let (mut beside, mut credited) = (Vec::new(), false);
+    if let Some(Value::Array(executed)) = document.get_mut("executed") {
+        executed.retain(|name| {
+            let name = text_of(name, "an executed case").unwrap_or_default();
+            let frozen = added.frozen.contains(name.as_str());
+            if !frozen {
+                beside.push(name);
+            }
+            frozen
+        });
+        credited = !executed.is_empty();
+    }
+    let gone = listed(beside, credited)?;
+    if gone > 0 {
+        let count = member(document, "executions", "the receipt")?;
+        let count = count_of(count, "the receipt's executions")?;
+        let count = count.checked_sub(gone).ok_or_else(|| {
+            format!("the receipt's executions {count} is below the {gone} listed cases removed")
+        })?;
+        document.insert("executions", Value::Integer(count.into()));
+    }
+    for part in ["receipt", "report"] {
+        if let Some(Value::Object(part)) = document.get_mut(part) {
+            settled_in(part, added)?;
+        }
+    }
+    Ok(())
+}
+
+fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<String, String> {
+    let Ok(mut document @ Value::Object(_)) = json::parse(raw) else {
+        return Ok(raw.to_owned());
+    };
+    let layouts: [fn(&Value) -> String; 2] = [json::line_sorted, |value| {
+        json::indented_by_nonfinite(value, 2)
+    }];
+    let written =
+        |document: &Value, layout: fn(&Value) -> String| format!("{}\n", layout(document));
+    let found = layouts
+        .into_iter()
+        .find(|layout| written(&document, *layout) == raw);
+    let Some(layout) = found else {
+        return Err(format!(
+            "{part} parses to a document the tool's writers write otherwise"
+        ));
+    };
+    let Value::Object(whole) = &mut document else {
+        unreachable!("the parse above gave an object");
+    };
+    if outcomes {
+        kept(whole, added)?;
+    } else if part.ends_with("quint-shards.json") {
+        moved(whole, &added.is, &added.was)?;
+    } else {
+        settled_in(whole, added)?;
+    }
+    Ok(written(&document, layout))
+}
+
+/// `without` returns `raw` unchanged where it lacks a final `\n`. Otherwise it removes the
+/// `mark`-delimited items that `gone` names and keeps the remaining items' order and bytes and the
+/// final `\n`. It refuses a listing that holds an item of `gone` twice or lacks one.
+fn without(raw: &str, mark: &str, gone: &[String]) -> Result<String, String> {
+    let Some(body) = raw.strip_suffix('\n') else {
+        return Ok(raw.to_owned());
+    };
+    let wanted: BTreeSet<&str> = gone.iter().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    let mut kept = Vec::new();
+    for item in body.split(mark) {
+        if !wanted.contains(item) {
+            kept.push(item);
+        } else if !seen.insert(item) {
+            return Err(format!("the listing repeats the listed line {item}"));
+        }
+    }
+    if let Some(missing) = wanted.difference(&seen).next() {
+        return Err(format!("the listing lacks the listed line {missing}"));
+    }
+    Ok(format!("{}\n", kept.join(mark)))
+}
+
+/// The first name of `names` that does not sort behind the name ahead of it, with that name ahead.
+fn unordered<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    let mut ahead: Option<&str> = None;
+    for name in names {
+        if let Some(ahead) = ahead.filter(|ahead| *ahead >= name) {
+            return Some((ahead, name));
+        }
+        ahead = Some(name);
+    }
+    None
+}
+
+/// `in_name_order` holds one raw output of a start to the name order the tool writes its cases in, over
+/// each whole sequence that [`Completed::taken_out`] or [`historical`] removes a name from by its place
+/// beside two neighbors or by membership alone: the lines of a shard's listing, the entries of the
+/// output of `pins`, and every `executed` list of a JSON document. The take-out asserts a made case's
+/// place against the two names beside it, and the mapping removes a listed name wherever it stands, so
+/// without this read a made case that stood out of its place beside a listed one, or a listed name
+/// anywhere, would leave the recorded text behind both. A `cases` object needs no such read: the
+/// mapping refuses a document whose members its writer orders otherwise.
+///
+/// # Errors
+///
+/// `in_name_order` names, with `part` and the sequence, the first name that does not sort behind the
+/// one ahead of it. It refuses an output of `pins` that ends in a line feed and is no list of
+/// entries, and an `executed` list that holds an item other than a name.
+fn in_name_order(row: &Row, part: &str, succeeded: bool, raw: &str) -> Result<(), String> {
+    let fault = |of: &str, (ahead, name): (&str, &str)| {
+        format!("{part} holds {name} behind {ahead} in {of}, out of name order")
+    };
+    let listing = (part == "stdout" && succeeded)
+        .then(|| raw.strip_suffix('\n'))
+        .flatten();
+    match (row.word.as_str(), listing) {
+        ("shard", Some(lines)) => {
+            if let Some(pair) = unordered(lines.split('\n')) {
+                return Err(fault("the shard's listing", pair));
+            }
+        }
+        ("pins", Some(_)) => {
+            let entries = spans(&format!("{{{raw}}}"), 0)
+                .ok_or_else(|| format!("{part} of pins is no list of entries"))?;
+            if let Some(pair) = unordered(entries.iter().map(|(name, _)| name.as_str())) {
+                return Err(fault("the output of pins", pair));
+            }
+        }
+        _ => {}
+    }
+    let Ok(document @ Value::Object(_)) = json::parse(raw) else {
+        return Ok(());
+    };
+    let mut open = vec![&document];
+    while let Some(value) = open.pop() {
+        let members = match value {
+            Value::Object(members) => members,
+            Value::Array(items) => {
+                open.extend(items);
+                continue;
+            }
+            _ => continue,
+        };
+        for (name, member) in members.iter() {
+            open.push(member);
+            let (Some("executed"), Value::Array(items)) = (name.to_str(), member) else {
+                continue;
+            };
+            let names = items.iter().map(|item| match item {
+                Value::String(name) => name.to_str(),
+                _ => None,
+            });
+            let names: Option<Vec<&str>> = names.collect();
+            let names = names.ok_or_else(|| format!("{part} lists an executed case of no name"))?;
+            if let Some(pair) = unordered(names) {
+                return Err(fault("an executed list", pair));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `historical` maps one output of a start on enlarged evidence back to the recorded form.
+fn historical(
+    row: &Row,
+    part: &str,
+    succeeded: bool,
+    raw: &str,
+    added: &Added,
+) -> Result<String, String> {
+    let born = born();
+    let listing = part == "stdout" && succeeded;
+    let mapped = match row.word.as_str() {
+        "shard" if listing => {
+            let index = usize::from(row.arguments.last().is_some_and(|index| index == "1"));
+            let gone = born.cases.iter().filter(|case| case.shard == index);
+            let gone: Vec<String> = gone.map(|case| case.name.clone()).collect();
+            without(raw, "\n", &gone)?
+        }
+        "pins" if listing => {
+            let pins = pins();
+            let line = |case: &Made| {
+                let name = json::line(&Value::String(case.name.as_str().into()));
+                let pin = pins.get(&case.name).map(json::line).unwrap_or_default();
+                format!("    {name}: {pin}")
+            };
+            let gone: Vec<String> = born.cases.iter().map(line).collect();
+            without(raw, ",\n", &gone)?
+        }
+        "judge" | "derive" | "outcomes" if part != "stderr" => {
+            settled_text(raw, part, row.word == "outcomes", added)?
+        }
+        _ => raw.to_owned(),
+    };
+    Ok(mapped)
+}
+
+/// `leftover` names, with `part`, a listed case whose name `text` holds.
+fn leftover(part: &str, text: &str) -> Option<String> {
+    let named = |case: &&Made| text.contains(case.name.as_str());
+    let case = born().cases.iter().find(named)?;
+    Some(format!("{part} names the listed case {}", case.name))
+}
+
+/// `recorded_form` returns one output of the row's start as the document holds it, with the fault of
+/// its way there, if any. `enlarged` is the output behind the take-out; [`historical`] maps it, and
+/// [`normalized`] gives the mapped text the document's form, or `enlarged` itself where the mapping
+/// refused it. A mapped output must name no listed case ([`leftover`]). The scan reads the normalized
+/// text, in which the row's directory and the checkout's top stand as their tokens, so a path that
+/// holds a listed case's name names no case.
+fn recorded_form(
+    row: &Row,
+    part: &str,
+    succeeded: bool,
+    enlarged: &str,
+    added: &Added,
+    scratch: &Path,
+    digests: &[(String, String)],
+) -> (String, Option<String>) {
+    let (mapped, fault) = match historical(row, part, succeeded, enlarged, added) {
+        Ok(mapped) => (Cow::Owned(mapped), None),
+        Err(fault) => (Cow::Borrowed(enlarged), Some(fault)),
+    };
+    let text = normalized(&mapped, scratch, row, digests);
+    let fault = fault.or_else(|| leftover(part, &text));
+    (text, fault)
+}
+
+fn manifest(text: &str, added: &Added) -> String {
+    let Ok(Value::Object(mut shards)) = json::parse(text) else {
+        return text.to_owned();
+    };
+    if shard_manifest(&shards) != text || moved(&mut shards, &added.was, &added.is).is_err() {
+        return text.to_owned();
+    }
+    shard_manifest(&shards)
+}
+
+fn made_cases() -> &'static [String] {
+    static MADE: OnceLock<Vec<String>> = OnceLock::new();
+    MADE.get_or_init(|| {
+        let document = recorded();
+        let row = document.rows.first().expect("the document holds a row");
+        let completed = completed(&enlarged(&document.fixture), row, &document);
+        completed
+            .made
+            .iter()
+            .map(|made| made.name.clone())
+            .collect()
+    })
+}
+
+/// `rostered` holds `fixture`, the recorded fixture, to the checkout's declared cases in order, the
+/// cases of the listed families and the made cases left out: name, shard, outcome, port, command and
+/// pinned count.
+fn rostered(fixture: &Fixture) -> Result<(), String> {
+    let families = crate::quint_starts::born_in_rust();
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    let loaded = loaded.map_err(|refusal| refusal.to_string())?;
+    let recorded = |family: &str| !families.iter().any(|born| born.family == family);
+    let made = made_cases();
+    let own = loaded.cases().iter();
+    let own = own.filter(|case| !made.contains(&case.fields().name));
+    let mut own = own.filter(|case| recorded(&case.fields().family));
+    let pins = pins();
+    for made in &fixture.cases {
+        let Some(case) = own.next() else {
+            return Err(format!("the declarations end ahead of {}", made.name));
+        };
+        let f = case.fields();
+        let port = made.port.as_deref().and_then(|port| port.parse().ok());
+        let argv = loaded.command(case, OsStr::new("quint"), Path::new("<case>"), port);
+        let argv = argv.map_err(|refusal| refusal.to_string())?;
+        let words = argv[1..].iter().map(|word| word.to_string_lossy());
+        let words = words.map(|word| Value::String(word.as_ref().into()));
+        let tlc = f.command == Form::Tlc;
+        let violation = f.expected == Expected::Violation;
+        let command = json::line(&Value::Array(words.collect()));
+        let declared = (f.name.as_str(), shard_of(&f.name), violation, tlc, command);
+        let port = made.port.as_deref().unwrap_or("None");
+        let command = fixture.commands[made.command].replace("<port>", port);
+        let tail = &fixture.tails[made.tail];
+        let held = (
+            made.name.as_str(),
+            made.shard,
+            made.violation,
+            made.port.is_some(),
+            command,
+        );
+        if held != declared {
+            return Err(format!(
+                "the fixture holds {held:?}, and the declarations {declared:?}"
+            ));
+        }
+        let pin = match pins.get(&f.name) {
+            Some(Value::Object(pin)) => pin.get("distinct").map(json::line),
+            _ => return Err(format!("the registry pins no {}", f.name)),
+        };
+        if let Some(count) = pin.filter(|count| !tail.contains(&format!(", {count}, 0]"))) {
+            return Err(format!(
+                "{} holds {tail}, and the registry pins {count}",
+                f.name
+            ));
+        }
+    }
+    match own.next() {
+        Some(case) => Err(format!("the fixture ends ahead of {}", case.fields().name)),
+        None => Ok(()),
+    }
+}
+
+/// The cases the checkout's registry declares, as the judge reads them: the runner's listing held
+/// to the registry, the registry's `cases` map and the names each shard selects.
+struct Declared {
+    loaded: LoadedCases<'static>,
+    pins: Object,
+    shards: Vec<BTreeSet<String>>,
+}
+
+/// The checkout's [`Declared`], read once a process through the functions the judge reads it by.
+fn declared() -> &'static Declared {
+    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, read_json, shard_cases};
+    static DECLARED: OnceLock<Declared> = OnceLock::new();
+    DECLARED.get_or_init(|| {
+        let loaded = DISPATCH
+            .load_cases(&top().join("quint"))
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let (registry, _) =
+            read_json(top(), Path::new(REGISTRY)).unwrap_or_else(|error| panic!("{error}"));
+        let cases = declared_cases(&registry, loaded.cases(), Pinned::Checked)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let shards = SHARDS
+            .iter()
+            .map(|index| {
+                shard_cases(&cases, *index as u64)
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .into_iter()
+                    .map(|case| case.fields().name.clone())
+                    .collect()
+            })
+            .collect();
+        let Some(Value::Object(pins)) = registry.get("cases") else {
+            panic!("the registry's cases are no object");
+        };
+        Declared {
+            loaded,
+            pins: pins.clone(),
+            shards,
+        }
+    })
+}
+
+/// `sole` returns the place of `part` in `text`, which holds it once.
+fn sole(text: &str, part: &str) -> usize {
+    let mut found = text.match_indices(part);
+    match (found.next(), found.next()) {
+        (Some((at, _)), None) => at,
+        _ => panic!("{part} stands other than once in {:?}", shown(text)),
+    }
+}
+
+/// `swapped` returns `text` with `now` in the place of `was`, which `text` holds once.
+fn swapped(text: &str, was: &str, now: &str) -> String {
+    let at = sole(text, was);
+    format!("{}{now}{}", &text[..at], &text[at + was.len()..])
+}
+
+/// `items` returns the items of the JSON array whose `[` is the byte at `open` of `text`, in
+/// their order, each as the value it decodes to with the range of its own text in `text`, which
+/// starts and ends on a byte that is no white space. `open` is a character boundary of `text`,
+/// at its end or ahead of it; for such an `open`, `items` returns `None` where no such array
+/// stands there.
+///
+/// `items` parts the array's text at each comma that stands in no string and in no deeper
+/// bracket, and holds what it parts to the reader of the tools crate: [`json::parse`] reads the
+/// whole array, and the text of each range decodes by itself to the item at its place.
+///
+/// # Panics
+///
+/// `items` panics where `open` is no character boundary of `text` or lies behind its end. For an
+/// array that [`json::parse`] reads, it panics unless the ranges, each decoded alone, give as
+/// many values as the whole array decodes to, each equal to the item at its place by the
+/// equality of [`Value`]. Under that equality a float that is not a number equals no value,
+/// itself included, so `items` also panics for an array that holds one, however its ranges
+/// part it.
+fn items(text: &str, open: usize) -> Option<Vec<(Value, Range<usize>)>> {
+    if !text[open..].starts_with('[') {
+        return None;
+    }
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    let (mut ranges, mut from, mut close) = (Vec::new(), open + 1, None);
+    for (at, byte) in text.bytes().enumerate().skip(from) {
+        if quoted {
+            (quoted, escaped) = (escaped || byte != b'"', !escaped && byte == b'\\');
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' | b'{' => depth += 1,
+            b',' | b']' if depth == 0 => {
+                let held = &text[from..at];
+                let start = from + held.len() - held.trim_start().len();
+                ranges.push(start..start + held.trim().len());
+                from = at + 1;
+                if byte == b']' {
+                    close = Some(at);
+                    break;
+                }
+            }
+            b']' | b'}' if depth > 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    let whole = &text[open..=close?];
+    let Ok(Value::Array(decoded)) = json::parse(whole) else {
+        return None;
+    };
+    // An array of no item parts into one empty range, which is no item.
+    ranges.retain(|at| !at.is_empty());
+    let alone: Option<Vec<Value>> = ranges
+        .iter()
+        .map(|at| json::parse(&text[at.clone()]).ok())
+        .collect();
+    assert!(
+        alone.as_ref() == Some(&decoded),
+        "the texts between the commas of {:?} decode to other items than the list holds",
+        shown(whole)
+    );
+    Some(decoded.into_iter().zip(ranges).collect())
+}
+
+/// A range of a text with the text that takes its place.
+type Cut = (usize, usize, String);
+
+/// `cut` returns `text` with each of `cuts` made, none of which overlaps another.
+fn cut(text: &str, mut cuts: Vec<Cut>) -> String {
+    cuts.sort_unstable_by_key(|at| std::cmp::Reverse(at.0));
+    let mut text = text.to_owned();
+    let mut floor = text.len();
+    for (from, to, with) in cuts {
+        assert!(to <= floor, "two cuts of a text overlap");
+        text.replace_range(from..to, &with);
+        floor = from;
+    }
+    text
+}
+
+/// The layout of an end of the tool that lists cases, named for the writer of the tools crate
+/// that the tool gives such an end its text with.
+#[derive(Clone, Copy)]
+enum Layout {
+    /// A report, a receipt or a pair of both on one line, as the tool prints it by
+    /// [`json::line_sorted`].
+    Line,
+    /// A report or a receipt as the tool writes its file, by [`json::indented_by_nonfinite`] with
+    /// two spaces a level, and the number of objects that stand around a list of cases in it.
+    Indented(usize),
+    /// The output of `pins`, which writes each entry's name and value by [`json::line`].
+    Entries,
+}
+
+impl Layout {
+    /// The layout of a list that stands one object deeper.
+    fn below(self) -> Self {
+        match self {
+            Layout::Indented(around) => Layout::Indented(around + 1),
+            flat => flat,
+        }
+    }
+
+    /// `written` returns the text that the layout's writer gives `list` at the layout's depth.
+    fn written(self, list: Value) -> String {
+        match self {
+            Layout::Line => json::line_sorted(&list),
+            Layout::Entries => json::line(&list),
+            Layout::Indented(around) => {
+                let mut held = list;
+                for _ in 0..around {
+                    let mut outer = Object::new();
+                    outer.insert("", held);
+                    held = Value::Object(outer);
+                }
+                json::indented_by_nonfinite(&held, 2)
+            }
+        }
+    }
+
+    /// `apart` returns the text that the layout's writer gives one item of a list with the one
+    /// separator that parts it from its neighbor. `frame` is a list of the neighbor alone, which
+    /// holds the text `beside`, the neighbor's name, first and last, and `whole` is that list
+    /// with the item ahead of the neighbor where `follows`, and behind it otherwise.
+    fn apart(self, whole: Value, frame: Value, beside: &Value, follows: bool) -> String {
+        let (whole, frame) = (self.written(whole), self.written(frame));
+        let quoted = json::line(beside);
+        let at = if follows {
+            frame.find(&quoted)
+        } else {
+            frame.rfind(&quoted).map(|at| at + quoted.len())
+        };
+        let (head, tail) = frame.split_at(at.expect("the writer names the neighbor"));
+        let own = whole
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail));
+        own.unwrap_or_else(|| panic!("the writer frames a list of {quoted} in two ways"))
+            .to_owned()
+    }
+}
+
+/// One case that [`completed`] gives a made result.
+struct Completion {
+    name: String,
+    /// The fixture's case whose form the made result takes.
+    like: String,
+    /// The members the made result states behind its inputs: its trace and action counts.
+    stated: Object,
+    /// The constants the runner gives the case.
+    constants: Object,
+}
+
+/// A fixture completed, for one row, with a made result of each case that the checkout's registry
+/// declares and the fixture lacks. The replay builds a made result itself, so no start recorded
+/// it and the recorded document holds nothing of it; it shows nothing about the case's model or
+/// its test.
+struct Completed<'a> {
+    /// The row whose files the fixture completes.
+    row: &'a Row,
+    /// What the row's start reads in the document's place: the completed fixture, and the row's
+    /// files as [`counted`] leaves them. It holds no row and no other row's files.
+    document: Document,
+    made: Vec<Completion>,
+    /// For each shard a made case joins: the digest of the shard's logs with the count of its
+    /// cases, in the fixture as given and then in the completed one.
+    shards: Vec<[(String, usize); 2]>,
+}
+
+/// `completed` returns `fixture` with a made result of each case that the registry declares and
+/// `fixture` lacks, for the row `row`. `fixture` is the fixture the row's start reads its cases
+/// from, and `document` gives the row's files: [`started`] passes the document's recorded fixture
+/// enlarged by the listed cases ([`enlarged`]), and not the recorded fixture itself. A file of the
+/// row then holds the made case wherever it holds the cases of its selection: the case's result in
+/// a results record, its directory with its log and its input texts, and its name in a shard's
+/// command. What a row omits or replaces stays as the row states it, and a `first` that a row
+/// states keeps the cases of `fixture` it held, as [`counted`] has it; those are the recorded cases
+/// while each listed case sorts behind them, which [`started`] asserts ([`behind_cutoffs`]).
+///
+/// A made result states by value what the checkout declares of the case: its name, its command
+/// from the runner's argv, its shard from the judge's selection, its outcome and exit status from
+/// the declared outcome, the digests of its input texts from the runner's listing, and the trace
+/// and action counts of the runner's steps. It states no port. Its `seconds` is the constant 1.0
+/// that [`Fixture::entry`] writes into every case's result, and no measured time.
+///
+/// Its log and the members behind its inputs are text of the fixture's first case that the
+/// runner declares a passing replay of committed traces, with the two counts changed, and
+/// `completed` does not read whether that log passed a judge.
+///
+/// By value, `completed` asserts that each case it makes is declared a passing replay of
+/// committed traces and that a shard selects it. By text, it asserts that the log and the
+/// members it takes hold each count of their own case once. It cuts nothing.
+///
+/// # Panics
+///
+/// `completed` panics, naming the case, for a declared case that the fixture lacks and that is no
+/// passing replay of committed traces: it derives no log for another kind of case. It panics as
+/// [`counted`] does, naming the row and the made cases, for a `first` of the row that it cannot
+/// count them into.
+fn completed<'a>(fixture: &Fixture, row: &'a Row, document: &Document) -> Completed<'a> {
+    let declared = declared();
+    let listed = declared.loaded.cases();
+    let held: BTreeSet<&str> = fixture
+        .cases
+        .iter()
+        .map(|case| case.name.as_str())
+        .collect();
+    let steps = |case: &Case| match DISPATCH.replay_steps(case) {
+        Ok(Some(steps)) if case.fields().expected == Expected::Ok => Some(steps),
+        _ => None,
+    };
+    let counts = |steps: &[Integer]| {
+        let actions = Integer::sum(steps).expect("the steps sum");
+        (steps.len().to_string(), actions.to_string())
+    };
+    let like = || {
+        let like = fixture.cases.iter().find_map(|held| {
+            let case = listed.iter().find(|case| case.fields().name == held.name)?;
+            Some((held, counts(&steps(case)?)))
+        });
+        like.expect("the fixture holds a passing replay of committed traces")
+    };
+    let mut whole = fixture.clone();
+    let mut made = Vec::new();
+    let absent = |case: &&Case| !held.contains(case.fields().name.as_str());
+    for case in listed.iter().filter(absent) {
+        let name = &case.fields().name;
+        let Some(own) = steps(case) else {
+            panic!(
+                "the registry declares {name}, which the recorded fixture lacks, and the replay \
+                 makes a result of a passing replay of committed traces alone"
+            );
+        };
+        let (traces, actions) = counts(&own);
+        let (like, (like_traces, like_actions)) = like();
+        let swap = |text: &str, member: [&str; 2], close: &str| {
+            let [lead, actions_lead] = member;
+            let text = swapped(
+                text,
+                &format!("{lead}{like_traces}{close}"),
+                &format!("{lead}{traces}{close}"),
+            );
+            swapped(
+                &text,
+                &format!("{actions_lead}{like_actions}{close}"),
+                &format!("{actions_lead}{actions}{close}"),
+            )
+        };
+        let log = swap(&fixture.logs[like.log], [" traces=", " actions="], " ");
+        let tail = format!("{}, ", fixture.tails[like.tail]);
+        let tail = swap(&tail, ["\"traces\": ", "\"actions\": "], ", ");
+        let tail = tail.strip_suffix(", ").expect("the tail's close");
+        let members = tail
+            .strip_prefix(", ")
+            .expect("the tail opens with a comma");
+        let Ok(Value::Object(stated)) = json::parse(&format!("{{{members}}}")) else {
+            panic!("{name}: {tail:?} holds no members");
+        };
+        let argv = declared
+            .loaded
+            .command(case, OsStr::new("quint"), Path::new("<case>"), None)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let word = |word: &OsString| Value::String(word.to_str().expect("a UTF-8 word").into());
+        let shard = declared
+            .shards
+            .iter()
+            .position(|names| names.contains(name));
+        whole.commands.push(json::line(&Value::Array(
+            argv.iter().skip(1).map(word).collect(),
+        )));
+        whole.logs.push(log);
+        whole.tails.push(tail.to_owned());
+        whole.cases.push(Made {
+            name: name.clone(),
+            shard: shard.unwrap_or_else(|| panic!("no shard selects {name}")),
+            violation: case.fields().expected != Expected::Ok,
+            port: None,
+            command: whole.commands.len() - 1,
+            tail: whole.tails.len() - 1,
+            log: whole.logs.len() - 1,
+        });
+        let settings = DISPATCH
+            .constants(case)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let mut constants = Object::new();
+        for (constant, value) in settings.entries() {
+            constants.insert(constant.as_str(), Value::String(value.as_str().into()));
+        }
+        made.push(Completion {
+            name: name.clone(),
+            like: like.name.clone(),
+            stated,
+            constants,
+        });
+    }
+    let joined: BTreeSet<usize> = whole.cases[fixture.cases.len()..]
+        .iter()
+        .map(|case| case.shard)
+        .collect();
+    let of = |fixture: &Fixture, shard: usize| {
+        let cases = fixture.cases.iter().filter(|case| case.shard == shard);
+        (shard_logs(fixture, shard), cases.count())
+    };
+    let shards = joined
+        .into_iter()
+        .map(|shard| [of(fixture, shard), of(&whole, shard)])
+        .collect();
+    let files = counted(fixture, &whole, &row.name, &document.files[&row.name]);
+    let document = Document {
+        registry: document.registry.clone(),
+        fixture: whole,
+        files: HashMap::from([(row.name.clone(), files)]),
+        rows: Vec::new(),
+    };
+    Completed {
+        row,
+        document,
+        made,
+        shards,
+    }
+}
+
+/// `counted` returns `files`, the files of the row `row`, with the `first` of each `cases` entry
+/// that states one of at least one grown by the made cases that sort into it. `given` is the
+/// fixture [`completed`] was given and `whole` the completed one; from [`started`], `given` is the
+/// recorded fixture enlarged by the listed cases, so the names this function calls recorded are the
+/// first `first` of that roster. They are the recorded start's while each listed case sorts behind
+/// the last of them, which [`started`] asserts ahead of this count ([`behind_cutoffs`]). The
+/// recorded start made the directories of the entry's first `first` cases, of every case or of one
+/// shard's, in name order. The count
+/// that `counted` gives is the number of cases of the completed selection that sort at or ahead
+/// of the last of those recorded cases, so [`cases`] makes the same recorded cases and each made
+/// case that sorts ahead of the last of them, and no made case takes the place of a case the
+/// recorded start held. A `first` of zero stays zero, a made case that sorts behind the last of
+/// those cases gets no directory, and the document keeps its count: `counted` changes a copy.
+///
+/// # Panics
+///
+/// One assertion guards the count, ahead of any directory: the names under it, the made ones
+/// left out, are the row's recorded first `first` names in their order, with the same last
+/// name. Where it fails, as for a `first` past the recorded selection, `counted` panics with the
+/// row and each made case under the count. That the count grew by the number of those made
+/// cases follows from the guard by arithmetic; `counted` asserts it too, and it guards nothing
+/// of its own.
+///
+/// `counted` also panics, with the row and each made case under the count, where it derives no
+/// count: for a `first` that is the whole length of the recorded selection, and for a `first` of
+/// one with a made case that sorts ahead of the row's one case.
+fn counted(given: &Fixture, whole: &Fixture, row: &str, files: &[Value]) -> Vec<Value> {
+    let of = "a file of a row";
+    let mut files = files.to_vec();
+    for entry in &mut files {
+        let Value::Object(entry) = entry else {
+            panic!("{of} is no object");
+        };
+        let (Some(Value::String(kind)), Some(first)) = (entry.get("kind"), entry.get("first"))
+        else {
+            continue;
+        };
+        if kind.to_str() != Some("cases") {
+            continue;
+        }
+        let first = count_of(first, of).expect(of);
+        if first == 0 {
+            continue;
+        }
+        let select = entry.get("select").expect(of).clone();
+        let sorted = |fixture: &Fixture| {
+            let mut names: Vec<String> = fixture
+                .selected(&select)
+                .iter()
+                .map(|case| case.name.clone())
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let (recorded, raised) = (sorted(given), sorted(whole));
+        let last = recorded.get(first - 1);
+        let held = last.map_or(raised.len(), |last| {
+            raised.iter().filter(|name| *name <= last).count()
+        });
+        let (kept, made): (Vec<&String>, Vec<&String>) = raised[..held]
+            .iter()
+            .partition(|name| given.made(name).is_some());
+        let firsts = recorded.get(..first);
+        assert!(
+            firsts.is_some_and(|names| kept.iter().copied().eq(names))
+                && raised[..held].last() == last,
+            "the row {row} would make other cases than its recorded first {first} beside the \
+             made cases {made:?}"
+        );
+        assert!(
+            first < recorded.len(),
+            "the row {row} states a first of {first}, the whole of its recorded selection, and \
+             the replay derives no count there; the made cases under it are {made:?}"
+        );
+        assert!(
+            first > 1 || made.is_empty(),
+            "the row {row} makes one case, the made cases {made:?} sort ahead of it, and the \
+             replay derives no count for a first of one"
+        );
+        assert_eq!(
+            held,
+            first + made.len(),
+            "the row {row} counts other cases than its first {first} and the made cases \
+             {made:?} among them"
+        );
+        let held = Integer::from_digits(false, &held.to_string()).expect("a count's digits");
+        *entry.get_mut("first").expect(of) = Value::Integer(held);
+    }
+    files
+}
+
+impl Completion {
+    /// `taken` takes the made case's entry out of a listing of cases: it pushes onto `cuts` the
+    /// range of `text` that holds the entry with the one separator that parts it from its
+    /// neighbor, the entry behind it or else the entry ahead. `members` are the listing's members
+    /// by name with the range of each value, `layout` is the listing's, and `row` is the row
+    /// whose end holds it. A listing that holds neither the case [`Completion::like`] nor the
+    /// made case gives no cut.
+    ///
+    /// By value, `taken` asserts the entry's place: the listing holds the made case once, between
+    /// the names that order around its own. By text, it asserts every byte of the cut, before
+    /// the cut is made.
+    ///
+    /// In a report and in a receipt's bounds the range equals the text that the tool's writer of
+    /// `layout` gives the asserted entry beside its neighbor: the name, the `: `, the value and
+    /// the separator ([`Layout::apart`]). The asserted entry is the like case's bounds as the
+    /// listing holds them, with the made case's constants and stated counts in their place. The
+    /// `seconds` of those bounds are therefore the like case's, the constant 1.0 that
+    /// [`Fixture::entry`] writes into every case's result.
+    ///
+    /// In the output of `pins` the asserted entry is the registry's entry of the case, and its
+    /// name, its `: ` and its value equal the text that [`json::line`] gives them. The separator
+    /// is compared with the listing's own text, since `pins` writes it from words of its own
+    /// that no writer gives for a value: it equals the separator that stays beside the cut, the
+    /// one ahead of the removed one or else the one behind it. The take-out stands ahead of
+    /// [`normalized`], which changes neither separator, and `taken` reads both as the tool wrote
+    /// them. The separator that stays is
+    /// held to the recording by length and digest: a row that holds its standard output so
+    /// compares the length and the SHA-256 of the whole text with the recorded pair
+    /// ([`unequal`]). The comparison rests on that separator staying, which holds for one made
+    /// case in a listing, so [`Completed::taken_out`] stops ahead of any cut where an output of
+    /// `pins` holds more than one.
+    ///
+    /// # Panics
+    ///
+    /// `taken` panics for a listing that holds the made case without the like case, and unless
+    /// a listing that holds the like case holds the made case once, in its place by name and
+    /// beside a neighbor, in the text that the writer gives the asserted entry.
+    ///
+    /// For the output of `pins`, two stops name the made case and the row. Both apply where a
+    /// made entry stands to be removed, in a listing that holds the like case: the listing
+    /// holds no second separator, or the row holds its standard output as text, which
+    /// [`unequal`] compares behind [`incidental`]. A listing of one entry holds no separator and
+    /// reaches neither stop: `taken` cuts nothing from it and compares no frame where its entry
+    /// is neither case's, and panics as above where it is the made case's or the like case's.
+    fn taken(
+        &self,
+        text: &str,
+        members: &[(String, Range<usize>)],
+        layout: Layout,
+        row: &Row,
+        cuts: &mut Vec<Cut>,
+    ) {
+        let name = self.name.as_str();
+        let value = |range: &Range<usize>| {
+            json::parse(&text[range.clone()]).expect("a member's value is JSON")
+        };
+        let held: Vec<usize> = (0..members.len())
+            .filter(|at| members[*at].0 == name)
+            .collect();
+        let Some((_, like)) = members.iter().find(|(key, _)| *key == self.like) else {
+            assert!(held.is_empty(), "{name} stands without {}", self.like);
+            return;
+        };
+        let [at] = held[..] else {
+            panic!("a listing of the cases holds {name} other than once");
+        };
+        assert!(
+            (at == 0 || members[at - 1].0.as_str() < name)
+                && members
+                    .get(at + 1)
+                    .is_none_or(|next| name < next.0.as_str()),
+            "{name} stands out of its place by name"
+        );
+        let expected = if matches!(layout, Layout::Entries) {
+            declared().pins.get(name).cloned()
+        } else {
+            let Value::Object(like) = value(like) else {
+                panic!("the bounds of {} are no object", self.like);
+            };
+            let mut bounds = Object::new();
+            for (member, of_like) in like.iter() {
+                let own = match member.to_str() {
+                    Some("constants") => Value::Object(self.constants.clone()),
+                    _ => self.stated.get_text(member).unwrap_or(of_like).clone(),
+                };
+                bounds.insert(member.clone(), own);
+            }
+            Some(Value::Object(bounds))
+        };
+        let expected = expected.unwrap_or_else(|| panic!("the registry holds no entry of {name}"));
+        let range = &members[at].1;
+        let follows = text[range.end..].starts_with(',');
+        let beside = if follows {
+            members.get(at + 1)
+        } else {
+            at.checked_sub(1).map(|ahead| &members[ahead])
+        };
+        let Some((beside, _)) = beside else {
+            panic!("{name} stands alone in its listing");
+        };
+        let listed = |members: Vec<(&str, &Value)>| {
+            let mut list = Object::new();
+            for (member, value) in members {
+                list.insert(member, value.clone());
+            }
+            Value::Object(list)
+        };
+        let neighbor = Value::String(beside.as_str().into());
+        let (own, other) = ((name, &expected), (beside.as_str(), &neighbor));
+        let own = if matches!(layout, Layout::Entries) {
+            let entry = layout.written(listed(vec![own]));
+            let entry = entry.strip_prefix('{').and_then(|it| it.strip_suffix('}'));
+            let entry = entry.expect("the writer gives an object its braces");
+            let between = |ahead: usize| {
+                let end = members.get(ahead).filter(|_| ahead + 1 < members.len())?;
+                let rest = text[end.1.end..].strip_prefix(',')?;
+                Some(&text[end.1.end..text.len() - rest.trim_start().len()])
+            };
+            let removed = if follows { at } else { at - 1 };
+            let stays = removed
+                .checked_sub(1)
+                .map_or_else(|| between(removed + 1), between);
+            let Some(stays) = stays else {
+                panic!(
+                    "the row {} lists the completed case {name} beside one entry, and its \
+                     listing holds no second separator to compare the removed one with",
+                    row.name
+                );
+            };
+            assert!(
+                matches!(row.stdout, Held::Digest { .. }),
+                "the row {} holds its standard output as text, which compares behind \
+                 `incidental`, and the replay takes the completed case {name} out of a listing \
+                 that a row holds by its length and digest alone",
+                row.name
+            );
+            assert_eq!(
+                between(removed),
+                Some(stays),
+                "the listing parts {name} from its neighbor otherwise than the entries that stay"
+            );
+            if follows {
+                format!("{entry}{stays}")
+            } else {
+                format!("{stays}{entry}")
+            }
+        } else {
+            let both = if follows {
+                vec![own, other]
+            } else {
+                vec![other, own]
+            };
+            layout.apart(listed(both), listed(vec![other]), &neighbor, follows)
+        };
+        let to = if follows {
+            text.len() - text[range.end + 1..].trim_start().len()
+        } else {
+            range.end
+        };
+        let from = to.saturating_sub(own.len());
+        assert_eq!(
+            text.get(from..to),
+            Some(own.as_str()),
+            "the tool's end holds the entry of {name} in another text than its writer gives it"
+        );
+        cuts.push((from, to, String::new()));
+    }
+}
+
+/// `spans` returns the members of the JSON object whose `{` is the byte at `open` of `text`, each
+/// by its name with the range of its value's text, or `None` where no such object stands there.
+fn spans(text: &str, open: usize) -> Option<Vec<(String, Range<usize>)>> {
+    let members = json::member_spans(text, open).ok()?;
+    let named = |(name, range): (_, Range<usize>)| (format!("{name}"), range);
+    Some(members.into_iter().map(named).collect())
+}
+
+impl Completed<'_> {
+    /// `shard` reads the object at `open` of `text` as an entry of a shard manifest and pushes
+    /// onto `cuts` the change of its `case_logs_sha256` and of its `cases`: for `written`, from
+    /// the digest and the count of a shard of the fixture as given to those of the completed
+    /// shard, and otherwise back. An object that is no such entry, and an entry of a shard that
+    /// no made case joins, gives no cut.
+    ///
+    /// # Panics
+    ///
+    /// `shard` panics for an entry that holds the digest it changes beside another count than
+    /// that digest's shard has, and, where it changes an entry back, for an entry that holds the
+    /// digest of a joined shard's logs without the made logs.
+    fn shard(&self, text: &str, open: usize, written: bool, cuts: &mut Vec<Cut>) {
+        let Some(members) = spans(text, open) else {
+            return;
+        };
+        let range = |name: &str| members.iter().find(|(key, _)| key == name);
+        let (Some((_, logs)), Some((_, cases))) = (range("case_logs_sha256"), range("cases"))
+        else {
+            return;
+        };
+        for [given, whole] in &self.shards {
+            let (was, now) = if written {
+                (given, whole)
+            } else {
+                (whole, given)
+            };
+            let held = &text[logs.clone()];
+            assert!(
+                written || held != format!("\"{}\"", now.0),
+                "the tool's end holds the digest of a shard's logs without its made cases"
+            );
+            if held != format!("\"{}\"", was.0) {
+                continue;
+            }
+            assert_eq!(
+                &text[cases.clone()],
+                was.1.to_string(),
+                "the shard of the logs {} counts other cases",
+                was.0
+            );
+            cuts.push((logs.start + 1, logs.end - 1, now.0.clone()));
+            cuts.push((cases.start, cases.end, now.1.to_string()));
+        }
+    }
+
+    /// `as_written` returns the shard manifest `text`, stated for the fixture as given, as the
+    /// judge derives it from the completed evidence: each shard a made case joins holds the digest
+    /// of its logs with the made logs among them, and counts the made cases.
+    fn as_written(&self, text: &str) -> String {
+        let mut cuts = Vec::new();
+        for (_, entry) in spans(text, 0).unwrap_or_default() {
+            self.shard(text, entry.start, true, &mut cuts);
+        }
+        cut(text, cuts)
+    }
+
+    /// `places` walks the object at `open` of `text`, a report, a receipt, a shard manifest or an
+    /// object that holds one, and pushes onto `cuts` what the made cases add to it: each made
+    /// case's entry in a `cases` object, by [`Completion::taken`]; in a receipt each made case's
+    /// name in `executed` with their number in `executions`; and the digest and the count of a
+    /// manifest's entry of a completed shard, by [`Completed::shard`]. `layout` is the layout of
+    /// a list of cases that the object holds.
+    ///
+    /// By value, `places` asserts of a made case in `executed` that exactly one item of the list
+    /// is its name, counting every item as [`items`] decodes it, in whatever spelling, and that
+    /// this one item stands in its place by name between the items beside it. The cut is taken
+    /// from the ranges of the decoded items and from no search of the text: it runs from that
+    /// item's first byte up to the first byte of the item behind it, or else, for the last
+    /// item, from the end of the item ahead of it through that item's last byte. By text,
+    /// `places` asserts every byte of the cut: it equals the text that the tool's writer of
+    /// `layout` gives the name with the one separator that parts it from that neighbor. The
+    /// receipt's `executions` are the list's length in decimal digits before they are lowered.
+    ///
+    /// # Panics
+    ///
+    /// `places` reads an `executed` member in an object that holds `executions` as well, and no
+    /// other. It panics where that member is no list, and where the list holds a made case
+    /// without its like case. For a list that holds the like case it panics, naming the row and
+    /// the made case: unless exactly one decoded item of the list is the made case's name;
+    /// unless that item orders by name behind the item ahead of it and ahead of the item behind
+    /// it, where each stands; and unless the cut's text is the writer's. In such a list a name
+    /// that stands once in another spelling than the writer's is therefore not cut: the replay
+    /// stops at that item's place by name where the item stands out of it, and otherwise at the
+    /// text. `places` does not check that the whole list is sorted, and it does not check the
+    /// spelling of an item that stays.
+    /// Where it takes a made case out of the list, it panics unless the `executions` state the
+    /// list's length.
+    fn places(&self, text: &str, open: usize, layout: Layout, cuts: &mut Vec<Cut>) {
+        let Some(members) = spans(text, open) else {
+            return;
+        };
+        let object = |at: &Range<usize>| text[at.start..].starts_with('{');
+        for (name, at) in members.iter().filter(|(_, at)| object(at)) {
+            match name.as_str() {
+                "cases" => {
+                    let listing = spans(text, at.start).expect("the cases are an object");
+                    for made in &self.made {
+                        made.taken(text, &listing, layout, self.row, cuts);
+                    }
+                }
+                "bounds" | "receipt" | "report" | "shards" => {
+                    self.places(text, at.start, layout.below(), cuts);
+                }
+                _ => self.shard(text, at.start, false, cuts),
+            }
+        }
+        let range = |name: &str| members.iter().find(|(key, _)| key == name);
+        let (Some((_, list)), Some((_, count))) = (range("executed"), range("executions")) else {
+            return;
+        };
+        let Some(executed) = items(text, list.start) else {
+            panic!("the executed cases are no list");
+        };
+        let row = &self.row.name;
+        let held = |name: &str| -> Vec<usize> {
+            let name = Value::String(name.into());
+            (0..executed.len())
+                .filter(|at| executed[*at].0 == name)
+                .collect()
+        };
+        let before = |one: usize, other: usize| match (&executed[one].0, &executed[other].0) {
+            (Value::String(one), Value::String(other)) => one < other,
+            _ => false,
+        };
+        let mut taken = 0;
+        for made in &self.made {
+            let name = made.name.as_str();
+            let runs = held(name);
+            if held(&made.like).is_empty() {
+                assert!(runs.is_empty(), "{name} ran without {}", made.like);
+                continue;
+            }
+            let [at] = runs[..] else {
+                panic!(
+                    "the row {row} lists the completed case {name} {} times among the {} items \
+                     of its executed cases, and the replay takes out a name that stands once",
+                    runs.len(),
+                    executed.len()
+                );
+            };
+            assert!(
+                (at == 0 || before(at - 1, at)) && (at + 1 == executed.len() || before(at, at + 1)),
+                "the row {row} lists the completed case {name} out of its place by name among \
+                 the executed cases"
+            );
+            let (own, range) = &executed[at];
+            let follows = at + 1 < executed.len();
+            let beside = if follows {
+                executed.get(at + 1)
+            } else {
+                at.checked_sub(1).map(|ahead| &executed[ahead])
+            };
+            let Some((beside, stays)) = beside else {
+                panic!("{name} ran alone");
+            };
+            let (from, to) = if follows {
+                (range.start, stays.start)
+            } else {
+                (stays.end, range.end)
+            };
+            let both = if follows {
+                vec![own.clone(), beside.clone()]
+            } else {
+                vec![beside.clone(), own.clone()]
+            };
+            let frame = Value::Array(vec![beside.clone()]);
+            let written = layout.apart(Value::Array(both), frame, beside, follows);
+            assert_eq!(
+                &text[from..to],
+                written,
+                "the row {row} lists the run of the completed case {name} in another text than \
+                 its writer gives it"
+            );
+            cuts.push((from, to, String::new()));
+            taken += 1;
+        }
+        if taken > 0 {
+            assert_eq!(
+                &text[count.clone()],
+                executed.len().to_string(),
+                "the receipt counts other executions than it lists"
+            );
+            let without = (executed.len() - taken).to_string();
+            cuts.push((count.start, count.end, without));
+        }
+    }
+
+    /// `taken_out` returns `text`, a stream or a file of the tool's end on the completed
+    /// evidence, without what the made cases add to it, so that the rest compares with the end
+    /// recorded on evidence that lacks them. A text that opens with a brace alone on its line is
+    /// read in the layout of the tool's files, another text that opens with a brace in the layout
+    /// of the tool's printed line, and any other text as the output of `pins`.
+    ///
+    /// What `taken_out` cuts, and what it asserts of each cut before it makes any:
+    ///
+    /// - A made case's entry in the `cases` of a report or of a receipt's bounds, and its entry
+    ///   in the output of `pins`, each with one separator. [`Completion::taken`] asserts the
+    ///   entry's place by value and every byte of the cut by text. In a report and in a
+    ///   receipt's bounds the tool's writer of that layout gives the text of the asserted entry
+    ///   and of its separator. In the output of `pins` the writer gives the text of the asserted
+    ///   entry alone, and the separator that stays in the listing gives the removed one's.
+    /// - A made case's name in the `executed` of a receipt that holds its `executions` as well,
+    ///   with one separator, and that many from the `executions`. [`Completed::places`] asserts
+    ///   by value that exactly one decoded item of the list is the name and that it stands in
+    ///   its place, takes the cut from that item's own range, asserts the cut by text against
+    ///   the writer's, and asserts the count by text before it lowers it.
+    /// - In a shard manifest's entry that holds the digest of the completed shard's logs, the
+    ///   digest and the count, in whose place it puts those of the shard as given.
+    ///   [`Completed::shard`] asserts both by text before it changes them.
+    ///
+    /// An asserted entry of bounds holds the like case's `seconds`, the constant 1.0 that
+    /// [`Fixture::entry`] writes into every case's result; no cut removes a measured time. A text
+    /// that holds none of these places returns as it stands, and so does a listing or an
+    /// `executed` list that holds neither a made case nor its like case, and an `executed` list
+    /// in an object without `executions`, which [`Completed::places`] does not read.
+    ///
+    /// # Panics
+    ///
+    /// `taken_out` itself panics, naming the row and each made case, for an output of `pins` that
+    /// holds more than one made case. Its other stops are those of [`Completion::taken`],
+    /// [`Completed::places`] and [`Completed::shard`], each where that function states it, and
+    /// that of [`cut`], which refuses two cuts that overlap.
+    fn taken_out(&self, text: &str) -> String {
+        let mut cuts = Vec::new();
+        if text.starts_with('{') {
+            let layout = if text.starts_with("{\n") {
+                Layout::Indented(1)
+            } else {
+                Layout::Line
+            };
+            self.places(text, 0, layout, &mut cuts);
+            return cut(text, cuts);
+        }
+        let listing = format!("{{{text}}}");
+        if let Some(members) = spans(&listing, 0) {
+            let held = |made: &&Completion| members.iter().any(|(key, _)| *key == made.name);
+            let listed: Vec<&str> = self
+                .made
+                .iter()
+                .filter(held)
+                .map(|made| &*made.name)
+                .collect();
+            assert!(
+                listed.len() < 2,
+                "the row {} lists the completed cases {} in one output, and the replay compares \
+                 a removed separator with one that stays for one completed case alone",
+                self.row.name,
+                listed.join(", ")
+            );
+            for made in &self.made {
+                made.taken(&listing, &members, Layout::Entries, self.row, &mut cuts);
+            }
+        }
+        let listing = cut(&listing, cuts);
+        listing[1..listing.len() - 1].to_owned()
+    }
+}
+
+/// `behind_cutoffs` holds each listed case behind every cutoff of the row's files. A `cases` entry that
+/// states a `first` of one or more makes the first `first` cases of its selection in name order, which
+/// the recording counted over `frozen`, the recorded fixture. The replay counts them over the enlarged
+/// one ([`counted`]), so a case of `listed` that sorted at or ahead of the last of those recorded cases
+/// would take the place of a recorded case under the same count.
+///
+/// # Errors
+///
+/// `behind_cutoffs` names the first such case of `listed` with the cutoff's name and count, and returns
+/// the refusal of an entry it cannot read.
+fn behind_cutoffs(files: &[Value], frozen: &Fixture, listed: &Fixture) -> Result<(), String> {
+    let of = "a file of a row";
+    for entry in files {
+        let entry = object_of(entry, of)?;
+        let (Some(Value::String(kind)), Some(first)) = (entry.get("kind"), entry.get("first"))
+        else {
+            continue;
+        };
+        let first = count_of(first, of)?;
+        if kind.to_str() != Some("cases") || first == 0 {
+            continue;
+        }
+        let select = member(entry, "select", of)?;
+        let mut recorded = frozen.selected(select);
+        recorded.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let Some(cutoff) = recorded.get(first - 1) else {
+            continue;
+        };
+        let ahead = |case: &&&Made| case.name <= cutoff.name;
+        if let Some(case) = listed.selected(select).iter().find(ahead) {
+            return Err(format!(
+                "the listed case {} sorts at or ahead of {}, the last of the first {first} recorded \
+                 cases that a row makes",
+                case.name, cutoff.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Runs `judge-quint` with the row's files, arguments and environment.
-fn started(row: &Row, document: &Document) -> Given {
-    let fixture = &document.fixture;
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
+///
+/// `started` builds the row's files from the fixture returned by [`completed`], which it gives the
+/// fixture of `prepared`, the document's recorded fixture enlarged by the listed cases, and the row's
+/// files of `document`. It holds each raw output
+/// to name order ([`in_name_order`]) ahead of the two removals, and records a fault of that read.
+/// Each output behind [`Completed::taken_out`] takes the document's form by [`recorded_form`], whose
+/// fault `started` records.
+///
+/// # Panics
+///
+/// `started` panics, naming the row, where a listed case sorts at or ahead of a cutoff of the row's
+/// files ([`behind_cutoffs`]), ahead of the row's directory.
+fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
+    let added = &prepared.added;
+    if let Err(fault) = behind_cutoffs(&document.files[&row.name], &document.fixture, born()) {
+        panic!("the row {}: {fault}", row.name);
+    }
+    let completed = completed(&prepared.fixture, row, document);
+    let (fixture, document) = (&completed.document.fixture, &completed.document);
+    let made = Scratch::within(scratch_root(), "judge-quint-replay");
     let scratch = made.0.as_path();
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
@@ -1295,7 +2863,8 @@ fn started(row: &Row, document: &Document) -> Given {
         }
     };
     for (name, text) in &row.derived {
-        let text = expanded(text, scratch, fixture);
+        let text = expanded(&manifest(text, added), scratch, fixture);
+        let text = completed.as_written(&text);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1305,7 +2874,17 @@ fn started(row: &Row, document: &Document) -> Given {
         let read = regular(&scratch.join(&path)).expect("the lane's file reads");
         named(hexdigest(&read), format!("<sha256:{path}>"));
     }
-    let text = |bytes: &[u8]| normalized(&String::from_utf8_lossy(bytes), scratch, row, &digests);
+    let succeeded = ended.status.success();
+    let mut faults = Vec::new();
+    let mut text = |bytes: &[u8], part: &str| {
+        let raw = String::from_utf8_lossy(bytes);
+        faults.extend(in_name_order(row, part, succeeded, &raw).err());
+        let enlarged = completed.taken_out(&raw);
+        let (text, fault) =
+            recorded_form(row, part, succeeded, &enlarged, added, scratch, &digests);
+        faults.extend(fault);
+        text
+    };
     let (mut written, mut other) = (BTreeMap::new(), Vec::new());
     for (path, state) in &after {
         if before.get(path) == Some(state) {
@@ -1313,7 +2892,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
         if state.starts_with("file ") {
             let read = regular(&scratch.join(path)).expect("the written file reads");
-            written.insert(path.clone(), text(&read));
+            written.insert(path.clone(), text(&read, path));
         } else {
             other.push(format!("{path} is a {state}"));
         }
@@ -1324,10 +2903,12 @@ fn started(row: &Row, document: &Document) -> Given {
             .filter(|path| !after.contains_key(*path))
             .map(|path| format!("{path} is removed")),
     );
+    let (stdout, stderr) = (text(&ended.stdout, "stdout"), text(&ended.stderr, "stderr"));
+    other.extend(faults);
     Given {
         status: ended.status.code(),
-        stdout: text(&ended.stdout),
-        stderr: text(&ended.stderr),
+        stdout,
+        stderr,
         written,
         other,
     }
@@ -1643,6 +3224,7 @@ fn replayed(
     chosen: &dyn Fn(&Row) -> bool,
 ) -> Result<Replayed, String> {
     held(&document.rows)?;
+    rostered(&document.fixture)?;
     let mut rows = Vec::new();
     for row in document
         .rows
@@ -1665,6 +3247,7 @@ fn replayed(
     if rows.is_empty() {
         return Err(format!("no row of {word} ran"));
     }
+    let shared = prepared(&document.fixture);
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
@@ -1673,7 +3256,7 @@ fn replayed(
             let Some(row) = rows.get(at) else {
                 return found;
             };
-            found.push((at, differences(row, &started(row, document))));
+            found.push((at, differences(row, &started(row, document, &shared))));
         }
     };
     let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
@@ -1693,21 +3276,13 @@ fn replayed(
     })
 }
 
-/// `settled` replays every row of `word` and fails with each difference. The failure also says
-/// whether the checkout's registry differs from the recorded one, since every row but an argument
-/// fault rests on the registry's cases.
 fn settled(word: &str) {
     let document = recorded();
     let replayed =
         replayed(&document, word, &|_| true).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let moved = if checkout_digest(REGISTRY) == document.registry {
-        ""
-    } else {
-        "\nthe checkout's verification/quint/expected.json differs from the recorded registry"
-    };
     assert!(
         replayed.differences.is_empty(),
-        "{} differences over {} rows of {word}:\n{}{moved}",
+        "{} differences over {} rows of {word}:\n{}",
         replayed.differences.len(),
         replayed.executed,
         replayed.differences.join("\n")
@@ -1781,14 +3356,6 @@ fn derive_gives_what_the_script_s_function_gave_on_each_row() {
 }
 
 #[test]
-fn outcomes_gives_what_the_script_s_runner_gave() {
-    apart(
-        stringify!(outcomes_gives_what_the_script_s_runner_gave),
-        || settled("outcomes"),
-    );
-}
-
-#[test]
 fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
     apart(
         stringify!(properties_gives_what_the_verifier_s_function_gave_on_each_model),
@@ -1796,9 +3363,11 @@ fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
     );
 }
 
-fn text() -> String {
+pub(crate) fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
-    fs::read_to_string(path).expect("the recorded document reads")
+    let text = fs::read_to_string(path).expect("the recorded document reads");
+    assert_eq!(hexdigest(text.as_bytes()), RECORDED_SHA256, "{RECORDED}");
+    text
 }
 
 /// A queue with no writer blocks an open for reading. The snapshot runs on a thread of its own;
@@ -1806,11 +3375,7 @@ fn text() -> String {
 /// it, which ends a blocked open and the read behind it, and fails.
 #[test]
 fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-snapshot");
     let scratch = made.0.clone();
     put(&scratch.join("file"), "made\n");
     DirBuilder::new()
@@ -2192,10 +3757,7 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
     let unlisted = "a-case-the-runner-does-not-list";
     document.fixture.cases[0].name = unlisted.into();
     let shard = document.fixture.cases[0].shard;
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-cases");
     let path = made.0.join("cases");
     let mut entry = Object::new();
     let shard = u64::try_from(shard).expect("a shard is a small count");
@@ -2221,6 +3783,573 @@ fn a_word_of_which_no_row_runs_is_refused() {
     assert_eq!(refusal, "no row of shard ran");
 }
 
+/// The sample evidence of a violation holds four states for a case with no recipe and no stated trace.
+/// A case that declares an `after` below that gets its evidence, and one that declares an `after` of
+/// four or more is refused by its name, where the judge would otherwise refuse the evidence.
+#[test]
+fn a_violation_whose_sample_trace_is_not_past_its_declared_after_gets_no_evidence() {
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    let loaded = loaded.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let reach = |case: &&Case| {
+        let f = case.fields();
+        let free = f.recipe.is_empty() && f.trace.is_none() && !f.lasso;
+        born().made(&f.name).is_some() && f.expected == Expected::Violation && free
+    };
+    let case = loaded.cases().iter().find(reach);
+    let mut fields = case
+        .expect("a listed family declares a free witness")
+        .fields()
+        .clone();
+    let name = fields.name.clone();
+    fields.after = Some(Integer::from(3u64));
+    let (tail, log) = evidence(&fields, None);
+    assert!(tail.ends_with("\"trace\": 4"), "{tail}");
+    assert_eq!(log.matches("\nState ").count(), 4, "{log}");
+    for after in [4u64, 5] {
+        fields.after = Some(Integer::from(after));
+        let ended =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| evidence(&fields, None)));
+        let panicked = ended.expect_err("a form the sample does not cover is refused");
+        let said = panicked.downcast_ref::<String>();
+        assert_eq!(
+            said.expect("the refusal is a sentence"),
+            &format!(
+                "{name}: no evidence of this form: the sample trace of 4 states is not longer than \
+                 the {after} the case declares"
+            )
+        );
+    }
+}
+
+/// The standard output of the built tool's `shard --shard <shard>` at the checkout's top.
+///
+/// # Panics
+///
+/// `shard_listing` panics unless the tool exits 0 with an empty standard error and writes UTF-8.
+fn shard_listing(shard: usize) -> String {
+    let mut command = tool_command("judge-quint", None);
+    command.args(["shard", "--shard", &shard.to_string()]);
+    let ended = bounded(command, WITHIN);
+    assert!(
+        ended.status.success() && ended.stderr.is_empty(),
+        "shard {shard}: {ended:?}"
+    );
+    String::from_utf8(ended.stdout).expect("the tool lists its cases in UTF-8")
+}
+
+/// `recorded_listing` returns the length and the SHA-256 of `raw`, a listing of the shard `shard`, without
+/// the lines of the cases the recording lacks: the checkout's listed cases of that shard and the made
+/// cases that join it. Every other byte stays in place, so the pair is the recording's where the tool
+/// lists the recorded names in the recorded order and form.
+///
+/// # Errors
+///
+/// `recorded_listing` refuses a listing that ends in no line feed, one whose names do not stand in name
+/// order over the whole listing, with the first name out of order, and one that holds a line it
+/// removes twice or lacks one ([`without`]).
+fn recorded_listing(raw: &str, shard: usize) -> Result<Held, String> {
+    let lines = raw.strip_suffix('\n');
+    let lines = lines.ok_or("the listing ends in no line feed")?;
+    if let Some((ahead, name)) = unordered(lines.split('\n')) {
+        return Err(format!(
+            "the listing holds {name} behind {ahead}, out of name order"
+        ));
+    }
+    let listed = born().cases.iter().filter(|case| case.shard == shard);
+    let listed = listed.map(|case| case.name.clone());
+    let made = made_cases().iter().filter(|name| shard_of(name) == shard);
+    let gone: Vec<String> = listed.chain(made.cloned()).collect();
+    let recorded = without(raw, "\n", &gone)?;
+    Ok(Held::Digest {
+        bytes: recorded.len(),
+        sha256: hexdigest(recorded.as_bytes()),
+    })
+}
+
+/// The fixture's cases are the declared cases of the recorded families, and each shard's listing of them
+/// is the recorded one: the row the document holds for shard 0, and for shard 1 the pair of the row
+/// that left with the made case. The pair is held twice, to the listing the fixture gives and to the
+/// standard output of the built tool's `shard` ([`recorded_listing`]), so the tool's own order and line
+/// form are compared for shard 1 as the replay compares them for shard 0. On the tool's output for
+/// shard 1, a made case that stands last, two neighbors that change places, a carriage return ahead of
+/// each line feed and a missing final line feed are each refused.
+#[test]
+fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
+    let document = recorded();
+    let mut fixture = document.fixture.clone();
+    assert_eq!(fixture.cases.len(), 2722);
+    assert_eq!(rostered(&fixture), Ok(()));
+    let recorded_shard_1 = Held::Digest {
+        bytes: 47_841,
+        sha256: "811493bc6491f209dce7d0541da9e0dd52478a00117f7938a6ed624028acb0cb".into(),
+    };
+    assert!(MOVED.contains(&"shard_1_lists_its_cases"));
+    for (shard, row) in ["shard_0_lists_its_cases", "shard_1_lists_its_cases"]
+        .into_iter()
+        .enumerate()
+    {
+        let own = fixture.cases.iter().filter(|case| case.shard == shard);
+        let mut names: Vec<&str> = own.map(|case| case.name.as_str()).collect();
+        names.sort_unstable();
+        let listing = format!("{}\n", names.join("\n"));
+        let digest = Held::Digest {
+            bytes: listing.len(),
+            sha256: hexdigest(listing.as_bytes()),
+        };
+        let held = document.rows.iter().find(|held| held.name == row);
+        let held = held.map_or(&recorded_shard_1, |held| &held.stdout);
+        assert_eq!(held, &digest, "{row}");
+        let live = recorded_listing(&shard_listing(shard), shard);
+        assert_eq!(live.as_ref(), Ok(held), "{row}");
+    }
+    let live = shard_listing(1);
+    let lines: Vec<&str> = live.lines().collect();
+    let made: Vec<&str> = (made_cases().iter().map(String::as_str))
+        .filter(|name| shard_of(name) == 1)
+        .collect();
+    let [made] = made[..] else {
+        panic!("one made case joins shard 1: {made:?}");
+    };
+    let listing = |lines: &[&str]| format!("{}\n", lines.join("\n"));
+    assert_eq!(listing(&lines), live);
+    let (last, at) = (lines[lines.len() - 1], lines.len() / 2);
+    let mut moved: Vec<&str> = lines.iter().copied().filter(|name| *name != made).collect();
+    moved.push(made);
+    assert_eq!(
+        recorded_listing(&listing(&moved), 1),
+        Err(format!(
+            "the listing holds {made} behind {last}, out of name order"
+        ))
+    );
+    let mut swapped = lines.clone();
+    swapped.swap(at, at + 1);
+    let (ahead, name) = (lines[at + 1], lines[at]);
+    assert_eq!(
+        recorded_listing(&listing(&swapped), 1),
+        Err(format!(
+            "the listing holds {name} behind {ahead}, out of name order"
+        ))
+    );
+    let returns = recorded_listing(&live.replace('\n', "\r\n"), 1);
+    let lacked = returns.expect_err("a listing of other line ends is refused");
+    assert!(
+        lacked.starts_with("the listing lacks the listed line "),
+        "{lacked}"
+    );
+    assert_eq!(
+        recorded_listing(live.trim_end_matches('\n'), 1),
+        Err("the listing ends in no line feed".into())
+    );
+    let join = "a_join_under_a_github_run_credits_every_case";
+    let joined = document
+        .rows
+        .iter()
+        .find(|row| row.word == "judge" && row.name == join);
+    let manifest = joined.and_then(|row| row.written.get("evidence/quint-shards.json"));
+    let Some(Held::Text(manifest)) = manifest else {
+        panic!("the document holds the join's manifest");
+    };
+    for (count, logs) in tally(&fixture) {
+        let entry = format!("\"case_logs_sha256\": \"{logs}\",\n    \"cases\": {count},");
+        assert!(manifest.contains(&entry), "{entry}");
+    }
+    fixture.cases[0].shard = 1 - fixture.cases[0].shard;
+    let refusal = rostered(&fixture).expect_err("another shard is refused");
+    assert!(
+        refusal.starts_with("the fixture holds (\"typecheck\", "),
+        "{refusal}"
+    );
+    let mut fixture = recorded().fixture;
+    let dropped = fixture.cases.pop().expect("a last case");
+    assert_eq!(
+        rostered(&fixture),
+        Err(format!("the fixture ends ahead of {}", dropped.name))
+    );
+}
+
+#[test]
+fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
+    let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+    let listed = born().cases.iter().map(|case| case.name.as_str());
+    let made = made_cases().iter().map(String::as_str);
+    let beside: Vec<&str> = listed.chain(made).collect();
+    let mut text = whole.clone();
+    for name in &beside {
+        let declared = format!(", \"{name}\"");
+        assert_eq!(text.matches(&declared).count(), 1, "{name}");
+        text = text.replacen(&declared, "", 1);
+        let pin = format!("\n    \"{name}\": {{");
+        let at = text
+            .find(&pin)
+            .unwrap_or_else(|| panic!("{name} has no line"));
+        let end = text[at + 1..].find('\n').expect("the line ends");
+        text.replace_range(at..at + 1 + end, "");
+    }
+    assert_eq!(hexdigest(text.as_bytes()), REGISTRY_SHA256);
+    let Ok(Value::Object(mut registry)) = json::parse_unique(&whole) else {
+        panic!("the registry is no JSON object");
+    };
+    let mut entries = Object::new();
+    for key in ["tests", "cases", "blocked"] {
+        let mut held = registry.remove(key).expect("the registry holds the member");
+        match &mut held {
+            Value::Array(tests) => tests.retain(|name| {
+                let name = text_of(name, "a test").expect("a name");
+                !beside.contains(&name.as_str())
+            }),
+            Value::Object(members) => beside.iter().for_each(|name| {
+                members.remove(name);
+            }),
+            other => panic!("{key} holds {other:?}"),
+        }
+        entries.insert(key, held);
+    }
+    let compact = format!("{}\n", json::text_sorted(&Value::Object(entries)));
+    assert_eq!(hexdigest(compact.as_bytes()), ENTRIES_SHA256);
+}
+
+#[test]
+fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
+    let document = recorded();
+    let frozen = &document.fixture;
+    let added = prepared(frozen).added;
+    let names: Vec<String> = born().cases.iter().map(|case| case.name.clone()).collect();
+    let Some(first) = names.first() else {
+        return;
+    };
+    let held = frozen.cases[0].name.as_str();
+
+    assert_ne!(added.was[0], added.is[0], "shard 0 holds a listed case");
+    let shards = |count: usize, logs: &str| {
+        let mut entry = Object::new();
+        entry.insert("cases", Value::Integer(count.into()));
+        entry.insert("case_logs_sha256", Value::String(logs.into()));
+        let mut shards = Object::new();
+        shards.insert("quint-shard-0-1", Value::Object(entry));
+        shards
+    };
+    let (was, is) = (&added.was[0], &added.is[0]);
+    for (count, logs) in [(was.0, was.1.as_str()), (is.0 + 1, &is.1), (is.0, "0")] {
+        let refusal = moved(&mut shards(count, logs), &added.is, &added.was)
+            .expect_err("another tally than the enlarged one is refused");
+        let of = "quint-shard-0-1 holds ";
+        assert!(
+            refusal.starts_with(of) && refusal.contains(", and its evidence "),
+            "{refusal}"
+        );
+    }
+    let mut whole = shards(is.0, &is.1);
+    assert_eq!(moved(&mut whole, &added.is, &added.was), Ok(()));
+    assert_eq!(whole, shards(was.0, &was.1));
+
+    let cases = |listed: &[String]| {
+        let mut cases = Object::new();
+        cases.insert(held, Value::Null);
+        for name in listed {
+            cases.insert(name.as_str(), Value::Null);
+        }
+        cases
+    };
+    let refusal = kept(&mut cases(&names[1..]), &added)
+        .expect_err("a credited set without one listed case is refused");
+    assert!(
+        refusal.starts_with("the cases beside the fixture's are "),
+        "{refusal}"
+    );
+    let mut whole = cases(&names);
+    assert_eq!(kept(&mut whole, &added), Ok(names.len()));
+    assert_eq!(whole, cases(&[]));
+
+    let plain: fn(&str) -> String = str::to_owned;
+    let pin: fn(&str) -> String = |name| format!("    \"{name}\": {{\"distinct\": 1}}");
+    for (mark, line) in [("\n", plain), (",\n", pin)] {
+        let gone: Vec<String> = names.iter().map(|name| line(name)).collect();
+        let recorded = frozen.cases[..3].iter().map(|case| line(&case.name));
+        let recorded: Vec<String> = recorded.collect();
+        let (head, tail) = recorded.split_at(1);
+        let listing = |parts: &[&[String]]| format!("{}\n", parts.concat().join(mark));
+        assert_eq!(
+            without(&listing(&[head, &gone, tail]), mark, &gone),
+            Ok(listing(&[&recorded]))
+        );
+        assert_eq!(
+            without(&listing(&[head, &gone[1..], tail]), mark, &gone),
+            Err(format!("the listing lacks the listed line {}", gone[0]))
+        );
+        let (twice, rest) = ([&gone[..1], &gone[..1]].concat(), &gone[1..]);
+        let short = &rest[..rest.len().saturating_sub(1)];
+        assert_eq!(
+            without(&listing(&[head, &twice, short, tail]), mark, &gone),
+            Err(format!("the listing repeats the listed line {}", gone[0]))
+        );
+    }
+
+    assert_eq!(
+        settled_text("{ \"credited\": false }\n", "stdout", false, &added),
+        Err("stdout parses to a document the tool's writers write otherwise".into())
+    );
+    let written = "{\"credited\": false}\n";
+    assert_eq!(
+        settled_text(written, "stdout", false, &added),
+        Ok(written.to_owned())
+    );
+
+    let row = document.rows.iter().find(|row| row.word == "judge");
+    let row = row.expect("the document holds a row of judge");
+    let scratch = Path::new("/scratch").join(format!("row-{first}"));
+    let form = |raw: &str| recorded_form(row, "stderr", false, raw, &added, &scratch, &[]);
+    let named = format!("{first} failed\n");
+    let fault = format!("stderr names the listed case {first}");
+    assert_eq!(form(&named), (named.clone(), Some(fault)));
+    let recorded = format!("{held} failed\n");
+    assert_eq!(form(&recorded), (recorded.clone(), None));
+    // The path of this row's directory holds a listed case's name, and its token holds none.
+    let within = format!("{}/evidence is no directory\n", scratch.display());
+    let held_as = "<scratch>/evidence is no directory\n".to_owned();
+    assert_eq!(form(&within), (held_as, None));
+
+    let receipt = |listed: &[String], executions: usize| {
+        let executed = [held].into_iter().chain(listed.iter().map(String::as_str));
+        let executed = executed.map(|name| Value::String(name.into()));
+        let mut receipt = Object::new();
+        receipt.insert("executed", Value::Array(executed.collect()));
+        receipt.insert("executions", Value::Integer(executions.into()));
+        receipt
+    };
+    for executions in [0, names.len() - 1] {
+        assert_eq!(
+            settled_in(&mut receipt(&names, executions), &added),
+            Err(format!(
+                "the receipt's executions {executions} is below the {} listed cases removed",
+                names.len()
+            ))
+        );
+    }
+    let mut whole = receipt(&names, names.len() + 1);
+    assert_eq!(settled_in(&mut whole, &added), Ok(()));
+    assert_eq!(whole, receipt(&[], 1));
+}
+
+/// `names`, a sorted list, with the names of `front` moved behind its first name, which sorts ahead of
+/// them: the name that follows them then stands out of name order.
+fn at_front<'a>(names: &[&'a str], front: &[&'a str]) -> Vec<&'a str> {
+    assert!(names[0] < front[0] && !front.contains(&names[1]));
+    let rest = names[1..].iter().filter(|name| !front.contains(name));
+    let moved = [&names[..1], front].concat().into_iter();
+    moved.chain(rest.copied()).collect()
+}
+
+/// A row's `first` counts recorded cases in name order. Each listed case of the checkout sorts behind
+/// every cutoff of the document's rows. A listed case whose name sorts ahead of a cutoff, or is the
+/// cutoff's own, is refused with that cutoff, in a selection of every case and of one shard; one that
+/// sorts behind it, one of the other shard and a `first` of zero are not.
+#[test]
+fn a_listed_case_that_sorts_at_or_ahead_of_a_row_s_cutoff_is_refused() {
+    let document = recorded();
+    let frozen = &document.fixture;
+    for (row, files) in &document.files {
+        assert_eq!(behind_cutoffs(files, frozen, born()), Ok(()), "{row}");
+    }
+    let stated = |entry: &&Value| match entry {
+        Value::Object(entry) => entry
+            .get("first")
+            .is_some_and(|first| json::line(first) != "0"),
+        _ => false,
+    };
+    let cutoffs = document.files.values().flatten().filter(stated).count();
+    assert_eq!(cutoffs, 4);
+
+    let planted = |name: &str, shard: usize| {
+        let mut case = born().cases[0].clone();
+        (case.name, case.shard) = (name.to_owned(), shard);
+        Fixture {
+            cases: vec![case],
+            ..born().clone()
+        }
+    };
+    let files = |select: Value, first: usize| {
+        let mut entry = Object::new();
+        entry.insert("kind", Value::String("cases".into()));
+        entry.insert("select", select);
+        entry.insert("first", Value::Integer(first.into()));
+        [Value::Object(entry)]
+    };
+    let refused = |case: &str, cutoff: &str, first: usize| {
+        Err(format!(
+            "the listed case {case} sorts at or ahead of {cutoff}, the last of the first {first} \
+             recorded cases that a row makes"
+        ))
+    };
+    let sorted = |shard: Option<usize>| {
+        let own = frozen
+            .cases
+            .iter()
+            .filter(|case| shard.is_none_or(|shard| case.shard == shard));
+        let mut names: Vec<&str> = own.map(|case| &*case.name).collect();
+        names.sort_unstable();
+        names
+    };
+    let every = || Value::String("all".into());
+    let cutoff = sorted(None)[2];
+    let ahead = planted("a-case-ahead", 0);
+    assert!("a-case-ahead" < cutoff);
+    assert_eq!(
+        behind_cutoffs(&files(every(), 3), frozen, &ahead),
+        refused("a-case-ahead", cutoff, 3)
+    );
+    assert_eq!(
+        behind_cutoffs(&files(every(), 3), frozen, &planted(cutoff, 1)),
+        refused(cutoff, cutoff, 3)
+    );
+    let behind = planted(&format!("{cutoff}-behind"), 0);
+    assert_eq!(behind_cutoffs(&files(every(), 3), frozen, &behind), Ok(()));
+    assert_eq!(behind_cutoffs(&files(every(), 0), frozen, &ahead), Ok(()));
+    let first = sorted(Some(0))[0];
+    let shard = || Value::Integer(0usize.into());
+    assert_eq!(
+        behind_cutoffs(&files(shard(), 1), frozen, &ahead),
+        refused("a-case-ahead", first, 1)
+    );
+    let other = planted("a-case-ahead", 1);
+    assert_eq!(behind_cutoffs(&files(shard(), 1), frozen, &other), Ok(()));
+}
+
+/// The take-out holds a made case to the two names beside it, and the mapping removes a listed name
+/// wherever it stands. A made case that stands out of its place together with the listed name behind
+/// it therefore leaves the two removals the text of the ordered output, in the output of `pins` and
+/// in a receipt's executed list, and a listed name that stands first leaves the mapping a shard's
+/// ordered listing. [`in_name_order`] reads each raw output ahead of both and refuses the moved one
+/// by the first name out of order.
+#[test]
+fn an_output_that_holds_a_made_or_a_listed_case_out_of_name_order_is_refused_ahead_of_both_removals()
+ {
+    let document = recorded();
+    let shared = prepared(&document.fixture);
+    let added = &shared.added;
+    let [made] = made_cases() else {
+        panic!("the replay completes one case: {:?}", made_cases());
+    };
+    let made = made.as_str();
+    let mut names: Vec<&str> = shared
+        .fixture
+        .cases
+        .iter()
+        .map(|case| &*case.name)
+        .collect();
+    names.push(made);
+    names.sort_unstable();
+    let listed = |name: &&str| born().made(name).is_some();
+    let beside = names
+        .iter()
+        .copied()
+        .filter(listed)
+        .find(|name| *name > made);
+    let beside = beside.expect("a listed case sorts behind the made one");
+    let out_of_order = |part: &str, ahead: &str, name: &str| {
+        Err(format!(
+            "stdout holds {name} behind {ahead} in {part}, out of name order"
+        ))
+    };
+    let row = |word: &str| {
+        let listing = |row: &&Row| {
+            row.word == word && row.status == 0 && matches!(row.stdout, Held::Digest { .. })
+        };
+        document
+            .rows
+            .iter()
+            .find(listing)
+            .expect("a row of the word that succeeds")
+    };
+
+    let pins = &declared().pins;
+    let entries = |names: &[&str]| {
+        let entry = |name: &&str| {
+            let pin = pins.get(name).expect("the registry pins the case");
+            format!(
+                "    {}: {}",
+                json::line(&Value::String((*name).into())),
+                json::line(pin)
+            )
+        };
+        format!(
+            "{}\n",
+            names.iter().map(entry).collect::<Vec<_>>().join(",\n")
+        )
+    };
+    let pins_row = row("pins");
+    let completed_pins = completed(&shared.fixture, pins_row, &document);
+    let mapped = |raw: &str| {
+        historical(
+            pins_row,
+            "stdout",
+            true,
+            &completed_pins.taken_out(raw),
+            added,
+        )
+    };
+    let moved = at_front(&names, &[made, beside]);
+    let (ordered, moved) = (entries(&names), entries(&moved));
+    assert_eq!(in_name_order(pins_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered output maps");
+    assert!(!recorded.contains(made) && !recorded.contains(beside));
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(pins_row, "stdout", true, &moved),
+        out_of_order("the output of pins", beside, names[1])
+    );
+
+    let receipt = |names: &[&str]| {
+        let executed = names.iter().map(|name| Value::String((*name).into()));
+        let mut receipt = Object::new();
+        receipt.insert("executed", Value::Array(executed.collect()));
+        receipt.insert("executions", Value::Integer(names.len().into()));
+        format!("{}\n", json::line_sorted(&Value::Object(receipt)))
+    };
+    let judge_row = row("judge");
+    let completed_judge = completed(&shared.fixture, judge_row, &document);
+    let mapped = |raw: &str| {
+        historical(
+            judge_row,
+            "stdout",
+            true,
+            &completed_judge.taken_out(raw),
+            added,
+        )
+    };
+    let moved = at_front(&names, &[made, beside]);
+    let (ordered, moved) = (receipt(&names), receipt(&moved));
+    assert_eq!(in_name_order(judge_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered receipt maps");
+    assert!(!recorded.contains(made) && !recorded.contains(beside));
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(judge_row, "stdout", true, &moved),
+        out_of_order("an executed list", beside, names[1])
+    );
+
+    let shard_row = row("shard");
+    assert_eq!(shard_row.arguments.last().map(String::as_str), Some("0"));
+    let own: Vec<&str> = (shared.fixture.cases.iter())
+        .filter(|case| case.shard == 0)
+        .map(|case| &*case.name)
+        .collect();
+    let mut own = own;
+    own.sort_unstable();
+    let first = own.iter().copied().find(listed);
+    let first = first.expect("shard 0 holds a listed case");
+    let lines = |names: &[&str]| format!("{}\n", names.join("\n"));
+    let mapped = |raw: &str| historical(shard_row, "stdout", true, raw, added);
+    let moved = at_front(&own, &[first]);
+    let (ordered, moved) = (lines(&own), lines(&moved));
+    assert_eq!(in_name_order(shard_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered listing maps");
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(shard_row, "stdout", true, &moved),
+        out_of_order("the shard's listing", first, own[1])
+    );
+}
+
 #[test]
 fn each_retired_row_stands_in_the_document() {
     let document = recorded();
@@ -2238,6 +4367,18 @@ fn each_retired_row_stands_in_the_document() {
     assert_eq!(words(RETIRED[4]), ["judge"]);
 }
 
+/// No row that left with the registry's cases stands in the document, under any word, and no files of one.
+#[test]
+fn no_moved_row_stands_in_the_document() {
+    let document = recorded();
+    for name in MOVED {
+        let held = document.rows.iter().filter(|row| row.name == name);
+        assert_eq!(held.count(), 0, "{name}");
+        assert!(!document.files.contains_key(name), "{name}");
+    }
+    assert!(document.rows.iter().all(|row| row.word != "outcomes"));
+}
+
 /// The control removes one refusing row from the document: the replay of its word then fails
 /// ahead of every start, on the count of the word's rows.
 #[test]
@@ -2246,7 +4387,7 @@ fn a_document_without_one_of_its_refusing_rows_fails_the_replay() {
     let rows = document.rows.len();
     document
         .rows
-        .retain(|row| !(row.word == "judge" && row.name == "a_missing_case_is_a_tool_failure"));
+        .retain(|row| !(row.word == "judge" && row.name == "a_missing_identity_is_a_tool_failure"));
     assert_eq!(document.rows.len(), rows - 1, "the document holds the row");
     let refusal = replayed(&document, "judge", &|_| true).expect_err("a missing row is refused");
     assert!(refusal.starts_with("the document holds "), "{refusal}");
@@ -2331,11 +4472,14 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
         let f = case.fields();
         let Some(trace) = &f.trace else { continue };
         let declared: usize = trace.to_string().parse().expect("a trace length counts");
-        let at = fixture
-            .cases
-            .iter()
-            .position(|made| made.name == f.name)
-            .expect("the fixture holds the twin");
+        let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
+            assert!(
+                born().made(&f.name).is_some(),
+                "the fixture holds {}",
+                f.name
+            );
+            continue;
+        };
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
         let held = log.lines().filter(|l| header.is_match(l)).count();
@@ -2409,6 +4553,7 @@ fn at_frozen_evidence(
     row: &Row,
     frozen: &Fixture,
     document: &Document,
+    prepared: &Prepared,
     moved: &[(String, usize, usize)],
 ) -> Given {
     let logs: Vec<(String, String)> = (0..2)
@@ -2425,7 +4570,7 @@ fn at_frozen_evidence(
             *text = text.replace(frozen.as_str(), lengthened);
         }
     }
-    let mut given = started(&declared, document);
+    let mut given = started(&declared, document, prepared);
     let frozen_form = |text: &str| {
         let mut text = at_frozen_length(text, moved);
         for (frozen, lengthened) in &logs {
@@ -2487,13 +4632,14 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                         .expect("the document holds the row")
                 })
                 .collect();
+            let shared = prepared(&document.fixture);
             let next = AtomicUsize::new(0);
             let work = || {
                 let mut found = Vec::new();
                 while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
                     found.extend(differences(
                         row,
-                        &at_frozen_evidence(row, &frozen.fixture, &document, &moved),
+                        &at_frozen_evidence(row, &frozen.fixture, &document, &shared, &moved),
                     ));
                 }
                 found
@@ -2512,6 +4658,45 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                 "{} differences:\n{}",
                 found.len(),
                 found.join("\n")
+            );
+        },
+    );
+}
+
+#[test]
+fn the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join() {
+    apart(
+        stringify!(the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join),
+        || {
+            let frozen = recorded();
+            let (document, moved) = at_declared_length(&frozen);
+            let shared = prepared(&document.fixture);
+            let join = "a_join_under_a_github_run_credits_every_case";
+            let named = |row: &&Row| row.word == "judge" && row.name == join;
+            let row = frozen.rows.iter().find(named);
+            let row = row.expect("the document holds the row");
+            let path = "evidence/quint-shards.json";
+            let Some(Held::Text(recorded)) = row.written.get(path) else {
+                panic!("the document holds the join's manifest as a text");
+            };
+            let (was, is) = (&shared.added.was[1], &shared.added.is[1]);
+            let completed = completed(&shared.fixture, row, &document);
+            let joined = |[given, _]: &&[(String, usize); 2]| (given.1, &given.0) == (is.0, &is.1);
+            let whole = completed.shards.iter().find(joined);
+            let [_, whole] = whole.expect("a made case joins shard 1 of the enlarged fixture");
+            assert!(was.0 < is.0 && is.0 < whole.1, "{was:?}, {is:?}, {whole:?}");
+            let digests = BTreeSet::from([&was.1, &is.1, &whole.0]);
+            assert_eq!(digests.len(), 3, "{was:?}, {is:?}, {whole:?}");
+            let entry = format!(
+                "\"case_logs_sha256\": \"{}\",\n    \"cases\": {},",
+                shard_logs(&frozen.fixture, 1),
+                was.0
+            );
+            assert!(recorded.contains(&entry), "{entry}");
+            let given = at_frozen_evidence(row, &frozen.fixture, &document, &shared, &moved);
+            assert_eq!(
+                (given.other.as_slice(), given.written.get(path)),
+                (&[][..], Some(recorded))
             );
         },
     );

@@ -1,18 +1,34 @@
 //! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+//!
+//! Each job starts Quint in its trace directory. On Linux,
+//! `quint::run_with_limit` and `quint::run` use the same `PATH` search for a bare `--quint` name.
+//! The pool resolves a `--quint` value that holds a `/` once, against the writer's working
+//! directory.
+//!
+//! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
+//! own.
+//!
+//! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
+//! record once, behind its check of the staged traces and ahead of its first install. A signal
+//! recorded by that read publishes nothing, and the writer exits with 128 plus the signal's
+//! number. A run that passed that read publishes every trace or fails by its own error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
 use super::args::{PooledOptions, parse_pooled};
+use super::quint::Failure;
 use super::write::{self, Model, Trace, at, close};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths;
@@ -44,6 +60,15 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
+/// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch and
+/// the code `write::options` gives a refused option list. A failure of the install loop of
+/// [`publish`] exits 1. Every other failure exits with 128 plus the number of a signal the
+/// handlers have recorded by then, and 1 where they recorded none. A report that cannot be
+/// written to standard error turns the code into 120.
+///
+/// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
+/// `process::install_handlers` for the whole process and leaves them installed at its return,
+/// with the signal they recorded. A process calls it once, as each writer's tool does.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
@@ -59,10 +84,54 @@ pub fn write_pooled(
         Ok(options) => options,
         Err(code) => return code,
     };
+    if let Err(error) = record_signals(opts.limit) {
+        return write::fail(model.tool, &format!("the signal handlers: {error}"), 1);
+    }
     match generate(pool, top, &opts, build, validate) {
         Ok(()) => 0,
-        Err(error) => write::fail(model.tool, &error, 1),
+        Err(fault) => {
+            let code = if fault.committed {
+                1
+            } else {
+                signal_code().unwrap_or(1)
+            };
+            write::fail(model.tool, &fault.text, code)
+        }
     }
+}
+
+/// A failed run of a pooled writer. `committed` marks a failure of the install loop of
+/// [`publish`], which runs after `recorded` has returned `None` there. The writer exits 1 for a
+/// committed failure and with 128 plus a recorded signal for every other failure.
+#[derive(Debug, PartialEq, Eq)]
+struct Fault {
+    committed: bool,
+    text: String,
+}
+
+impl From<String> for Fault {
+    fn from(text: String) -> Self {
+        Self {
+            committed: false,
+            text,
+        }
+    }
+}
+
+/// On Linux, each job with a `limit` leads its own process group, and a signal sent to the
+/// writer's process group targets that group's members.
+fn record_signals(limit: Option<Duration>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if limit.is_some() {
+        return crate::process::install_handlers();
+    }
+    let _ = limit;
+    Ok(())
+}
+
+fn signal_code() -> Option<u8> {
+    let signal = u8::try_from(super::quint::recorded()?).ok()?;
+    signal.checked_add(128)
 }
 
 fn empty(path: &Path, resolved: bool) -> Result<(), String> {
@@ -90,50 +159,15 @@ fn output(policy: OutputPolicy, path: &Path) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
+/// The pool resolves a `quint` that holds a `/` against the writer's working directory before
+/// starting jobs.
+fn program(quint: &OsStr) -> Result<OsString, String> {
     if quint.as_bytes().contains(&b'/') {
-        return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
+        return paths::resolve(Path::new(quint))
+            .map(PathBuf::into_os_string)
+            .map_err(at(Path::new(quint)));
     }
-    let missing = || {
-        format!(
-            "{}: no executable of that name on PATH",
-            Path::new(quint).display()
-        )
-    };
-    if path.is_some_and(OsStr::is_empty) {
-        return Err(missing());
-    }
-    #[cfg(target_os = "linux")]
-    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Skipped)
-        .map_err(at(Path::new(quint)))?
-        .into_iter()
-        .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));
-    #[cfg(not(target_os = "linux"))]
-    let path = path.unwrap_or_else(|| OsStr::new("/bin:/usr/bin"));
-    #[cfg(not(target_os = "linux"))]
-    let candidates = std::env::split_paths(path).map(|entry| entry.join(quint));
-    let found = if quint.is_empty() {
-        None
-    } else {
-        candidates.into_iter().find(|p| paths::executable(p))
-    };
-    let found = found.ok_or_else(missing)?;
-    let absolute = std::path::absolute(&found).map_err(at(&found))?;
-    if absolute
-        .components()
-        .any(|part| part == std::path::Component::ParentDir)
-    {
-        let parent = absolute.parent().expect("a PATH hit has a parent");
-        let leaf = absolute
-            .file_name()
-            .expect("an executable PATH hit names a file");
-        return fs::canonicalize(parent)
-            .map(|directory| directory.join(leaf))
-            .map_err(at(parent));
-    }
-    Ok(PathBuf::from(OsString::from_vec(paths::normalize(
-        absolute.as_os_str().as_bytes(),
-    ))))
+    Ok(quint.to_owned())
 }
 
 fn generate(
@@ -142,12 +176,27 @@ fn generate(
     options: &PooledOptions,
     build: impl FnOnce() -> Result<Vec<Trace>, String>,
     validate: Validate,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
+    let recorded = &super::quint::recorded;
+    let (out, traces, staged) = staged(pool, top, options, build, validate, recorded)?;
+    publish(pool.output, &out, &traces, staged, recorded)
+}
+
+/// On success, `staged` returns the output directory with the traces and their staged files,
+/// paired by declaration order.
+fn staged(
+    pool: &Pooled<'_>,
+    top: &Path,
+    options: &PooledOptions,
+    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    validate: Validate,
+    recorded: &(dyn Fn() -> Option<i32> + Sync),
+) -> Result<(PathBuf, Vec<Trace>, Vec<Staged>), String> {
     let out = output(pool.output, Path::new(&options.paths.output))?;
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
         empty(&out, true)?;
     }
-    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
+    let quint = program(&options.paths.quint)?;
     let traces = build()?;
     if traces.is_empty() {
         return Err("the writer declares no traces".into());
@@ -186,6 +235,7 @@ fn generate(
         text,
         digest: crate::python::hexdigest(&bytes),
         validate,
+        recorded,
     };
     DirBuilder::new()
         .recursive(true)
@@ -193,7 +243,7 @@ fn generate(
         .create(&out)
         .map_err(at(&out))?;
     let staged = scheduled(&traces, options.jobs, |trace| job.one(trace))?;
-    publish(pool.output, &out, &traces, staged)
+    Ok((out, traces, staged))
 }
 
 struct Queue<'a, T> {
@@ -305,11 +355,14 @@ fn leaf(trace: &Trace) -> String {
 struct Job<'a> {
     pool: &'a Pooled<'a>,
     out: &'a Path,
-    quint: &'a Path,
+    quint: &'a OsStr,
     limit: Option<Duration>,
     text: &'a str,
     digest: String,
     validate: Validate,
+    /// The read of the writer's signal record. `one` calls it at its entry and again ahead of the
+    /// job's start, so a signal recorded while the job prepares its directory starts no Quint.
+    recorded: &'a (dyn Fn() -> Option<i32> + Sync),
 }
 
 struct Staged {
@@ -327,6 +380,11 @@ impl Drop for Staged {
 
 impl Job<'_> {
     fn one(&self, trace: &Trace) -> Result<Staged, String> {
+        let unsignalled = || match (self.recorded)() {
+            Some(signal) => Err(format!("{}: the writer took signal {signal}", trace.name())),
+            None => Ok(()),
+        };
+        unsignalled()?;
         let model = self.pool.model;
         let directory = self.out.join(trace.name());
         DirBuilder::new()
@@ -340,14 +398,9 @@ impl Job<'_> {
         };
         let raw = Path::new("quint.itf.json");
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
-        super::quint::run_with_limit(
-            self.quint.as_os_str(),
-            &argv,
-            &directory,
-            Stdio::null,
-            self.limit,
-        )
-        .map_err(|error| format!("{}: {error}", trace.name()))?;
+        unsignalled()?;
+        started(self.quint, &argv, &directory, Stdio::null, self.limit)
+            .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
         let Some(Value::Array(states)) = data.get("states") else {
@@ -381,6 +434,198 @@ impl Job<'_> {
             path: Some(path),
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn permit() -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // SAFETY: `eventfd` takes two integers and touches no memory of the caller.
+    let made = unsafe { libc::eventfd(1, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if made < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `eventfd` returned an open descriptor that this value alone owns.
+    let made = unsafe { OwnedFd::from_raw_fd(made) };
+    if made.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(made);
+    }
+    // A child's stream settings replace its descriptors 0 to 2 ahead of its hooks, so the hook
+    // reads the permit through a copy above them. The copy shares the count and the
+    // nonblocking mode of `made`, which closes at this return.
+    // SAFETY: `F_DUPFD_CLOEXEC` uses only the open descriptor of `made` and its integer minimum.
+    let copy = unsafe {
+        libc::fcntl(
+            made.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            libc::STDERR_FILENO + 1,
+        )
+    };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` returned a new descriptor that this value alone owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
+#[cfg(target_os = "linux")]
+fn took(permit: std::os::fd::BorrowedFd<'_>) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let mut count = [0_u8; size_of::<u64>()];
+    // SAFETY: `read` writes at most `count.len()` bytes into `count`, which lives through the
+    // call.
+    let read = unsafe { libc::read(permit.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+    usize::try_from(read) == Ok(count.len()) && u64::from_ne_bytes(count) == 1
+}
+
+#[cfg(target_os = "linux")]
+struct Cut<'a> {
+    permit: std::os::fd::BorrowedFd<'a>,
+    limit: Duration,
+    recorded: &'a dyn Fn() -> Option<i32>,
+    clock: &'a dyn Fn() -> std::time::Instant,
+    began: std::cell::OnceCell<std::time::Instant>,
+    cause: std::cell::Cell<Option<super::quint::Cause>>,
+    refused: std::cell::Cell<bool>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Cut<'a> {
+    const AT_LIMIT: i32 = 0;
+
+    fn new(
+        permit: std::os::fd::BorrowedFd<'a>,
+        limit: Duration,
+        recorded: &'a dyn Fn() -> Option<i32>,
+        clock: &'a dyn Fn() -> std::time::Instant,
+    ) -> Self {
+        Self {
+            permit,
+            limit,
+            recorded,
+            clock,
+            began: std::cell::OnceCell::new(),
+            cause: std::cell::Cell::new(None),
+            refused: std::cell::Cell::new(false),
+        }
+    }
+
+    fn read(&self) -> Option<i32> {
+        use super::quint::Cause;
+
+        let cause = match ((self.recorded)(), self.cause.get()) {
+            (Some(signal), _) => Cause::Signal(signal),
+            (None, Some(cause)) => cause,
+            (None, None) => {
+                let now = (self.clock)();
+                let began = *self.began.get_or_init(|| now);
+                if now.saturating_duration_since(began) < self.limit {
+                    return None;
+                }
+                Cause::Start(self.limit)
+            }
+        };
+        if self.cause.replace(Some(cause)).is_none() {
+            self.refused.set(took(self.permit));
+        }
+        Some(match cause {
+            Cause::Signal(signal) => signal,
+            Cause::Start(_) | Cause::Limit(_) => Self::AT_LIMIT,
+        })
+    }
+
+    fn reported(&self, failure: Failure) -> Failure {
+        let Some(cause) = self.cause.get() else {
+            return failure;
+        };
+        let refused = self.refused.get();
+        let refusal = || {
+            let text =
+                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
+            Err(io::Error::new(io::ErrorKind::TimedOut, text))
+        };
+        let end = match failure {
+            Failure::Start(error) if refused && error.raw_os_error() == Some(libc::ECANCELED) => {
+                refusal()
+            }
+            Failure::Group {
+                end: Err(error), ..
+            } if refused && error.kind() == io::ErrorKind::TimedOut => refusal(),
+            Failure::Group { end, .. } => end,
+            failure => return failure,
+        };
+        Failure::Group { cause, end }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn limited(
+    program: &OsStr,
+    set: impl Fn(&mut Command) + Send + 'static,
+    limit: Duration,
+    recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Failure> {
+    limited_with(program, set, limit, recorded, &std::time::Instant::now)
+}
+
+#[cfg(target_os = "linux")]
+fn limited_with(
+    program: &OsStr,
+    set: impl Fn(&mut Command) + Send + 'static,
+    limit: Duration,
+    recorded: &dyn Fn() -> Option<i32>,
+    clock: &dyn Fn() -> std::time::Instant,
+) -> Result<(), Failure> {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::Arc;
+
+    let permit = Arc::new(permit().map_err(Failure::Start)?);
+    let granted = Arc::clone(&permit);
+    let permitted = move |command: &mut Command| {
+        let permit = Arc::clone(&granted);
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read` alone,
+        // which is async-signal-safe. It allocates nothing and its error holds a raw code alone.
+        unsafe {
+            command.pre_exec(move || {
+                if took(permit.as_fd()) {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        set(command);
+    };
+    let cut = Cut::new(permit.as_fd(), limit, recorded, clock);
+    match super::quint::launched(program, permitted, Duration::MAX, &|| cut.read()) {
+        Ok(mut job) => {
+            super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
+        }
+        Err(failure) => Err(cut.reported(failure)),
+    }
+}
+
+pub(super) fn started(
+    quint: &OsStr,
+    argv: &[OsString],
+    directory: &Path,
+    stdout_factory: impl Fn() -> Stdio + Send + 'static,
+    limit: Option<Duration>,
+) -> Result<(), Failure> {
+    #[cfg(target_os = "linux")]
+    if let Some(limit) = limit {
+        let (argv, directory) = (argv.to_vec(), directory.to_path_buf());
+        let set = move |command: &mut Command| {
+            command
+                .args(&argv)
+                .current_dir(&directory)
+                .stdout(stdout_factory());
+        };
+        return limited(quint, set, limit, &super::quint::recorded);
+    }
+    super::quint::run_with_limit(quint, argv, directory, stdout_factory, limit)
 }
 
 /// `admitted` counts the trailing line feed toward `FIXTURE_LIMIT`.
@@ -530,37 +775,55 @@ pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace)
     }
 }
 
+/// `publish` checks that the staged traces hold distinct states, then calls `recorded` once,
+/// then installs every trace. A signal that `recorded` returns publishes nothing and drops the
+/// stages. Once `recorded` has returned `None`, the install loop runs to its end whatever signal
+/// follows, so a batch is published whole or fails on its own error.
+///
+/// # Errors
+///
+/// Only install-loop errors set `committed` in the [`Fault`].
 fn publish(
     policy: OutputPolicy,
     output: &Path,
     traces: &[Trace],
     staged: Vec<Staged>,
-) -> Result<(), String> {
+    recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Fault> {
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {
-            return Err(format!(
-                "{}: its states equal those of {earlier}",
-                trace.name()
-            ));
+            return Err(format!("{}: its states equal those of {earlier}", trace.name()).into());
         }
     }
+    if let Some(signal) = recorded() {
+        return Err(format!("the writer took signal {signal} ahead of publication").into());
+    }
+    let committed = |text| Fault {
+        committed: true,
+        text,
+    };
     for (at, (trace, mut job)) in traces.iter().zip(staged).enumerate() {
         let path = output.join(leaf(trace));
         let source = job
             .path
             .as_ref()
             .expect("staged path is owned until publication");
-        let publish = |error| format!("{}: publishing after {at} traces: {error}", path.display());
+        let publish = |error| {
+            committed(format!(
+                "{}: publishing after {at} traces: {error}",
+                path.display()
+            ))
+        };
         match policy {
             OutputPolicy::Existing => fs::rename(source, &path).map_err(publish)?,
             OutputPolicy::Empty | OutputPolicy::EmptyResolved => {
                 fs::hard_link(source, &path).map_err(publish)?;
                 fs::remove_file(source).map_err(|error| {
-                    format!(
+                    committed(format!(
                         "{}: published trace {at}, removing the stage: {error}",
                         path.display()
-                    )
+                    ))
                 })?;
             }
         }

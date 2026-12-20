@@ -14,7 +14,7 @@ use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Integer, Object, Text, Value};
 use kestrike_tools::python::repr;
 
-use crate::fis_support::Scratch;
+use crate::fis_support::Folder;
 use crate::fis_support::clock::{Clock, nanoseconds};
 
 fn text(value: &str) -> Text {
@@ -66,7 +66,7 @@ struct Marked {
     events: Vec<String>,
 }
 
-fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize) {
+fn marked(scratch: &Folder, name: &str, arranged: &Arranged) -> (Marked, usize) {
     let directory = scratch.path().join(format!("marks-{name}"));
     fs::create_dir(&directory).expect("the directory is made");
     let log = directory.join("obs");
@@ -224,7 +224,7 @@ const fn arranged(
 /// mark holds `abandoned`. An append reads the clock twice.
 #[test]
 fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
-    let scratch = Scratch::new("marks");
+    let scratch = Folder::new("marks");
     let started = |ordinal: u64| format!("'fault-start' {ordinal} 'EXP1' 'fis' 'p'");
     let ended = |ordinal: u64| format!("'fault-end' {ordinal} 'EXP1' 'fis' 'p'");
     for (name, arrangement, want, readings) in [
@@ -304,7 +304,7 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
 fn a_mark_that_fails_leaves_the_section_as_its_steps_left_it() {
     // The scratch directory's name holds a single quote, so each error's quoted path stands
     // between double quotes.
-    let scratch = Scratch::new("mark's-failing");
+    let scratch = Folder::new("mark's-failing");
     let blocked = |which, prior, window| Arranged {
         blocked: true,
         ..arranged(which, prior, window)
@@ -392,7 +392,7 @@ const LOG: &[&str] = &[
 /// The ordinal of each query's event as Python's `repr` writes it, `None` for no event and `error`
 /// for a refusal, with the count of the clock's readings of an uncontended run.
 fn found(
-    scratch: &Scratch,
+    scratch: &Folder,
     name: &str,
     lines: &[&str],
     queries: &[(&str, i64, &str)],
@@ -411,7 +411,7 @@ fn found(
 
 /// [`found`] with each frontier given as JSON text.
 fn found_json(
-    scratch: &Scratch,
+    scratch: &Folder,
     name: &str,
     lines: &[&str],
     queries: &[(&str, &str, &str)],
@@ -456,7 +456,7 @@ fn found_json(
 /// clock.
 #[test]
 fn an_event_is_the_first_of_its_name_past_the_ordinal_of_the_lane_s_role() {
-    let scratch = Scratch::new("event");
+    let scratch = Folder::new("event");
     let queries = [
         ("timeout", 0, "r"),
         ("timeout", 2, "r"),
@@ -501,7 +501,7 @@ fn an_event_is_the_first_of_its_name_past_the_ordinal_of_the_lane_s_role() {
 /// with the rest of the log and their members are not checked.
 #[test]
 fn an_event_of_another_shape_before_the_one_found_is_refused() {
-    let scratch = Scratch::new("event-refused");
+    let scratch = Folder::new("event-refused");
     let mut listed = vec!["[1]"];
     listed.extend_from_slice(LOG);
     let (got, _) = found(
@@ -540,7 +540,7 @@ fn an_event_of_another_shape_before_the_one_found_is_refused() {
 #[test]
 fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
     for seeded in [false, true] {
-        let scratch = Scratch::new("marks-append");
+        let scratch = Folder::new("marks-append");
         for arm in ["signal", "file", "open", "control"] {
             let directory = scratch.path().join(format!("append-{arm}"));
             fs::create_dir(&directory).expect("the directory is made");
@@ -654,7 +654,7 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
 /// own name stays a link: the start's write refuses it with `ELOOP`, its window recorded.
 #[test]
 fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused() {
-    let scratch = Scratch::new("marks-resolved");
+    let scratch = Folder::new("marks-resolved");
     let real = scratch.path().join("real");
     fs::create_dir(&real).expect("the directory is made");
     let via = scratch.path().join("via");
@@ -714,7 +714,7 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
 /// float, and a string beside a number, or two arrays, are refused at the first comparison.
 #[test]
 fn a_frontier_compares_by_exact_value_or_by_code_point() {
-    let scratch = Scratch::new("event-numbers");
+    let scratch = Folder::new("event-numbers");
     let lines = [
         r#"{"name": "t", "ordinal": NaN, "profile": "p", "role": "r"}"#,
         r#"{"name": "t", "ordinal": Infinity, "profile": "p", "role": "r"}"#,
@@ -779,7 +779,7 @@ fn a_frontier_compares_by_exact_value_or_by_code_point() {
 /// system error naming no file. Each leaves the section without a window.
 #[test]
 fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
-    let scratch = Scratch::new("marks-observer");
+    let scratch = Folder::new("marks-observer");
     let directory = scratch.path().join("held");
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
     let holder = fs::File::create(directory.join("obs/e1.jsonl")).expect("the log is made");
@@ -892,7 +892,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
 fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
     use std::os::unix::ffi::OsStrExt;
 
-    let scratch = Scratch::new("marks-observer-name");
+    let scratch = Folder::new("marks-observer-name");
     let names: [(&str, &[u8], &str); 2] = [("utf8", b"e1", "e1"), ("byte", b"e\xff1", "e\\udcff1")];
     for (label, episode, shown) in names {
         let episode = OsStr::from_bytes(episode);
@@ -1005,7 +1005,7 @@ fn uncontended(clock: &Clock) -> usize {
 
 #[test]
 fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
-    let scratch = Scratch::new("marks-stored");
+    let scratch = Folder::new("marks-stored");
     for signalled in [true, false] {
         let directory = scratch.path().join(format!("stored-{signalled}"));
         fs::create_dir(&directory).expect("the directory is made");
@@ -1049,7 +1049,7 @@ fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
 
 #[test]
 fn a_stored_signal_ends_an_event_s_read_before_the_log_is_read() {
-    let scratch = Scratch::new("event-stored");
+    let scratch = Folder::new("event-stored");
     let directory = scratch.path().join("obs");
     fs::create_dir(&directory).expect("the directory is made");
     fs::write(directory.join("e1.jsonl"), format!("{}\n", LOG[1])).expect("the log is written");

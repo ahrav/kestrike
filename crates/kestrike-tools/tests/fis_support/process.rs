@@ -13,7 +13,7 @@ use regex::Regex;
 use super::lane_shape::{BDF, approved_envelope, mappings_format};
 use super::role::{FAILED, plant};
 use super::role_aws::{get, object, string};
-use super::{Scratch, VOLUME, hardware_manifest, operator, value};
+use super::{Folder, VOLUME, hardware_manifest, operator, value};
 use crate::process_support::report;
 
 pub(crate) const LIMIT: Duration = Duration::from_secs(120);
@@ -350,7 +350,7 @@ fn spawn_with(
 }
 
 pub(crate) struct Fixture {
-    pub(crate) scratch: Scratch,
+    pub(crate) scratch: Folder,
     pub(crate) state: PathBuf,
     pub(crate) starts: PathBuf,
     pub(crate) bin: PathBuf,
@@ -385,7 +385,7 @@ pub(crate) fn mappings_text() -> String {
 
 impl Fixture {
     pub(crate) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = Folder::new(label);
         let state = scratch.path().to_path_buf();
         let starts = state.join("roles");
         let bin = state.join("bin");
