@@ -4,7 +4,9 @@
 //!
 //! The entry of a case in a credited detail line is `<case>: <declared outcome>`: `ok` or
 //! `violation`, and for a case that TLC checks that word, a space and the case's property,
-//! which is the text the catalog holds a control's violation to. The entry is formatted from
+//! which is the text the catalog holds the violation of a control of such a case to. For a
+//! control whose case TLC does not check, the catalog's text is that word, a space and the
+//! case's property, or `None` where it names none, and the entry holds the word alone. The entry is formatted from
 //! the one case that the listing of the command's own image holds under the name, and the arm
 //! reads no file of expected outcomes. That outcome is the one the lane pins for the case
 //! where the live judgment credited the record: a credited judgment is what holds the
@@ -62,7 +64,9 @@
 //!
 //! When a first-shard mismatch ends a join, the receipt omits shard tool provenance, and
 //! `credit` reports `missing-provenance` ahead of the record's case. [`Arm::passed_over`]
-//! returns `true` for that refusal, so the row reports the mismatch.
+//! returns `true` for that refusal, so the row reports the mismatch. Under `--mutant` that
+//! mismatch is a tool failure, as every live mismatch is there: the mutant's verdict stands
+//! behind a credited judgment alone.
 //!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
@@ -330,7 +334,9 @@ impl Arm for Quint {
     }
 
     /// The arm runs no recipe: the Quint lane's run needs the lane's pinned tools, and no row
-    /// is judged by a clean-tree run of it.
+    /// is judged by a clean-tree run of it. The command refuses a row with no stored lane run
+    /// by [`Arm::unstored`], ahead of the scratch copy, so no run of the command reaches this
+    /// method; it refuses in the same words.
     ///
     /// # Errors
     ///
