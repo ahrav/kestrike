@@ -371,8 +371,9 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
-    /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
-    /// under HELD-RESTART-LATCH.
+    /// The final statuses that stand latched under HELD-RESTART-LATCH, one per volume: of a restart held after a
+    /// bump whose reply is unknown, and of a bring-up held on a warm load. The latch of a hold on a `collided` or
+    /// `metadata-failed` load stands with no row of its own in `statuses`.
     latched: Vec<Status>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
@@ -680,7 +681,8 @@ impl Agent {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
         // A latch stands beside a fresh row of its volume only for a hold on a collided or metadata-failed load,
-        // whose final status took no row: the latched entry is then the volume's one entry in the report.
+        // whose final status took no row. The latched entry is then the volume's one entry: the report's codec
+        // refuses a second entry of one volume, so the row's own entry is left out.
         let latched =
             |status: &&Status| self.latched.iter().any(|held| held.volume == status.volume);
         let sealed = || {
@@ -767,8 +769,8 @@ impl Agent {
     }
 
     /// Whether `status` is the final status of a bring-up held on a warm load that ended `collided` or
-    /// `metadata-failed` ([`VolumeEntry::held_unrefused_load`]), which latches and takes no status row
-    /// (HELD-RESTART-LATCH).
+    /// `metadata-failed` ([`VolumeEntry::held_unrefused_load`]), which takes no status row and latches where
+    /// [`Agent::latch`] latches a final held status (HELD-RESTART-LATCH).
     fn unrefused_hold(status: &Status) -> bool {
         Self::final_held(status)
             && status
@@ -1063,7 +1065,8 @@ impl Agent {
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
-    /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
+    /// whose role the records no longer list, and whose volume holds no latch that keeps it, while its receipt is at
+    /// most the grace
     /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
     /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run

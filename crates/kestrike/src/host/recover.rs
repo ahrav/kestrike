@@ -974,8 +974,9 @@ pub fn held_status(
 /// carries the ending's label, the refusal and the cause of an unloadable load and neither for the other two, the
 /// retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a `collided` or `metadata-failed` load with no account, a target at `E = 0`, and a `recovery` that reads
-/// the unknown-bump hold, whose final status [`held_status`] builds.
+/// a read, a `collided` or `metadata-failed` load with no account or beside a refusal or a cause, an `unloadable`
+/// load with no refusal, any other label, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold,
+/// whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the

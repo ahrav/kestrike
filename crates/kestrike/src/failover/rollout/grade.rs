@@ -17,7 +17,8 @@ pub enum Grade {
     Healthy { full: bool },
     /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
     /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
-    /// basic evidence.
+    /// basic evidence, behind the final entry of a hold on a `collided` or `metadata-failed` load, which grades
+    /// [`Grade::Inconclusive`] whatever its account reports.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,

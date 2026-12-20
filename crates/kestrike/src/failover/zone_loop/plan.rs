@@ -605,7 +605,8 @@ thread_local! {
 /// A held entry with a device in it. A held restart's diagnostic entry ([`VolumeEntry::held_restart`]) is none: its
 /// bump is a store write after Report #1 completed, so its fencer holds no device command. The final entry of a
 /// bring-up held on a load that ended `collided` or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]) is none
-/// either: the load's restore refused, and no device command stands behind the hold.
+/// either: the planner reads it as it reads no entry of the held process, where an unloadable hold's final entry
+/// is a device hold.
 pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
     let unheld = withdrawn(entry.withdrawal) == Withdrawn::Records
         || entry.recovery.check == Some(RecoveryCheck::Unheld);

@@ -5094,14 +5094,12 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     }
 }
 
-/// The final entry of a bring-up held on a warm load that ended `ending`, `collided` or `metadata-failed`, for the
-/// volume, shard, tenure and recovery part of `at`: the held load's shape with no refusal, no cause and an account
-/// that names no damage and no omission.
-pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry {
-    let account = Retention {
+/// A retention account that names no damage and `omitted` omitted entries.
+pub(crate) fn account(omitted: u64) -> Retention {
+    Retention {
         first_damage: None,
         installed: 0,
-        omitted: 0,
+        omitted,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -5111,14 +5109,20 @@ pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry 
         suffix_unread: 0,
         slot_superseded: 0,
         slot_withheld: 0,
-    };
+    }
+}
+
+/// The final entry of a bring-up held on a warm load that ended `ending`, `collided` or `metadata-failed`, for the
+/// volume, shard, tenure and recovery part of `at`: the held load's shape with no refusal, no cause and an account
+/// that names no damage and no omission.
+pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry {
     let held = VolumeEntry {
         role: Some(RecordedRole::Owner),
         tenure: at.tenure,
         phase: Some(Phase::Held),
         ended: Some(Ended::Held),
         metadata: Some(ending),
-        retention: Some(account),
+        retention: Some(account(0)),
         recovery: at.recovery,
         served: Some(0),
         ..VolumeEntry::unobserved(at.volume, at.shard)
@@ -5130,8 +5134,8 @@ pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry 
 /// HELD-LOAD for a load that ended with no refusal: metadata `collided` or `metadata-failed` beside no refusal, no
 /// cause and the retention account is a held load's final entry, the codec carries it, and
 /// [`VolumeEntry::held_unrefused_load`] holds for it alone. Neither ending is the shape beside a refusal or with no
-/// account, and the unloadable shape, with an account or without one, is a held load's entry that the second
-/// predicate refuses.
+/// account, no other label and no absent one is the shape with no refusal, and the unloadable shape, with an account
+/// or without one, is a held load's entry that the second predicate refuses.
 #[test]
 fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_and_no_refusal() {
     let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -5139,20 +5143,7 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
     let unloadable = crate::host::agent::tests::held_load_final(&wrote, run)
         .entry
         .expect("the held load's entry");
-    let account = Retention {
-        first_damage: None,
-        installed: 0,
-        omitted: 2,
-        held_units: 0,
-        failed_units: 0,
-        unread_units: 0,
-        suffix_damage: 0,
-        suffix_tails: 0,
-        suffix_dropped: 0,
-        suffix_unread: 0,
-        slot_superseded: 0,
-        slot_withheld: 0,
-    };
+    let account = account(2);
     for accounted in [None, Some(account)] {
         let refused = VolumeEntry {
             retention: accounted,
@@ -5218,6 +5209,20 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 "another phase",
                 VolumeEntry {
                     phase: Some(Phase::Parked),
+                    ..held
+                },
+            ),
+            (
+                "another label",
+                VolumeEntry {
+                    metadata: Some(Metadata::Open),
+                    ..held
+                },
+            ),
+            (
+                "no label",
+                VolumeEntry {
+                    metadata: None,
                     ..held
                 },
             ),

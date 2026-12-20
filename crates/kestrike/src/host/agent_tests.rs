@@ -5082,10 +5082,13 @@ fn a_prober_answers_a_declaration_declared_until_a_healthy_heartbeat_then_gray()
 }
 
 /// The final status [`held_load_status`](super::super::recover::held_load_status) builds for the run `run` of
-/// `record`'s shard whose restart wrote `record` and whose bring-up held on a warm load refused `unreadable` before
-/// its stage.
-pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+/// `record`'s shard whose restart wrote `record` and whose bring-up held on the warm load `load`.
+fn load_final(
+    record: &ShardRecord,
+    run: Run,
+    load: crate::failover::report::RefusedLoad,
+) -> Status {
+    use crate::failover::report::{RecoveryKind, RecoveryStatus};
     let holder = crate::failover::poll::Holder {
         volume: record.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
@@ -5096,13 +5099,6 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
     let exit = Exit::Held {
         recovery: Target::of(record),
     };
-    let load = RefusedLoad {
-        metadata: crate::failover::report::Metadata::Unloadable,
-        refusal: Some(crate::storage::LoadRefusal::Unreadable),
-        cause: None,
-        retention: None,
-        served: 0,
-    };
     super::super::recover::held_load_status(
         (&holder, record.shard, run),
         (&exit, Some(load)),
@@ -5110,6 +5106,18 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
         5,
     )
     .expect("a held load's final status")
+}
+
+/// [`load_final`] for a warm load refused `unreadable` before its stage.
+pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
+    let load = crate::failover::report::RefusedLoad {
+        metadata: crate::failover::report::Metadata::Unloadable,
+        refusal: Some(crate::storage::LoadRefusal::Unreadable),
+        cause: None,
+        retention: None,
+        served: 0,
+    };
+    load_final(record, run, load)
 }
 
 /// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure
@@ -5375,43 +5383,22 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     assert_eq!(built(&unread, Some(load), completed), None);
 }
 
-/// The final status [`held_load_status`](super::super::recover::held_load_status) builds for the run `run` of
-/// `record`'s shard whose restart wrote `record` and whose bring-up held on a warm load that ended `collided` behind
-/// an account that names no damage.
+/// [`load_final`] for a warm load that ended `collided` behind an account that names no damage.
 pub(crate) fn collided_load_final(record: &ShardRecord, run: Run) -> Status {
-    use crate::failover::report::{Metadata, RefusedLoad};
-    let unloadable = held_load_final(record, run);
-    let entry = unloadable.entry.expect("the held load's entry");
-    let shape = crate::failover::report::tests::held_unrefused(&entry, Metadata::Collided);
-    let load = RefusedLoad {
-        metadata: Metadata::Collided,
+    let load = crate::failover::report::RefusedLoad {
+        metadata: crate::failover::report::Metadata::Collided,
         refusal: None,
         cause: None,
-        retention: shape.retention,
+        retention: Some(crate::failover::report::tests::account(0)),
         served: 0,
     };
-    let holder = crate::failover::poll::Holder {
-        volume: record.active,
-        ..crate::failover::takeover::tests::holder_of(host(OWN))
-    };
-    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-    recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
-    recovery.complete();
-    let exit = Exit::Held {
-        recovery: Target::of(record),
-    };
-    super::super::recover::held_load_status(
-        (&holder, record.shard, run),
-        (&exit, Some(load)),
-        recovery,
-        5,
-    )
-    .expect("a collided load's final status")
+    load_final(record, run, load)
 }
 
 /// `held_load_status` builds the final status of a hold on a load that ended `collided` or `metadata-failed` behind
-/// its account: the held load's form, with the ending's own label, no refusal, no cause and the account. It builds
-/// none for either ending with no account, and none for an unloadable ending that carries no refusal.
+/// its account: the held load's form, with the ending's own label, no refusal, no cause and the account the load
+/// decided, here one that names a first damage. It builds none for either ending with no account, and none for an
+/// unloadable ending that carries no refusal.
 #[test]
 fn held_load_status_builds_a_collided_or_metadata_failed_load_s_final_status_behind_its_account() {
     use super::super::recover::held_load_status;
@@ -5428,10 +5415,7 @@ fn held_load_status_builds_a_collided_or_metadata_failed_load_s_final_status_beh
     let held = Exit::Held { recovery: target };
     let built =
         |load| held_load_status((&holder, wrote.shard, run(7)), (&held, load), completed, 5);
-    let account = collided_load_final(&wrote, run(7))
-        .entry
-        .and_then(|entry| entry.retention);
-    assert!(account.is_some(), "the fixture's account");
+    let account = crate::failover::report::alarm_tests::controls::retention_damage().fault;
     for ending in [Metadata::Collided, Metadata::MetadataFailed] {
         let load = RefusedLoad {
             metadata: ending,
@@ -5482,39 +5466,50 @@ fn held_load_status_builds_a_collided_or_metadata_failed_load_s_final_status_beh
 /// agent holds the incarnation's `Starting` status, received at time 0, and takes the final status one report
 /// period later: the status latches and every report seals its entry, the volume's row stays the `Starting` one,
 /// and the host turns unhealthy when that row is one restart grace old, as it does for the same incarnation with no
-/// final status. An unloadable hold's final status takes the row and the host reads unhealthy at once.
+/// final status. An unloadable hold's final status takes the row and the host reads unhealthy at once. An agent
+/// that holds no status of the role, as one that restarted, keeps the role's unreported run open behind the final
+/// status: no row, and unhealthy one grace behind the run's start, as with no status.
 #[test]
 fn a_collided_load_s_final_status_latches_and_leaves_its_volume_s_row_and_the_health_bit() {
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
     let starting = Status::idle(shard, volume, run(7), Phase::Starting);
-    let onset = |last: Option<Status>| {
-        let mut agent = synced(&records, &[starting]);
+    let onset = |kept: &[Status], last: Option<Status>| {
+        let mut agent = synced(&records, kept);
         let statuses: Vec<Status> = last.into_iter().collect();
         let entries = sealed_entries(&mut agent, REPORT_US, &statuses, None);
         let row = row_of(&agent, volume);
         let at = [REPORT_US, RESTART_GRACE_US, RESTART_GRACE_US + 1];
         (entries, row, at.map(|now| agent.healthy(now)))
     };
-    let silent = onset(None);
+    let silent = onset(&[starting], None);
     assert_eq!(
         silent,
         (vec![], Some((run(7), Phase::Starting)), [true, true, false]),
         "no final status: silence one grace behind the Starting status"
     );
     let collided = collided_load_final(&records[0], run(7));
-    let (entries, row, healthy) = onset(Some(collided));
+    let (entries, row, healthy) = onset(&[starting], Some(collided));
     assert_eq!(entries, [collided.entry.unwrap()]);
     assert!(entries[0].held_unrefused_load());
     assert_eq!((row, healthy), (silent.1, silent.2));
     let unloadable = held_load_final(&records[0], run(7));
-    let (entries, row, healthy) = onset(Some(unloadable));
+    let (entries, row, healthy) = onset(&[starting], Some(unloadable));
     assert_eq!(entries, [unloadable.entry.unwrap()]);
     assert_eq!(
         (row, healthy),
         (Some((run(7), Phase::Held)), [false, false, false]),
         "an unloadable hold's final status takes the row"
     );
+    let unreported = onset(&[], None);
+    assert_eq!(
+        unreported,
+        (vec![], None, [true, true, false]),
+        "no status of the role: its unreported run"
+    );
+    let (entries, row, healthy) = onset(&[], Some(collided));
+    assert_eq!(entries, [collided.entry.unwrap()]);
+    assert_eq!((row, healthy), (unreported.1, unreported.2));
 }
 
 /// The latch of a hold on a collided load keeps no row. Behind the `Starting` status and the final status, a lagging
@@ -5570,9 +5565,10 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
     );
 }
 
-/// A report holds one entry a volume. A waiting standby's status carries an entry of its volume, and the final
-/// status of a bring-up held on a collided load latches beside that row, which it does not replace. Each report the
-/// agent seals while the standby's status is fresh holds the final entry alone, and the health bit dates the
+/// A report holds one entry a volume, and the report's codec refuses a second. A waiting standby's status carries an
+/// entry of its volume, and the final status of a bring-up held on a collided load latches beside that row, which
+/// it does not replace. Each report the agent seals while the standby's status is fresh holds the final entry
+/// alone, where sealing the row's entry beside it would leave the turn with no report. The health bit dates the
 /// process from the standby's status: silent one grace behind it.
 #[test]
 fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row() {

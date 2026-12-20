@@ -1467,7 +1467,7 @@ impl VolumeEntry {
         (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
     }
 
-    /// Whether this is the final entry of a bring-up held on a warm load that ended short of its commit (HELD-LOAD):
+    /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
     /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
     /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the

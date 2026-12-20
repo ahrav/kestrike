@@ -1538,9 +1538,10 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
 /// entry it leaves the owner unresolved. Three arms, each as the same scene reads with no such entry:
 ///
 /// - As the owner's entry it gives the survey's row no blocker beside the standby's enrollment, and the gate's view
-///   no owner's hold, where a held owner entry of any other kind gives `DeviceFailureHold`.
+///   no owner's hold, where an unloadable hold's final entry gives `DeviceFailureHold`.
 /// - In a predecessor's report on another attached host, beside a successor that holds its device, it lets the
-///   standby be reserved, as a predecessor with no hold does.
+///   standby be reserved, as a predecessor with no hold does, where an unloadable hold's final entry guards the
+///   reservation.
 /// - As the owner's entry beside a predecessor's device hold it keeps the plan from reserving a standby, with
 ///   `NoCandidate` and `DeviceFailureHold`, as an absent owner entry does.
 #[test]
@@ -1585,12 +1586,30 @@ fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_un
         *owned = held_unrefused(owned, ending);
         assert!(guarded(&unresolved.plan()), "{ending:?}");
     }
+    let unloadable = |entry: &mut VolumeEntry| {
+        *entry = VolumeEntry {
+            metadata: Some(Metadata::Unloadable),
+            load_refusal: Some(crate::storage::LoadRefusal::Unreadable),
+            ..held_unrefused(entry, Metadata::Collided)
+        };
+        assert!(entry.held_load());
+    };
+    let mut owner = Scene::standby_needs(1);
+    owner.shards[0].entries = vec![owner_entry(1, unloadable)];
+    let hold = Some(Blocker::DeviceFailureHold);
+    assert_eq!(state_of(&owner.plan(), 1), (enrolling, hold));
+    assert_eq!(owner_hold(&owner.shards[0]), hold);
+    let mut predecessor = guard_scene(true, true);
+    let former = &mut predecessor.reports.get_mut(&12).unwrap().entries[0];
+    former.tenure = Some((record().generation, ActivatedEpoch::new(2).unwrap()));
+    unloadable(former);
+    assert!(guarded(&predecessor.plan()), "an unloadable hold");
 }
 
 /// A host whose last accepted report holds the final entry of a hold on a collided or metadata-failed load, for the
 /// shard's active volume, is barred from neither a standby's place nor a replacement, as a host with no such entry
 /// is not. Host 12 is the candidate the plan reserves for shard 1, and the owner takes the replacement of its own
-/// shard. A held entry of any other kind in that host's report bars it from each: the reservation and the
+/// shard. A device hold in that host's report bars it from each: the reservation and the
 /// replacement go to another host.
 #[test]
 fn a_host_that_reports_a_held_load_s_entry_with_no_refusal_is_barred_from_no_place() {

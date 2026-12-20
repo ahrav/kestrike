@@ -22,7 +22,7 @@
 //!   that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
 //!   holds the load's ending, the refusal of an `Unloadable` one, the retention account and the read count. A load
-//!   that ended `Collided` or `MetadataFailed` counts as refused here once its stage recorded its account.
+//!   that ended `Collided` or `MetadataFailed` counts as refused here once its account is decided.
 //!   [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
 //!   from [`Unbrought::refused_load`] and the volume's recovery status ([`held_load_status`]). When
