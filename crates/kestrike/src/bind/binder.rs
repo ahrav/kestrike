@@ -78,6 +78,15 @@ pub struct BindRequest<'r> {
     pub others: &'r [PathBuf],
 }
 
+/// The volume and ENI IDs a release command names.
+/// [`Binder::release_named`] requires each field to equal the record's:
+/// the same ID, or `None` in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named<'r> {
+    pub volume: Option<&'r str>,
+    pub eni: Option<&'r str>,
+}
+
 /// Which VFIO postures this host may bind for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VfioPosture {
@@ -127,6 +136,15 @@ pub enum BindError {
     AlreadyBound {
         state_dir: PathBuf,
         requested_volume: Option<String>,
+    },
+    /// The IDs a release named differ from the recorded IDs. The refusal
+    /// follows the record's read under the state directory's lock and
+    /// precedes every device check and driver write; the record stays.
+    /// `volume` and `eni` are the recorded IDs.
+    OtherRecord {
+        state_dir: PathBuf,
+        volume: Option<String>,
+        eni: Option<String>,
     },
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
     Request,
@@ -209,6 +227,25 @@ impl fmt::Display for BindError {
                     write!(f, " of volume {volume:?}")?;
                 }
                 f.write_str(" was not performed")
+            }
+            Self::OtherRecord {
+                state_dir,
+                volume,
+                eni,
+            } => {
+                write!(
+                    f,
+                    "OtherRecord: the mappings record in {state_dir:?} names "
+                )?;
+                match volume {
+                    Some(volume) => write!(f, "volume {volume:?}")?,
+                    None => f.write_str("no volume")?,
+                }
+                match eni {
+                    Some(eni) => write!(f, " and ENI {eni:?}")?,
+                    None => f.write_str(" and no ENI")?,
+                }
+                f.write_str(", not the devices this release named; nothing was released")
             }
             other => write!(f, "{other:?}"),
         }
@@ -1553,10 +1590,49 @@ impl<K: Kernel> Binder<K> {
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
+        let (lock, mappings) = self.recorded()?;
+        self.restore_recorded_under(&lock, &mappings, others)
+    }
+
+    /// Releases as [`release`](Self::release) does when the record names
+    /// exactly the devices of `named`. The comparison and the restore use
+    /// one read of the record under the state directory's lock.
+    ///
+    /// # Errors
+    ///
+    /// `OtherRecord` with the recorded IDs when they differ from `named`,
+    /// before any device check or driver write, with the record kept.
+    /// Every other error is one of [`release`](Self::release).
+    pub fn release_named(&self, others: &[PathBuf], named: Named<'_>) -> Result<(), BindError> {
+        let (lock, mappings) = self.recorded()?;
+        let volume = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
+        let eni = mappings.eni.as_ref().map(|eni| eni.eni.id.as_str());
+        if (Named { volume, eni }) != named {
+            return Err(BindError::OtherRecord {
+                state_dir: self.state_dir.clone(),
+                volume: volume.map(str::to_owned),
+                eni: eni.map(str::to_owned),
+            });
+        }
+        self.restore_recorded_under(&lock, &mappings, others)
+    }
+
+    fn recorded(&self) -> Result<(OwnerLock, Mappings), BindError> {
         let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
+        Ok((lock, mappings))
+    }
+
+    /// `mappings` is the record read under `lock`; the caller holds `lock`
+    /// until this returns.
+    fn restore_recorded_under(
+        &self,
+        lock: &OwnerLock,
+        mappings: &Mappings,
+        others: &[PathBuf],
+    ) -> Result<(), BindError> {
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         mappings
             .check_current(&instance, &boot)
@@ -1600,7 +1676,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &bdfs, others)
+            self.check_unrecorded(lock, &bdfs, others)
         })?;
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
@@ -1622,7 +1698,7 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
-        self.restore_recorded(&mappings, &on_vfio)?;
+        self.restore_recorded(mappings, &on_vfio)?;
         drop(guards);
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.

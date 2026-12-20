@@ -52,10 +52,35 @@ fn release_accepts_other_owners_state_directories() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `--release` accepts `--volume`, `--eni` or both: each request passes
+/// argument validation and stops at a later check with status 1, and the
+/// state directory it names stays absent.
+#[test]
+fn release_accepts_the_devices_it_names() {
+    let dir = scratch("release-named");
+    let state = dir.join("state");
+    let volume: [&OsStr; 2] = ["--volume".as_ref(), "vol-0123456789abcdef0".as_ref()];
+    let eni: [&OsStr; 2] = ["--eni".as_ref(), "eni-0123456789abcdef0".as_ref()];
+    for named in [&volume[..], &eni[..], &[volume, eni].concat()[..]] {
+        let mut args: Vec<&OsStr> = vec!["--release".as_ref(), "--state-dir".as_ref()];
+        args.push(state.as_os_str());
+        args.extend_from_slice(named);
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{named:?}: {stderr}");
+        assert!(
+            !stderr.contains("; give --wc-manifest"),
+            "{named:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{named:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Every invalid request exits 2 with the usage line before the privilege
 /// check, so the isolated state directory it names stays absent and the
 /// process exits ahead of every kernel and metadata step: a bind with a
-/// volume or an ENI but no manifest, a release with a volume, an ENI, a
+/// volume or an ENI but no manifest, a release with a
 /// manifest, `--allow-no-iommu` or a peer, a missing
 /// action, an ENI without peers or peers without an ENI, a missing value
 /// for a path or textual option, an unknown option, a non-UTF-8 option name,
@@ -76,11 +101,6 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             "eni-0123456789abcdef0".as_ref(),
             "--peer".as_ref(),
             "10.0.0.2".as_ref(),
-        ],
-        vec![
-            "--release".as_ref(),
-            "--volume".as_ref(),
-            "vol-0123456789abcdef0".as_ref(),
         ],
         vec![
             "--release".as_ref(),

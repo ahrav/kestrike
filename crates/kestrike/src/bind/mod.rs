@@ -327,6 +327,8 @@ mod reading_order_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
+mod release_named_tests;
+#[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
@@ -391,7 +393,7 @@ pub(crate) use authority::{
     UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
+    BindError, BindRequest, Binder, DeviceState, EniRequest, Named, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};

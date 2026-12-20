@@ -6,13 +6,23 @@
 //! kestrike-bind --wc-manifest <file> [--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]]
 //!     [--eni eni-0123456789abcdef0 --peer <ipv4>...] [--allow-no-iommu] [--state-dir /run/kestrike]
 //!     [--other-state-dir <dir>...]
-//! kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]
+//! kestrike-bind --release [--volume vol-0123456789abcdef0] [--eni eni-0123456789abcdef0]
+//!     [--state-dir /run/kestrike] [--other-state-dir <dir>...]
 //! ```
 //!
 //! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
 //! controller's serial, which a kind whose serial is no volume ID requires;
 //! the bind refuses a statement the controller's model, PCI pair or serial
 //! contradicts and prints the refusal's code with what it read.
+//!
+//! With `--volume`, `--eni` or both, a release requires the mappings record
+//! to name exactly those devices. The tool compares under the state
+//! directory's lock, on the record it then restores from. A record that
+//! names another volume, another ENI, a device the command left out, or no
+//! device where the command named one refuses with `OtherRecord` and the
+//! recorded IDs, before any device check or driver write, and keeps the
+//! record. A release that names no device restores the devices the record
+//! names.
 //!
 //! An owner binds its volume and its ENI; a client binds its ENI alone. Each
 //! `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -413,7 +423,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
+    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, Named, SysfsKernel,
     VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
     prepare_state_dir,
 };
@@ -455,7 +465,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release [--volume <id>] [--eni <id>]; and optionally --state-dir <dir> and --other-state-dir <dir>..."
     );
     ExitCode::from(2)
 }
@@ -538,13 +548,13 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         parsed?;
     }
     let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
-    let binding = volume.is_some() || eni.is_some();
+    let named = volume.is_some() || eni.is_some();
     let stated = kind.is_some() || serial.is_some();
     // Peers come with an ENI, and an ENI with at least one peer.
     let peers_fit = eni.is_some() != peers.is_empty();
-    if release == binding
+    if (!release && !named)
         || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty() || stated))
-        || (binding && !peers_fit)
+        || (!release && !peers_fit)
     {
         return Err(usage("choose one action"));
     }
@@ -611,7 +621,18 @@ fn main() -> ExitCode {
         state_dir: arguments.state_dir.clone(),
     };
     let result = match &arguments.action {
-        Action::Release => (binder.release(&arguments.others)).map(|()| println!("released")),
+        Action::Release => {
+            let named = Named {
+                volume: arguments.volume.as_deref(),
+                eni: arguments.eni.as_deref(),
+            };
+            let released = if named.volume.is_some() || named.eni.is_some() {
+                binder.release_named(&arguments.others, named)
+            } else {
+                binder.release(&arguments.others)
+            };
+            released.map(|()| println!("released"))
+        }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
                 Ok(manifest) => manifest,
