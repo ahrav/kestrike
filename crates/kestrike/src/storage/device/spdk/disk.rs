@@ -824,7 +824,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// Connects the controller of `binding`, the device entry [`current_entry`](Self::current_entry) returned for
-    /// `checked`, under the entry's device lock.
+    /// `checked`, under the entry's device lock. Under that lock and ahead of the connect it holds the PCI pair
+    /// the host reads at the entry's address to the recorded pair and refuses another, or none, with
+    /// `Identity(IdentityPart::Pci)`: the connect resets the function, so a device that took the recorded
+    /// address is refused before it is touched. The checks of the controller's identity behind the connect stay.
     fn connect_entry(
         host: &Host,
         _lock: &'l OwnerLock,
@@ -857,6 +860,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             }
             Some(_) => return Err(SpdkAttachError::Authority(AdmissionError::Binding)),
         };
+        // The recorded address must still hold the recorded device. The host's pair is read under the device
+        // lock and ahead of the connect, which resets the function: the identity checks behind the connect
+        // cannot undo a reset of another device that took the address.
+        let live = host.pci_id(&binding.bdf);
+        if live != Some(binding.pci) {
+            return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
+        }
         if let Some(within) = &mut within {
             let share = device.share().map_err(SpdkAttachError::of_device_lock)?;
             *within.claim = Some(share);

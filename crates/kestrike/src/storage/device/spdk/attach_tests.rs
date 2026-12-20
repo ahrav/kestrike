@@ -840,13 +840,23 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
-/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
+/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`, and the device's `vendor` and `device`
+/// files with the pair the fixtures record unless a case records another ([`stamp_pci`]).
 pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(target, pci.join("driver")).unwrap();
+    stamp_pci(host, bdf, (0x1d0f, 0x8061));
+}
+
+/// Writes the `vendor` and `device` files of `bdf` with `pair`, as the kernel shows a device's PCI identity: the
+/// pair an attach holds to the recorded one ahead of its connect.
+pub(crate) fn stamp_pci(host: &crate::bind::Host, bdf: &str, pair: (u16, u16)) {
+    let pci = host.pci(bdf);
+    std::fs::write(pci.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+    std::fs::write(pci.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
 }
 
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
@@ -876,6 +886,7 @@ fn recorded_in(
     nvme.sector_size = 1 << recorded.fields.lbads;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    stamp_pci(setup.host(), bdf, recorded.pci);
     setup
 }
 

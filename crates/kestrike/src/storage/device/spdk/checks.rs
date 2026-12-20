@@ -27,7 +27,8 @@ pub enum IdentityPart {
     /// `read: Some` holds a model that differs from the table row's model; `read: None` means the model failed to
     /// decode as text.
     Model { read: Option<String> },
-    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means SPDK reported no pair.
+    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means the host, ahead of the
+    /// connect, or SPDK, behind it, reported no pair.
     Pci { read: Option<(u16, u16)> },
 }
 

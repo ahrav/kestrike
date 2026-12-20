@@ -177,6 +177,61 @@ fn the_withheld_attach_connects_with_both_host_identifiers_zero_and_commands_not
     );
 }
 
+/// The recorded address holds another device: the device ID the host reads there is not the recorded one, as
+/// where another function bound to `vfio-pci` took the address of a volume that went away, with the mappings
+/// file unchanged. The withheld attach and the standing attach under an authority run one connect body, and
+/// each refuses with the pair it read, under the device lock and ahead of the connect: the call log holds no
+/// connect, the address is not marked attached, and the device lock is free behind the refusal. A compare that
+/// came behind the connect would have reset the other device first.
+#[test]
+fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect() {
+    use super::attach_tests::stamp_pci;
+    use crate::storage::IdentityPart;
+    const CHANGED_DEVICE: u16 = 0x0011;
+    for (bdf, withheld) in [("0000:b9:01.0", true), ("0000:b9:02.0", false)] {
+        let rig = rig(bdf);
+        let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+        let other = (entry.pci.0, CHANGED_DEVICE);
+        assert_ne!(entry.pci, other, "premise: another device ID");
+        stamp_pci(rig.setup.host(), bdf, other);
+        let mut registration = match withheld {
+            true => registration_tests::registered(&rig.env, &rig.arena),
+            false => registration_tests::ready(&rig.env, &rig.arena),
+        };
+        let refused = if withheld {
+            rig.attach(&mut registration).err()
+        } else {
+            SpdkDisk::<Scripted>::attach(
+                rig.setup.host(),
+                &rig.setup.lock,
+                &Placement,
+                &mut registration,
+                CONFIG,
+                limits(),
+            )
+            .err()
+        };
+        assert_eq!(
+            refused,
+            Some(SpdkAttachError::Identity(IdentityPart::Pci {
+                read: Some(other)
+            })),
+            "{bdf}"
+        );
+        assert!(
+            !calls().contains(&Call::Connect),
+            "{bdf}: no connect: {:?}",
+            calls()
+        );
+        assert!(!attached().contains(bdf), "{bdf}");
+        assert_eq!(registration.devices(), 0, "{bdf}: no controller lease");
+        assert!(
+            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
+            "{bdf}: the refusal released the device lock"
+        );
+    }
+}
+
 #[test]
 fn a_pending_driver_refuses_every_read_ahead_of_the_native_layer() {
     let rig = rig("0000:b7:02.0");

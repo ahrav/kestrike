@@ -911,6 +911,8 @@ fn second_open(bdf: &str, planted: bool) {
     mappings.write(&other.state.join("mappings")).unwrap();
     let host = if planted {
         bind_driver(other.host(), bdf, crate::bind::VFIO);
+        let pair = mappings.nvme.as_ref().expect("a device entry").pci;
+        super::attach_tests::stamp_pci(other.host(), bdf, pair);
         other.host()
     } else {
         owner.host()
