@@ -62,7 +62,9 @@ mod clock_probe {
     //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
     //! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
-    //! exit status is 1. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
+    //! exit status is 1. Reads 1 and 2 are taken with each reading and are kept or dropped with it: the three lines
+    //! of a report are of the one reading the run stands on, and the count of readings and the time waited are
+    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
     //! trusts no reading, and where the segment or the marker device did not open at the reader's construction, it
     //! takes one reading and waits for none.
     //!
@@ -249,12 +251,24 @@ mod clock_probe {
         }
     }
 
-    /// The reading a run stands on, the count of readings it took, and the time from the run's start to the end of
-    /// the last of them. Where the bound is above zero the reading is the last that ended at or inside it, or the
-    /// first reading where that one ended past it; at a bound of zero it is the one reading the run takes.
+    /// One candidate reading with the two observations the report prints ahead of it, each taken at that reading.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Observed {
+        pub(super) reading: Reading,
+        /// What the reader's two inputs gave behind this reading: whether a snapshot stands, and what the marker
+        /// device gives beside it.
+        pub(super) inputs: SegmentV2Inputs,
+    }
+
+    /// The reading a run stands on with its two observations, the count of readings it took, and the time from the
+    /// run's start to the end of the last of them. Where the bound is above zero the reading is the last that ended
+    /// at or inside it, or the first reading where that one ended past it; at a bound of zero it is the one reading
+    /// the run takes. The count and the time are the whole run's, a dropped reading included.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Taken {
-        pub(super) reading: Reading,
+        /// The reading the run stands on and the two observations taken at it. The three are kept or dropped
+        /// together, so the report's three lines are of one attempt.
+        pub(super) observed: Observed,
         pub(super) readings: u64,
         pub(super) waited: Duration,
         /// Whether the run ended past a bound above zero: its first reading ended past it, a later reading did and
@@ -290,57 +304,61 @@ mod clock_probe {
     ///
     /// A wait applies on an ordered target whose two inputs opened: the function then reads again, [`PAUSE`] apart, until
     /// a trusted reading no wider than the given width stands or `elapsed` reaches the bound, and a wider trusted reading
-    /// does not end it. Where no wait applies the function takes one reading. Where the bound is above zero, no reading
-    /// starts past it, and a reading that ends past it is counted and is no verdict inside the wait, the first included:
-    /// behind a pause that ends past the bound, as the last pause of a wait on the host's clock does, the run takes no
-    /// further reading, a reading that itself outlasts the bound leaves the run on the reading before it, and a first
-    /// reading past the bound is the one the run stands on. Each such run is returned as late. At a bound of
-    /// zero the one reading stands. `read` takes one reading, `elapsed` gives the time since the run's start and `pause`
+    /// does not end it. Where no wait applies the function takes one reading. Where the bound is above zero, it is
+    /// checked ahead of each later reading, and a reading that ends past it is counted and is no verdict inside the
+    /// wait, the first included: behind a pause that ends past the bound, as the last pause of a wait on the host's
+    /// clock does, the run takes no further reading, and a later reading that itself outlasts the bound is dropped
+    /// with its two observations and leaves the run on the reading before it. The first reading is taken whatever
+    /// the bound: one that starts or ends past it is the one the run stands on. Each such run is returned as late,
+    /// and its report ends 1. At a bound of
+    /// zero the one reading stands. `read` takes one reading with its two observations, `elapsed` gives the time
+    /// since the run's start and `pause`
     /// waits the time it is given: the function reads no clock and no file of its own.
     pub(super) fn take(
         wait: &Wait,
-        mut read: impl FnMut() -> Reading,
+        mut read: impl FnMut() -> Observed,
         mut elapsed: impl FnMut() -> Duration,
         mut pause: impl FnMut(Duration),
     ) -> Taken {
-        let (reading, waited) = (read(), elapsed());
+        let (observed, waited) = (read(), elapsed());
         let mut taken = Taken {
-            reading,
+            observed,
             readings: 1,
             waited,
             late: !wait.bound.is_zero() && waited > wait.bound,
         };
         let stands = |reading: &Reading| width(reading, wait.max_uncertainty_ns) == Width::Inside;
-        while wait.ordered && wait.opened && !stands(&taken.reading) && taken.waited < wait.bound {
+        while wait.ordered
+            && wait.opened
+            && !stands(&taken.observed.reading)
+            && taken.waited < wait.bound
+        {
             pause(PAUSE.min(wait.bound - taken.waited));
-            // No reading starts past the bound. The last pause is cut to the time left, and a pause on the host's
-            // clock ends past the time it is given, so there the run waits out its bound and takes no reading at it.
+            // No later reading starts past the bound. The last pause is cut to the time left, and a pause on the
+            // host's clock ends past the time it is given, so there the run waits out its bound and takes no
+            // reading at it.
             taken.waited = elapsed();
             if taken.waited > wait.bound {
                 taken.late = true;
                 break;
             }
-            let reading = read();
+            let observed = read();
             taken.readings += 1;
             taken.waited = elapsed();
             if taken.waited > wait.bound {
                 taken.late = true;
                 break;
             }
-            taken.reading = reading;
+            taken.observed = observed;
         }
         taken
     }
 
     /// The report's three lines, each with its line feed, and the exit status they stand for: 0 where the segment gave
     /// a snapshot, the marker device gave an equal marker and the reading is trusted inside `max_uncertainty_ns` and
-    /// not late, and 1 for every other reading.
-    pub(super) fn report(
-        inputs: SegmentV2Inputs,
-        taken: &Taken,
-        max_uncertainty_ns: u64,
-    ) -> (String, u8) {
-        let reading = &taken.reading;
+    /// not late, and 1 for every other reading. Reads 1 and 2 are the observations `taken` holds beside its reading.
+    pub(super) fn report(taken: &Taken, max_uncertainty_ns: u64) -> (String, u8) {
+        let Observed { reading, inputs } = &taken.observed;
         let read_1 = if inputs.snapshot {
             "readable"
         } else {
@@ -467,8 +485,16 @@ mod clock_probe {
         out.write_all(first.as_bytes())?;
         out.flush()?;
         let wait = wait(words, reader.inputs().opened, arch);
-        let taken = take(&wait, || reader.read(), elapsed, pause);
-        let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
+        // Each candidate reading carries what the two inputs gave behind it.
+        let observe = || {
+            let reading = reader.read();
+            Observed {
+                reading,
+                inputs: reader.inputs(),
+            }
+        };
+        let taken = take(&wait, observe, elapsed, pause);
+        let (lines, status) = report(&taken, words.max_uncertainty_ns);
         out.write_all(lines.as_bytes())?;
         out.flush()?;
         Ok(status)
@@ -640,7 +666,7 @@ mod clock_probe_tests {
     use kestrike::storage::{ClockScale, SegmentV2, Trust, Untrusted};
 
     use crate::clock_probe::{
-        PAUSE, Taken, TimeNs, Wait, report, reported, take, time_ns, wait, words,
+        Observed, PAUSE, Taken, TimeNs, Wait, report, reported, take, time_ns, wait, words,
     };
 
     /// The link text the cases give a run whose time namespace they do not judge.
@@ -666,10 +692,23 @@ mod clock_probe_tests {
         }
     }
 
-    /// One reading, taken at the run's start.
-    fn once(reading: Reading) -> Taken {
-        Taken {
+    /// `reading` beside the observations of two passing reads.
+    fn passing(reading: Reading) -> Observed {
+        Observed {
             reading,
+            inputs: PASSING,
+        }
+    }
+
+    /// One reading behind two passing reads, taken at the run's start.
+    fn once(reading: Reading) -> Taken {
+        once_over(PASSING, reading)
+    }
+
+    /// One reading with the observations `inputs`, taken at the run's start.
+    fn once_over(inputs: SegmentV2Inputs, reading: Reading) -> Taken {
+        Taken {
+            observed: Observed { reading, inputs },
             readings: 1,
             waited: Duration::ZERO,
             late: false,
@@ -686,14 +725,14 @@ mod clock_probe_tests {
     /// that ends 0, and its three lines are exact.
     #[test]
     fn a_trusted_reading_inside_the_width_behind_two_passing_reads_ends_0() {
-        let (lines, status) = report(PASSING, &once(trusted(WIDTH)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH)), WIDTH);
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 0);
         // A narrower reading lies inside the width as well.
-        let (lines, status) = report(PASSING, &once(trusted(WIDTH - 1)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH - 1)), WIDTH);
         assert!(lines.contains(" width=inside "), "{lines}");
         assert_eq!(status, 0);
     }
@@ -702,7 +741,7 @@ mod clock_probe_tests {
     /// a trusted reading whose bounds stand out of order, which has no width to lie inside the given one.
     #[test]
     fn a_trusted_reading_wider_than_the_width_ends_1() {
-        let (lines, status) = report(PASSING, &once(trusted(WIDTH + 1)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH + 1)), WIDTH);
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider readings=1 waited-ms=0\n"
@@ -713,7 +752,7 @@ mod clock_probe_tests {
             latest: EARLIEST,
             trust: Trust::Trusted,
         };
-        let (lines, status) = report(PASSING, &once(inverted), WIDTH);
+        let (lines, status) = report(&once(inverted), WIDTH);
         assert!(lines.contains(" width=wider "), "{lines}");
         assert_eq!(status, 1);
     }
@@ -723,7 +762,7 @@ mod clock_probe_tests {
     #[test]
     fn an_unordered_writer_s_reading_ends_1_beside_two_passing_reads() {
         let reading = Reading::untrusted(Untrusted::UnorderedWriter);
-        let (lines, status) = report(PASSING, &once(reading), WIDTH);
+        let (lines, status) = report(&once(reading), WIDTH);
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
@@ -743,7 +782,7 @@ mod clock_probe_tests {
             (true, MarkerRead::Mismatch, "readable", "mismatch"),
             (false, MarkerRead::Equal, "unreadable", "equal"),
         ] {
-            let (lines, status) = report(inputs(snapshot, marker), &once(trusted(1)), WIDTH);
+            let (lines, status) = report(&once_over(inputs(snapshot, marker), trusted(1)), WIDTH);
             let expected = format!("read=1 {first}\nread=2 {second}\nread=3 trust=trusted ");
             assert!(lines.starts_with(&expected), "{lines}");
             assert_eq!(status, 1, "{lines}");
@@ -755,12 +794,12 @@ mod clock_probe_tests {
     #[test]
     fn the_report_prints_the_count_of_readings_and_the_whole_milliseconds_waited() {
         let taken = Taken {
-            reading: Reading::untrusted(Untrusted::NoWriterUpdate),
+            observed: passing(Reading::untrusted(Untrusted::NoWriterUpdate)),
             readings: 7,
             waited: Duration::from_micros(2_345_999),
             late: false,
         };
-        let (lines, status) = report(PASSING, &taken, WIDTH);
+        let (lines, status) = report(&taken, WIDTH);
         assert!(
             lines.ends_with(
                 "read=3 trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=7 waited-ms=2345\n"
@@ -772,12 +811,13 @@ mod clock_probe_tests {
             late: true,
             ..taken
         };
-        let (lines, _) = report(PASSING, &late, WIDTH);
+        let (lines, _) = report(&late, WIDTH);
         assert!(lines.ends_with(" readings=7 waited-ms=2346\n"), "{lines}");
         assert_eq!(status, 1);
     }
 
-    /// Runs `take` over `script`, one reading a call with the last one repeated, and a clock that only the pauses
+    /// Runs `take` over `script`, one reading a call with the last one repeated, each beside two passing reads, and
+    /// a clock that only the pauses
     /// move. Returns what `take` returned and each pause it asked for.
     fn taken(wait: Wait, script: &[Reading]) -> (Taken, Vec<Duration>) {
         oversleeping(wait, script, Duration::ZERO)
@@ -793,7 +833,7 @@ mod clock_probe_tests {
             || {
                 let reading = script[at.min(script.len() - 1)];
                 at += 1;
-                reading
+                passing(reading)
             },
             || clock.get(),
             |pause| {
@@ -828,7 +868,7 @@ mod clock_probe_tests {
         assert_eq!(
             taken,
             Taken {
-                reading: trusted(WIDTH),
+                observed: passing(trusted(WIDTH)),
                 readings: 3,
                 waited: 2 * PAUSE,
                 late: false,
@@ -848,7 +888,7 @@ mod clock_probe_tests {
         assert_eq!(
             taken,
             Taken {
-                reading: script[3],
+                observed: passing(script[3]),
                 readings: 4,
                 waited: bound,
                 late: false,
@@ -857,7 +897,7 @@ mod clock_probe_tests {
         assert_eq!(pauses, [PAUSE, PAUSE, PAUSE / 2]);
     }
 
-    /// Where the bound is above zero, no reading starts past it and a reading that ends past it earns nothing, the
+    /// Where the bound is above zero, no later reading starts past it and a reading that ends past it earns nothing, the
     /// first included; each such run is late. Behind a pause that ends past the bound the run takes no further
     /// reading and stands on the one before.
     /// A reading that itself outlasts the bound is counted, and the run stands on the reading before it, though it
@@ -873,14 +913,14 @@ mod clock_probe_tests {
         assert_eq!(
             overslept,
             Taken {
-                reading: floor,
+                observed: passing(floor),
                 readings: 1,
                 waited: 4 * PAUSE,
                 late: true,
             }
         );
         assert_eq!(pauses, [PAUSE]);
-        assert_eq!(report(PASSING, &overslept, WIDTH).1, 1);
+        assert_eq!(report(&overslept, WIDTH).1, 1);
         let clock = Cell::new(Duration::ZERO);
         let mut reads = 0;
         let outlasted = take(
@@ -888,10 +928,10 @@ mod clock_probe_tests {
             || {
                 reads += 1;
                 if reads == 1 {
-                    return floor;
+                    return passing(floor);
                 }
                 clock.set(clock.get() + 3 * PAUSE);
-                trusted(WIDTH)
+                passing(trusted(WIDTH))
             },
             || clock.get(),
             |pause| clock.set(clock.get() + pause),
@@ -899,13 +939,13 @@ mod clock_probe_tests {
         assert_eq!(
             outlasted,
             Taken {
-                reading: floor,
+                observed: passing(floor),
                 readings: 2,
                 waited: 4 * PAUSE,
                 late: true,
             }
         );
-        assert_eq!(report(PASSING, &outlasted, WIDTH).1, 1);
+        assert_eq!(report(&outlasted, WIDTH).1, 1);
         let past = 2 * PAUSE + Duration::from_nanos(1);
         let first = |bound: Duration, ends: Duration| {
             let clock = Cell::new(Duration::ZERO);
@@ -913,7 +953,7 @@ mod clock_probe_tests {
                 &waiting(bound),
                 || {
                     clock.set(ends);
-                    trusted(WIDTH)
+                    passing(trusted(WIDTH))
                 },
                 || clock.get(),
                 |_| panic!("a first reading that stands is followed by no pause"),
@@ -923,13 +963,13 @@ mod clock_probe_tests {
         assert_eq!(
             late,
             Taken {
-                reading: trusted(WIDTH),
+                observed: passing(trusted(WIDTH)),
                 readings: 1,
                 waited: past,
                 late: true,
             }
         );
-        let (lines, status) = report(PASSING, &late, WIDTH);
+        let (lines, status) = report(&late, WIDTH);
         assert!(
             lines.ends_with(" width=inside readings=1 waited-ms=21\n"),
             "{lines}"
@@ -939,13 +979,13 @@ mod clock_probe_tests {
         assert_eq!(
             at,
             Taken {
-                reading: trusted(WIDTH),
+                observed: passing(trusted(WIDTH)),
                 readings: 1,
                 waited: 2 * PAUSE,
                 late: false,
             }
         );
-        let (lines, status) = report(PASSING, &at, WIDTH);
+        let (lines, status) = report(&at, WIDTH);
         assert!(
             lines.ends_with(" width=inside readings=1 waited-ms=20\n"),
             "{lines}"
@@ -953,7 +993,69 @@ mod clock_probe_tests {
         assert_eq!(status, 0);
         let alone = first(Duration::ZERO, past);
         assert!(!alone.late);
-        assert_eq!(report(PASSING, &alone, WIDTH).1, 0);
+        assert_eq!(report(&alone, WIDTH).1, 0);
+    }
+
+    /// A late run reports the observations of the reading it stands on. The first reading sees no snapshot, so
+    /// reads 1 and 2 give `unreadable` and `unjudged` beside its cause. The retry installs a snapshot with an equal
+    /// marker and a trusted reading inside the width, and ends past the bound: `take` counts it and drops it with
+    /// its two observations. The three lines are the first attempt's, the count and the time are the whole run's,
+    /// and the run ends 1. A report that read the inputs once behind the last reading would print the retry's
+    /// `readable` and `equal` above the first attempt's cause.
+    #[test]
+    fn a_late_run_reports_the_observations_of_the_reading_it_stands_on() {
+        let first = Observed {
+            reading: Reading::untrusted(Untrusted::NoSnapshot),
+            inputs: inputs(false, MarkerRead::Unjudged),
+        };
+        let retry = passing(trusted(WIDTH));
+        let clock = Cell::new(Duration::ZERO);
+        let mut reads = 0;
+        let taken = take(
+            &waiting(2 * PAUSE),
+            || {
+                reads += 1;
+                if reads == 1 {
+                    return first;
+                }
+                clock.set(clock.get() + 3 * PAUSE);
+                retry
+            },
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause),
+        );
+        assert_eq!(
+            taken,
+            Taken {
+                observed: first,
+                readings: 2,
+                waited: 4 * PAUSE,
+                late: true,
+            }
+        );
+        let (lines, status) = report(&taken, WIDTH);
+        assert_eq!(
+            lines,
+            "read=1 unreadable\nread=2 unjudged\nread=3 trust=untrusted cause=NoSnapshot earliest=0 latest=0 width=unjudged readings=2 waited-ms=40\n"
+        );
+        assert_eq!(status, 1);
+        // Inside the bound the same retry stands with its own observations, and the run ends 0.
+        let mut reads = 0;
+        let kept = take(
+            &waiting(2 * PAUSE),
+            || {
+                reads += 1;
+                if reads == 1 { first } else { retry }
+            },
+            || Duration::ZERO,
+            |_| {},
+        );
+        let (lines, status) = report(&kept, WIDTH);
+        assert!(
+            lines.starts_with("read=1 readable\nread=2 equal\nread=3 trust=trusted "),
+            "{lines}"
+        );
+        assert_eq!((kept.readings, status), (2, 0));
     }
 
     /// No wait applies on a target whose reader trusts no reading, or where an input did not open: one reading is
