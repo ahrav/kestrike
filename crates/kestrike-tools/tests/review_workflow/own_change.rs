@@ -1,15 +1,16 @@
 //! The diff step's body and the format step's body on real git. A scratch history holds the commit
-//! the base branch held at a pull request's last event, a commit that branch took in behind it and
-//! five heads above the event's commit for the diff step: one that merged the landed commit, one
-//! that merged nothing, one that moves a gitlink under a `.gitmodules` that hides it, one that adds
-//! a file at a path the stat shortens, and one that renames a file and adds two names that git
-//! quotes. Each arm and each case of the diff step runs the committed body of the step `Diff of the
-//! reviewed commits` in a checkout of one head, one commit deep as `actions/checkout` leaves it,
-//! with a stand-in for the code host that asks git in the scratch history; the case of the
-//! contained head takes the landed commit as its head. The child carries the event's base commit
-//! and the base ref's name, as an event does, so a body that reads either gets the event's value.
-//! The history also holds a merge base and a head for the format step, whose case runs the
-//! committed body of the step `Rust format check` with a stand-in for rustup.
+//! the base branch held at a pull request's last event, a commit that branch took in behind it,
+//! five heads above the event's commit for the diff step and one above the base branch's tip: one
+//! that merged the landed commit, one that merged nothing, one that moves a gitlink under a
+//! `.gitmodules` that hides it, one that adds a file at a path the stat shortens, one that renames a
+//! file and adds two names that git quotes, and the one that stands on the tip. Each arm and each
+//! case of the diff step runs the committed body of the step `Diff of the reviewed commits` in a
+//! checkout of one head, one commit deep as `actions/checkout` leaves it, with a stand-in for the
+//! code host that asks git in the scratch history; the case of the contained head takes the landed
+//! commit as its head. The child carries the event's base commit and the base ref's name, as an
+//! event does, so a body that reads either gets the event's value. The history also holds a merge
+//! base and a head for the format step, whose case runs the committed body of the step `Rust
+//! format check` with a stand-in for rustup.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,8 @@ struct History {
     landed: String,
     /// The tip of the base branch: the merge of `landed` into `event_base`.
     tip: String,
+    /// A head above `tip` that adds `head.txt`, so its merge base with the tip is the tip.
+    fresh: String,
     /// A head above `event_base` that adds `head.txt` and merged nothing.
     alone: String,
     /// A head above `alone` that merged `landed`.
@@ -120,11 +123,12 @@ struct History {
     /// A head above `event_base` that renames `base.txt` to `moved.txt` and adds the files
     /// [`ACCENTED`] and [`BROKEN`].
     renamed: String,
-    /// A commit above `event_base` that adds the Rust files `lib.rs` and [`SWAPPED`] and the
-    /// gitlink [`VENDOR`]: the merge base of the format step's case.
+    /// A commit above `event_base` that adds the Rust files `lib.rs`, `old.rs` and [`SWAPPED`] and
+    /// the gitlink [`VENDOR`]: the merge base of the format step's case.
     rust_base: String,
-    /// A head above `rust_base` that changes `lib.rs`, adds the symbolic link `link.rs`, turns
-    /// [`SWAPPED`] into a gitlink and moves the gitlink [`VENDOR`].
+    /// A head above `rust_base` that changes `lib.rs`, renames `old.rs` to `new.rs`, adds `run.rs`
+    /// with the execute bit, adds the symbolic link `link.rs`, turns [`SWAPPED`] into a gitlink and
+    /// moves the gitlink [`VENDOR`].
     rust_head: String,
 }
 
@@ -150,6 +154,8 @@ fn history(root: &Path) -> History {
     repository.git(&["checkout", "-q", BASE_REF]);
     repository.git(&["merge", "-q", "--no-ff", "-m", "merge", &landed]);
     let tip = repository.git(&["rev-parse", "HEAD"]);
+    repository.git(&["checkout", "-q", "-b", "fresh"]);
+    let fresh = repository.commit(&[("head.txt", "head\n")]);
     repository.git(&["checkout", "-q", "-b", "linked", &event_base]);
     staged(&link(NEW_LINK, MODULE));
     let ignored = format!("{mapping}{IGNORED}");
@@ -164,10 +170,15 @@ fn history(root: &Path) -> History {
     let mapping = mapped(&[MODULE, VENDOR]);
     let rust_base = repository.commit(&[
         ("lib.rs", "fn lib() {}\n"),
+        ("old.rs", "fn renamed() {}\n"),
         (SWAPPED, "fn swapped() {}\n"),
         (".gitmodules", mapping.as_str()),
     ]);
     repository.git(&["checkout", "-q", "-b", "rust-head"]);
+    repository.git(&["mv", "old.rs", "new.rs"]);
+    // The index takes the executable file by its mode and the blob of `lib.rs`.
+    let blob = repository.git(&["rev-parse", &format!("{rust_base}:lib.rs")]);
+    staged(&format!("100755,{blob},run.rs"));
     repository.git(&["rm", "-q", "--", SWAPPED]);
     staged(&link(OLD_LINK, SWAPPED));
     staged(&link(NEW_LINK, VENDOR));
@@ -184,6 +195,7 @@ fn history(root: &Path) -> History {
         event_base,
         landed,
         tip,
+        fresh,
         alone,
         merged,
         linked,
@@ -418,10 +430,15 @@ fn written(repository: &Repository, directory: &Path, args: &[&str]) -> String {
 /// that commit and the diff holds the head's own file alone; from the event's base commit the diff
 /// would hold `landed.txt` as well. For the head that merged nothing the merge base with the tip is
 /// the one with the event's base commit, and the stat and the patch are the ones git gives from it.
-/// Each of the first two arms first holds the files that the stat and the patch name and the list of
-/// the changed files, then the stat and the patch byte for byte to git's own diff in the history
-/// from the arm's merge base, so a patch of headers alone is refused, and then the merge base's file
-/// to its id and one line feed. The last arm is [`moved_gitlink`], which states what it holds.
+/// For the head that stands on the tip the merge base is the tip, and the step goes on to its
+/// diffs: a body that also ends where the merge base is the base branch's tip fails that arm.
+/// Each of the first three arms first holds the files that the stat and the patch name and the list
+/// of the changed files, then the entries of the review directory, which are the merge base's file
+/// and the diff's three files, so a body that writes a further file there, such as one that holds
+/// the base branch's tip, is refused. It then holds the stat and the patch byte for byte to git's
+/// own diff in the history from the arm's merge base, so a patch of headers alone is refused, and
+/// then the merge base's file to its id and one line feed. The last arm is [`moved_gitlink`], which
+/// states what it holds.
 #[test]
 fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_base() {
     own_change_under(scratch_root());
@@ -451,6 +468,11 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             &event_merge_base,
             "the head that merged nothing",
         ),
+        (
+            &history.fresh,
+            &history.tip,
+            "the head that stands on the base branch's tip",
+        ),
     ];
     for (head, base, arm) in arms {
         let review = reviewed(root, &history, head);
@@ -464,6 +486,11 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             review.held("pr.files"),
             "head.txt\n",
             "the list of the changed files for {arm}"
+        );
+        assert_eq!(
+            super::names(&review.directory()),
+            ["merge-base", "pr.diff", "pr.diffstat", "pr.files"],
+            "the entries of the review directory for {arm}"
         );
         for (file, options) in [
             ("pr.diffstat", &["diff", "--stat"][..]),
@@ -614,24 +641,50 @@ fn the_list_holds_both_names_of_a_renamed_file_and_a_quoted_name_as_the_patch_wr
 
 /// rustfmt follows a symbolic link and answers a directory with an error, so the format step's
 /// list holds the regular files among the changed paths whose names end in `.rs`, by each entry's
-/// mode at the head. The head of the case changes one Rust file, adds a symbolic link named as a
-/// Rust file, turns a Rust file into a gitlink and moves a gitlink named as a Rust file. The
-/// committed body of the format step ends at status 0, its list holds the changed file alone, and
-/// the `rustup` stand-in's record shows that rustfmt's arguments end with `--` and that file.
+/// mode at the head. The head of the case changes one Rust file, renames one, adds one with the
+/// execute bit, adds a symbolic link named as a Rust file, turns a Rust file into a gitlink and
+/// moves a gitlink named as a Rust file. The committed body of the format step ends at status 0,
+/// its list holds the three regular files, the renamed one under the name the head gives it, and
+/// the `rustup` stand-in's record shows that rustfmt's arguments end with `--` and those files. A
+/// diff that detects renames writes the renamed file as one entry of two paths, of which the filter
+/// prints the name the file left and passes over the entry behind it, and a filter that takes the
+/// mode 100644 alone leaves the executable file out. The case first holds git's own summary of the
+/// two commits, with rename detection on, to that rename and to the mode 100755 of the added file,
+/// so the list holds both by the step's own `--no-renames` and by its second mode and not by a
+/// scratch history that holds neither.
 #[test]
 fn the_format_steps_list_holds_the_regular_rust_files_of_the_head_alone() {
     let root = scratch_root();
     let history = history(root);
+    let repository = &history.repository;
+    let (base, head) = (history.rust_base.as_str(), history.rust_head.as_str());
+    let summary = [
+        "diff",
+        "--summary",
+        "-M",
+        base,
+        head,
+        "--",
+        "old.rs",
+        "new.rs",
+        "run.rs",
+    ];
+    assert_eq!(
+        written(repository, &repository.top, &summary),
+        " rename old.rs => new.rs (100%)\n create mode 100755 run.rs\n",
+        "git's summary of the file that the head renames and of the one it adds with the execute bit"
+    );
     let (review, run) = formatted(root, &history);
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     assert_eq!(
         review.held("changed-rust-files"),
-        "lib.rs\0",
+        "lib.rs\0new.rs\0run.rs\0",
         "the list of the changed Rust files, each name behind a NUL"
     );
     let handed = format!(
-        "run\n{STABLE}\nrustfmt\n--check\n--edition\n2024\n--\nlib.rs\n\nrustfmt exit status: 0\n"
+        "run\n{STABLE}\nrustfmt\n--check\n--edition\n2024\n--\nlib.rs\nnew.rs\nrun.rs\n\n\
+         rustfmt exit status: 0\n"
     );
     assert_eq!(
         review.held("rustfmt.txt"),

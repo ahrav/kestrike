@@ -1168,14 +1168,17 @@ fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step(
 /// so the call is one the stand-in answers. The `git` stand-in fails a call by its switch only where
 /// `GIT_FAILS` is set and is the call's first argument: an empty first argument passes with the
 /// switch unset and fails with the switch set and empty, and a switch that names `fetch` fails a
-/// `fetch` and passes a `diff`. The `gh` stand-in counts its record only where `GH_FAILS` is set and
-/// not empty: with the stand-ins' directory alone on its `PATH`, where no `wc` stands, a call with
-/// the switch unset or set and empty passes and leaves its standard error empty, and a call with the
-/// switch set exits 1 on the failed count though the switch names a later call. The status of the
-/// count decides and its output does not: under a `wc` that prints a count and exits 1 the call
-/// exits 1, and under a `wc` that prints nothing and exits 0 it passes. No row creates or cuts a
-/// file by a redirection: the one output that a row redirects is a standard error that holds a line
-/// of the stand-in's shell, which names the stand-in by its path, and it goes to the null device.
+/// `fetch` and passes a `diff`. A `rev-parse` that the switch fails has printed its path: the row
+/// holds the answer of the failed call and its status, so a body that passes over the lookup's
+/// status goes on with a usable path, which the table's row of the lookup rests on. The `gh`
+/// stand-in counts its record only where `GH_FAILS` is set and not empty: with the stand-ins'
+/// directory alone on its `PATH`, where no `wc` stands, a call with the switch unset or set and
+/// empty passes and leaves its standard error empty, and a call with the switch set exits 1 on the
+/// failed count though the switch names a later call. The status of the count decides and its
+/// output does not: under a `wc` that prints a count and exits 1 the call exits 1, and under a `wc`
+/// that prints nothing and exits 0 it passes. No row creates or cuts a file by a redirection: the
+/// one output that a row redirects is a standard error that holds a line of the stand-in's shell,
+/// which names the stand-in by its path, and it goes to the null device.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_alone() {
@@ -1215,6 +1218,10 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
     let (tip, base) = (format!("{BASE_TIP}\n"), format!("{MERGE_BASE}\n"));
     let parsed = ["rev-parse", "--git-path", "info"];
     let answered = format!("answer=$({info})\n[ \"$answer\" = \"$PWD/info\" ]\necho answered");
+    let printed = format!(
+        "status=0\nanswer=$(GIT_FAILS=rev-parse {info}) || status=$?\n\
+         [ \"$answer\" = \"$PWD/info\" ]\necho \"answered, status $status\""
+    );
     let rows = [
         row(format!("{read} {unwritable}"), 1, "", tip_asked, &[]),
         row(read.to_owned(), 0, &tip, tip_asked, &[]),
@@ -1222,6 +1229,7 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
         row(compare.clone(), 0, &base, compare_asked, &[]),
         row(format!("{info} {unwritable}"), 1, "", None, &parsed),
         row(answered, 0, "answered\n", None, &parsed),
+        row(printed, 0, "answered, status 1\n", None, &parsed),
         row("git ''".to_owned(), 0, "", None, &[""]),
         row("GIT_FAILS= git ''".to_owned(), 1, "", None, &[""]),
         row(
