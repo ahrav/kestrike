@@ -71,10 +71,8 @@ pub type Env = Vec<(OsString, OsString)>;
 
 static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// `prepare_host` sets the umask and the subreaper flag and checks the host programs once, and holds
-/// the scratch root to the test support's `judgment`, under whose refused lineage the runner would
-/// refuse an artifacts directory; it returns the real `git` by an absolute path or fails the case
-/// with the reason.
+/// `prepare_host` sets the umask and the subreaper flag and checks the host programs once; it
+/// returns the real `git` by an absolute path or fails the case with the reason.
 fn prepare_host() -> PathBuf {
     let prepared = HOST.get_or_init(|| {
         // SAFETY: `umask` takes and returns a mode and touches no memory of the caller.
@@ -96,7 +94,6 @@ fn prepare_host() -> PathBuf {
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
         }
-        crate::scratch_support::judgment(crate::scratch_support::scratch_root())?;
         Ok(on_path("git").expect("git is on PATH"))
     });
     prepared.clone().unwrap_or_else(|reason| panic!("{reason}"))
@@ -848,11 +845,14 @@ impl Fixture {
     }
 
     /// `hashed` builds the fixture of [`Fixture::new`] in a repository of the object format `format`.
+    /// The state directory stands under the scratch root as the test support's `judged` returns it,
+    /// with every link resolved, so the lineage that the runner judges for an artifacts directory
+    /// below it is the one the fixture judged.
     pub fn hashed(name: &str, format: &str) -> Self {
         let real_git = prepare_host();
         let prefix = format!("mutants-diff-{name}-");
-        let root = crate::scratch_support::scratch_root();
-        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, root)
+        let root = crate::scratch_support::judged(crate::scratch_support::scratch_root());
+        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &root)
             .expect("the state directory is made");
         let cargo = state.join("cargo");
         executable(&cargo, CARGO);

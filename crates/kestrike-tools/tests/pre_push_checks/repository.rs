@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use crate::restart::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 use crate::review_workflow::LIMIT;
-use crate::scratch_support::judged;
+use crate::scratch_support::{judged, refused_with_nothing_made};
 
 /// The child uses the environment variable named by `ROLE` to locate and remove the row's start token.
 const ROLE: &str = "KESTRIKE_PRE_PUSH_ROW";
@@ -75,8 +75,7 @@ impl Repository {
     }
 
     /// `under` is [`Repository::new`] with its directory under `root`, which [`Repository::made`]
-    /// judges as it judges the scratch root. Every target builds `under`: the case of this file on a
-    /// root under a group-writable grandparent calls it on each.
+    /// judges as it judges the scratch root. Every target builds `under`.
     pub fn under(root: &Path, name: &str) -> Self {
         Self::made(root, name, &[])
     }
@@ -87,15 +86,15 @@ impl Repository {
     ///
     /// # Panics
     ///
-    /// `made` panics where `name` is empty or holds another character than a lowercase letter, a
-    /// digit and `-`, so that no separator and no `..` reaches the directory's name, and where
-    /// [`judged`] refuses `root`. Neither panic leaves an entry under `root`.
+    /// `made` panics where `name` is empty or holds another character than an ASCII lowercase
+    /// letter, an ASCII digit and `-`, so that no separator and no dot reaches the directory's
+    /// name, and where [`judged`] refuses `root`. Neither panic leaves an entry under `root`.
     fn made(root: &Path, name: &str, options: &[&str]) -> Self {
         let fragment = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
         assert!(
             !name.is_empty() && name.chars().all(fragment),
-            "the repository's name {name:?} is empty or holds another character than a lowercase \
-             letter, a digit and '-'"
+            "the repository's name {name:?} is empty or holds another character than an ASCII \
+             lowercase letter, an ASCII digit and '-'"
         );
         let root = judged(root);
         let temp = (0..1000)
@@ -145,7 +144,7 @@ impl Repository {
     /// the row unless git passes, and returns git's standard output as git wrote it. A path goes
     /// to git as an `OsStr`, as the file system holds it, so a name outside UTF-8 reaches git
     /// whole. It is the fixture's one start of a git that must pass: [`Repository::git`] and the
-    /// cases of other modules call it.
+    /// review workflow's case on real git call it.
     ///
     /// On Linux git runs under the test support's bounded start with [`LIMIT`], the bound of the
     /// review workflow's children. A git that runs past it is killed with its process group, and
@@ -257,45 +256,26 @@ pub use crate::case_id as id;
 /// A root that resolves, through a link, to a directory whose physical grandparent takes its
 /// group's writes is refused by the constructor itself, ahead of its first directory: the panic
 /// opens with the words of the shared judgment and names the physical grandparent, and the root
-/// holds no entry and keeps the modification time the case gave it, which a directory made there
-/// and removed again would move. The same root under a private grandparent takes the repository,
-/// which stands under the resolved root and answers git. The lineage of each link as it is spelled
-/// holds no shared directory, so both rows hold only where the root is resolved ahead of its
-/// judgment.
+/// holds no entry and keeps the modification time the case gave it. A second root of the same
+/// shape under a private grandparent takes the repository, which stands in the resolved root and
+/// answers git. The lineage of each link as it is spelled holds no shared directory, so both rows
+/// hold only where the root is resolved ahead of its judgment.
 #[test]
 fn a_root_whose_grandparent_a_group_can_write_is_refused_ahead_of_the_first_directory() {
-    use std::os::unix::fs::PermissionsExt;
     let own = crate::scratch_support::Own::new();
     let rooted = |mode: u32| {
-        let grandparent = own.directory(&format!("{mode:o}"), 0o700);
+        let grandparent = own.directory(&format!("{mode:o}"), mode);
         own.directory(&format!("{mode:o}/holder"), 0o700);
         let root = own.directory(&format!("{mode:o}/holder/root"), 0o700);
-        fs::set_permissions(&grandparent, fs::Permissions::from_mode(mode))
-            .expect("the grandparent's mode is set");
         let link = own.0.join(format!("link-{mode:o}"));
         symlink(&root, &link).expect("the link is made");
         (grandparent, root, link)
     };
     let (shared, root, link) = rooted(0o770);
-    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    let opened = fs::File::open(&root).expect("the root opens");
-    opened
-        .set_modified(past)
-        .expect("the root's modification time is set");
-    let refused = std::panic::catch_unwind(|| Repository::under(&link, "refused")).err();
-    let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
-    let said = said.expect("a root under a group-writable grandparent is refused with a sentence");
+    let said = refused_with_nothing_made(&root, || Repository::under(&link, "refused"));
     assert!(
         said.starts_with("another user owns or can write") && said.contains(&format!("{shared:?}")),
         "the refusal names {shared:?}: {said}"
-    );
-    let entries = fs::read_dir(&root).expect("the root lists").count();
-    assert_eq!(entries, 0, "the refused root holds an entry");
-    let modified = fs::metadata(&root).and_then(|status| status.modified());
-    assert_eq!(
-        modified.expect("the root's modification time reads"),
-        past,
-        "nothing is made under the refused root at any time of the call"
     );
     let (_, root, link) = rooted(0o700);
     let taken = Repository::under(&link, "taken");
@@ -304,24 +284,27 @@ fn a_root_whose_grandparent_a_group_can_write_is_refused_ahead_of_the_first_dire
         Some(root.as_path()),
         "the repository stands under the resolved root"
     );
+    let entries = fs::read_dir(&root).expect("the root lists").count();
+    assert_eq!(entries, 1, "the repository's directory stands in the root");
     assert_eq!(taken.git(&["rev-parse", "--is-inside-work-tree"]), "true");
 }
 
 /// A name that is not one fragment of a file's name is refused ahead of the first directory: a
 /// name of two components, `..`, the empty name, and a name with a capital letter, an underscore
 /// or a blank. Behind each refusal the root holds no entry and keeps the modification time the
-/// case gave it, which a directory made there and removed again would move. A name of two
-/// components would put the repository below another directory than the root, and `..` in a name
-/// would lead out of it.
+/// case gave it. A name with a separator would put the repository below another directory than
+/// the root, and one with `..` between separators outside the root. Each of the three constructors
+/// refuses such a name with the same sentence.
 #[test]
 fn a_name_that_is_not_one_fragment_of_a_file_s_name_is_refused_with_no_directory_made() {
+    let sentence = |name: &str| {
+        format!(
+            "the repository's name {name:?} is empty or holds another character than an ASCII \
+             lowercase letter, an ASCII digit and '-'"
+        )
+    };
     let own = crate::scratch_support::Own::new();
     let root = own.directory("root", 0o700);
-    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    let opened = fs::File::open(&root).expect("the root opens");
-    opened
-        .set_modified(past)
-        .expect("the root's modification time is set");
     for name in [
         "two/components",
         "..",
@@ -330,25 +313,57 @@ fn a_name_that_is_not_one_fragment_of_a_file_s_name_is_refused_with_no_directory
         "under_score",
         "a blank",
     ] {
-        let refused = std::panic::catch_unwind(|| Repository::under(&root, name)).err();
-        let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
-        assert_eq!(
-            said,
-            Some(format!(
-                "the repository's name {name:?} is empty or holds another character than a \
-                 lowercase letter, a digit and '-'"
-            )),
-            "{name:?}"
-        );
-        let entries = fs::read_dir(&root).expect("the root lists").count();
-        assert_eq!(entries, 0, "{name:?}: the root holds an entry");
-        let modified = fs::metadata(&root).and_then(|status| status.modified());
-        assert_eq!(
-            modified.expect("the root's modification time reads"),
-            past,
-            "{name:?}: a directory was made and removed"
-        );
+        let said = refused_with_nothing_made(&root, || Repository::under(&root, name));
+        assert_eq!(said, sentence(name));
     }
+    let constructors: [fn() -> Repository; 2] = [
+        || Repository::new("Capital"),
+        || Repository::of("Capital", "sha1"),
+    ];
+    for constructor in constructors {
+        let refused = std::panic::catch_unwind(constructor).err();
+        let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
+        assert_eq!(said, Some(sentence("Capital")));
+    }
+}
+
+/// A child of the repository gets `PATH` with the test process's value and the nine variables the
+/// repository sets itself, and no other variable of the test process, which holds at least one
+/// more. The child here is `env`, which prints the environment it was started with.
+#[test]
+fn a_child_of_the_repository_keeps_path_alone_of_the_test_process_s_environment() {
+    let own = crate::scratch_support::Own::new();
+    let repository = Repository::under(&own.0, "kept");
+    let more = std::env::vars_os().any(|(name, _)| name != "PATH");
+    assert!(more, "the test process holds a variable beside PATH");
+    let listed = repository.command("/usr/bin/env").output();
+    let listed = String::from_utf8(listed.expect("env starts").stdout).expect("env writes text");
+    let mut names: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "GIT_ATTR_NOSYSTEM",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_NAME",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_COMMITTER_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "PATH",
+            "XDG_CONFIG_HOME",
+        ]
+    );
+    let path = std::env::var("PATH").expect("the test process has a PATH of text");
+    assert!(
+        listed.lines().any(|line| line == format!("PATH={path}")),
+        "the child's PATH is the test process's: {listed}"
+    );
 }
 
 #[cfg(target_os = "linux")]
