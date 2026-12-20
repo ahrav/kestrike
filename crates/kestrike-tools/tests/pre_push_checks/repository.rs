@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::restart::{expect_child, started_again, unclaimed};
+use crate::scratch_support::judged;
 
 /// The child uses the environment variable named by `ROLE` to locate and remove the row's start token.
 const ROLE: &str = "KESTRIKE_PRE_PUSH_ROW";
@@ -38,8 +39,8 @@ impl Values {
 
 /// A repository of its own in a new directory of mode 0700, which drop removes, with an environment
 /// that keeps the caller's Git configuration and identity out. [`Repository::new`] and
-/// [`Repository::of`] make that directory under `CARGO_TARGET_TMPDIR`, and [`Repository::under`]
-/// under the root its caller passes.
+/// [`Repository::of`] make that directory under the scratch root, and [`Repository::under`] under
+/// the root its caller passes; each root is taken as [`judged`] returns it.
 pub struct Repository {
     temp: PathBuf,
     pub top: PathBuf,
@@ -65,15 +66,30 @@ impl Repository {
         Self::made(crate::scratch_support::scratch_root(), name, &[&format])
     }
 
-    /// `under` is [`Repository::new`] with its directory under `root`, for a caller that has judged
-    /// the root's lineage and passes the root as it judged it.
-    #[cfg(target_os = "linux")]
+    /// `under` is [`Repository::new`] with its directory under `root`, which [`Repository::made`]
+    /// judges as it judges the scratch root. Every target builds `under`: the case of this file on a
+    /// root under a group-writable grandparent calls it on each.
     pub fn under(root: &Path, name: &str) -> Self {
         Self::made(root, name, &[])
     }
 
-    /// `made` is [`Repository::new`] under `root` with `options` added to `git init`.
+    /// `made` is [`Repository::new`] under `root` with `options` added to `git init`. Ahead of its
+    /// first directory it holds `name` to one fragment of a file's name and passes `root` to
+    /// [`judged`]; the repository's directory stands under the resolved root that call returns.
+    ///
+    /// # Panics
+    ///
+    /// `made` panics where `name` is empty or holds another character than a lowercase letter, a
+    /// digit and `-`, so that no separator and no `..` reaches the directory's name, and where
+    /// [`judged`] refuses `root`. Neither panic leaves an entry under `root`.
     fn made(root: &Path, name: &str, options: &[&str]) -> Self {
+        let fragment = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        assert!(
+            !name.is_empty() && name.chars().all(fragment),
+            "the repository's name {name:?} is empty or holds another character than a lowercase \
+             letter, a digit and '-'"
+        );
+        let root = judged(root);
         let temp = (0..1000)
             .map(|at| {
                 root.join(format!(
@@ -214,6 +230,103 @@ impl Repository {
 }
 
 pub use crate::case_id as id;
+
+/// A root that resolves, through a link, to a directory whose physical grandparent takes its
+/// group's writes is refused by the constructor itself, ahead of its first directory: the panic
+/// opens with the words of the shared judgment and names the physical grandparent, and the root
+/// holds no entry and keeps the modification time the case gave it, which a directory made there
+/// and removed again would move. The same root under a private grandparent takes the repository,
+/// which stands under the resolved root and answers git. The lineage of each link as it is spelled
+/// holds no shared directory, so both rows hold only where the root is resolved ahead of its
+/// judgment.
+#[test]
+fn a_root_whose_grandparent_a_group_can_write_is_refused_ahead_of_the_first_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = crate::scratch_support::Own::new();
+    let rooted = |mode: u32| {
+        let grandparent = own.directory(&format!("{mode:o}"), 0o700);
+        own.directory(&format!("{mode:o}/holder"), 0o700);
+        let root = own.directory(&format!("{mode:o}/holder/root"), 0o700);
+        fs::set_permissions(&grandparent, fs::Permissions::from_mode(mode))
+            .expect("the grandparent's mode is set");
+        let link = own.0.join(format!("link-{mode:o}"));
+        symlink(&root, &link).expect("the link is made");
+        (grandparent, root, link)
+    };
+    let (shared, root, link) = rooted(0o770);
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let opened = fs::File::open(&root).expect("the root opens");
+    opened
+        .set_modified(past)
+        .expect("the root's modification time is set");
+    let refused = std::panic::catch_unwind(|| Repository::under(&link, "refused")).err();
+    let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
+    let said = said.expect("a root under a group-writable grandparent is refused with a sentence");
+    assert!(
+        said.starts_with("another user owns or can write") && said.contains(&format!("{shared:?}")),
+        "the refusal names {shared:?}: {said}"
+    );
+    let entries = fs::read_dir(&root).expect("the root lists").count();
+    assert_eq!(entries, 0, "the refused root holds an entry");
+    let modified = fs::metadata(&root).and_then(|status| status.modified());
+    assert_eq!(
+        modified.expect("the root's modification time reads"),
+        past,
+        "nothing is made under the refused root at any time of the call"
+    );
+    let (_, root, link) = rooted(0o700);
+    let taken = Repository::under(&link, "taken");
+    assert_eq!(
+        taken.top.parent().and_then(Path::parent),
+        Some(root.as_path()),
+        "the repository stands under the resolved root"
+    );
+    assert_eq!(taken.git(&["rev-parse", "--is-inside-work-tree"]), "true");
+}
+
+/// A name that is not one fragment of a file's name is refused ahead of the first directory: a
+/// name of two components, `..`, the empty name, and a name with a capital letter, an underscore
+/// or a blank. Behind each refusal the root holds no entry and keeps the modification time the
+/// case gave it, which a directory made there and removed again would move. A name of two
+/// components would put the repository below another directory than the root, and `..` in a name
+/// would lead out of it.
+#[test]
+fn a_name_that_is_not_one_fragment_of_a_file_s_name_is_refused_with_no_directory_made() {
+    let own = crate::scratch_support::Own::new();
+    let root = own.directory("root", 0o700);
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let opened = fs::File::open(&root).expect("the root opens");
+    opened
+        .set_modified(past)
+        .expect("the root's modification time is set");
+    for name in [
+        "two/components",
+        "..",
+        "",
+        "Capital",
+        "under_score",
+        "a blank",
+    ] {
+        let refused = std::panic::catch_unwind(|| Repository::under(&root, name)).err();
+        let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
+        assert_eq!(
+            said,
+            Some(format!(
+                "the repository's name {name:?} is empty or holds another character than a \
+                 lowercase letter, a digit and '-'"
+            )),
+            "{name:?}"
+        );
+        let entries = fs::read_dir(&root).expect("the root lists").count();
+        assert_eq!(entries, 0, "{name:?}: the root holds an entry");
+        let modified = fs::metadata(&root).and_then(|status| status.modified());
+        assert_eq!(
+            modified.expect("the root's modification time reads"),
+            past,
+            "{name:?}: a directory was made and removed"
+        );
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[test]
