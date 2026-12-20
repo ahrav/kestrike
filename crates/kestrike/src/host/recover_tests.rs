@@ -2313,3 +2313,38 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
         }
     }
 }
+
+/// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the
+/// authority of a tenure that is not brought up drops it. It skips its unwind while its thread is panicking, so a
+/// clock that drops as an unwind passes it shows as a failing case and not as an abort.
+pub(super) struct SourClock;
+
+impl crate::storage::ServingClock for SourClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for SourClock {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+        }
+    }
+}
+
+/// A serving clock whose drop unwinds whether or not its thread is panicking: where it drops as an unwind passes
+/// it, its drop is a second panic and the process aborts.
+pub(super) struct BitterClock;
+
+impl crate::storage::ServingClock for BitterClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for BitterClock {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+    }
+}

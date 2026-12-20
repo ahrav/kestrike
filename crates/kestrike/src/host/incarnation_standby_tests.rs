@@ -1186,21 +1186,38 @@ fn an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_vetting_step_whose
     assert!(commands(&world.registry).is_empty());
 }
 
-/// A serving clock whose drop unwinds, as the authority of a tenure that is not brought up drops it.
-struct SourClock;
-
-impl ServingClock for SourClock {
-    fn now_us(&self) -> Option<u64> {
-        Some(0)
-    }
-}
-
-impl Drop for SourClock {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
-        }
-    }
+/// The arm drops a standby's unused serving clock inside an unwind boundary behind an unwind of the caller's code
+/// inside its wait. Beside a lookup of a peer's instance that unwinds, a clock whose drop unwinds whether or not
+/// its thread is panicking drops inside that boundary, and the lookup's unwind leaves `incarnate` with its own
+/// payload: no connect ran, the shard record stands as it stood, and no device command ran. Where the clock
+/// drops in the arm's frame as the lookup's unwind passes it, its drop is a second panic and the process aborts.
+#[test]
+fn an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_clock_whose_drop_always_unwinds() {
+    let (world, link) = (World::standby(), Link::default());
+    let (before, witness) = (shard_now(&world.store), witness_of(&world.store));
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let connected = Rc::new(Cell::new(false));
+    let connects = Rc::clone(&connected);
+    let drive = Drive {
+        lookup_unwinds: true,
+        clock: Box::new(BitterClock),
+        connecting: Box::new(move || connects.set(true)),
+        ..nominated(&mut deliver)
+    };
+    let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+    let Err(payload) = std::panic::catch_unwind(run) else {
+        panic!("the incarnation returned");
+    };
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the lookup unwound"),
+        "the lookup's unwind leaves with its own payload"
+    );
+    assert_eq!(shard_now(&world.store), before, "the shard record stands");
+    assert!(!connected.get(), "no connect");
+    assert!(commands(&world.registry).is_empty());
 }
 
 /// Behind a takeover's tenure whose uncalled vetting step unwound as it dropped, the driver takes the tenure's

@@ -43,6 +43,7 @@ use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::serve::{Surveyed, wait_with};
@@ -791,7 +792,9 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// `clock` goes into the authority of a takeover's tenure. Every return with no tenure drops it inside an
 /// unwind boundary, behind the end that holds what the fencer released: a drop that unwinds changes that end's
-/// exit to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]).
+/// exit to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]). An unwind of the caller's
+/// code inside the wait is caught at the wait's call: the clock drops inside an unwind boundary, and the unwind
+/// goes on with its own payload.
 ///
 /// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
@@ -927,14 +930,28 @@ where
             }
         }
     };
-    let waited = wait_with(
-        host,
-        (inputs.shard(), &holder),
-        client,
-        stop,
-        &mut wait,
-        act,
-    );
+    // The caller's code that the wait calls outside its boundary may unwind through this call: the view period,
+    // the witness clock, the persist step, a store request of the enrollment, the lookup a takeover asks. The
+    // clock would then drop in this frame as that unwind passes it, where a drop that unwinds is a second panic
+    // and aborts the process. So the unwind is caught with its payload kept, the clock is dropped inside an
+    // unwind boundary, and the same payload resumes; the fencer holds no disk on that path.
+    let waited = catch_unwind(AssertUnwindSafe(|| {
+        wait_with(
+            host,
+            (inputs.shard(), &holder),
+            client,
+            stop,
+            &mut wait,
+            act,
+        )
+    }));
+    let waited = match waited {
+        Ok(waited) => waited,
+        Err(payload) => {
+            let _ = contain(move || drop(clock));
+            resume_unwind(payload)
+        }
+    };
     let unacquired = match waited {
         Ok(Ok(restarted)) => {
             return finish(Ok(serving(inputs, clock, restarted)), fencer, recovery);

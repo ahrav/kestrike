@@ -45,7 +45,9 @@ use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
-use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
+use crate::host::recover_tests::{
+    BitterClock, SourClock, fresh_own, inputs, own_holds, recovered_on,
+};
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
     Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
