@@ -730,6 +730,8 @@ pub(crate) mod outside_reuse;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod outside_reuse_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod outside_scan;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod outside_small;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod outside_tape;

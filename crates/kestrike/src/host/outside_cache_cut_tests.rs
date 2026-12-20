@@ -319,3 +319,203 @@ fn a_hidden_cache_loses_acknowledged_mutations_and_serves_no_bytes_but_a_fill_s(
             .any(|row| row.covered > 0 && !row.marks.is_empty())
     );
 }
+
+/// The text [`sweep`] adds to a cut's line: what a scan of `media`'s payload area finds valid, compared with the
+/// cut's ledger and with the objects the restart `served`.
+///
+/// - `torn_header`: the scan's candidates that failed a header check or reached past the media. `torn_chunk`: its
+///   candidates that passed header verification and failed chunk verification.
+/// - `standing`: of the objects that stand after the whole ledger, those a valid record holds with their bytes.
+/// - `served`: of the objects the restart served, those a valid record holds with the served bytes.
+/// - `beyond`: standing objects that a valid record holds and the restart did not serve with those bytes.
+/// - `removed`: keys that the whole ledger leaves with no object and that a valid record names; `covered` counts
+///   those whose INVALIDATE the tenure acknowledged behind its coverage page.
+/// - `twice_slot` and `twice_open`: keys with valid records of two or more payloads, in one slot and in several.
+/// - `pending`: whether a valid record holds the FILL that awaited publication.
+pub(super) fn scanned(
+    media: &Media,
+    left: &Left,
+    start: &Held,
+    served: Option<&BTreeMap<u8, Got>>,
+) -> String {
+    let first = layout().units * IO_UNIT as u64;
+    let read = crate::storage::outside_scan::read(&media.borrow(), first, 8192);
+    let of = |n: u8| -> Vec<&crate::storage::outside_scan::Found> {
+        let key = object_key(n);
+        (read.found.iter())
+            .filter(|found| found.identity.key == key)
+            .collect()
+    };
+    let holds = |n: u8, bytes: &[u8]| of(n).iter().any(|found| found.payload == bytes);
+    let standing = state_after(start, &left.acked, left.acked.len());
+    let stands = standing
+        .iter()
+        .filter(|(n, bytes)| holds(**n, bytes))
+        .count();
+    let (mut shown, mut shown_found, mut beyond) = (0, 0, 0);
+    if let Some(served) = served {
+        for (n, got) in served {
+            if let Got::Bytes(bytes) = got {
+                shown += 1;
+                shown_found += usize::from(holds(*n, bytes));
+            }
+        }
+        for (n, bytes) in &standing {
+            let same = matches!(served.get(n), Some(Got::Bytes(shown)) if shown == bytes);
+            beyond += usize::from(holds(*n, bytes) && !same);
+        }
+    }
+    let (mut removed, mut covered, mut twice_slot, mut twice_open) = (0, 0, 0, 0);
+    for n in KEYS {
+        let records = of(n);
+        if !standing.contains_key(&n) && !records.is_empty() {
+            removed += 1;
+            covered += usize::from(left.covers[..left.covers_acked].contains(&n));
+        }
+        let mut payloads: Vec<&[u8]> = records.iter().map(|found| &found.payload[..]).collect();
+        payloads.sort_unstable();
+        payloads.dedup();
+        if payloads.len() > 1 {
+            let mut slots: Vec<u64> = (records.iter())
+                .map(|found| found.identity.allocation >> 32)
+                .collect();
+            slots.sort_unstable();
+            slots.dedup();
+            match slots.len() {
+                1 => twice_slot += 1,
+                _ => twice_open += 1,
+            }
+        }
+    }
+    let pending = (left.pending.as_ref()).map(|(n, bytes)| usize::from(holds(*n, bytes)));
+    format!(
+        " SCAN valid={} torn_header={} torn_chunk={} standing={stands}/{} served={shown_found}/{shown} beyond={beyond} removed={removed} covered={covered} twice_slot={twice_slot} twice_open={twice_open} pending={}/{}",
+        read.found.len(),
+        read.header + read.truncated,
+        read.chunk,
+        standing.len(),
+        pending.unwrap_or(0),
+        usize::from(pending.is_some()),
+    )
+}
+
+/// Under `OUTSIDE_PROBE`, runs each sweep of `OUTSIDE_CUT_SWEEPS` under each form of `OUTSIDE_CUT_FORMS` with the
+/// scan of each cut's media on, and prints one `CUTSCAN` line a sweep with the sums of the cuts' counts;
+/// `OUTSIDE_CUT_LINES` adds each cut's line.
+#[test]
+fn outside_probe_scans_the_media_of_each_cut() {
+    if std::env::var("OUTSIDE_PROBE").is_err() {
+        return;
+    }
+    let text =
+        |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+    let forms = text("OUTSIDE_CUT_FORMS", "N");
+    let wanted = text("OUTSIDE_CUT_SWEEPS", "");
+    let cost: u64 = text("OUTSIDE_CUT_COST", "0").parse().expect("a cost");
+    let lines = std::env::var("OUTSIDE_CUT_LINES").is_ok();
+    for form in forms.split(',') {
+        for (at, sweep) in sweeps().iter().enumerate() {
+            let name = sweep.0;
+            if !wanted.is_empty() && !wanted.split(',').any(|wanted| wanted == name) {
+                continue;
+            }
+            OUTSIDE_CUT_SCAN.set(true);
+            let swept = swept_under(form, cost, at);
+            OUTSIDE_CUT_SCAN.set(false);
+            match swept {
+                Ok(swept) => {
+                    let sums = summed(&swept.lines);
+                    let sums: Vec<String> = (sums.iter())
+                        .map(|(name, (found, of))| match of {
+                            Some(of) => format!("{name}={found}/{of}"),
+                            None => format!("{name}={found}"),
+                        })
+                        .collect();
+                    println!(
+                        "CUTSCAN form={form} cost={cost} sweep={name} cuts={} marked={} {}",
+                        swept.cuts,
+                        swept.marked,
+                        sums.join(" ")
+                    );
+                    if lines {
+                        for line in &swept.lines {
+                            println!("SCANLINE form={form} cost={cost} sweep={name} {line}");
+                        }
+                    }
+                }
+                Err(failure) => {
+                    println!("CUTSCAN form={form} cost={cost} sweep={name} failed {failure}");
+                }
+            }
+        }
+    }
+}
+
+/// Sums each count of the lines' scan texts by its name; a count written as a pair sums both parts.
+fn summed(lines: &[String]) -> Vec<(String, (u64, Option<u64>))> {
+    let mut sums: Vec<(String, (u64, Option<u64>))> = Vec::new();
+    for line in lines {
+        let Some((_, scan)) = line.split_once(" SCAN ") else {
+            continue;
+        };
+        for token in scan.split(' ') {
+            let Some((name, value)) = token.split_once('=') else {
+                break;
+            };
+            let (found, of) = match value.split_once('/') {
+                Some((found, of)) => (found.parse::<u64>(), of.parse::<u64>().ok()),
+                None => (value.parse::<u64>(), None),
+            };
+            let Ok(found) = found else {
+                break;
+            };
+            match sums.iter_mut().find(|(known, _)| known == name) {
+                Some((_, (sum, pair))) => {
+                    *sum += found;
+                    *pair = pair.zip(of).map(|(pair, of)| pair + of);
+                }
+                None => sums.push((name.to_owned(), (found, of))),
+            }
+        }
+    }
+    sums
+}
+
+/// The sums of the scan counts of the sweep `name` on a disk with no cache.
+fn scan_sums(name: &str) -> Vec<(String, (u64, Option<u64>))> {
+    OUTSIDE_CUT_SCAN.set(true);
+    let swept = swept_under("N", 0, named(name));
+    OUTSIDE_CUT_SCAN.set(false);
+    summed(&swept.expect("a judged sweep").lines)
+}
+
+fn sum_of(sums: &[(String, (u64, Option<u64>))], name: &str) -> (u64, u64) {
+    let (_, (found, of)) = (sums.iter())
+        .find(|(known, _)| known == name)
+        .unwrap_or_else(|| panic!("no count {name}"));
+    (*found, of.unwrap_or(0))
+}
+
+#[test]
+fn a_scan_of_each_cut_s_media_holds_each_standing_object_and_each_served_object() {
+    for name in ["warm-1-0", "two-unit", "covered-1"] {
+        let sums = scan_sums(name);
+        let (stands, standing) = sum_of(&sums, "standing");
+        let (shown, served) = sum_of(&sums, "served");
+        assert!(standing > 100 && served > 100, "{name}: {sums:?}");
+        assert_eq!((stands, shown), (standing, served), "{name}: {sums:?}");
+        assert!(sum_of(&sums, "beyond").0 > 0, "{name}: {sums:?}");
+        assert!(sum_of(&sums, "removed").0 > 0, "{name}: {sums:?}");
+    }
+    let covered = sum_of(&scan_sums("covered-1"), "covered").0;
+    assert!(covered > 0, "{covered}");
+}
+
+/// With the first sector of each payload unit flipped behind each cut, the scan finds no valid record.
+#[test]
+fn control_flipped_payload_bytes_leave_the_scan_no_valid_record() {
+    let sums = planted(Planted::Payload, || scan_sums("warm-1-0"));
+    let (stands, standing) = sum_of(&sums, "standing");
+    assert!(standing > 100, "{sums:?}");
+    assert_eq!((sum_of(&sums, "valid").0, stands), (0, 0), "{sums:?}");
+}

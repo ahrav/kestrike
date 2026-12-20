@@ -107,6 +107,8 @@ thread_local! {
     static OUTSIDE_CUT_CACHE: Cell<Option<crate::storage::device::sim::CacheSetting>> = const { Cell::new(None) };
     /// The microseconds that [`tenure`] advances its simulated disk's clock at the start of each round.
     static OUTSIDE_CUT_CLOCK: Cell<u64> = const { Cell::new(0) };
+    /// When set, [`sweep`] appends scan results to each cut's line using a media copy taken after `damage`.
+    static OUTSIDE_CUT_SCAN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn planted<R>(planted: Planted, body: impl FnOnce() -> R) -> R {
@@ -1386,6 +1388,7 @@ fn sweep(
             seen.push(drawn);
             cuts += 1;
             damage(&left);
+            let scanned = OUTSIDE_CUT_SCAN.get().then(|| copied_media(&left.media));
             let landed: Vec<(u64, u64)> = left.landed.iter().map(|&unit| (unit, 1)).collect();
             let mut line = format!(
                 "round {round} seed {cut_seed}: waiting [{}] landed [{}] ledger {} durable {} certified {} named {:?} cut {} pubs {} covers {}/{} released {}",
@@ -1423,6 +1426,15 @@ fn sweep(
                     (again.opened, again.marks)
                 }
             };
+            if let Some(media) = &scanned {
+                let served = match &opened {
+                    Opened::Live { served, .. } if !dropped => Some(served),
+                    _ => None,
+                };
+                line.push_str(&outside_cache_cut_tests::scanned(
+                    media, &left, &held, served,
+                ));
+            }
             match opened {
                 Opened::Live { reason, served, .. } if dropped => {
                     let shown = served.values().filter(|got| **got != Got::Missing).count();

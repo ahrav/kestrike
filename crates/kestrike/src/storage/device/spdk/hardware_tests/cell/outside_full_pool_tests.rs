@@ -866,6 +866,11 @@ struct Slots {
 thread_local! {
     /// A `SLOTS` value overrides all four `OUTSIDE_FULL_*` slot and key settings for runs on the calling thread.
     static SLOTS: std::cell::Cell<Option<Slots>> = const { std::cell::Cell::new(None) };
+    /// A positive `SCAN` value makes runs on the calling thread scan as the same `OUTSIDE_SCAN` value does.
+    static SCAN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The counts of each scan that runs on the calling thread made, in order.
+    static SCANS: std::cell::RefCell<Vec<crate::storage::outside_scan::Scan>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Settings {
@@ -1530,6 +1535,16 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         if total >= due {
             due += step;
             readings.push(run.print(&name, payload, total));
+            if scanning() > 1 {
+                scanned(
+                    &name,
+                    "flight",
+                    storage,
+                    &control,
+                    (prefix, payload),
+                    &versions,
+                );
+            }
         }
     }
     'requests: while flight == 1
@@ -1745,12 +1760,23 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         }
         run.window.published += run.written - total;
         total = run.written;
+        let read = (window > 0 && drawn >= next) || (window == 0 && total >= due);
         if window > 0 && drawn >= next {
             next += window;
             readings.push(run.print(&name, payload, total));
         } else if window == 0 && total >= due {
             due += step;
             readings.push(run.print(&name, payload, total));
+        }
+        if read && scanning() > 1 {
+            scanned(
+                &name,
+                "reading",
+                storage,
+                &control,
+                (prefix, payload),
+                &versions,
+            );
         }
     }
     for (at, bad) in run.bad.iter().enumerate() {
@@ -1821,6 +1847,16 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         began.elapsed().as_secs_f64(),
         run.reasons
     );
+    if scanning() > 0 {
+        scanned(
+            &name,
+            "end",
+            storage,
+            &control,
+            (prefix, payload),
+            &versions,
+        );
+    }
     drop(ops);
     UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
     HOLD_FAILED.with(|hold| hold.set(false));
@@ -1829,6 +1865,63 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     DELTA.with(|delta| delta.set(None));
     JOURNALED.with(|journaled| journaled.set(false));
     readings
+}
+
+fn scanning() -> u64 {
+    SCAN.get().max(setting("OUTSIDE_SCAN", 0))
+}
+
+/// Prints one `SCAN` line with the counts from scanning the device's payload area against `storage`'s residents,
+/// the pool's free and retired bytes, its filling slots and the scan's duration in microseconds.
+fn scanned(
+    name: &str,
+    at: &str,
+    storage: &Storage<TestPlatform>,
+    control: &SimControl,
+    (prefix, payload): (u64, u64),
+    versions: &[u64],
+) {
+    let last: HashMap<[u8; 32], u64> = (versions.iter().enumerate())
+        .filter(|&(_, &version)| version > 0)
+        .map(|(key, &version)| (super::ops::key_bytes(key as u64), version))
+        .collect();
+    let media = control.shared_media();
+    let image = media.borrow();
+    let began = Instant::now();
+    let scan =
+        crate::storage::outside_scan::scan(storage, &image, prefix, super::owner::CHUNK_LEN, &last);
+    let scan_us = began.elapsed().as_micros();
+    let raw = storage.pool_report().and_then(|report| report.ledger);
+    println!(
+        "SCAN {name} at={at} payload_units={} examined={} candidates={} valid={} header={} chunk={} truncated={} residents={} found={} valid_units={} surplus={} surplus_units={} older={} level={} newer={} absent={} by_slot={} by_key={} kept={} missed={} extra={} open={} stale={} free_bytes={} retired_bytes={} filling={} scan_us={scan_us}",
+        payload / IO_UNIT as u64,
+        scan.examined,
+        scan.candidates,
+        scan.valid,
+        scan.header,
+        scan.chunk,
+        scan.truncated,
+        scan.residents,
+        scan.found,
+        scan.valid_units,
+        scan.surplus(),
+        scan.surplus_units,
+        scan.older,
+        scan.level,
+        scan.newer,
+        scan.absent,
+        scan.by_slot,
+        scan.by_key,
+        scan.kept,
+        scan.missed,
+        scan.extra,
+        scan.open,
+        scan.stale,
+        raw.map_or(0, |ledger| ledger.raw.free),
+        raw.map_or(0, |ledger| ledger.raw.retired),
+        raw.map_or(0, |ledger| ledger.slots.filling),
+    );
+    SCANS.with_borrow_mut(|scans| scans.push(scan));
 }
 
 /// Runs a journaled pool of 256 MiB under the cell's composition with eight requests in flight and a flush interval of sixteen turns, on a plan of `units` payload units per slot whose watermark keeps `free` slots, and returns the fills per sealed delta block over the windows from two payloads of published bytes on.
@@ -1967,4 +2060,79 @@ fn outside_probe_a_full_pool_of_objects_under_the_unit_holds_one_object_a_unit()
         "{}",
         last.evicted_per_fill
     );
+}
+
+/// Runs a pool of 256 MiB of the workload's four classes under a power law over twice the keys the pool holds,
+/// with `flight` requests in flight under the cell's composition or, with `wide`, under 262,144-byte buffers, and
+/// returns the counts of each scan. The run scans at its end and, with `each`, at each reading.
+fn scans(flight: usize, wide: bool, each: bool) -> Vec<crate::storage::outside_scan::Scan> {
+    SCANS.with_borrow_mut(Vec::clear);
+    SCAN.set(if each { 2 } else { 1 });
+    full_pool(Settings {
+        mib: 256,
+        payloads: 3.0,
+        spread: 2.0,
+        exponent: 0.9,
+        wide,
+        waits: if flight > 1 { 100_000_000 } else { 64 },
+        settle: 0,
+        trace: String::new(),
+        seed: SEED,
+        set: "four".to_owned(),
+        promises: 1,
+        allowance: 1,
+        flight,
+        journal: None,
+        admission: Admission::default(),
+    });
+    SCAN.set(0);
+    SCANS.with_borrow_mut(std::mem::take)
+}
+
+/// Behind three payloads of fills on a full pool, a scan of the device's payload area finds each resident's record
+/// valid and no candidate that fails a check. Evicted objects leave valid records, under a tenth of the valid
+/// records. The slot rule and the key rule drop none of the residents and leave no key with two records.
+#[test]
+fn a_scan_of_a_full_pool_finds_each_resident_and_two_rules_keep_each() {
+    let scans = scans(1, true, false);
+    let [scan] = scans[..] else {
+        panic!("{scans:?}");
+    };
+    assert!(scan.residents > 3000, "{scan:?}");
+    assert_eq!(scan.found, scan.residents, "{scan:?}");
+    assert_eq!((scan.kept, scan.missed), (scan.residents, 0), "{scan:?}");
+    assert_eq!(
+        (scan.header, scan.chunk, scan.truncated),
+        (0, 0, 0),
+        "{scan:?}"
+    );
+    assert_eq!(scan.valid, scan.residents + scan.surplus(), "{scan:?}");
+    assert!(
+        scan.surplus() > 0 && scan.surplus() * 10 < scan.valid,
+        "{scan:?}"
+    );
+    assert_eq!(
+        scan.by_slot + scan.by_key + scan.extra,
+        scan.surplus(),
+        "{scan:?}"
+    );
+    assert_eq!((scan.open, scan.newer, scan.level), (0, 0, 0), "{scan:?}");
+    assert!(scan.stale > 0 && scan.stale <= scan.extra, "{scan:?}");
+}
+
+#[test]
+fn a_scan_between_the_turns_of_fills_in_flight_finds_each_resident() {
+    let scans = scans(8, false, true);
+    assert!(scans.len() > 4, "{}", scans.len());
+    for scan in &scans {
+        assert_eq!(scan.found, scan.residents, "{scan:?}");
+        assert_eq!(
+            (scan.kept, scan.missed, scan.open),
+            (scan.residents, 0, 0),
+            "{scan:?}"
+        );
+        assert!(scan.header + scan.chunk + scan.truncated <= 8, "{scan:?}");
+    }
+    let unverified: u64 = scans.iter().map(|scan| scan.chunk).sum();
+    assert!(unverified > 0, "{scans:?}");
 }
