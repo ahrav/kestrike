@@ -153,7 +153,6 @@ pub(crate) enum Unconfirmed {
 
 impl Unconfirmed {
     /// The cause `error` carries, if a record write built it.
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }

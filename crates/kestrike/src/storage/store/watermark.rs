@@ -826,6 +826,12 @@ impl WatermarkLog for FileLog {
     /// behind the new file's sync: a path that names another file by then, or none, returns `NotFound` with that
     /// file as it stands and nothing staged. That look and the rename are two calls, so a file another writer
     /// renames over the path between them is replaced, as by any record.
+    ///
+    /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
+    /// lost log, a path that names another file. The record's refusals keep to that. One over the record's own
+    /// staging entry or its directory, with the format 3 file in place, returns as kind `Other`, whatever kind
+    /// the writer gave it; a path that names another file than the one written, which the writer's own look
+    /// behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
@@ -858,7 +864,7 @@ impl WatermarkLog for FileLog {
                     capacity,
                 }
             }
-            false => written(&self.path, &mark, capacity, Some(&file))?,
+            false => written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?,
         };
         if !names(&self.path, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
@@ -898,6 +904,29 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
         slots: indices.collect(),
         capacity: slots,
     })
+}
+
+/// The error a converting reload returns for `error`, its record's. A reload's `InvalidData` and `NotFound` state
+/// the log's own contents to its callers, which answer them with a restore of the log. A path that names another
+/// file than the one read, ahead of the record's rename, or than the one written, behind it, is such a state and
+/// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
+/// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
+fn unconverted(error: io::Error) -> io::Error {
+    use crate::bind::Unconfirmed;
+    let kind = match (Unconfirmed::of(&error), error.kind()) {
+        (Some(Unconfirmed::Displaced), _) => return error,
+        (Some(Unconfirmed::Installed), _) => io::ErrorKind::NotFound,
+        (_, io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => io::ErrorKind::Other,
+        _ => return error,
+    };
+    // A cause the writer attached moves into the returned error, so a caller still reads it by its type; an
+    // operating-system error becomes the cause itself.
+    match error.get_ref().is_some() {
+        true => error
+            .into_inner()
+            .map_or_else(|| kind.into(), |cause| io::Error::new(kind, cause)),
+        false => io::Error::new(kind, error),
+    }
 }
 
 /// Whether `path` names `file` now, by device and inode: a file renamed over the path, or the path's removal or

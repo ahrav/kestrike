@@ -744,6 +744,88 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A refusal of the reload's record over its own staging entry is told from a refusal of the log. With the
+/// staging entry replaced or removed behind the staging file's write, the record makes no rename: the reload
+/// returns an error of kind `Other` that keeps the writer's cause, the format 3 file stands, and the next reload
+/// returns the marks. A file that takes the staging name between the writer's look at it and the rename is
+/// installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`, as
+/// it does where its own look at the path finds another file.
+#[test]
+fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusal_of_the_log() {
+    use std::io::ErrorKind::{NotFound, Other};
+
+    use crate::bind::Unconfirmed;
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-staging", 0o700);
+    let [path, staged, other] = ["mark", "mark.tmp", "other"].map(|name| directory.join(name));
+    let expected = watermark(&committed());
+    let mut theirs = Watermark::default();
+    let page = Key::Page(shard(9), 0);
+    assert_eq!(
+        theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let theirs = theirs.encode();
+    // Each case: the record's step at which the staging entry changes, the reload's error with its cause, and
+    // the file the path names behind the reload.
+    let cases = [
+        (
+            "replaced",
+            RecordStep::FileSync,
+            (Other, Some(Unconfirmed::Staging)),
+            V3,
+        ),
+        ("removed", RecordStep::FileSync, (Other, None), V3),
+        (
+            "swapped",
+            RecordStep::Rename,
+            (NotFound, Some(Unconfirmed::Installed)),
+            &theirs[..],
+        ),
+    ];
+    for (case, at, error, named) in cases {
+        put(&path, V3);
+        put(&other, &theirs);
+        let (sibling, foreign, mut done) = (staged.clone(), other.clone(), false);
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == at && !done {
+                    match case {
+                        "removed" => std::fs::remove_file(&sibling).unwrap(),
+                        _ => std::fs::rename(&foreign, &sibling).unwrap(),
+                    }
+                    done = true;
+                }
+            }),
+        }));
+        let failed = FileLog::new(path.clone()).unwrap().reload();
+        SCRIPT.set(None);
+        let failed = failed
+            .map(|_| ())
+            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        assert_eq!(failed, Err(error), "{case}");
+        assert!(std::fs::read(&path).unwrap() == named, "{case}: the path");
+        // The writer unlinks a staging entry that is its own file alone.
+        let left = std::fs::read(&staged).ok();
+        let foreign = (case == "replaced").then_some(&theirs);
+        assert!(left.as_ref() == foreign, "{case}: the staging name");
+        if named == V3 {
+            let next = FileLog::new(path.clone()).unwrap().reload();
+            let next = next.map_err(|error| error.kind());
+            assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
+            let converted = (std::fs::read(&path).unwrap() == V2, staged.exists());
+            assert_eq!(converted, (true, false), "{case}: the converted file");
+        }
+        for name in [&path, &other] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// Each refusal the reload makes of a format 2 file it makes of a format 3 file, ahead of its record: the file's
 /// mode and kind, a link at the path, its size, its decode, a second name, and a path that names the file no
 /// longer behind the read. Each leaves the file's bytes under the name that holds them and stages nothing. A path

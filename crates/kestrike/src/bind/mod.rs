@@ -412,10 +412,11 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+pub(crate) use mappings::Unconfirmed;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use mappings::Unsynced;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};

@@ -1545,6 +1545,66 @@ fn a_marked_watermark_in_the_held_directory_refuses_whatever_watermark_stands_un
     replaced.remove(&state);
 }
 
+/// The opener answers a watermark reload's `InvalidData` and `NotFound` with its restore step, since those kinds
+/// state the log's own contents. A reload that converts a log of the other format the build reads, and whose
+/// record is refused over its own staging entry with the log in place, returns neither kind: the opener reads it
+/// as an I/O failure of the open and names no restore, where it reads the same reload over a log that does not
+/// decode as the records' refusal.
+#[test]
+fn a_refused_record_of_a_converting_reload_is_no_refusal_of_the_store_s_records() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    const CONVERTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "soak-converting", 0o700);
+    let (path, staged) = (directory.join("watermark"), directory.join("watermark.tmp"));
+    let put = |bytes: &[u8]| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let reload = || {
+        let mut log = crate::storage::store::FileLog::new(path.clone()).unwrap();
+        crate::storage::store::WatermarkLog::reload(&mut log).map(drop)
+    };
+    put(CONVERTED);
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::FileSync {
+                fs::remove_file(&staged).unwrap();
+            }
+        }),
+    }));
+    let refused = reload();
+    SCRIPT.set(None);
+    let refused = unopened(refused.unwrap_err());
+    assert!(
+        matches!(refused, Unopened::Other(_)),
+        "a record refused over its staging entry: {}",
+        refused.text()
+    );
+    assert!(fs::read(&path).unwrap() == CONVERTED, "the log stands");
+
+    let mut torn = CONVERTED.to_vec();
+    torn[200] ^= 1;
+    fs::remove_file(&path).unwrap();
+    put(&torn);
+    let undecoded = unopened(reload().unwrap_err());
+    assert!(
+        matches!(undecoded, Unopened::Records(_)),
+        "a log that does not decode: {}",
+        undecoded.text()
+    );
+    fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A symbolic link under the shard record's or the watermark's name refuses with its target unopened: the record's
 /// open for reading and its open for writing, the watermark's reload, and the watermark's first lookup while no
 /// shard record stands. Each target is a private file holding the bytes the entry held, so an open that followed
