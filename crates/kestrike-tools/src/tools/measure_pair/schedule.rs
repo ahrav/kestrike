@@ -56,10 +56,10 @@
 //! `in_flight` stands at or above the least count of requests in flight that the phase's
 //! stamps force, its rows taken in their `order`, and at or under the most that they admit,
 //! as `run::in_flight` and `run::in_flight_most` count the two: an end stamp that equals a
-//! later admission's start stamp leaves open whether the two requests were in flight
-//! together, and the driver's own count says which. The record states that count for the
-//! steady phase. In a closed-loop phase the rows stand in the order of their admission, so
-//! no row of one holds a smaller `order` than the row before it, and neither the count its
+//! later admission's start stamp leaves open how many requests were in flight at that
+//! admission, and the driver's own count states it. The record states the greatest such count
+//! for the steady phase. In a closed-loop phase the rows stand in the order of their admission,
+//! so no row of one holds a smaller `order` than the row before it, and neither the count its
 //! stamps force nor the greatest `in_flight` its rows state stands above `concurrency`.
 //!
 //! The rules on a samples file's stamps are witnesses: each names a turn or a pass that the
@@ -188,7 +188,8 @@ const TURNED: &str =
 /// behind its start, and each steady GET's first attempt against the ends of the steady rows
 /// ahead of it; and last of them the rows' `order` and `in_flight`, as [`admitted`] holds
 /// them, which asks the allocator for two numbers for each row of the file and then, phase by
-/// phase, for one place and the edges of two sweeps for each row. The workload
+/// phase, for one place for each row and, in each of two sweeps, one behind the other, for two
+/// edges for each row. The workload
 /// file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the

@@ -6,8 +6,10 @@
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
 //! ...},"zero_unix_us":Z,"patches":P,"debug_assertions":B}`. Every stamp of the file is on the
 //! driver's sample clock, which reads
-//! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
-//! microseconds since the Unix epoch: it places an event of another host among the requests. No
+//! 0 as the driver starts, and `zero_unix_us` is the client's wall clock read in the call
+//! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch: it
+//! places an event of another host among the requests to within the gap between the two
+//! readings. No
 //! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
 //! a text, which no figure reads either: the record of `--record` names it and the members as
 //! the header states them. `debug_assertions` is
@@ -59,9 +61,13 @@
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 //!
-//! Three members stand in the form that no `MEASURE` line reads. The record of `--record` reads
-//! two of them, `attempted_us` through its `lag_us` and `owner` through its `owners`, and the
-//! form carries all three for the campaign's hardware run of an owner's loss under a client's
+//! Six members stand in the form that no `MEASURE` line reads: `attempted_us`, `owner`, `order`,
+//! `in_flight`, `engine_us` and the `failed` line. The record of `--record` reads three of them,
+//! `attempted_us` through its `lag_us`, `owner` through its `owners` and the steady rows'
+//! `in_flight` through its steady count in flight; `schedule` holds `order` and `in_flight` to
+//! the stamps; nothing reads `engine_us`; and the
+//! form carries `attempted_us`, `owner` and the `failed` line for the campaign's hardware run of
+//! an owner's loss under a client's
 //! load. `attempted_us` is the sample clock when the driver first tried to start the request,
 //! ahead of any wait for a slot; for a steady fill it is the first try of the fill behind its
 //! miss, and in `load` and `saturation` it equals `start_us`. `owner` is the index of the owner
@@ -333,7 +339,7 @@ const NO_HEADER: &str = "is no header of form 2";
 /// gives no line, and the refusal names the member.
 const NO_BUILD: &str = "is a header that holds no member debug_assertions";
 
-/// The refusal of a header that holds no member [`PATCHES`], whatever else it holds. The
+/// The refusal of a header that holds the member [`BUILD`] and no member [`PATCHES`]. The
 /// member tells which build of the client and of the owner the file's lines stand on, so a
 /// file without it gives no line, and the refusal names the member.
 const NO_PATCHES: &str = "is a header that holds no member patches";
@@ -387,10 +393,11 @@ fn pair(value: &Value) -> Option<(Option<&str>, &str)> {
 ///
 /// # Errors
 ///
-/// [`NO_HEADER`] for a value outside the member's form. Then, each with the digests the pair
-/// states, the client's pair ahead of the owner's: a pair that holds `null` for the install's
-/// digest, and a pair whose two digests differ. Last an owner's pair that differs from the
-/// client's, with both digests.
+/// [`NO_HEADER`] for a value that is neither `null` nor an object of `client` and `owner`.
+/// Then the client's pair and, where the header states one, the owner's, each in turn:
+/// [`NO_HEADER`] for a pair outside its form, then, with the digests the pair states, a pair
+/// that holds `null` for the install's digest and a pair whose two digests differ. Last an
+/// owner's pair that differs from the client's, with both digests.
 fn patched(value: &Value) -> Result<Option<&'static str>, String> {
     let members = match value {
         Value::Null => return Ok(Some(NO_INSTALL)),

@@ -1,22 +1,25 @@
 //! The two commands on a workload of kind `io2`: `plan` gives the seven lines of the workload's
 //! plan, and `dry` on that plan and the workload's tape creates a samples file that holds the three
 //! phases and the closing line, the same bytes at a second run, and gives the line of the
-//! file's digest behind its close alone. `dry` refuses a plan and a tape of two workload files
-//! ahead of the samples file.
+//! file's digest behind its close alone: the digest of the file it created, whatever the
+//! samples path names by then, and no line where the file's sync fails. `dry` refuses a plan
+//! and a tape of two workload files ahead of the samples file.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
-use super::command::{dried, dry, plan};
+use super::command::{self, dried, dry, plan};
 use super::readers_tests::{PLAN, edited};
 use super::support_tests::{Case, Change, Rig, WORKLOAD, tape_text, written};
-use super::{Decision, StandIn};
+use super::{Admission, Client, Decided, Decision, StandIn};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
 
 /// Behind the close of the samples file of a run that closed, the dry run gives one line:
-/// `samples_sha256`, a space, the SHA-256 of the file's bytes as they stand at the path, in 64
+/// `samples_sha256`, a space, the SHA-256 of the bytes of the file it created, in 64
 /// lowercase hexadecimal digits, and a line feed. A run that the driver stopped gives no line,
 /// at exit 1, with the file left as the driver wrote it: a hit that differs from its key's
 /// content stops the run at its failed line, and a line printed there would name a file that
@@ -67,6 +70,94 @@ fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stoppe
         dried(&mut StandIn::default(), &case.tape, &closed).expect_err("the entry stands");
     assert_eq!(status, 2, "{reason}");
     assert_eq!(fs::read(&closed).expect("the file reads"), bytes);
+}
+
+/// The bytes of the file that [`Replacing`] puts at the samples path.
+const OTHER: &[u8] = b"another file\n";
+
+/// The stand-in with one act ahead of its first turn, behind the creation of the samples file:
+/// it moves the entry at `samples` to `aside` and puts a file of [`OTHER`] at `samples`.
+struct Replacing {
+    stand_in: StandIn,
+    samples: PathBuf,
+    aside: PathBuf,
+}
+
+impl Client for Replacing {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.stand_in.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.stand_in.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        if !self.aside.exists() {
+            fs::rename(&self.samples, &self.aside).expect("the created file moves aside");
+            fs::write(&self.samples, OTHER).expect("another file is put at the path");
+        }
+        self.stand_in.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.stand_in.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.stand_in.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.stand_in.unix_us()
+    }
+}
+
+/// The dry run's line states the digest of the file the run created, whatever entry stands at
+/// the samples path by the time the digest is taken. Behind the creation of the file, ahead of
+/// the client's first turn, the entry is moved aside and a file of other bytes is put at the
+/// path: the line is the SHA-256 of the moved file, which holds the run to its closing line,
+/// and not of the file the path names. A dry run that read the path again for its digest
+/// states the other file's.
+#[test]
+fn the_dry_run_s_line_is_of_the_file_it_created_whatever_the_samples_path_names_by_then() {
+    let scratch = Scratch::new("measure-drive-replaced");
+    let case = Case::new();
+    let samples = scratch.0.join("samples.jsonl");
+    let aside = scratch.0.join("aside.jsonl");
+    let mut client = Replacing {
+        stand_in: StandIn::default(),
+        samples: samples.clone(),
+        aside: aside.clone(),
+    };
+    let line = dried(&mut client, &case.tape, &samples).expect("the run closes");
+    assert_eq!(fs::read(&samples).expect("the other file reads"), OTHER);
+    let created = fs::read(&aside).expect("the created file reads");
+    let last = created.rsplit(|byte| *byte == b'\n').nth(1);
+    assert!(
+        last.is_some_and(|last| last.starts_with(b"{\"closed\":")),
+        "the created file closed"
+    );
+    assert_eq!(line, format!("samples_sha256 {}\n", sha256::hex(&created)));
+}
+
+/// A samples file whose sync fails ends the dry run at exit 1 with no line. The sync reports a
+/// write that the kernel took from the driver and the file's storage then refused, so a line
+/// behind a failed sync would vouch for bytes the file may not hold. On Linux the null device
+/// takes every write and has no sync: the run into it closes, and the sync's error ends it. A
+/// dry run that left the sync out, or its result unread, gives the line of a file of no byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_samples_file_whose_sync_fails_ends_the_dry_run_at_exit_1_with_no_line() {
+    let case = Case::new();
+    let null = PathBuf::from("/dev/null");
+    let file = fs::File::options().read(true).write(true).open(&null);
+    let file = file.expect("the null device opens");
+    let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &null);
+    let (status, reason) = ended.expect_err("the sync fails");
+    assert_eq!(status, 1, "{reason}");
+    let unsynced = "\"/dev/null\": the samples file is not synced: ";
+    assert!(reason.starts_with(unsynced), "{reason}");
 }
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was

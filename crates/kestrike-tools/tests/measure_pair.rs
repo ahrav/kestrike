@@ -15,7 +15,8 @@
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
 //! and the record hold no permission bit outside 0644. The dry run's standard output is the one
 //! line of the digest of the file it closed, which `measure-pair lines` takes as the file's
-//! stated digest, and a dry run whose standard output takes no byte exits 1.
+//! stated digest, and a dry run whose standard output takes no byte, a device that is full or a
+//! file at the child's soft file size limit, exits 1.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -342,4 +343,36 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
     assert!(notes.starts_with(unwritten), "{notes}");
     assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
+
+    // A line that a soft file size limit stops exits 1 as well. Standard output is opened for
+    // append on a file already at the child's limit, which the samples file stays under, and
+    // the child starts with SIGXFSZ unblocked at its default action, under which the signal
+    // ends a run that has not caught it. The samples file it closed stands.
+    soft_file_size_at_least(OUTPUT_BYTES);
+    let under = u64::try_from(bytes.len()).expect("a length") < OUTPUT_BYTES;
+    assert!(under, "the samples file stays under the limit");
+    let (limited, printed) = (at("limited.jsonl"), at("printed"));
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &limited],
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(sized(&printed))
+        .stderr(Stdio::piped());
+    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    assert_eq!((status.code(), notes), (Some(1), too_large));
+    let length = fs::metadata(&printed).expect("the output file's length reads");
+    assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
+    assert_eq!(fs::read(&limited).expect("the file stands"), bytes);
 }

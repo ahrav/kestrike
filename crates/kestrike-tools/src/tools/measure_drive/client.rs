@@ -63,7 +63,9 @@ pub trait Client {
     /// Runs one client turn and appends to `decided` each request the turn decided.
     fn poll(&mut self, decided: &mut Vec<Decided>);
 
-    /// The names and whole numbers that the samples header holds as the run's members.
+    /// The names and whole numbers that the samples header holds as the run's members. No name
+    /// is `no_install`, `no_digests` or `owner_unstated`: `measure-pair lines` gives those names
+    /// to its lines as its own marks and refuses a header whose members name one, at any number.
     fn members(&self) -> BTreeMap<String, u64>;
 
     /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with
