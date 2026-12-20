@@ -43,8 +43,12 @@ const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
+/// A reader who sees only the last line of the error stream still gets the first line of `why`.
 pub(super) fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    let reason = why.lines().next().unwrap_or_default();
+    told(format_args!(
+        "{why}\n{USAGE}\ncell: refused with 2: {reason}"
+    ));
     2
 }
 

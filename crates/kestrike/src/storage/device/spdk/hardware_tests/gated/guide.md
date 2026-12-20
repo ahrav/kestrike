@@ -5,13 +5,25 @@ of the network-disk kind (`ebs` in the code), or the gate file of an exercise th
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
 states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
+Each exit of 2 writes its reason as the first line of the error stream, `cell: ` and the reason, ahead of the
+usage text. A refusal that the gated module words ends with one line more, `cell: refused with 2: ` and the
+reason's first line, so a reader of the stream's last line meets the reason there. Every refusal that
+`prepare` words is one, and so are a sizing that the gated `start` refuses and a word of the two below that
+the crash's reader or the gated `check` refuses. A refusal of `start` or `check` that the cell's own code
+words ends with the usage text's last line; a variable of the usage text that is unset or out of its form
+draws one. Where a reason is a variable's name alone, the variable is unset, holds no UTF-8 text or holds a
+value its reader refuses: a value outside the form the usage text gives for the variable, and a path that is
+not absolute.
+
 ## What the cell must supply
 
 A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
-none and exits 0, so a step counts as run by what its case prints beside its exit status.
+none and exits 0, so a step counts as run by what its case prints beside its exit status. A start without
+`--ignored` runs none and exits 0 as well. Where the test harness cannot write to standard output ahead of
+the case, a pipe whose reader is gone among them, it runs none and exits 101.
 
 The gate file of the exercise `power-interruption`, which the cell holds outside this repository, lists the
 steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`, `!interrupt`, `!await`,
@@ -85,8 +97,10 @@ the cache's own owner.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
-  record does not read back and where its line does not print. Exit 1 rolls nothing back. Behind a line that
-  does not print the record is laid; behind a record that does not read back, and behind a write error, the
+  record does not read back and where its line does not print. A standard output that is closed is no such
+  case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
+  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
+  read back, and behind a write error, the
   entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
