@@ -19,13 +19,13 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::red_green::tree::blob_id;
 
-use super::Scratch;
 use super::corpus;
 use super::hold::landlock_refusal;
 use super::replay::{
     Arm, BASE, BLOB, DOCUMENTS, SCRIPT, STREAMS, case_inputs, differences, loaded, outcomes,
     path_of, rows, text, verdict_inputs,
 };
+use super::{Scratch, scratch};
 use crate::weaken_orderings::top;
 
 const VARIABLE: &str = "PEAK_RSS_REPLAY_BASE";
@@ -93,7 +93,7 @@ fn script(base: &str) -> Script {
         "the shown bytes are the blob"
     );
     assert_eq!(blob, BLOB, "the base holds the replayed blob");
-    let scratch = Scratch::new("replay-script");
+    let scratch = scratch("replay-script");
     let path = scratch.0.join("peak-rss.py");
     let mut file = OpenOptions::new()
         .write(true)

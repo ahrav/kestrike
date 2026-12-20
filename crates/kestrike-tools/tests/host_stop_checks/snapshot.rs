@@ -12,9 +12,10 @@ use kestrike_tools::host_stop::{
 use kestrike_tools::json::Value;
 
 use crate::host_stop_support::{
-    START, Scratch, at_mut, bounded, bounds, items_mut, json, met, operator, package, rewrite, set,
-    value,
+    START, at_mut, bounded, bounds, items_mut, json, met, operator, package, rewrite, scratch, set,
+    snapshot, value, write,
 };
+use crate::paths::tests::Scratch;
 
 /// The wall time of the read: the caller's call returns 0.2 s after the run's start.
 const NOW: f64 = START + 0.2;
@@ -24,8 +25,8 @@ type Lines = fn(&mut Vec<Value>);
 /// Reads the committed snapshot with `change` applied to the lines of `file`, for the held package
 /// or the package `change_package` makes of it.
 fn read(file: &str, change: Lines, change_package: fn(&mut Value)) -> Result<Snapshot, Refusal> {
-    let scratch = Scratch::new("snapshot");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("snapshot");
+    let snapshot = snapshot(&scratch);
     rewrite(&snapshot.join(file), change);
     read_at(&scratch, change_package)
 }
@@ -33,7 +34,7 @@ fn read(file: &str, change: Lines, change_package: fn(&mut Value)) -> Result<Sna
 fn read_at(scratch: &Scratch, change_package: fn(&mut Value)) -> Result<Snapshot, Refusal> {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&operator()).as_bytes());
+    let path = write(scratch, "operator.json", json(&operator()).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the fixture operator file is admitted");
     let run = check_run(&package(), &o, Number::from(START), &bounds())
         .expect("the held package is admitted");
@@ -287,8 +288,8 @@ fn a_stale_malformed_or_inconsistent_snapshot_is_refused_after_the_caller() {
 /// component is refused as unreadable, and a last line with no newline as cut short.
 #[test]
 fn an_input_that_is_a_named_pipe_or_a_link_is_refused_without_waiting() {
-    let scratch = Scratch::new("pipe");
-    let hosts = scratch.snapshot().join("hosts.jsonl");
+    let scratch = scratch("pipe");
+    let hosts = snapshot(&scratch).join("hosts.jsonl");
     fs::remove_file(&hosts).expect("the host lines go");
     let made = mkfifo(&hosts);
     assert!(made, "the pipe is made");
@@ -298,8 +299,8 @@ fn an_input_that_is_a_named_pipe_or_a_link_is_refused_without_waiting() {
     });
     assert_eq!(refusal, "hosts.jsonl is no regular file");
 
-    let scratch = Scratch::new("link");
-    let shards = scratch.snapshot().join("shards.jsonl");
+    let scratch = crate::host_stop_support::scratch("link");
+    let shards = snapshot(&scratch).join("shards.jsonl");
     let elsewhere = scratch.0.join("shards-elsewhere.jsonl");
     fs::rename(&shards, &elsewhere).expect("the shard lines move");
     symlink(&elsewhere, &shards).expect("the link is made");
@@ -309,9 +310,9 @@ fn an_input_that_is_a_named_pipe_or_a_link_is_refused_without_waiting() {
         "shards.jsonl cannot be read: Too many levels of symbolic links"
     );
 
-    let scratch = Scratch::new("cut-short");
+    let scratch = crate::host_stop_support::scratch("cut-short");
     fs::write(
-        scratch.snapshot().join("shards.jsonl"),
+        snapshot(&scratch).join("shards.jsonl"),
         br#"{"shard": "s1"}"#,
     )
     .expect("written");
@@ -399,8 +400,8 @@ fn a_snapshot_reads_as_its_versions_lines_cut_and_earliest_time() {
         ("100".into(), "50.5".into())
     );
     for (first, second) in [("99", "99.0"), ("99.0", "99")] {
-        let scratch = Scratch::new("equal-oldest");
-        rewrite(&scratch.snapshot().join("hosts.jsonl"), |rows| {
+        let scratch = scratch("equal-oldest");
+        rewrite(&snapshot(&scratch).join("hosts.jsonl"), |rows| {
             set(&mut rows[1], &["report", "time"], value(first));
             set(&mut rows[2], &["report", "time"], value(second));
         });
