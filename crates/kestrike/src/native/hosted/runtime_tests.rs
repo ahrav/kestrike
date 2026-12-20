@@ -1209,6 +1209,90 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     one_byte_publication(Custody::ForeignSources);
 }
 
+/// What `entries_in_use` counts behind a proven stop and the polling thread's join: occupied entries, and not the values a service still holds. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, keep their entries for the life of the handle: the polling side took their buffers and published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`; with every completion taken and dropped the gauge reads four while the loan beside them is held, and three once it is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_runtime_s_handle_counts_occupied_entries_after_driven_requests_stop() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    assert_eq!(handle.counters().entries_in_use, 0);
+    // The owner takes no further turn, so nothing decides what the driver is given from here on.
+    gate.silent.store(true, Ordering::SeqCst);
+    let deadline_us = handle.now_us() + FAR_US;
+    let gets = [[0x61; 32], [0x62; 32]].map(|key| get(&handle, key));
+    let mut written = handle.lend().expect("an entry is free");
+    assert!(written.write(b"driven"));
+    let submitted = written.put(KEY, 1, 0, 6, 60_000, 0, deadline_us);
+    let put = submitted.expect("the table takes the put").ticket;
+    let loan = handle.lend().expect("an entry is free");
+    // The turns behind the submits offer all three to the engine and publish their admissions.
+    gate.passed(8);
+    let driven = [gets[0], gets[1], put];
+    for ticket in driven {
+        assert!(
+            matches!(handle.take(ticket), Taken::Pending),
+            "undecided at the close of admission"
+        );
+    }
+    assert_eq!(handle.counters().entries_in_use, 4);
+    let report = runtime.stop();
+    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    for ticket in driven {
+        let completion = done(handle.take(ticket));
+        assert_eq!(completion.outcome(), Outcome::Stopped);
+        assert!(
+            completion.admitted_us().is_some(),
+            "the premise: a turn drove the request ahead of the stop: {completion:?}"
+        );
+        drop(completion);
+        assert!(matches!(handle.take(ticket), Taken::Gone));
+    }
+    assert_eq!(
+        handle.counters().entries_in_use,
+        4,
+        "three entries the polling side drove, and the loan"
+    );
+    drop(loan);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        3,
+        "the driven entries stay occupied for the life of the handle"
+    );
+    // The control: a get that waits in its entry at the stop, which no turn drove.
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    gate.passed(8);
+    gate.stall();
+    let queued = get(&handle, KEY);
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    assert_eq!(handle.counters().entries_in_use, 1);
+    let completion = done(handle.take(queued));
+    assert_eq!(completion.outcome(), Outcome::Stopped);
+    assert_eq!(completion.admitted_us(), None, "no turn drove the get");
+    drop(completion);
+    assert!(matches!(handle.take(queued), Taken::Gone));
+    assert_eq!(
+        handle.counters().entries_in_use,
+        0,
+        "an entry no turn drove is free behind its taken completion"
+    );
+}
+
 /// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put.
 fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
