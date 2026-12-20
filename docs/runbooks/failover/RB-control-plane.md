@@ -228,7 +228,9 @@
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
   than the start. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
-  or, for a refused command line, that line and the usage under it, change nothing and leave the unit running.
+  or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
+  exit 2 that may be one, is kept whole and unread for `{escalation_security}` alone, change nothing and
+  leave the unit running.
   The command keeps its exit status where standard error refuses its line (`fn report` of
   `crates/kestrike-reconciler/src/cli.rs`), so an exit 2 or 1 whose standard error is empty, cut short or
   none of the lines this step names shows no file, no clock and no `sudo`: keep the status and what both
@@ -261,9 +263,16 @@
   command line and a refused `{config}`
   (`configuration file: ...`,
   `configuration field ...` or `zone configuration refused: ...`) go to `{escalation_owner}` with the line,
+  which for a refused `{config}` is the exit status and the line's opening words alone,
   and a refused command line with the usage under it; a
   `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
-  well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). A
+  well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). For a refused
+  `{config}`, or an exit 2 that may be one, route and record by the exit status and the line's opening words
+  alone (`configuration file:`, `configuration field` or `zone configuration refused:`): the rest of that
+  line and of the stream can quote the file. Copy none of it into the ticket, a journal excerpt or
+  `{evidence_store}`; send what the run printed on standard error, whole and unread, a further run's with it,
+  to `{escalation_security}` alone by a protected channel, and where none is at hand withhold it and
+  escalate by the status and the opening words. A
   `directory file: the path is not absolute` or `status key file: the path is not absolute` line names a
   value of `{config}` and no file: the loader refuses such a path ahead of any open, so read no file's
   metadata for it and route it as a refused `{config}`. For every other
@@ -302,7 +311,9 @@
   the error names one, the principal; for a run of
   `verdict`, the document read before it, its exit status, its duration where taken, and its first line or,
   where it printed none, what it printed on standard error (one line, or for a refused command line that line
-  and the usage), with the readings of the change times of `{config}` and of the start of the unit's process,
+  and the usage; for a refused `{config}`, or an exit 2 that may be one, the exit status and the line's
+  opening words and no other part of a stream, with where the stream went or that it was withheld),
+  with the readings of the change times of `{config}` and of the start of the unit's process,
   each as read; for a run that ends with a status other than 0, 5, 2 and 1, or with an exit 2 or 1 and no
   line this step names, the status and what both streams printed, with no line read as a first line or a
   verdict; for a
