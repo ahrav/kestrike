@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 73 |
+| Revision | 74 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -278,6 +278,7 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). |
   | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)), so read the owner's next entry before the escalation. |
+  | none, with `entries.phase` held and `entries.metadata` `collided` or `metadata-failed` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry, so the row below does not take it. |
   | none, with `entries.phase` held and the blocker `DeviceFailureHold` | | [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold): a bring-up that held after its acquisition, with no device step named. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
@@ -412,7 +413,8 @@ the gate halts `restart-refused` ([RB-wave](RB-wave.md#step-5-a-halted-wave)) wh
 Every other hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
 the host code builds a held incarnation's final status for a restart held after a bump whose reply is
 unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on
-a refused warm load (`held_load_status` there; the row `load-refused` of
+a refused warm load, or on one that ended `collided` or `metadata-failed` behind its account (`held_load_status`
+there; the rows `load-refused` and `retention-damage` of
 [RB-route-recovery](RB-route-recovery.md)), and for the bump that was not sent of the paragraph above; such a
 hold is none of them, and the process that held has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
 ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Until it does, the
@@ -1030,7 +1032,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   where the tenure's authority withdrew with a flip request it ends `Exit::Retire` at that request's target. For a
   held end it first takes the cold fallback's verdict from that owner and then builds the held load's final
   status, whose entry reads `entries.metadata` `unloadable` beside `entries.load_refusal`, the cause the load
-  recorded (`entries.load_cause`) and its retention account. Under a verdict of drop it keeps that status for the
+  recorded (`entries.load_cause`) and its retention account. A held end on a load that ended `collided` or
+  `metadata-failed` builds that status with the load's own label and no `entries.load_refusal`, as the list
+  below states. Under a verdict of drop it keeps that status for the
   fallback; otherwise it hands the status over to the incarnation's status cell before it returns. The bring-up
   clears nothing itself: the clear is the one store call of `fall_back`, which the bring-up's caller makes on the
   result it got back. The stage records the cause `Limit` for this refusal, so the cold fallback covers it
@@ -1244,7 +1248,32 @@ The code tells a volume of another format from a damaged one by the root pair:
   restored keys share a fingerprint, `Unloadable(Overlap)` for overlapping restored extents, `Unloadable(Slot)`
   for an exhausted insertion clock or a slot the pool cannot take, or `MetadataFailed` where the helper pool
   does not start or the restore refuses a session (`stage_warm` and the restore behind it in
-  `storage/volume/warm.rs`); the entry and the hold follow that refusal. Where none of them refuses, the load
+  `storage/volume/warm.rs`); the hold follows each of them. The entry follows the refusal of an `Unloadable`
+  ending alone. `Collided` and `MetadataFailed` name no refusal, and a bring-up held on either hands over another
+  entry. Where the load's stage recorded its account, the final status's entry reads `entries.metadata` `collided`
+  or `metadata-failed`, no `entries.load_refusal`, no `entries.load_cause`, `entries.served` 0 and the account
+  `entries.retention`, at the tenure the restart's own bump wrote (`refused_load` in `net/owner.rs`,
+  `held_load_status` in `host/recover.rs`, `VolumeEntry::held_unrefused_load` in `failover/report.rs`). A
+  `MetadataFailed` end ahead of that account hands over no final status. Three readers take the entry as it
+  stands. The row `retention-damage` fires on it where the account names a first damage, and
+  `load-refused` and `load-refused-clock` fire on no such entry, which holds no refusal and no cause. The status
+  builder classes a held phase `Blocked` (`entry_class` in `failover/report/status/build.rs`), so under a source
+  of host reports the shard's class reads `Blocked` where a hold that hands over no entry reads `Silent`; the
+  reconciler of this tree reads no host report, and step 1's
+  reading of the shard's row stands. A debt of the volume counts the entry as its host's listing of the volume
+  (`Debt::counted` in `failover/zone_loop/plan.rs`). Every other reader reads the entry as it reads no entry of
+  the held process. The host agent latches the final status and keeps the status row it held for the volume, so
+  the host's health bit turns when it turns for a hold that hands over no final status: at the next incarnation's
+  first status, which carries the exit label `held`, or once the last status ahead of the hold is
+  `RESTART_GRACE_US` old (HOST-HEALTH in `host/agent.rs`); while the latch stands, the entry is the volume's one
+  entry in each report. The planner reads the entry as no device hold, so the shard's row and the deploy gate's
+  view name no `DeviceFailureHold` for it, and beside another attached host's device hold it leaves the owner
+  unresolved, as an absent entry does (`device_hold` and DEVICE-HOLD-GUARD in `failover/zone_loop/plan.rs`). The
+  rollout grade reads it as a report with no entry of the shard: inconclusive, with no load damage, no takeover
+  and no lineage recovery of a transfer's target read from it (`graded`). The deploy gate's inventory of the
+  shards its view omits names no pair for it (`omitted`). Whether the health bit should read false from the
+  hand-over's turn, whether a rollout should grade load damage on such an entry, and whether a rollout should
+  halt on such a hold each wait for a ruling of their own. Where none of them refuses, the load
   opens with the entries the suffix supplies, an empty cache where it supplies none, the owner reaches `Live`
   and its
   entry reads `serving`, so no hold arises for that volume and step M2's list does not show it. Where that unit
