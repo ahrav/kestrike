@@ -151,7 +151,7 @@ fn successive_soak_runs_take_increasing_sessions() {
     );
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
-    let (dir, owner, _) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
@@ -245,7 +245,7 @@ fn a_watermark_with_a_second_hard_link_names_the_link_and_runs_again_under_one_n
 fn a_seeded_watermark_with_a_second_hard_link_refuses_the_first_run_ahead_of_its_shard_create() {
     let state = state("watermark-linked-seeded");
     let mut lock = lock(&state);
-    let (dir, _, _) = store_dir(&lock).unwrap();
+    let (dir, _) = store_dir(&lock).unwrap();
     FileLog::new(dir.at("watermark"))
         .unwrap()
         .record(&Watermark::default())
@@ -373,7 +373,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
 }
 
 fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
-    let (dir, owner, _) = store_dir(lock).unwrap();
+    let (dir, owner) = store_dir(lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
@@ -2120,7 +2120,7 @@ fn a_create_under_a_umask_that_clears_an_owner_bit_installs_a_record_of_mode_060
 fn a_seeded_watermark_without_a_shard_record_resumes_the_first_run() {
     let state = state("seeded");
     let mut lock = lock(&state);
-    let (dir, _, _) = store_dir(&lock).unwrap();
+    let (dir, _) = store_dir(&lock).unwrap();
     FileLog::new(dir.at("watermark"))
         .unwrap()
         .record(&Watermark::default())
@@ -2397,7 +2397,7 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
     let mark = fs::File::open(store.join("watermark")).unwrap();
     let marked = fs::read(store.join("watermark")).unwrap();
 
-    let (dir, owner, _) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let planted = earlier.iter().map(|(name, held)| (&**name, &*held.2));
     let mut replaced = Replaced::of(&state, &planted.collect::<Vec<_>>());
     let volume = VolumeId::new("vol-0a").unwrap();
@@ -2467,7 +2467,7 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
 fn a_first_run_whose_store_directory_is_replaced_behind_its_check_creates_nothing_under_the_name() {
     let state = state("replaced-first");
     let lock = lock(&state);
-    let (dir, owner, _) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let mut replaced = Replaced::of(&state, &[]);
     let volume = VolumeId::new("vol-0a").unwrap();
     let opened = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session);
@@ -2509,7 +2509,7 @@ fn a_marked_watermark_in_the_held_directory_refuses_whatever_watermark_stands_un
     let unmarked = Watermark::default().encode();
     assert_ne!(marked, unmarked, "premise: the two watermarks differ");
 
-    let (dir, owner, _) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let mut replaced = Replaced::of(&state, &[("watermark", &unmarked)]);
     let volume = VolumeId::new("vol-0a").unwrap();
     let refused = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session.get());
@@ -2800,7 +2800,7 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
             Admission::Store,
             move || drop(set_aside(&named, placed)),
             || {
-                store_dir(&lock).map(|(dir, _, _)| {
+                store_dir(&lock).map(|(dir, _)| {
                     let meta = dir.0.metadata().unwrap();
                     (meta.dev(), meta.ino())
                 })
@@ -3158,7 +3158,7 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     if lock.directory().shares_mount(&named.0).unwrap() {
         return Err(ONE_MOUNT);
     }
-    let (held, _, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
+    let (held, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
     if !lock.directory().shares_mount(&held.0).unwrap() {
         return Err(STORE_ON_THE_PATHS_MOUNT);
     }
@@ -3364,9 +3364,9 @@ fn a_create_over_a_cut_staging_record_answers_unknown_and_the_open_names_it() {
     let cut = slot(0, &item)[..SLOT_HEAD - 1].to_vec();
     let staging = state.join("soak-store/shard-1.tmp");
     staged(&staging, &cut);
-    let (dir, owner, kept) = store_dir(&lock).unwrap();
-    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
+    let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     SCRIPT.set(Some(Script {
@@ -3410,8 +3410,9 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
     };
     staged(&state.join("soak-store/shard-1.tmp"), &slot(0, &created));
     staged(&state.join("soak-store/volume-vol-0a.tmp"), b"");
-    let (dir, owner, kept) = store_dir(&lock).unwrap();
-    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
     let names = |state: &Path| {
         let mut names: Vec<_> = fs::read_dir(state.join("soak-store"))
             .unwrap()
@@ -3421,7 +3422,6 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
         names
     };
     let swept = names(&state);
-    let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let written = store.write(&key, &Write::Create(item.value.clone()));
     let read = store.read(&key).unwrap();
@@ -3432,6 +3432,70 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
     assert_eq!(written, Outcome::Committed(Version::FIRST));
     assert_eq!(read, Some(item));
     assert_eq!(after, ["shard-1"]);
+}
+
+#[test]
+fn a_run_over_a_store_directory_that_a_store_value_holds_is_refused_and_removes_no_staging_file() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    let (state, other) = (state("held-staging"), state("held-staging-other"));
+    let first_run = lock(&state);
+    let held = store_dir(&first_run).unwrap();
+    let mut store = LocalStore::over(held.0, held.1).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let value = crate::failover::standbys::tests::shard_record(SHARD, 11, None).encode();
+    let (from, to) = (state.join(STORE_DIR), other.join(STORE_DIR));
+    let staging = to.join("shard-1.tmp");
+    let second_run = |state: &Path| {
+        let state = state.to_owned();
+        let run = move || {
+            let mut second_run = lock(&state);
+            volume_session(&mut second_run, "vol-0a").map(|session| session.epoch().get())
+        };
+        std::thread::spawn(run).join().unwrap()
+    };
+    let beside = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (noted, mut paused) = (std::rc::Rc::clone(&beside), true);
+    let (moved, staged_at, under) = (to.clone(), staging.clone(), other.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut paused) {
+                fs::rename(&from, &moved).unwrap();
+                let refused = second_run(&under);
+                noted.replace(Some((refused, staged_at.exists())));
+            }
+        }),
+    }));
+    let created = store.write(&key, &Write::Create(value.clone()));
+    drop(SCRIPT.take());
+    let refusal = format!("soak store: {}", taken(&to).unwrap().1);
+    drop(store);
+    let _ = fs::remove_file(to.join("shard-1"));
+    let first = Item {
+        version: Version::FIRST,
+        value,
+    };
+    staged(&staging, &slot(0, &first));
+    let control = (second_run(&other), staging.exists());
+    drop(first_run);
+    remove(&state);
+    remove(&other);
+    assert_eq!(
+        (beside.take(), created),
+        (
+            Some((Err(refusal), true)),
+            Outcome::Committed(Version::FIRST)
+        ),
+        "the second run's open with whether the first value's staging file stands behind it, and the first \
+         value's create"
+    );
+    assert_eq!(
+        control,
+        (Ok(2), false),
+        "control: behind the first value's drop, the same open takes its session and removes the same staged \
+         bytes"
+    );
 }
 
 #[test]
@@ -3471,7 +3535,8 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     for (name, bytes, _) in &rows {
         staged(&state.join("soak-store").join(name), bytes);
     }
-    let (_, _, kept) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Vec<u8>> = rows
@@ -3515,7 +3580,8 @@ fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
     for (name, bytes, _) in &rows {
         staged(&state.join("soak-store").join(name), bytes);
     }
-    let (_, _, kept) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Option<Vec<u8>>> = rows
@@ -3547,7 +3613,7 @@ fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
 fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_whole_one() {
     let state = state("staged-watermark");
     let lock = lock(&state);
-    let (dir, _, _) = store_dir(&lock).unwrap();
+    let (dir, _) = store_dir(&lock).unwrap();
     let staging = state.join("soak-store/watermark.tmp");
     staged(&staging, b"a cut watermark");
     let refused = HeldLog::in_dir(&dir).err().map(|error| error.to_string());
@@ -3577,7 +3643,7 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
 fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exact_write() {
     let state = state("record-fifo");
     let lock = lock(&state);
-    let (dir, owner, _) = store_dir(&lock).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let record = state.join("soak-store/shard-1");

@@ -259,6 +259,11 @@ impl LocalStore {
         self.dir.at(&name_of(key))
     }
 
+    /// DIRECTORY-LOCK: `swept` sweeps the records' staging files while this value holds the directory lock.
+    fn swept(&self) -> Vec<KeptStaging> {
+        sweep_at(self.dir.0.as_fd(), &STORE_RECORDS)
+    }
+
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
     /// `open` returns `ELOOP` when the final component of `path` is a symbolic link.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
@@ -745,7 +750,7 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
 /// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
 /// is durable before any record write.
-fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32, Vec<KeptStaging>), String> {
+fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
@@ -813,8 +818,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32, Vec<KeptStaging>), Strin
         }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
-    let kept = sweep_at(dir.0.as_fd(), &STORE_RECORDS);
-    Ok((dir, owner, kept))
+    Ok((dir, owner))
 }
 
 /// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
@@ -991,7 +995,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 #[cfg(test)]
 fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
     let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
-    let (dir, owner, _) = store_dir(lock)?;
+    let (dir, owner) = store_dir(lock)?;
     open_in(dir, owner, &volume, reach)
 }
 
@@ -1036,12 +1040,11 @@ impl Unopened {
 
 fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner, kept) = store_dir(lock).map_err(Unopened::other)?;
-    reported(&kept);
+    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-/// `reported` writes one line to standard error for each entry that [`store_dir`]'s staging sweep kept.
+/// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
 fn reported(kept: &[KeptStaging]) {
     for kept in kept {
         super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
@@ -1066,6 +1069,7 @@ fn open_typed(
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
+    reported(&store.swept());
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
@@ -1259,8 +1263,7 @@ pub(super) fn open_shared(
 #[cfg(any(test, feature = "measure"))]
 fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner, kept) = store_dir(lock).map_err(Unopened::other)?;
-    reported(&kept);
+    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
     let store = Shared::over(dir, owner)
         .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
     let (log, first) = store.with(|store| seeded(store))?;
@@ -1286,7 +1289,7 @@ pub(crate) fn gated_client(
     ),
     String,
 > {
-    let (dir, owner, _) = store_dir(lock)?;
+    let (dir, owner) = store_dir(lock)?;
     let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
     let (log, _) = store.with(|store| seeded(store)).map_err(Unopened::text)?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
