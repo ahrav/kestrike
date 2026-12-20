@@ -81,6 +81,18 @@
 //!   runs neither write part. Its reads lie in the plan's span as an earlier run left it: a default run of the
 //!   case on this volume, by a plan of this `volume_gib` or of a greater, prefilled every byte of the span. The
 //!   case reads the span as it stands and cannot tell a span that no run filled.
+//! - PAGE: the case asks the driver for the device's statistics page twice for each part, ahead of the part's
+//!   begin and behind its last completion, through the driver's sequenced reading of that page. No page is asked
+//!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
+//!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
+//!   of readings and no row's span holds a page command. A pair's two readings stand around the part with its
+//!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
+//!   reading that fails is written with its reason and ends nothing. A reading that does not return inside
+//!   [`PAGE_BOUND_US`] ends nothing either: the case asks no further page of the attachment, writes each later
+//!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
+//!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
+//!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
+//!   its rows, which no row shows.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
@@ -102,9 +114,22 @@
 //! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
 //! that turn, and its `end_us` is read behind the end of the last object in flight, so the depth holds over the
 //! first `saturation_s` of the part alone. A run that holds a read writes one line behind the open part's closing
-//! line, `{"held_read":{"ok":N,"error":N}}`: the held reads that completed with success and those that completed
+//! line and its close reading, `{"held_read":{"ok":N,"error":N}}`: the held reads that completed with success
+//! and those that completed
 //! with another status. A run that writes nothing writes the parts `open`, `read-1` and `read` alone, and its
-//! `open` holds the open section's reads. The header and each part's lines are handed to the file and synced to
+//! `open` holds the open section's reads. PAGE: the lines of a part's open reading stand ahead of its opening
+//! line and those of its close reading behind its closing line, outside the part's own lines. A reading that
+//! returned a page is three lines:
+//! `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,"time_us":N},"write":{"ops":N,"bytes":N,"time_us":N},"exceeded":{"volume_iops_us":N,"volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`,
+//! with `open` or `close` for `AT`, the clock at the request and behind the service call that returned the
+//! reading, and the driver's sequence number of the reading, and behind it
+//! `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, the bins of the
+//! page's two histograms in the page's order. The page's queue length is written nowhere. A page of 64 bins of
+//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. A reading
+//! that gave no page is the one line `{"page":AT,"failed":REASON}`, its reason in words. Behind a reading that
+//! did not return, one line stands ahead of each later part's open reading,
+//! `{"page_look":{"at_us":N,"command":WORD}}`: the clock behind the look, and `ended` or `not ended`. The
+//! header and each part's lines are handed to the file and synced to
 //! its device before the next part begins, so no part is timed while the samples file's own bytes are written
 //! back.
 
@@ -122,8 +147,9 @@ use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec,
-    SpdkConfig, completion_is_durable,
+    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask,
+    PoolKind, PoolSpec, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle,
+    completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -155,6 +181,9 @@ const DURATION_MAX_S: u64 = 86_400;
 const CLASSES: usize = 255;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
+/// PAGE: how long the case waits for a reading of the statistics page, from its request, before it writes the
+/// reading as one that did not return. It stands far below the driver's own threshold for a slow admin command.
+const PAGE_BOUND_US: u64 = 1_000_000;
 /// The refusal of a tape with a section that holds no row where a rate part draws its keys from it, or with a
 /// row of a class the plan lacks.
 const UNCLASSED: &str = "the tape holds an empty section or a row of no class of the plan";
@@ -770,6 +799,80 @@ struct Held {
     failed: u64,
 }
 
+/// PAGE: the handle the case asks the driver's readings of the statistics page through, and what a reading
+/// that did not return leaves behind.
+struct Pages {
+    handle: StatisticsHandle,
+    /// Set by the reading that did not return inside [`PAGE_BOUND_US`]: the sequence number of the last
+    /// reading the driver had published at that request, zero for none. The unanswered command has ended once
+    /// the driver publishes a reading of a greater number. While this is set the case asks no page.
+    silent: Option<u64>,
+}
+
+/// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its reason in words.
+/// A reason holds no character a JSON text escapes.
+fn pageless(at: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n")
+}
+
+/// PAGE: why a reading the driver published holds no page, in words.
+fn unread(failure: StatisticsFailure) -> String {
+    match failure {
+        StatisticsFailure::Refused(code) => {
+            format!("the driver's submit of the page command was refused with the code {code}")
+        }
+        StatisticsFailure::Status(word) => {
+            format!("the page command completed with the status word {word:#06x}")
+        }
+        StatisticsFailure::Parse(StatisticsError::Magic(magic)) => {
+            format!("the page opens with {magic:#010x} and not with the statistics page's magic")
+        }
+        StatisticsFailure::Parse(StatisticsError::Bins(bins)) => {
+            format!("a histogram of the page names {bins} bins, more than a page holds")
+        }
+        StatisticsFailure::DeviceGone(None) => "the driver's device is gone".to_owned(),
+        StatisticsFailure::DeviceGone(Some(code)) => {
+            format!("the driver's device is gone with the code {code}")
+        }
+    }
+}
+
+/// PAGE: the three lines of a reading that returned `page`, `at` a part's `open` or `close`: the counters with
+/// the clock at the request and at the return and the reading's sequence number, reads and writes apart, then
+/// the bins of the read histogram and of the write histogram. The page's queue length is a state of the
+/// moment and is written nowhere.
+fn paged(
+    at: &str,
+    (asked_us, returned_us, sequence): (u64, u64, u64),
+    page: &EbsStatistics,
+) -> String {
+    let mut lines = format!(
+        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"write\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"exceeded\":{{\"volume_iops_us\":{},\"volume_throughput_us\":{},\"instance_iops_us\":{},\"instance_throughput_us\":{}}}}}\n",
+        page.read_ops,
+        page.read_bytes,
+        page.read_time_us,
+        page.write_ops,
+        page.write_bytes,
+        page.write_time_us,
+        page.volume_exceeded_iops_us,
+        page.volume_exceeded_throughput_us,
+        page.instance_exceeded_iops_us,
+        page.instance_exceeded_throughput_us,
+    );
+    let histograms = [
+        ("page_read_latency", page.read_latency.bins()),
+        ("page_write_latency", page.write_latency.bins()),
+    ];
+    for (name, bins) in histograms {
+        let bins: Vec<String> = bins
+            .iter()
+            .map(|bin| format!("[{},{},{}]", bin.lower_us, bin.upper_us, bin.count))
+            .collect();
+        lines.push_str(&format!("{{\"{name}\":[{}]}}\n", bins.join(",")));
+    }
+    lines
+}
+
 /// The driver, one buffer for each command its queue holds, and the storage of one part's rows.
 struct Rig<'d, 'a, D: Disk> {
     disk: &'d mut D,
@@ -1227,9 +1330,86 @@ impl<D: Disk> Rig<'_, '_, D> {
         }
         (begin_us, clock())
     }
+
+    /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
+    /// and returns the reading's lines for the samples file. The driver submits the page command at the first
+    /// service call behind the request and publishes the reading at the service call that finds it answered;
+    /// the clock is read ahead of the request and behind each service call, and the reading returned at the
+    /// read behind the call that published it. A reading the driver publishes under another sequence number
+    /// than the next is written as failed, since it would answer another request than this one.
+    ///
+    /// A reading that the driver has not published [`PAGE_BOUND_US`] behind its request is written as one that
+    /// did not return, and from it on the case asks no page: each later reading is written as not asked, and
+    /// ahead of each later `open` reading stands the line of one look, made by one service call, at whether
+    /// the unanswered command has ended.
+    ///
+    /// # Panics
+    ///
+    /// When a command is outstanding, a row's or the held read: a page is asked, and the unanswered command
+    /// looked at, only between the parts.
+    fn page(&mut self, pages: &mut Pages, at: &str, clock: &impl Fn() -> u64) -> String {
+        assert!(
+            self.live == 0 && self.free.len() == self.buffers.len(),
+            "a page is asked while a command is outstanding"
+        );
+        let published = |pages: &Pages| pages.handle.latest().map_or(0, |reading| reading.sequence);
+        if let Some(before) = pages.silent {
+            let mut lines = String::new();
+            if at == "open" {
+                self.disk.service();
+                let at_us = clock();
+                let command = match published(pages) > before {
+                    true => "ended",
+                    false => "not ended",
+                };
+                lines =
+                    format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n");
+            }
+            lines.push_str(&pageless(
+                at,
+                "no page is asked behind a reading that did not return",
+            ));
+            return lines;
+        }
+        let before = published(pages);
+        let asked_us = clock();
+        pages.handle.request();
+        let (returned_us, reading) = loop {
+            self.disk.service();
+            let now_us = clock();
+            let latest = pages.handle.latest();
+            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
+                break (now_us, reading);
+            }
+            if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
+                pages.silent = Some(before);
+                return pageless(
+                    at,
+                    &format!(
+                        "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds"
+                    ),
+                );
+            }
+        };
+        let sequence = reading.sequence;
+        if sequence != before + 1 {
+            return pageless(
+                at,
+                &format!(
+                    "the reading came out of sequence, as number {sequence} behind number {before}"
+                ),
+            );
+        }
+        match reading.outcome {
+            Ok(page) => paged(at, (asked_us, returned_us, sequence), &page),
+            Err(failure) => pageless(at, &unread(failure)),
+        }
+    }
 }
 
-/// Writes one part: its opening line, one row for each stamp and its closing line, and flushes `out` behind them. A
+/// Writes one part: the lines of its open reading of the statistics page, its opening line, one row for each
+/// stamp, its closing line and the lines of its close reading, and flushes `out` behind them. `pages` holds
+/// the two readings' lines as [`Rig::page`] returned them. A
 /// row of the open part is intended at the part's begin plus its tape row's offset, a row of a rate part at its
 /// start.
 fn part(
@@ -1238,7 +1418,9 @@ fn part(
     (begin_us, end_us): (u64, u64),
     rows: &[Stamp],
     open: Option<&[Request]>,
+    pages: (&str, &str),
 ) -> std::io::Result<()> {
+    out.write_all(pages.0.as_bytes())?;
     writeln!(
         out,
         "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}}}"
@@ -1255,6 +1437,7 @@ fn part(
         )?;
     }
     writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")?;
+    out.write_all(pages.1.as_bytes())?;
     out.flush()
 }
 
@@ -1264,7 +1447,10 @@ fn part(
 /// command outstanding: the prefill and each part end with their last completion picked, and every refusal
 /// stands between them. HELD: a run of an `arm` that holds a read keeps it in flight through the open part and
 /// writes the line of its counts behind that part, flushed as a part is. READS-ONLY: a run of an `arm` that
-/// writes nothing makes no prefill and runs the open part and the two read parts alone.
+/// writes nothing makes no prefill and runs the open part and the two read parts alone. PAGE: `pages` is the
+/// handle of `disk`'s statistics page; the run takes a reading ahead of each part's begin and behind its last
+/// completion, with no command outstanding, and writes both with the part's lines. Through a handle of another
+/// driver no reading returns, and the run writes each as [`Rig::page`] states it.
 ///
 /// # Errors
 ///
@@ -1281,7 +1467,7 @@ fn part(
 /// call, before any buffer of `arena` is acquired and before the arena is released. The unwind drops the rig on
 /// its way, which hands the buffers of the commands outstanding back to the arena ahead of that abort.
 unsafe fn run<D: Disk>(
-    disk: &mut D,
+    (disk, pages): (&mut D, &StatisticsHandle),
     arena: &BufferArena<TestPlatform>,
     shape: Shape,
     (plan, tape, commit, arm): (&Plan, &Tape, &str, Arm),
@@ -1327,8 +1513,15 @@ unsafe fn run<D: Disk>(
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
     headed.map_err(unwritten)?;
+    let mut pages = Pages {
+        handle: pages.clone(),
+        silent: None,
+    };
+    let opened = rig.page(&mut pages, "open", clock);
     let steady = rig.open(plan.population_objects, &tape.open, clock);
-    part(out, ("open", 0), steady, &rig.rows, Some(&tape.open)).map_err(unwritten)?;
+    let closed = rig.page(&mut pages, "close", clock);
+    let (rows, read) = (&rig.rows, (opened.as_str(), closed.as_str()));
+    part(out, ("open", 0), steady, rows, Some(&tape.open), read).map_err(unwritten)?;
     if let Some(held) = rig.held.take() {
         let (ok, failed) = (held.ok, held.failed);
         let counted = writeln!(out, "{{\"held_read\":{{\"ok\":{ok},\"error\":{failed}}}}}");
@@ -1344,6 +1537,7 @@ unsafe fn run<D: Disk>(
     // READS-ONLY: neither write part runs.
     let parts = rates.into_iter().filter(|rate| !(arm.reads_only && rate.2));
     for (name, section, write, depth) in parts {
+        let opened = rig.page(&mut pages, "open", clock);
         let span = rig.closed(section, write, depth as usize, duration_us, clock);
         if rig.full() {
             return Err(format!(
@@ -1351,7 +1545,9 @@ unsafe fn run<D: Disk>(
                 rig.limit
             ));
         }
-        part(out, (name, depth), span, &rig.rows, None).map_err(unwritten)?;
+        let closed = rig.page(&mut pages, "close", clock);
+        let read = (opened.as_str(), closed.as_str());
+        part(out, (name, depth), span, &rig.rows, None, read).map_err(unwritten)?;
     }
     Ok(())
 }
@@ -1561,7 +1757,7 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// the run's arm makes of them, as [`run`] states it. A refusal ahead of the creation leaves no entry at
 /// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
 /// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
-/// with no command outstanding.
+/// with no command outstanding. PAGE: `pages` is the handle of `disk`'s statistics page, as for [`run`].
 ///
 /// # Errors
 ///
@@ -1574,7 +1770,7 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// call, as a controller's DMA does, the caller aborts the process on an unwind out of this call, before any
 /// buffer of `arena` is acquired and before the arena is released, as for [`run`].
 unsafe fn timed<D: Disk>(
-    disk: &mut D,
+    (disk, pages): (&mut D, &StatisticsHandle),
     arena: &BufferArena<TestPlatform>,
     (plan, tape, commit, arm): (&Plan, &Tape, &str, Arm),
     rows: Vec<Stamp>,
@@ -1589,7 +1785,7 @@ unsafe fn timed<D: Disk>(
     let mut out = Settled(std::io::BufWriter::new(file));
     let inputs = (plan, tape, commit, arm);
     // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
-    unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
+    unsafe { run((disk, pages), arena, shape, inputs, rows, clock, &mut out) }?;
     // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
     // of the data may leave, once, behind the last timed part.
     let synced = out.0.get_ref().sync_all();
@@ -1692,7 +1888,8 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 }
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
-/// rate parts run against the driver alone, and the samples file holds a row for each object. The case checks the
+/// rate parts run against the driver alone, and the samples file holds a row for each object and, around each
+/// part, the two readings of the statistics page that PAGE states. The case checks the
 /// samples path and the file's second name, paths with no entry below directories no other user owns or can
 /// write, reads the run's arm, as [`Arm::read`] does, and its inputs, and reserves the rows' storage, as
 /// [`admitted`] does, before it attaches the volume. It
@@ -1741,10 +1938,11 @@ fn the_raw_volume_is_timed() {
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;
     let inputs = (&plan, &tape, commit.as_str(), arm);
+    let pages = disk.statistics();
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
     // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
     // the arena again or releases the arena.
-    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &second, &clock) };
+    let ended = unsafe { timed((&mut disk, &pages), &arena, inputs, rows, &second, &clock) };
     drop(guard);
     // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
     // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and

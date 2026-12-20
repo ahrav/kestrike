@@ -138,6 +138,17 @@ population alone, so fill-latency-p99 and fill-throughput print no line for it. 
 it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
 under held_read. No line carries a mark of the arm, so for such a file the first sentence on standard error
 names it. A file that states neither is the default run's.
+A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
+open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
+page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
+line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
+apart, with the case's clock at the request and at the return and the driver's sequence number of the
+reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
+one line with its reason in words. Behind a reading that did not return the case asks no further page, and
+one line ahead of each later part's open reading states its look at whether the unanswered page command had
+ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
+returned a page stands outside every part's span, and a look to its place, and compares no two readings.
+The wire's file holds no page line.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
@@ -147,7 +158,12 @@ counts, the median, p90 and p99 of each class, of the device and of the transpor
 are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
 row behind its intended send in microseconds, the device's and the transport's apart; and for each rate
 part of the wire, under lost_share, the share of its slot time that its lost exchanges held, a number of
-three decimals rounded up. The record holds no
+three decimals rounded up; and for each part of the volume, under page_open and page_close, its two
+readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
+counters and the bins of one that returned a page and failed with the reason in words of one that gave
+none, which a file that holds no page line states of every reading, and under page_look the case's look
+where the part holds one. The record holds the readings as the case took them: no difference of two, no
+queue length and no age of a page. The record holds no
 line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
 line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
 synced ahead of the
