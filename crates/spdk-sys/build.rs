@@ -35,7 +35,9 @@
 //! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
 //! SHA-256 of the record's `Archive: ` lines is that value, and with the
 //! variable unset the record is bound to the archives by its place under the
-//! prefix alone. The commit's is
+//! prefix alone. Under either, the digest is handed on only where the
+//! library directory resolves, through links, to the `lib` of the resolved
+//! prefix and each linked archive to a file under it. The commit's is
 //! taken of `native/patches` by the rule of the tool `native-install`, which
 //! gives that line, and has no absent form: the build fails, naming the
 //! path, where that directory or a patch in it cannot be read, where a
@@ -197,21 +199,8 @@ fn main() {
         }
     }
     // The record is read only where its directory stood at the check above, so no digest comes from
-    // a place Cargo was not told of. The lane's measure of the linked archives, where the lane
-    // states one, is held to the record's own `Archive: ` lines.
-    let measured =
-        env::var_os("SPDK_SYS_ARCHIVES").map(|value| value.to_string_lossy().into_owned());
-    let installed = directory
-        .and_then(select::install_patches)
-        .and_then(|recorded| {
-            let archives = recorded.archives.as_bytes();
-            let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
-            select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
-        });
-    println!(
-        "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
-        installed.unwrap_or_default()
-    );
+    // a place Cargo was not told of.
+    let recorded = directory.and_then(select::install_patches);
     let version = Path::new(&includedir).join("spdk/version.h");
     let declared = fs::read_to_string(&version)
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
@@ -230,6 +219,36 @@ fn main() {
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
+    // The record under the prefix describes the linked archives only where they are the prefix's
+    // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
+    // each archive of the link plan to a file under it. The record's directory stands two levels
+    // under the prefix.
+    let own = directory.is_some_and(|directory| {
+        let prefix = Path::new(directory).ancestors().nth(2);
+        let prefix = prefix.and_then(|prefix| fs::canonicalize(prefix).ok());
+        let (Some(prefix), Ok(resolved)) = (prefix, fs::canonicalize(&libdir)) else {
+            return false;
+        };
+        let mut archives = plan.archives.iter().chain(&plan.bundled);
+        resolved == prefix.join("lib")
+            && archives.all(|archive| {
+                let file = fs::canonicalize(libdir.join(format!("lib{archive}.a")));
+                file.is_ok_and(|file| file.starts_with(&resolved))
+            })
+    });
+    // The lane's measure of the linked archives, where the lane states one, is held to the record's
+    // own `Archive: ` lines.
+    let measured =
+        env::var_os("SPDK_SYS_ARCHIVES").map(|value| value.to_string_lossy().into_owned());
+    let installed = recorded.filter(|_| own).and_then(|recorded| {
+        let archives = recorded.archives.as_bytes();
+        let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
+        select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
+    });
+    println!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
+        installed.unwrap_or_default()
+    );
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
     let staged = staged_archives(&libdir, &plan, &out);
     let archive = |name: &str| Archive {

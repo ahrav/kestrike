@@ -850,7 +850,9 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// directory's own time alone. The record removed leaves the lines with no value. They hold no
 /// value either for a record whose `Archive: ` lines are other than the measured ones, for one
 /// that holds no such line, and for the copy's `lib` made a link to a second directory whose
-/// lines the variable states, the record under the prefix stating the prefix's own. With the
+/// lines the variable states, the record under the prefix stating the prefix's own; under that
+/// link they hold no value with the variable unset either, since the linked archives are not
+/// the prefix's own. With the
 /// archives moved under another name than `lib` and the metadata's library directory renamed
 /// with them, the record under the unchanged prefix, which states the measured lines, gives no
 /// value: it is no record of the linked archives. A build script that handed the commit's digest
@@ -868,13 +870,16 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         "select_tests::the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
     assert_ne!(APPLIED, crate::COMMIT_PATCHES);
     let warm = Warm::new("install-patches-built");
-    let handed = |digest: &str, stated: &str| {
+    let handed = |digest: Option<&str>, stated: &str| {
         let built = warm.cargo(&["build"], digest, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let lines = built.script.unwrap().out.with_file_name("output");
         let lines = std::fs::read_to_string(lines).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
-        assert!(lines.lines().any(|held| held == line), "{digest}: {lines}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{digest:?}: {lines}"
+        );
     };
     // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
     // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
@@ -891,21 +896,22 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     };
     let (first, second) = (lines("first"), lines("second"));
     let (measured, other) = (measure(&first), measure(&second));
-    handed("no-directory", "");
+    let (measured, other) = (Some(measured.as_str()), Some(other.as_str()));
+    handed(Some("no-directory"), "");
     // `share` stands with no record directory in it at the script's run: the directory and a record are
     // then created with no other input changed.
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     let directory = record.parent().unwrap();
     std::fs::create_dir(directory.parent().unwrap()).unwrap();
-    handed(&measured, "");
+    handed(measured, "");
     std::fs::create_dir(directory).unwrap();
     std::fs::write(&record, written(APPLIED, &first)).unwrap();
-    handed(&measured, APPLIED);
+    handed(measured, APPLIED);
     std::fs::remove_file(&record).unwrap();
-    handed(&other, "");
+    handed(other, "");
     std::fs::write(&record, written(APPLIED, &second)).unwrap();
-    handed(&other, APPLIED);
-    let constant = warm.cargo(&["test", CONSTANT, "--lib"], &other, None);
+    handed(other, APPLIED);
+    let constant = warm.cargo(&["test", CONSTANT, "--lib"], other, None);
     // The status alone would pass a run whose filter names no case.
     let passing = std::format!("test {CONSTANT} ... ok");
     assert!(
@@ -915,28 +921,31 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         constant.stderr
     );
     std::fs::write(&record, written(REPLACED, &second)).unwrap();
-    handed(&other, REPLACED);
+    handed(other, REPLACED);
     // The build's user may search the record's directory and not list it: Cargo then reads the
     // directory's own time alone, and the record, written again in its place, is its own rerun input.
     set_mode(directory, 0o111);
     std::fs::write(&record, written(APPLIED, &second)).unwrap();
-    handed(&other, APPLIED);
+    handed(other, APPLIED);
     set_mode(directory, 0o700);
     std::fs::remove_file(&record).unwrap();
-    handed(&other, "");
+    handed(other, "");
     // A record whose `Archive: ` lines are not the ones the lane measured, and one that holds none:
     // neither describes the linked archives.
     std::fs::write(&record, written(APPLIED, &first)).unwrap();
-    handed(&other, "");
+    handed(other, "");
     std::fs::write(&record, written(APPLIED, "")).unwrap();
-    handed(&other, "");
+    handed(other, "");
     // The prefix's `lib` a link to a second directory, whose archives the lane measured: the record
     // under the prefix states the lines of the prefix's own build.
     std::fs::write(&record, written(APPLIED, &first)).unwrap();
     let linked = warm.tree.0.join("second");
     std::fs::rename(&warm.lib, &linked).unwrap();
     std::os::unix::fs::symlink(&linked, &warm.lib).unwrap();
-    handed(&other, "");
+    handed(other, "");
+    // The lane states no measure, and the record is bound by its place: the linked archives are not
+    // the prefix's own.
+    handed(None, "");
     std::fs::remove_file(&warm.lib).unwrap();
     std::fs::rename(&linked, &warm.lib).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
@@ -954,7 +963,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         );
         std::fs::write(&file, text).unwrap();
     }
-    handed(&other, "");
+    handed(other, "");
 }
 
 /// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or
@@ -4016,8 +4025,14 @@ impl Warm {
     }
 
     /// `CARGO_BUILD_BUILD_DIR` overrides the caller's build directory so nested build scripts
-    /// write under the case's `target`.
-    fn cargo(&self, words: &[&str], digest: &str, searched: Option<&Path>) -> Ran {
+    /// write under the case's `target`. `digest` is the value of `SPDK_SYS_ARCHIVES`, and `None`
+    /// starts Cargo with the variable unset.
+    fn cargo<'d>(
+        &self,
+        words: &[&str],
+        digest: impl Into<Option<&'d str>>,
+        searched: Option<&Path>,
+    ) -> Ran {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let target = self.tree.0.join("target");
         let mut command = Command::new(cargo);
@@ -4030,8 +4045,11 @@ impl Warm {
             .env("CARGO_BUILD_BUILD_DIR", &target)
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
-            .env("SPDK_SYS_ARCHIVES", digest)
+            .env_remove("SPDK_SYS_ARCHIVES")
             .env_remove("SPDK_SYS_BINDINGS_ONLY");
+        if let Some(digest) = digest.into() {
+            command.env("SPDK_SYS_ARCHIVES", digest);
+        }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
             let runner = bytes
