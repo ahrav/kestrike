@@ -40,8 +40,7 @@ pub(super) const JOURNAL: usize = 1;
 /// The first read cell; a warm bootstrap's reads take any free cell.
 pub(super) const READS: usize = 2;
 
-/// An outstanding bootstrap metadata command expires when a monotonic clock sample exceeds its stamp by more than 30 seconds.
-/// The bootstrap assumes this 30-second working bound.
+/// The bootstrap assumes this 30-second working bound, and the value of 30,000,000 microseconds is unmeasured.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
@@ -91,8 +90,12 @@ impl Sample {
 
 /// Each deadline check classifies the bootstrap's outstanding commands against a monotonic clock sample.
 enum Deadline {
+    /// `Quiet` applies when the outstanding set is empty, the sample is unavailable or below the floor, or every
+    /// outstanding command holds a stamp that remains unexpired at this check.
     Quiet,
+    /// The check's sample, read while an outstanding command lacks its stamp.
     Unstamped(u64),
+    /// The check's sample, read in a tick whose `pick_drained` holds, past the bound of a stamped outstanding command.
     Expired(u64),
 }
 
@@ -209,7 +212,9 @@ pub(super) struct Command<'a> {
     pub(super) buffer: Option<Buffer<'a>>,
     /// `Failed` terminals after which this command's write was staged again, at most `metadata_retries`.
     pub(super) failures: u32,
-    /// `submit` records the clock sample at acceptance. If that sample fails, the first valid deadline check supplies the stamp.
+    /// While the bootstrap runs, `submit` records an accepted command's clock sample where it is at or above the highest
+    /// sample the bootstrap observed (`sample_floor`); otherwise the first such sample of a later deadline check
+    /// supplies the stamp.
     stamp: Sample,
 }
 
@@ -533,7 +538,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The tick's metadata step: before the gate, submits the gate's next reservation command, or passes a restart's fencing-boundary value, and nothing else; from the gate on, stages the bootstrap's next command, with the journal cell's suffix block write staged by `stage_delta` ahead of the checkpoint-unit command `stage_unit` stages, then submits staged cells in cell order, root and journal first, while fewer than `metadata_commands` are outstanding and at most `quota` a call; returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
-    /// An outstanding bootstrap metadata command expires when the monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` withholds readiness and stops the bootstrap.
+    /// An outstanding bootstrap metadata command expires when, in a tick whose `pick_drained` holds, the deadline check's monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` withholds readiness and stops the bootstrap. A check whose sample stands at or above `sample_floor` and finds no expiry gives that sample to each outstanding command that has no stamp.
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
         let asked = self.asked.get().value();
         if asked.is_some() {

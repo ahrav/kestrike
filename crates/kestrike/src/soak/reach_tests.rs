@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
-use super::store::{Opened, open};
+use super::store::{Shared, open_shared as open};
 use super::{AbortSite, Aborted, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
@@ -19,6 +19,8 @@ use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, fac
 use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
+
+type Opened = super::store::Opened<Shared>;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -955,9 +957,9 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     ] {
         let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
-        let Opened {
+        let super::store::Opened {
             mut client, read, ..
-        } = open(&mut lock, &bound).unwrap();
+        } = super::store::open(&mut lock, &bound).unwrap();
         assert_eq!(super::store::reach(&bound), reach, "{name}");
         let bumped = read.read().clone();
         let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
@@ -1607,9 +1609,9 @@ fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
     remove(&state);
 }
 
-const REJECTED: SoakFailure = SoakFailure::Records {
+const UNSENT: SoakFailure = SoakFailure::Records {
     class: crate::failover::report::StoreClass::Refused,
-    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Rejected),
+    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Unsent),
 };
 
 #[test]
@@ -1643,12 +1645,9 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
         shard_mode(lock, 0o600);
     })
     .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(run.writes, 0, "{run:?}");
@@ -1688,12 +1687,9 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
         shard_mode(lock, 0o600);
     })
     .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(
