@@ -34,11 +34,13 @@
 //! `read_latency` and `write_latency`, each histogram's bins as `[lower_us,upper_us,count]`. A reading that
 //! gave no page holds `failed` alone, the reason in words: the case's for a reading that failed, did not
 //! return or was not asked, and for a file that holds no page line, one written ahead of these readings
-//! among them, the same words in every member. Behind a reading that did not return, each later part also
+//! among them, the same words in every member. Behind a reading that did not return or came out of sequence,
+//! each later part also
 //! holds `page_look`: `at_us`, the case's clock behind its look ahead of the part's open reading, and
 //! `command`, `ended` or `not ended`, whether the unanswered page command had ended by then. A part that
 //! began while that command stood unanswered may hold one command beside its rows that no row shows: the part
-//! whose open reading did not return, and each part whose look reads `not ended`. The record holds the
+//! whose open reading did not return or came out of sequence, and each part whose look reads `not ended`. The
+//! record holds the
 //! readings as the case took them and no difference of two: a pair stands around its part with the part's
 //! drain and not around a span of `saturation_s`, the page's queue length stands in no member, and a return's
 //! stamp is no age of the page. No part of the wire holds these members.

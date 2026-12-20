@@ -165,7 +165,8 @@ page line at none, as a file written ahead of those readings does: lines refuses
 line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
 apart, with the case's clock at the request and at the return and the driver's sequence number of the
 reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
-one line with its reason in words. Behind a reading that did not return the case asks no further page, and
+one line with its reason in words. Behind a reading that did not return or came out of sequence the case
+asks no further page, and
 one line ahead of each later part's open reading states its look at whether the unanswered page command had
 ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
 returned a page stands outside every part's span, and a look to its place, and compares no two readings.

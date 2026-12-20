@@ -55,7 +55,8 @@
 //!   with `open` or `close` for `AT`, then `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and
 //!   `{"page_write_latency":[...]}`, each of [`PAGE_BINS`] bins at the most, so a line of bins of the longest
 //!   figures stands inside [`LINE_MAX_BYTES`]. A reading that gave no page is the one line
-//!   `{"page":AT,"failed":REASON}`. Behind a reading that did not return, the case asks no page and looks
+//!   `{"page":AT,"failed":REASON}`. Behind a reading that did not return or came out of sequence, the case
+//!   asks no page and looks
 //!   ahead of each later part whether the unanswered command has ended: one line
 //!   `{"page_look":{"at_us":N,"command":WORD}}`, with `ended` or `not ended`, ahead of the part's open
 //!   reading. The reader holds these lines to their form and their stamps to the case's order, by which a
@@ -369,7 +370,8 @@ pub struct Look {
 }
 
 /// The readings of the volume's statistics page around one part: the one ahead of its begin, the one behind
-/// its last completion and, behind a reading that did not return, the look ahead of the first.
+/// its last completion and, behind a reading that did not return or came out of sequence, the look ahead of
+/// the first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pages {
     pub open: Page,
@@ -997,7 +999,8 @@ impl<R: BufRead> Opened<R> {
 
     /// Reads the line of a look, `{"page_look":{"at_us":N,"command":WORD}}` with `ended` or `not ended` for
     /// `WORD`, where one stands ahead of the open reading of the part `name`: the raw volume case writes one
-    /// ahead of each part's open reading behind a reading that did not return. `None` where the next line is
+    /// ahead of each part's open reading behind a reading that did not return or came out of sequence. `None`
+    /// where the next line is
     /// none.
     ///
     /// # Errors

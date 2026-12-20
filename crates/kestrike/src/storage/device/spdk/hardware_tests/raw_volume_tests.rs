@@ -4304,14 +4304,22 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
     assert!(stamps.borrow().is_empty(), "each stamp was read once");
 }
 
-/// PAGE: a reading that finds the driver's device lost ends the run between two parts. The admin poll of the
-/// first page command fails with the code 6, which turns the driver gone. On a rig the reading is written
-/// with that reason, and the run's own reading of the same boundary refuses with the part and the place it
-/// stands behind. A whole run ends there with that refusal: behind its prefill of 4,096 writes the driver
+/// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
+/// poll of the first page command fails with the code 6, which turns the driver gone. On a rig the reading
+/// is written with that reason, and the run's own reading of the same boundary refuses with the part, the
+/// place and the reading's line. A look finds the loss as a reading does: behind a reading that did not
+/// return, the poll of the look's service call fails, and the refusal holds the line of the reading not
+/// asked, a look having no reason of the driver's. A whole run ends at its first reading with the refusal:
+/// behind its prefill of 4,096 writes the driver
 /// takes no data command, the file holds the header alone, and no command is outstanding, so the case reaches
 /// its stop and its teardown where the open part's first submit would have ended it in a panic.
 #[test]
 fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
+    let lost = |place: &str, line: &str| {
+        format!("the driver's device is lost behind the {place}, which reads {line}")
+    };
+    let failed = |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}");
+    let gone = |at: &str| failed(at, "the driver's device is gone with the code 6");
     {
         let (arena, mut disk) = scripted("lost", 256 << 10);
         SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
@@ -4319,11 +4327,27 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
         let clock = stepped();
         assert_eq!(
             rig.page(&mut pages, "open", &clock),
-            "{\"page\":\"open\",\"failed\":\"the driver's device is gone with the code 6\"}\n"
+            format!("{}\n", gone("open"))
         );
         assert_eq!(
             rig.reading(&mut pages, ("read", "close"), &clock),
-            Err("the driver's device is lost behind the close reading of the part read".to_owned())
+            Err(lost("close reading of the part read", &gone("close")))
+        );
+    }
+    {
+        let (arena, mut disk) = scripted("lost-look", 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let clock = stepped();
+        assert!(rig.reading(&mut pages, ("open", "open"), &clock).is_ok());
+        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+        let unasked = failed(
+            "open",
+            "no page is asked behind a reading that did not return or came out of sequence",
+        );
+        assert_eq!(
+            rig.reading(&mut pages, ("read-1", "open"), &clock),
+            Err(lost("open reading of the part read-1", &unasked))
         );
     }
     let (arena, mut disk) = scripted("lost-run", 256 << 10);
@@ -4332,7 +4356,7 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
     let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
     assert_eq!(
         ended,
-        Err("the driver's device is lost behind the open reading of the part open".to_owned())
+        Err(lost("open reading of the part open", &gone("open")))
     );
     assert_eq!(submitted().len(), 4096, "the prefill's writes and no row");
     assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);

@@ -813,8 +813,10 @@ struct Pages {
     handle: StatisticsHandle,
     /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
     /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
-    /// the number it came under. The case's unanswered command has ended once the driver publishes a reading
-    /// of a greater number. While this is set the case asks no page.
+    /// the number it came under. The look reads the case's unanswered command as ended once the driver
+    /// publishes a reading of a greater number; where another requester publishes through the handle's
+    /// state, as a reading out of sequence shows one did, that reading can be the other's, and no reading
+    /// tells the two apart. While this is set the case asks no page.
     silent: Option<u64>,
 }
 
@@ -1425,7 +1427,8 @@ impl<D: Disk> Rig<'_, '_, D> {
     ///
     /// # Errors
     ///
-    /// A driver that latched the loss of its device, by the reading it stands behind.
+    /// A driver that latched the loss of its device, by the reading it stands behind and that reading's
+    /// last line, which holds the driver's reason where the reading was asked.
     fn reading(
         &mut self,
         pages: &mut Pages,
@@ -1435,7 +1438,8 @@ impl<D: Disk> Rig<'_, '_, D> {
         let lines = self.page(pages, at, clock);
         match self.disk.lost() {
             true => Err(format!(
-                "the driver's device is lost behind the {at} reading of the part {name}"
+                "the driver's device is lost behind the {at} reading of the part {name}, which reads {}",
+                lines.lines().last().unwrap_or_default()
             )),
             false => Ok(lines),
         }
@@ -1487,7 +1491,8 @@ fn part(
 /// handle of `disk`'s statistics page, which the caller takes from that driver; the run takes a reading ahead
 /// of each part's begin and behind its last
 /// completion, with no row's command and no held read outstanding, and writes both with the part's lines. The
-/// page command of a reading that did not return can still be outstanding at the return: it holds no buffer
+/// page command of a reading that did not return or came out of sequence can still be outstanding at the
+/// return: it holds no buffer
 /// of the arena, the driver keeps its request until the command ends or the controller is detached, and the
 /// latch that stops the page requests is this run's, so the caller stops the controller ahead of any other
 /// run on the attachment.
@@ -1799,7 +1804,8 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
 /// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
 /// with no row's command and no held read outstanding. PAGE: `pages` is the handle of `disk`'s statistics
-/// page, and the page command of a reading that did not return can still be outstanding, as for [`run`].
+/// page, and the page command of a reading that did not return or came out of sequence can still be
+/// outstanding, as for [`run`].
 ///
 /// # Errors
 ///
