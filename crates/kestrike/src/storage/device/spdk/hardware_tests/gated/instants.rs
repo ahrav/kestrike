@@ -848,15 +848,19 @@ pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        WATCH.take();
+        let removed = WATCH.take();
         LATE.set(false);
+        // If a captured value's destructor unwinds, `WATCH` is already empty and `LATE` is already false.
+        drop(removed);
     }
 }
 
 /// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    LATE.set(watch.instant == Some(Instant::Late));
+    let late = watch.instant == Some(Instant::Late);
     let standing = WATCH.replace(Some(watch));
+    // An install that panics at the borrow of `WATCH` has left the watch and `LATE` as they stood.
+    LATE.set(late);
     debug_assert!(standing.is_none(), "the thread already holds a watch");
     Watching(std::marker::PhantomData)
 }

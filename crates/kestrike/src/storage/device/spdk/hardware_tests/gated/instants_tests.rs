@@ -1466,6 +1466,102 @@ fn a_guard_dropped_inside_a_turn_leaves_the_late_watch_installed_and_the_tenure_
 }
 
 #[test]
+fn a_capture_that_unwinds_at_the_removed_watch_s_drop_leaves_no_watch_and_the_tenure_not_given_late()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    struct Unwinding;
+    impl Drop for Unwinding {
+        fn drop(&mut self) {
+            resume_unwind(Box::new("the capture unwinds at its drop"));
+        }
+    }
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let case = std::thread::spawn(move || {
+        let capture = Unwinding;
+        let park = Box::new(move || {
+            let _held = &capture;
+        });
+        let late = Some(Instant::Late);
+        let watch = Watch::of(&dir, &base, (1, KEYS), late, park).unwrap();
+        let guard = watching(watch);
+        let given = given_late();
+        let dropped = catch_unwind(AssertUnwindSafe(|| drop(guard)));
+        let payload = dropped
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        let installed = Cell::new(false);
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            turned(|| {
+                installed.set(true);
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        (given, payload, turn.is_ok(), installed.get(), given_late())
+    });
+    let (given, payload, turn, installed, late) = case.join().unwrap();
+    assert!(given, "the late watch is installed ahead of the drop");
+    assert_eq!(
+        payload,
+        Some("the capture unwinds at its drop"),
+        "the guard's drop unwinds with the capture's payload"
+    );
+    assert!(
+        turn && !installed,
+        "the slot is empty behind the caught unwind: a turn returns and calls no closure"
+    );
+    assert!(
+        !late,
+        "with no watch installed the tenure reads as not given late"
+    );
+}
+
+#[test]
+fn an_install_refused_inside_a_turn_leaves_the_standing_watch_installed_and_the_flag_as_it_stood() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let marked = |instant: Option<Instant>, mark: &Rc<()>| {
+        let mark = Rc::clone(mark);
+        let park = Box::new(move || {
+            let _held = &mark;
+        });
+        Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap()
+    };
+    let late = Some(Instant::Late);
+    for (standing, offered, given) in [(None, late, false), (late, None, true)] {
+        let (stands, offers) = (Rc::new(()), Rc::new(()));
+        let guard = watching(marked(standing, &stands));
+        let offer = Cell::new(Some(marked(offered, &offers)));
+        let refused = Cell::new(false);
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            turned(|| {
+                let offer = offer.take().expect("the turn runs once");
+                let install = catch_unwind(AssertUnwindSafe(|| watching(offer)));
+                refused.set(install.is_err());
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        assert!(
+            turn.is_err() && refused.get(),
+            "the install inside the turn panics at its borrow of the watch"
+        );
+        assert_eq!(
+            (Rc::strong_count(&stands), Rc::strong_count(&offers)),
+            (2, 1),
+            "the standing watch holds its mark and the offered one is dropped"
+        );
+        assert_eq!(
+            given_late(),
+            given,
+            "the flag reads the standing watch, {standing:?}, and not the offered one, {offered:?}"
+        );
+        drop(guard);
+        assert_eq!(Rc::strong_count(&stands), 1, "the guard removes it");
+    }
+}
+
+#[test]
 fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     use super::instants::{end, owed};
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
