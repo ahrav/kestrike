@@ -30,7 +30,13 @@
 //!   So a row of another zone whose volume ID no record of the zone names can
 //!   add a hold, as one more listed volume that reads impaired, and never an
 //!   act, and a row that carries a recorded volume's ID counts as that
-//!   volume's evidence whatever zone it names. A refusal on a row of another
+//!   volume's evidence whatever zone it names. That claim is about a row a
+//!   reply holds. It does not cover a row a reply lacks: a reply that holds
+//!   another zone's rows where the zone's own should stand reads as a whole
+//!   listing without the zone's volumes, and the zone loop reads a volume's
+//!   attachment as absent from a whole listing that omits the volume
+//!   (`zone_loop::plan`). The listing holds no guard against such a reply.
+//!   A refusal on a row of another
 //!   zone would make the view `Unlisted` and take the whole listing from the
 //!   zone for as long as the reply holds the row. The zone filter
 //!   selects the account's volumes of every workload, so the page bound
