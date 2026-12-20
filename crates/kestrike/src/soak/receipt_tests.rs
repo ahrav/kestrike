@@ -333,15 +333,28 @@ fn a_created_receipt_stands_at_its_name_as_the_file_the_open_returns_and_leaves_
     assert_eq!(entries, 2, "the receipt and the control file stand alone");
 }
 
-/// The hook changes the child's umask from `0o027` to `0` after the read, so the receipt's mode tests whether
-/// `open` used the saved mask.
+/// The case's thread takes file system attributes of its own, so its umask of `0o027` differs from the thread
+/// group leader's `0o022`. The hook changes the thread's umask to `0` after the read, so the receipt's mode tests
+/// whether `open` used the saved mask.
 #[test]
-fn a_new_receipt_has_the_mode_of_a_create_under_the_umask_read_ahead_of_its_create() {
+fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create()
+ {
     use std::os::unix::fs::MetadataExt;
-    let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_umask_read_ahead_of_its_create";
+    let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create";
     in_child(id, || {
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
-        let _earlier = unsafe { libc::umask(0o027) };
+        let _earlier = unsafe { libc::umask(0o022) };
+        // SAFETY: `unshare` takes its flags by value. With `CLONE_FS` the calling thread gets a copy of the
+        // process's file system attributes, so the next `umask` call swaps this thread's mask alone.
+        let own = unsafe { (libc::unshare(libc::CLONE_FS), libc::umask(0o027)) };
+        let masks = ["/proc/self/status", "/proc/thread-self/status"]
+            .map(|source| umask_at(Path::new(source)).map_err(|error| error.kind()));
+        assert_eq!(
+            (own, masks),
+            ((0, 0o022), [Ok(0o022), Ok(0o027)]),
+            "premise: ((the result of `unshare`, the umask the thread replaced), the umask of [the thread \
+             group's leader, the calling thread])"
+        );
         let state = state("receipt-umask");
         let [receipt, control, unmasked] =
             ["fresh", "control", "unmasked"].map(|name| state.join(name));
