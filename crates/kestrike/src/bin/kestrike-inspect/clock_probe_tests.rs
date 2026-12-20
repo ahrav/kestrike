@@ -1,5 +1,7 @@
-//! The word's two decisions, over readings the cases write out and a clock that only the cases move: the lines
-//! `report` prints with the exit status they stand for, and how long `take` goes on reading.
+//! The word's decisions, over words and readings the cases write out and a clock that only the cases move: the
+//! lines `report` prints with the exit status they stand for, how long `take` goes on reading, what `words`
+//! takes from a command line, the wait that `wait` builds from it, and the report `reported` writes over two
+//! inputs that give nothing.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -9,9 +11,9 @@ use std::time::Duration;
 use kestrike::storage::portable::{
     DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
 };
-use kestrike::storage::{ClockScale, Trust, Untrusted};
+use kestrike::storage::{ClockScale, SegmentV2, Trust, Untrusted};
 
-use crate::clock_probe::{PAUSE, Taken, Wait, report, take, wait, words};
+use crate::clock_probe::{PAUSE, Taken, Wait, report, reported, take, wait, words};
 
 /// The width the cases give the word, in nanoseconds.
 const WIDTH: u64 = 1_000_000;
@@ -268,15 +270,83 @@ fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
     assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
     // The run's wait is the words' own: the bound in milliseconds, the width, what the reader says of its two
     // inputs, and x86-64 as the one target on which a wait applies.
-    for opened in [true, false] {
+    for (arch, ordered) in [("x86_64", true), ("aarch64", false)] {
+        for opened in [true, false] {
+            assert_eq!(
+                wait(&defaults, opened, arch),
+                Wait {
+                    ordered,
+                    opened,
+                    max_uncertainty_ns: 6,
+                    bound: Duration::from_millis(7),
+                }
+            );
+        }
+    }
+}
+
+/// A run over two inputs that opened and give nothing waits to its bound on x86-64 and takes one reading on
+/// AArch64. `/dev/null` opens as both paths and gives no byte, so every reading is `Missing`; the clock is the
+/// case's own and only the pauses move it. The report holds the first line with the target's name, each read as
+/// the reader gave it, and the count of readings behind the pauses the run asked for.
+#[test]
+fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
+    let settings = [
+        "--segment",
+        "/dev/null",
+        "--marker",
+        "/dev/null",
+        "--scale",
+        "utc-smeared",
+        "--read-attempts",
+        "4",
+        "--bracket-limit-ns",
+        "1000000",
+        "--max-uncertainty-ns",
+        "6",
+        "--wait-ms",
+        "25",
+    ];
+    let words = words(settings.into_iter().map(OsString::from))
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    for (arch, expected, counts) in [
+        (
+            "x86_64",
+            &[PAUSE, PAUSE, PAUSE / 2][..],
+            "readings=4 waited-ms=25",
+        ),
+        ("aarch64", &[][..], "readings=1 waited-ms=0"),
+    ] {
+        let reader = SegmentV2::open(
+            &words.segment,
+            &words.marker,
+            words.scale.1,
+            words.read_attempts,
+            words.bracket_limit_ns,
+        )
+        .unwrap();
+        let clock = Cell::new(Duration::ZERO);
+        let pauses = RefCell::new(Vec::new());
+        let mut out = Vec::new();
+        let status = reported(
+            &words,
+            reader,
+            arch,
+            &mut out,
+            || clock.get(),
+            |pause| {
+                clock.set(clock.get() + pause);
+                pauses.borrow_mut().push(pause);
+            },
+        )
+        .unwrap();
+        assert_eq!(status, 1, "{arch}");
+        assert_eq!(pauses.into_inner(), expected, "{arch}");
         assert_eq!(
-            wait(&defaults, opened),
-            Wait {
-                ordered: cfg!(target_arch = "x86_64"),
-                opened,
-                max_uncertainty_ns: 6,
-                bound: Duration::from_millis(7),
-            }
+            String::from_utf8(out).unwrap(),
+            format!(
+                "clock-probe segment=\"/dev/null\" marker=\"/dev/null\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\nread=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
+            )
         );
     }
 }

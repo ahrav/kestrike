@@ -464,7 +464,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   reading, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
   process holds, and it constructs a reader by `SegmentV2::open` and takes its `read`. It prints a first line with
-  the paths and the settings it took and one line for each read, and writes no file. A read whose paths,
+  the paths and the settings it took and one line for each read, and writes no file; the module text of
+  `crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs` states its lines and its exit statuses. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and

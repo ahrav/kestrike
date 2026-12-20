@@ -168,11 +168,12 @@ pub(super) struct Wait {
     pub(super) bound: Duration,
 }
 
-/// The wait of a run with `words` whose reader says whether both inputs `opened` at its construction: the
-/// width and the bound are the words', the bound in milliseconds.
-pub(super) fn wait(words: &Words, opened: bool) -> Wait {
+/// The wait of a run with `words` on the target `arch`, whose reader says whether both inputs `opened` at its
+/// construction: the width and the bound are the words', the bound in milliseconds, and x86-64 is the one
+/// target on which the reader can trust a reading.
+pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
     Wait {
-        ordered: cfg!(target_arch = "x86_64"),
+        ordered: arch == "x86_64",
         opened,
         max_uncertainty_ns: words.max_uncertainty_ns,
         bound: Duration::from_millis(words.wait_ms),
@@ -278,26 +279,37 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return refused(format!("the reader refuses its construction: {error:?}"));
         }
     };
-    match reported(&words, reader, || start.elapsed(), std::thread::sleep) {
+    let mut out = io::stdout().lock();
+    let arch = std::env::consts::ARCH;
+    match reported(
+        &words,
+        reader,
+        arch,
+        &mut out,
+        || start.elapsed(),
+        std::thread::sleep,
+    ) {
         Ok(status) => ExitCode::from(status),
         Err(error) => refused(format!("writing the report: {error}")),
     }
 }
 
-/// Writes one run's report on standard output and returns its exit status: the first line once the reader
-/// stands and ahead of the first reading, then the three reads behind the last reading. `elapsed` gives the time
-/// since the run's start and `pause` waits the time it is given.
-fn reported(
+/// Writes the report of one run on the target `arch` to `out` and returns its exit status: the first line once
+/// the reader stands and ahead of the first reading, then the three reads behind the last reading. `elapsed`
+/// gives the time since the run's start and `pause` waits the time it is given, so the function reads no clock
+/// of its own beside the reader's.
+pub(super) fn reported(
     words: &Words,
     mut reader: SegmentV2,
+    arch: &str,
+    out: &mut impl Write,
     elapsed: impl FnMut() -> Duration,
     pause: impl FnMut(Duration),
 ) -> io::Result<u8> {
-    let mut out = io::stdout().lock();
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly.
     writeln!(
         out,
-        "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={}",
+        "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch}",
         words.segment,
         words.marker,
         words.scale.0,
@@ -305,10 +317,9 @@ fn reported(
         words.bracket_limit_ns,
         words.max_uncertainty_ns,
         words.wait_ms,
-        std::env::consts::ARCH,
     )?;
     out.flush()?;
-    let wait = wait(words, reader.inputs().opened);
+    let wait = wait(words, reader.inputs().opened, arch);
     let taken = take(&wait, || reader.read(), elapsed, pause);
     let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
     out.write_all(lines.as_bytes())?;

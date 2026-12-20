@@ -220,6 +220,11 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn rooted",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2242,6 +2247,11 @@
     {
      "path": "crates/kestrike/src/storage/volume/warm.rs",
      "symbol": "pub(super) fn stage_warm",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     }
    ],

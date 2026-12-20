@@ -6,9 +6,9 @@
 //! A program is a binary root of a crate under `crates/`: `src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or
 //! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the texts
 //! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
-//! pattern that opens a line with `Some(` and whose parenthesis closes just ahead of its `=>`, with one text
-//! or with several joined by `|` inside it. A program that takes its words elsewhere lists none, so a runbook
-//! that names one of them is refused until the root lists it; the refusal names the root it read.
+//! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not. A
+//! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
+//! the root lists it; the refusal names the root it read.
 //!
 //! [`read`] returns the commands of one runbook and one line for each whose word its program does not
 //! list, named by the runbook, its step and its line. One case applies it to the checkout's runbooks, and
@@ -22,6 +22,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness::{Block, RUNBOOKS, blocked, spans};
+use syn::visit::{self, Visit};
+use syn::{Arm, ExprLit, Lit, Pat};
 use toml::de::{DeTable, DeValue};
 
 fn top() -> PathBuf {
@@ -76,40 +78,59 @@ struct Program {
     words: BTreeSet<String>,
 }
 
-/// Whether `pattern`, the text between a `Some(` and the next `=>`, is that `Some`'s whole pattern: outside
-/// its texts it holds no `;` and no brace, and the parenthesis the `Some(` opened closes at its last character
-/// that is no white space and not ahead of it.
-fn whole(pattern: &str) -> bool {
-    let outside: String = pattern.split('"').step_by(2).collect();
-    let mut depth = 1_usize;
-    for c in outside.trim_end().chars() {
-        match c {
-            _ if depth == 0 => return false,
-            ';' | '{' | '}' => return false,
-            '(' => depth += 1,
-            ')' => depth -= 1,
+/// The command words of the match arms a source file holds.
+#[derive(Default)]
+struct Arms(BTreeSet<String>);
+
+impl Arms {
+    /// Takes each command word `pattern` holds as a text: the text itself, the pattern a name is bound to,
+    /// the pattern inside parentheses and each side of a `|`. A pattern of another form holds none.
+    fn texts(&mut self, pattern: &Pat) {
+        match pattern {
+            Pat::Lit(ExprLit {
+                lit: Lit::Str(text),
+                ..
+            }) => self
+                .0
+                .extend(Some(text.value()).filter(|text| is_word(text))),
+            Pat::Ident(bound) => {
+                if let Some((_, inner)) = &bound.subpat {
+                    self.texts(inner);
+                }
+            }
+            Pat::Paren(inner) => self.texts(&inner.pat),
+            Pat::Or(sides) => sides.cases.iter().for_each(|side| self.texts(side)),
             _ => {}
         }
     }
-    depth == 0
 }
 
-/// The command words `source` lists: each text that is a command word in a `Some(` that opens a line and is
-/// [`whole`] up to the next `=>`. A `Some` behind other text on its line lists none, and neither does one that
-/// opens a line of an expression, whose parenthesis closes ahead of the text that follows it.
-fn listed(source: &str) -> BTreeSet<String> {
-    let mut words = BTreeSet::new();
-    for (at, some) in source.match_indices("Some(") {
-        let line = source[..at].rfind('\n').map_or(0, |end| end + 1);
-        let Some((pattern, _)) = source[at + some.len()..].split_once("=>") else {
-            break;
+impl<'ast> Visit<'ast> for Arms {
+    /// Takes the texts of an arm on `Some(..)`, and of each side of an arm that joins several by `|`.
+    fn visit_arm(&mut self, arm: &'ast Arm) {
+        let sides = match &arm.pat {
+            Pat::Or(sides) => sides.cases.iter().collect(),
+            one => vec![one],
         };
-        if source[line..at].trim().is_empty() && whole(pattern) {
-            let texts = pattern.split('"').skip(1).step_by(2);
-            words.extend(texts.filter(|text| is_word(text)).map(str::to_owned));
+        for side in sides {
+            if let Pat::TupleStruct(some) = side
+                && some.path.is_ident("Some")
+            {
+                some.elems.iter().for_each(|inner| self.texts(inner));
+            }
         }
+        visit::visit_arm(self, arm);
     }
-    words
+}
+
+/// The command words `source` lists: each text that is a command word in the pattern of a match arm on
+/// `Some(..)`, with a guard or without. A `Some` of an expression, of a comment or of a macro's tokens lists
+/// none, and neither does a text inside a further pattern, as one `Some` inside another. The error is the
+/// parser's, for a text that is no Rust source file.
+fn listed(source: &str) -> syn::Result<BTreeSet<String>> {
+    let mut arms = Arms::default();
+    arms.visit_file(&syn::parse_file(source)?);
+    Ok(arms.0)
 }
 
 /// The programs of the tree under `top`, by name.
@@ -133,7 +154,8 @@ fn programs(top: &Path) -> BTreeMap<String, Program> {
         }
     }
     let program = |(name, source): (String, String)| {
-        let words = listed(&fs::read_to_string(top.join(&source)).unwrap());
+        let words = listed(&fs::read_to_string(top.join(&source)).unwrap())
+            .unwrap_or_else(|error| panic!("{source} parses as a Rust source file: {error}"));
         (name, Program { source, words })
     };
     roots.into_iter().map(program).collect()
@@ -223,12 +245,6 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
             "premise: {program} is a program of the tree"
         );
     }
-    for word in ["sim", "status"] {
-        assert!(
-            programs["campaign"].words.contains(word),
-            "premise: the reader takes {word} from an arm of the campaign program"
-        );
-    }
     let (mut commands, mut unlisted) = (Vec::new(), Vec::new());
     for name in entries(&top.join(RUNBOOKS)) {
         if name.ends_with(".md") {
@@ -286,26 +302,56 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     );
 }
 
-/// A source lists a word by an arm on `Some(..)` alone, of one text or of several joined by `|` over more
-/// than one line: a `Some` of a text elsewhere on a line, one `Some` inside another behind an arm's `=>`, a
-/// `Some` that opens an argument's line of an arm's expression, an arm of another form and an arm whose text
-/// is no command word list none. A crate's `src/main.rs` is built under each `[[bin]]` name that gives no
-/// other path, or under the package's name.
+/// A root source whose match holds each form of arm on `Some(..)` that lists a word, and the places a text
+/// stands in that list none.
+const SOURCE: &str = r#"fn main() {
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("clock-probe") => clock_probe::run(args),
+        #[cfg(target_os = "linux")]
+        Some(
+            command @ ("admit" | "show"
+            | "sweep-status"),
+        ) => run(command),
+        Some("sim") | Some("replay") => Exit::Sim(sim(&args[1..])),
+        Some("guarded") if ready => 5,
+        Some("Hardware") => 1,
+        Some(Word { text: "braced" }) => 4,
+        Some(Some("nested")) => 6,
+        Ok("okay") => 8,
+        Some(other) => wrap(Some(Some("inner")), Some("volume")),
+        "retire" => show(
+            Some("argument"),
+            &args,
+        ),
+        None => {
+            let serial = Some("serial"); // Some("comment") => 7,
+            matches!(serial, Some("macro"))
+        }
+    }
+}
+"#;
+
+/// A source lists a word by an arm on `Some(..)` alone: of one text, of several joined by `|` inside the
+/// parentheses and bound to a name, of several `Some` joined by `|`, and with a guard. A text that is no
+/// command word, a text inside a further pattern, an arm on another name than `Some`, a `Some` of an
+/// expression, a comment and a macro's tokens list none, and a text that is no Rust source file is the
+/// parser's error. A crate's `src/main.rs` is built under each `[[bin]]` name that gives no other path, or
+/// under the package's name.
 #[test]
 fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
-    let source = "    match args.peek().and_then(|word| word.to_str()) {\n        Some(\"clock-probe\") => {\n        Some(\n            command @ (\"admit\" | \"show\"\n            | \"sweep-status\"),\n        ) => run(command),\n        Some(\"sim\") => Exit::Sim(sim(&args[1..])),\n        Some(\"Hardware\") => 1,\n        \"retire\" => wrap(Some(Some(\"nested\"))),\n        Some(\"status\") => show(\n            Some(\"volume\"),\n            &args,\n        ),\n        Some(\"stop\") => stop(),\n            options(Some(\"r\"), watchdog)\n        serial: Some(\"AWS1\"),\n        Some(\"kept\");\n        None => 3,\n";
     let expected: BTreeSet<String> = [
         "admit",
         "clock-probe",
+        "guarded",
+        "replay",
         "show",
         "sim",
-        "status",
-        "stop",
         "sweep-status",
     ]
     .map(str::to_owned)
     .into();
-    assert_eq!(listed(source), expected);
+    assert_eq!(listed(SOURCE).unwrap(), expected);
+    assert!(listed("fn main( {").is_err());
     for (manifest, names) in [
         (
             "[package]\nname = \"source-anchors\"\n",

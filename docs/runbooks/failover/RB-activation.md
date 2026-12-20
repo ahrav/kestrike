@@ -919,6 +919,7 @@ default build opens the gate, and step 13 decides it.
   Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
   `width=inside`. It exits 0 where the three pass, 1 for every other reading, and 2 for a command line it refuses
   or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
+  The module text of `crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs` states these lines and statuses.
   Where the owner reader's own fresh trusted reading behind its construction cannot be observed, read 3 reads
   blocked and not passed. Read 3 passes
   on a trusted verdict of the probe reader whose reading is no wider than the contract's maximum uncertainty,
