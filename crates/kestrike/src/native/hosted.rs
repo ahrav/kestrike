@@ -22,7 +22,12 @@
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
-//!   records through that descriptor.
+//!   records through that descriptor. The two watched deadlines,
+//!   `--recovery-ms` and `--teardown-ms`, are above zero: the bring-up's
+//!   watchdogs read a deadline of zero as one already passed, which would
+//!   hold the release of a start that runs as it should at its first
+//!   watched stage and begin each recovery with its time spent, so the
+//!   words refuse zero as they refuse a value outside their grammar.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: in its body for a start that came up, where the release
@@ -238,7 +243,7 @@ pub use handle::{
 };
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535; --recovery-ms and --teardown-ms take 1 or more";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -526,7 +531,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 "--mappings names the `mappings` file of kestrike-bind's directory".to_owned(),
             );
         }
-        let millis = |text: &str| number(text).map(Duration::from_millis);
+        // WORDS: a watched deadline is above zero. The bring-up's watchdogs read a deadline of zero as one already passed, so such a start's release would hold at its first watched stage and each recovery would begin with its time spent.
+        let millis = |text: &str| {
+            let above_zero = number(text).filter(|millis| *millis != 0);
+            above_zero.map(Duration::from_millis)
+        };
         let start = Start {
             state: words.path("--state")?,
             mappings,

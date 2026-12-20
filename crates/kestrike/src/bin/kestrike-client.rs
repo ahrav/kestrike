@@ -75,8 +75,10 @@
 //!                                 pool records, then the heap state the transport
 //!                                 retains; a stage whose charge passes it refuses
 //!                                 the start
-//! --recovery-ms <n>               the deadline of an in-place recovery of the port
-//! --teardown-ms <n>               the deadline of the release's watched steps
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port,
+//!                                 1 or more
+//! --teardown-ms <n>               the deadline of the release's watched steps,
+//!                                 1 or more
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
 //!
