@@ -108,6 +108,10 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
+pub(super) fn noticed(line: &str) {
+    eprintln!("{line}");
+}
+
 /// A directed reach twin runs a recipe of N actions and expects a violation of the invariant its `extra`
 /// defines as `not(turn == N and (outcome))`. Its witness holds N + 1 states: the initial state and the
 /// state after each action.

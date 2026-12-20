@@ -5,17 +5,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
 
 pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -872,39 +871,6 @@ pub(super) fn top() -> PathBuf {
         .expect("the checkout's top level resolves")
 }
 
-/// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
-/// that already exists is left as it is and the next name is tried. The path is the resolved temporary
-/// directory and the new name, as the writers resolve `--output`.
-pub(super) struct Scratch(pub(super) PathBuf);
-
-impl Scratch {
-    pub(super) fn new() -> Self {
-        Self::beneath(&std::env::temp_dir())
-    }
-
-    pub(super) fn beneath(base: &Path) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = base
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        loop {
-            let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("kestrike-tools-test-{}-{at}", std::process::id()));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct Committed {
     name: String,
     bytes: Vec<u8>,
@@ -1149,7 +1115,7 @@ fn stderr(output: &Output) -> &str {
 #[test]
 fn each_committed_trace_is_written_byte_for_byte() {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         #[cfg(target_os = "linux")]
@@ -1354,7 +1320,7 @@ fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
         panic!("recorded trace rows must be an array");
     };
     let writer = creation_writer();
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, reply);
     let result = write_traces(writer, &quint, &output);
@@ -1464,7 +1430,7 @@ fn creation_fixture_writer_matches_the_recorded_refusals() {
     assert_eq!(rows.len(), names.len());
     for case in names {
         let row = object(rows.get(case), case);
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let out = scratch.0.join("out");
         let raw = row
             .get("raw")
@@ -1559,7 +1525,7 @@ fn creation_fixture_writer_matches_the_recorded_refusals() {
 #[test]
 fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let quint = stand_in(&scratch.0, writer, &scratch.0.join("traces"), reply);
         let result = Command::new(BINARY)
             .arg(top())
@@ -1602,7 +1568,7 @@ fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
 fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_that_keep_the_format()
 {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let bare = |trace: &Committed| {
             let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
@@ -1710,7 +1676,7 @@ fn an_unknown_tool_exits_2() {
 #[test]
 fn an_existing_trace_directory_exits_1_at_that_trace_and_keeps_the_earlier_ones() {
     let writer = &WRITERS[0];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, reply);
     let second = "a_claim_beside_a_promise_spares_the_promised_units";
@@ -1761,7 +1727,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
     for writer in &WRITERS {
         let first = writer.recipes[0];
         let second = writer.recipes[1];
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         stand_in(&scratch.0, writer, &output, reply);
         fs::remove_file(scratch.0.join(format!("replies/{second}.call")))
@@ -1808,7 +1774,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         assert!(!output.join(format!("{first}.itf.json")).exists());
         assert!(!output.join(second).exists(), "{}", writer.tool);
 
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         stand_in(&scratch.0, writer, &output, reply);
         let quint = scratch.0.join("failing");
@@ -1860,7 +1826,7 @@ fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
             .find(|writer| writer.tool == tool)
             .expect("the writer has a row");
         let [first, second] = [writer.recipes[0], writer.recipes[1]];
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, short);
         let result = write_traces(writer, &quint, &output);
@@ -1883,7 +1849,7 @@ fn a_short_trace_exits_1_naming_the_trace_and_keeps_quints_bytes() {
 #[test]
 fn a_long_trace_exits_1_naming_the_trace() {
     let writer = &WRITERS[2];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let long = |trace: &Committed| {
         let mut data = trace.data.clone();
@@ -1924,7 +1890,7 @@ fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts()
         ("step_a", 11, "10", 5, "step_b"),
         ("step_a", 0, "-1", 5, "step_b"),
     ] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, put, &output, |trace| {
             if trace.name == name {
@@ -1954,7 +1920,7 @@ fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts()
         }
     }
     let fill = &WRITERS[10];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, fill, &output, |trace| {
         if trace.name == "step_a" {
@@ -1988,7 +1954,7 @@ fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_
         ),
     ] {
         for writer in [&WRITERS[11], &WRITERS[10]] {
-            let scratch = Scratch::new();
+            let scratch = Scratch::new("test");
             let output = scratch.0.join("out");
             let quint = stand_in(&scratch.0, writer, &output, reply);
             let first = writer.recipes[0];
@@ -2014,7 +1980,7 @@ fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_
 #[test]
 fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
     for writer in [&WRITERS[11], &WRITERS[10]] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         let first = writer.recipes[0];
@@ -2040,7 +2006,7 @@ fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
 fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
     for writer in [&WRITERS[10], &WRITERS[11]] {
         for disposition in [libc::SIG_IGN, libc::SIG_DFL] {
-            let scratch = Scratch::new();
+            let scratch = Scratch::new("test");
             let output = scratch.0.join("out");
             let quint = stand_in(&scratch.0, writer, &output, reply);
             let mut command = Command::new(BINARY);
@@ -2092,7 +2058,7 @@ fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
 #[test]
 fn a_trace_with_null_and_a_float_keeps_both() {
     let writer = &WRITERS[1];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, |trace| {
         reply(trace).replacen("\"vars\"", "\"x\":null,\"y\":1.5e-7,\"vars\"", 1)
@@ -2116,7 +2082,7 @@ fn a_trace_with_null_and_a_float_keeps_both() {
 #[test]
 fn a_relative_output_resolves_against_the_working_directory() {
     let writer = &WRITERS[2];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, reply);
     let result = Command::new(BINARY)
@@ -2140,7 +2106,7 @@ fn a_relative_output_resolves_against_the_working_directory() {
 #[test]
 fn a_quint_value_of_two_dashes_names_a_program_that_fails_to_start() {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let result = Command::new(BINARY)
             .arg(top())
@@ -2179,7 +2145,7 @@ fn a_quint_value_of_two_dashes_names_a_program_that_fails_to_start() {
 #[test]
 fn an_empty_value_attached_to_h_exits_2_and_leaves_the_output_as_it_was() {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let absent = scratch.0.join("absent");
         let present = scratch.0.join("present");
         fs::create_dir(&present).expect("the present output is made");
@@ -2321,7 +2287,7 @@ fn a_stream_that_the_file_size_limit_stops_exits_120() {
             ("--quint", "stderr", 1),
         ] {
             for (limit, filled, expected) in [(16, 0, 120), (16, 16, 120), (1 << 20, 0, code)] {
-                let scratch = Scratch::new();
+                let scratch = Scratch::new("test");
                 let path = scratch.0.join(stream);
                 fs::write(&path, vec![b'.'; filled]).expect("the stream's file is made");
                 let file = fs::OpenOptions::new()
@@ -2374,7 +2340,7 @@ fn a_model_copy_over_the_file_size_limit_exits_1_and_writes_no_byte_of_it() {
         fs::read(top().join(format!("quint/{}.qnt", writer.model))).expect("the model reads");
     let first = writer.recipes[0];
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         let result = limited(writer, &quint, &output, model.len() - 1, disposition);
@@ -2395,7 +2361,7 @@ fn a_model_copy_over_the_file_size_limit_exits_1_and_writes_no_byte_of_it() {
         let listed: Vec<_> = fs::read_dir(&output).expect("the output lists").collect();
         assert_eq!(listed.len(), 1, "{listed:?}");
     }
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, reply);
     let result = limited(writer, &quint, &output, model.len(), libc::SIG_DFL);
@@ -2418,7 +2384,7 @@ fn a_rewrite_that_passes_the_file_size_limit_exits_1_and_leaves_quints_trace() {
         (&WRITERS[3], libc::SIG_DFL),
         (&WRITERS[8], libc::SIG_DFL),
     ] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let pad = fs::metadata(top().join(format!("quint/{}.qnt", writer.model)))
             .expect("the model reads")
@@ -2475,7 +2441,7 @@ pub(super) fn parsed(text: &str) -> Object {
 #[test]
 fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
     for writer in &WRITERS {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("--");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         let result = Command::new(BINARY)
@@ -2506,7 +2472,7 @@ fn an_output_value_of_two_dashes_names_a_directory_of_the_working_directory() {
 #[test]
 fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
     for writer in [&WRITERS[1], &WRITERS[3], &WRITERS[8]] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out{seq}");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         let result = write_traces(writer, &quint, &output);
@@ -2527,7 +2493,7 @@ fn an_output_path_with_a_sequence_template_holds_each_trace_byte_for_byte() {
 fn the_format_is_copied_from_quints_meta_and_a_missing_one_exits_1() {
     for writer in [&WRITERS[1], &WRITERS[8]] {
         let [first, second, third] = [writer.recipes[0], writer.recipes[1], writer.recipes[2]];
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, |trace| {
             let mut data = parsed(&reply(trace));
@@ -2571,7 +2537,7 @@ fn the_format_is_copied_from_quints_meta_and_a_missing_one_exits_1() {
 #[test]
 fn a_trace_the_reader_refuses_exits_1_naming_its_file_and_the_byte() {
     let writer = &WRITERS[1];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, |trace| {
         let mut text = reply(trace);
@@ -2597,7 +2563,7 @@ fn a_trace_the_reader_refuses_exits_1_naming_its_file_and_the_byte() {
 #[test]
 fn a_trace_without_states_exits_1_naming_its_file() {
     let writer = &WRITERS[1];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, |trace| {
         let mut data = parsed(&reply(trace));
@@ -2628,7 +2594,7 @@ fn a_trace_without_states_exits_1_naming_its_file() {
 #[test]
 fn a_seeded_marklog_step_without_picks_exits_1_naming_its_file() {
     let writer = &WRITERS[2];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, |trace| {
         let mut data = parsed(&reply(trace));
@@ -2654,7 +2620,7 @@ fn a_seeded_marklog_step_without_picks_exits_1_naming_its_file() {
 
 #[test]
 fn a_quint_that_cannot_start_exits_1_naming_the_trace() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let result = write_traces(&WRITERS[1], Path::new("/nonexistent/quint"), &output);
     assert_eq!(result.status.code(), Some(1));
@@ -2672,7 +2638,7 @@ fn a_quint_that_cannot_start_exits_1_naming_the_trace() {
 #[test]
 fn a_relative_quint_with_a_slash_names_a_file_in_the_trace_directory() {
     let writer = &WRITERS[1];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     stand_in(&scratch.0, writer, &output, reply);
     let result = write_traces(writer, Path::new("../../quint"), &output);
@@ -2685,7 +2651,7 @@ fn a_relative_quint_with_a_slash_names_a_file_in_the_trace_directory() {
 #[test]
 fn the_stand_in_refuses_a_call_that_differs_from_the_recorded_one() {
     let writer = &WRITERS[1];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, writer, &output, reply);
     let call = scratch.0.join("replies/passes.call");
@@ -2718,7 +2684,7 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
             "Heartbeat",
         ),
     ] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let replace = |data: &mut Object| {
             let Some(Value::Array(states)) = data.get("states") else {
@@ -2806,7 +2772,7 @@ fn reverse_sets(value: &mut Value) {
 #[test]
 fn a_seeded_marklog_call_sorts_the_pages_of_each_set() {
     let writer = &WRITERS[2];
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let mut reversed = 0;
     for trace in committed(writer) {
@@ -2925,7 +2891,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
         "{text}"
     );
     let route = kept_writer("detect_route_fixtures", "route");
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let quint = stand_in(&scratch.0, route, &output, reply);
     let result = run(
@@ -2969,7 +2935,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
 #[test]
 fn a_kept_trace_short_of_its_recipe_or_one_state_long_exits_1_and_keeps_quints_bytes() {
     for (writer, long) in kept().flat_map(|writer| [(writer, false), (writer, true)]) {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let short = |trace: &Committed| {
             let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
@@ -3009,7 +2975,7 @@ fn a_kept_trace_short_of_its_recipe_or_one_state_long_exits_1_and_keeps_quints_b
 #[test]
 fn a_kept_trace_that_is_no_json_exits_1_with_the_readers_words() {
     for writer in kept() {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, |_| "not json".to_owned());
         let result = write_traces(writer, &quint, &output);
@@ -3029,7 +2995,7 @@ fn a_kept_trace_that_is_no_json_exits_1_with_the_readers_words() {
 #[test]
 fn a_kept_meta_that_is_no_object_exits_1_and_one_quint_wrote_keeps_its_place() {
     let writer = kept_writer("detect_route_fixtures", "detect");
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let listed = |trace: &Committed| {
         let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
@@ -3049,7 +3015,7 @@ fn a_kept_meta_that_is_no_object_exits_1_and_one_quint_wrote_keeps_its_place() {
         )
     );
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let early = |trace: &Committed| {
         let Ok(Value::Object(mut data)) = json::parse(&reply(trace)) else {
@@ -3109,7 +3075,7 @@ fn assert_written(writer: &Writer, output: &Path) {
 fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
     let words = json::parse("no json\n").expect_err("the text is no JSON");
     for writer in [BASE, DEEP, &WRITERS[3]] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, |_| "no json\n".into());
         let result = write_traces(writer, &quint, &output);
@@ -3124,7 +3090,7 @@ fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
         assert_eq!(stderr(&result), line, "{}", writer.tool);
         assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
     }
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let silent = scratch.0.join("silent");
     write_script(&silent, "#!/bin/sh\nexit 0\n");
@@ -3134,7 +3100,7 @@ fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
         stderr(&result),
         "read_fixtures: complete: the trace is unreadable: No such file or directory (os error 2)\n"
     );
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let bytes = scratch.0.join("bytes");
     write_script(
@@ -3157,7 +3123,7 @@ fn a_read_trace_that_is_no_json_or_absent_exits_1_as_unreadable() {
 #[test]
 fn the_deep_flag_twice_or_by_a_prefix_writes_the_deep_traces_and_a_value_exits_2() {
     for flags in [&["--deep", "--deep"][..], &["--de"], &["--d"]] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, DEEP, &output, reply);
         let mut args: Vec<&OsStr> = vec![
@@ -3176,7 +3142,7 @@ fn the_deep_flag_twice_or_by_a_prefix_writes_the_deep_traces_and_a_value_exits_2
         );
         assert_written(DEEP, &output);
     }
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let args: [&OsStr; 5] = [
         "--quint".as_ref(),
@@ -3218,7 +3184,7 @@ fn the_read_writers_help_names_the_deep_flag() {
 
 #[test]
 fn a_deep_run_behind_a_base_run_exits_1_at_its_first_trace() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let base = stand_in(&scratch.0.join("base"), BASE, &output, reply);
     let result = write_traces(BASE, &base, &output);
@@ -3253,7 +3219,7 @@ fn a_deep_run_behind_a_base_run_exits_1_at_its_first_trace() {
 #[test]
 fn every_read_case_binds_its_records_steps_and_instance_and_holds_its_action() {
     for writer in [BASE, DEEP] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
         let result = write_traces(writer, &quint, &output);
@@ -3342,7 +3308,7 @@ fn turns(case: &str) -> Vec<String> {
 fn a_read_trace_one_state_short_or_long_exits_1_at_that_trace_and_keeps_the_reply() {
     for writer in [BASE, DEEP] {
         for long in [false, true] {
-            let scratch = Scratch::new();
+            let scratch = Scratch::new("test");
             let output = scratch.0.join("out");
             let second = writer.recipes[1];
             let quint = stand_in(&scratch.0, writer, &output, |trace| {
@@ -3521,7 +3487,7 @@ fn keyops_writer_replays_all_recorded_exits_calls_and_files() {
     for row in rows {
         let row = object(Some(row), "run row");
         let mode = text(row.get("mode"), "mode");
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let output = scratch.0.join("out");
         let calls = scratch.0.join("calls");
         fs::create_dir(&calls).unwrap();

@@ -139,11 +139,21 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     );
 }
 
-/// The entries of `report`'s sealed host reports, in receive order, each as its shard and the exit label it
-/// carries: what each host's agent sealed from the statuses it took. The production reader reads every sealed
-/// report: one it refuses fails the case, so a label that is absent is absent from an entry that was decoded
-/// and not from a report nobody read.
-fn sealed_entries(report: &Report) -> Vec<(u32, Option<crate::failover::report::Ended>)> {
+/// One entry of a sealed host report: the host whose agent sealed the report, the entry's shard and tenure, the
+/// phase its process published and the exit label it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SealedEntry {
+    host: u64,
+    shard: u32,
+    tenure: Option<Tenure>,
+    phase: Option<crate::failover::report::Phase>,
+    ended: Option<crate::failover::report::Ended>,
+}
+
+/// The entries of `report`'s sealed host reports, in receive order: what each host's agent sealed from the
+/// statuses it took. The production reader reads every sealed report: one it refuses fails the case, so a label
+/// that is absent is absent from an entry that was decoded and not from a report nobody read.
+fn sealed_entries(report: &Report) -> Vec<SealedEntry> {
     use super::alarms::Source;
     use crate::failover::report::{Reader, ReportKey};
     let mut reader = Reader::default();
@@ -156,17 +166,37 @@ fn sealed_entries(report: &Report) -> Vec<(u32, Option<crate::failover::report::
         let accepted = reader.accept(&sealed.bytes, key);
         let accepted =
             accepted.unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
-        let labelled =
-            |entry: &crate::failover::report::VolumeEntry| (entry.shard.get(), entry.ended);
-        entries.extend(accepted.entries.iter().map(labelled));
+        let host = accepted.writer.host.get();
+        let sealed = |entry: &crate::failover::report::VolumeEntry| SealedEntry {
+            host,
+            shard: entry.shard.get(),
+            tenure: entry.tenure.map(|(generation, epoch)| Tenure {
+                g: generation.get(),
+                a: u64::from(epoch.get()),
+            }),
+            phase: entry.phase,
+            ended: entry.ended,
+        };
+        entries.extend(accepted.entries.iter().map(sealed));
     }
     entries
 }
 
-/// The exit labels the entries of `report`'s sealed host reports carry, in receive order ([`sealed_entries`]).
-fn sealed_labels(report: &Report) -> Vec<crate::failover::report::Ended> {
-    let entries = sealed_entries(report).into_iter();
-    entries.filter_map(|(_, ended)| ended).collect()
+/// The entries among `entries` that the process of `host` sealed for `shard` while it served `tenure`: the
+/// reports of the incarnation that acquired that tenure, and no entry of an earlier tenure of the shard or of
+/// another host's wait.
+fn served_entries(
+    entries: &[SealedEntry],
+    shard: &ShardReport,
+    tenure: Tenure,
+) -> Vec<SealedEntry> {
+    use crate::failover::report::Phase;
+    let (host, shard) = (shard.owner.get(), shard.placement.shard.get());
+    let own = |entry: &&SealedEntry| {
+        (entry.host, entry.shard, entry.tenure) == (host, shard, Some(tenure))
+            && entry.phase == Some(Phase::Serving)
+    };
+    entries.iter().filter(own).copied().collect()
 }
 
 /// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
@@ -240,36 +270,68 @@ fn reruns(report: &Report) -> (u32, u32) {
 /// close of that end's hand-over (P10, P11). Three runs of root 1 hold it ([`reruns`]): a restart cell whose
 /// step-1 record read fails, so the fleet reruns the process; a restart cell whose store is out, so each
 /// restart's role read fails and the process reruns until the heal; and the supervised kill, whose end leaves a
-/// final status to hand over. Each of the first two runs reruns under the label `Rerun`, and a report entry its
-/// host's agent sealed carries that label: the statuses of the rerun's incarnation carried their predecessor's
-/// exit label to the agent. The kill's rerun follows a hand-over that published, under no label, and none of its
-/// sealed entries carries one.
+/// final status to hand over. Each of the first two runs reruns under the label `Rerun`, and the entries its
+/// owner's agent sealed for the tenure the rerun acquired carry that label: the statuses of the rerun's
+/// incarnation carried their predecessor's exit label to the agent. The kill's rerun follows a hand-over that
+/// published, under no label: the entries the owner's agent sealed for the successor's tenure, of which the case
+/// requires one at least, carry none, and no other sealed entry of the run does. The boot tenure's entries and
+/// the standbys' are not the successor's: with the successor's entries taken out, what is left of the killed
+/// shard's entries holds none of that tenure.
 #[test]
 fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     use super::restarting::Cell;
     use super::supervised::starting_order;
     use crate::failover::report::Ended;
+    // The last tenure the shard's owner activated, where the owner's host activated the shard's last tenure.
+    let last_own = |shard: &ShardReport| {
+        let &(tenure, host) = shard.activated.last()?;
+        (host == shard.owner).then_some(tenure)
+    };
     for cell in [Cell::RecordReadFails, Cell::Outage] {
         let report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
         assert_eq!(starting_order(&report), None, "{}", report.summary());
         let (relabelled, handed) = reruns(&report);
         assert!(relabelled >= 1, "{cell:?}: no rerun behind a rerun exit");
         assert_eq!(handed, 0, "{cell:?}: a rerun leaves no final status");
-        let labels = sealed_labels(&report);
-        assert!(labels.contains(&Ended::Rerun), "{cell:?}: {labels:?}");
+        let entries = sealed_entries(&report);
+        // The shards whose owner's entries for its last tenure all carry `Rerun`, with one entry at least.
+        let labelled: Vec<u32> = (report.shards.iter())
+            .filter(|shard| {
+                let served = last_own(shard).map(|tenure| served_entries(&entries, shard, tenure));
+                let rerun = |entry: &SealedEntry| entry.ended == Some(Ended::Rerun);
+                served.is_some_and(|served| !served.is_empty() && served.iter().all(rerun))
+            })
+            .map(|shard| shard.placement.shard.get())
+            .collect();
+        assert!(
+            !labelled.is_empty(),
+            "{cell:?}: no restarted owner sealed its rerun's entries under `Rerun`"
+        );
     }
     let report = run_shared(&Config::supervised_kill(1)).expect("a run inside the limits");
     assert_eq!(starting_order(&report), None, "{}", report.summary());
     assert_eq!(reruns(&report), (0, 1), "the kill's final status");
     let entries = sealed_entries(&report);
-    let killed = report.shards[super::supervised::KILLED]
-        .placement
-        .shard
-        .get();
-    let of_killed = entries.iter().filter(|(shard, _)| *shard == killed).count();
+    let shard = &report.shards[super::supervised::KILLED];
+    let killed = shard.placement.shard.get();
+    assert_eq!(shard.activated.len(), 2, "{:?}", shard.activated);
+    let restart = last_own(shard).expect("the successor's tenure on the killed owner's host");
+    let successor = served_entries(&entries, shard, restart);
     assert!(
-        of_killed > 0,
-        "no sealed entry of the killed shard was read"
+        !successor.is_empty(),
+        "no sealed entry of the killed run's successor was read"
     );
-    assert!(sealed_labels(&report).is_empty());
+    assert!(
+        successor.iter().all(|entry| entry.ended.is_none()),
+        "{successor:?}"
+    );
+    assert!(entries.iter().all(|entry| entry.ended.is_none()));
+    // Control: the boot tenure's entries and the standbys' entries of the killed shard do not stand for the
+    // successor's.
+    let earlier: Vec<SealedEntry> = (entries.iter())
+        .filter(|entry| !successor.contains(entry))
+        .copied()
+        .collect();
+    assert!(earlier.iter().any(|entry| entry.shard == killed));
+    assert_eq!(served_entries(&earlier, shard, restart), []);
 }

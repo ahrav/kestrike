@@ -28,7 +28,7 @@ const GIT: &str =
     "#!/bin/sh\ncase \"$3\" in\nshow-ref) printf '%040d\\n' 1;;\nstatus) ;;\n*) exit 9;;\nesac\n";
 
 /// What one run of `case` over the stand-in `quint` left, and the arguments the stand-in's last command
-/// took, if it wrote them.
+/// took, if it wrote them, each as [`stated`] gives it.
 fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
@@ -40,7 +40,12 @@ fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
         .env_remove("QUINT_HOST_RUN");
     let outcome = ended(start(command, &dir.0, "1", case), &dir.0);
     let argv = fs::read_to_string(dir.0.join("argv")).ok();
-    (outcome, argv.as_deref().map(arguments))
+    let place = dir.0.to_str().expect("the scratch path is text");
+    let words = |recorded: &str| -> Vec<String> {
+        let words = arguments(recorded).into_iter();
+        words.map(|word| stated(&word, place)).collect()
+    };
+    (outcome, argv.as_deref().map(words))
 }
 
 /// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two
@@ -49,11 +54,42 @@ fn arguments(recorded: &str) -> Vec<String> {
     recorded.split_terminator('\0').map(str::to_owned).collect()
 }
 
-/// The argument behind `flag`, where `flag` is an argument of its own.
-fn behind<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
-    let at = words.iter().position(|word| word == flag)?;
-    words.get(at + 1).map(String::as_str)
+/// One recorded argument as the cases state it: the run's scratch directory `place` reads `{dir}`, and
+/// the endpoint of a port number, which each run takes for itself, reads `127.0.0.1:{port}`.
+fn stated(word: &str, place: &str) -> String {
+    let word = word.replace(place, "{dir}");
+    match word.strip_prefix("127.0.0.1:").map(str::parse::<u16>) {
+        Some(Ok(_)) => "127.0.0.1:{port}".to_owned(),
+        _ => word,
+    }
 }
+
+/// The whole argument list of the family's `quint verify` command for `case`, as [`stated`] gives a
+/// recorded one: the case's module and endpoint, the TLC backend with the configuration of the case's
+/// directory, `invariant`, and `step`, which is `--step recipe` for a case with a recipe and empty for any
+/// other.
+fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    let config = format!("{{dir}}/out/{case}/tlc.json");
+    let words = [
+        "verify",
+        "case.qnt",
+        "--main",
+        "startingCase",
+        "--server-endpoint",
+        "127.0.0.1:{port}",
+        "--backend",
+        "tlc",
+        "--tlc-config",
+        config.as_str(),
+        "--invariant",
+        invariant,
+    ];
+    let words = words.iter().chain(step);
+    words.map(|word| (*word).to_owned()).collect()
+}
+
+/// The step of a case that follows a recipe.
+const RECIPE: [&str; 2] = ["--step", "recipe"];
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/starting.qnt")).expect("the model reads")
@@ -112,40 +148,51 @@ fn the_tool_runs_the_family_s_typecheck_case_and_refuses_a_model_that_does_not_t
 
 /// A run whose log holds no violation credits no mutant and no witness of the family, and one whose log holds
 /// no completed check credits neither its safety case nor a directed run: over the stand-in that ends at once
-/// the tool refuses each by its own sentence and exits 1.
+/// the tool refuses each by its own sentence and exits 1. Each run starts one command, whose whole argument
+/// list is the `quint verify` of the case's own invariant, with the recipe as its step for the mutant and the
+/// directed run and no step for the witness and the safety case.
 #[test]
 fn a_run_with_an_empty_log_is_refused_for_the_family_s_mutant_witness_safety_and_directed_cases() {
     let violation = "expected 'Error: Invariant q_inv is violated.' (exit 0)";
     let completed = "expected a completed check without violation (exit 0)";
-    for (case, wanted) in [
-        ("starting-mutant-hand-over-after-start", violation),
-        ("starting-reach-witnessRestartBehindKill", violation),
-        ("starting-safety", completed),
-        ("starting-run-kill-restart", completed),
+    let mutant = "finalNeverReplacesSuccessor";
+    for (case, wanted, invariant, recipe) in [
+        (
+            "starting-mutant-hand-over-after-start",
+            violation,
+            mutant,
+            true,
+        ),
+        (
+            "starting-reach-witnessRestartBehindKill",
+            violation,
+            "unreached",
+            false,
+        ),
+        ("starting-safety", completed, "safety", false),
+        ("starting-run-kill-restart", completed, "runSafety", true),
     ] {
-        let (run, _) = self::run(SILENT, case);
+        let (run, argv) = self::run(SILENT, case);
         assert_eq!(run.code, Some(1), "{case}: {run:?}");
         assert_eq!(run.out, format!("Evidence: {{dir}}/out\nRUN  {case}\n"));
         assert_eq!(run.err, format!("quint-check: {case}: {wanted}\n"));
+        let step = if recipe { &RECIPE[..] } else { &[] };
+        assert_eq!(argv, Some(verify(case, invariant, step)), "{case}");
     }
 }
 
 /// The command and the model of the family's mutant `starting-mutant-hand-over-after-start`. The tool starts
 /// `quint verify` on the case's module with the TLC backend, the invariant `finalNeverReplacesSuccessor` and
-/// the case's recipe as the step. The model it checks is the tracked model with one line changed, the one
-/// that decides whether a tick starts an incarnation: the mutant's line also starts one while a hand-over is
-/// open. The safety case checks the tracked model as it stands, under the invariant `safety`.
+/// the case's recipe as the step, and with no other argument. The model it checks is the tracked model with
+/// one line changed, the one that decides whether a tick starts an incarnation: the mutant's line also starts
+/// one while a hand-over is open. The safety case checks the tracked model as it stands, under the invariant
+/// `safety` and no step.
 #[test]
 fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_and_recipe() {
-    let (run, argv) = self::run(SILENT, "starting-mutant-hand-over-after-start");
-    let words = argv.expect("the stand-in ran");
-    assert_eq!(words[..4], ["verify", "case.qnt", "--main", "startingCase"]);
-    assert_eq!(behind(&words, "--backend"), Some("tlc"));
-    assert_eq!(
-        behind(&words, "--invariant"),
-        Some("finalNeverReplacesSuccessor")
-    );
-    assert_eq!(behind(&words, "--step"), Some("recipe"));
+    let case = "starting-mutant-hand-over-after-start";
+    let (run, argv) = self::run(SILENT, case);
+    let command = verify(case, "finalNeverReplacesSuccessor", &RECIPE);
+    assert_eq!(argv, Some(command));
     let tracked = model();
     let checked = &run.files["out/starting-mutant-hand-over-after-start/starting.qnt"];
     let changed: Vec<(&str, &str)> = (tracked.lines().zip(checked.lines()))
@@ -170,25 +217,51 @@ fn the_family_s_mutant_checks_one_changed_line_of_the_model_under_its_invariant_
     );
 
     let (safety, argv) = self::run(SILENT, "starting-safety");
-    let words = argv.expect("the stand-in ran");
-    assert_eq!(behind(&words, "--invariant"), Some("safety"));
+    assert_eq!(argv, Some(verify("starting-safety", "safety", &[])));
     assert_eq!(safety.files["out/starting-safety/starting.qnt"], tracked);
 }
 
 /// A recorded command whose option and value stand in one argument is not the command with the two apart:
-/// the stand-in's record keeps each argument whole.
+/// the stand-in's record keeps each argument whole. A record is compared as its whole list, so one that
+/// holds a second step behind the first, or lacks the TLC configuration, is not the mutant's command.
 #[test]
 fn a_recorded_command_keeps_an_option_and_its_value_as_the_two_arguments_they_are() {
     let apart = arguments("verify\0case.qnt\0--main\0startingCase\0");
-    assert_eq!(apart[..4], ["verify", "case.qnt", "--main", "startingCase"]);
-    assert_eq!(behind(&apart, "--main"), Some("startingCase"));
+    assert_eq!(apart, ["verify", "case.qnt", "--main", "startingCase"]);
     let joined = arguments("verify\0case.qnt\0--main startingCase\0--backend\0tlc\0");
-    assert_ne!(
-        joined[..4],
-        ["verify", "case.qnt", "--main", "startingCase"]
-    );
-    assert_eq!(behind(&joined, "--main"), None);
+    let whole = [
+        "verify",
+        "case.qnt",
+        "--main startingCase",
+        "--backend",
+        "tlc",
+    ];
+    assert_eq!(joined, whole);
     assert_eq!(arguments("a b\0\0c\0"), ["a b", "", "c"]);
+    assert_eq!(
+        stated("/scratch/run/out/case/tlc.json", "/scratch/run"),
+        "{dir}/out/case/tlc.json"
+    );
+    assert_eq!(
+        stated("127.0.0.1:50123", "/scratch/run"),
+        "127.0.0.1:{port}"
+    );
+    assert_eq!(stated("127.0.0.1:None", "/scratch/run"), "127.0.0.1:None");
+    let case = "starting-mutant-hand-over-after-start";
+    let command = verify(case, "finalNeverReplacesSuccessor", &RECIPE);
+    let recorded = |words: &[String]| {
+        let record: String = words.iter().map(|word| format!("{word}\0")).collect();
+        arguments(&record)
+    };
+    assert_eq!(recorded(&command), command);
+    let mut twice = command.clone();
+    twice.extend(["--step".to_owned(), "other".to_owned()]);
+    assert_ne!(recorded(&twice), command);
+    let at = command.iter().position(|word| word == "--tlc-config");
+    let at = at.expect("the command names the TLC configuration");
+    let mut without = command.clone();
+    without.drain(at..at + 2);
+    assert_ne!(recorded(&without), command);
 }
 
 /// `CASES` records each case's expected outcome in the family's declaration order. An `unreached`

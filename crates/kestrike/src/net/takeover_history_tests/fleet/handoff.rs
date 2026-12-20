@@ -226,9 +226,12 @@ impl<'c> Fleet<'c> {
         if exit == Some(Exit::Stopped) {
             live[at].as_mut().expect("the serving tenure").duty_exit = Some(Exit::Stopped);
             let serving = live[at].take().expect("the serving tenure");
-            // The outgoing owner's process is over, and no next incarnation of it is queued.
-            self.end_process(self.cells[at].holder, at, &Exit::Stopped);
-            let _ = self.tear_down(at, serving);
+            // The outgoing owner's process is over once the teardown returned its parts, and no next
+            // incarnation of it is queued: its supervisor reads the end there. A kept owner's process runs on.
+            let holder = self.cells[at].holder;
+            if self.tear_down(at, serving) {
+                self.end_process(holder, at, &Exit::Stopped);
+            }
             self.release_watches(at);
         }
         Ok(())

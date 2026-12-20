@@ -289,8 +289,10 @@ pub(crate) enum Scenario {
     /// The supervisor of the process reads the end under no label, hands the final status the process left over
     /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
     /// restarts the shard on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
-    /// The layout's two reconcilers run, as the scenario is none of those [`Scenario::repairs`] leaves out, and
-    /// the scenario's credit does not read the settle verdict ([`Scenario::judges`]).
+    /// The layout's two reconcilers run, as the scenario is none of those [`Scenario::repairs`] leaves out. The
+    /// scenario's credit does not require its settle verdict to pass ([`Scenario::judges`]): one that is unrun or
+    /// inconclusive holds no credit back, and one that fails fails the run, as in every scenario, apart from the
+    /// unsettled rule in a run whose prober premise failed ([`Report::failures`](super::Report::failures)).
     SupervisedKill,
 }
 
@@ -1368,12 +1370,20 @@ pub(crate) struct HostActor {
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
     /// Each process status the fleet built, or a supervisor handed over, that the latest turn passed to the
-    /// agent: its shard, volume, run and phase.
-    published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
+    /// agent: its shard, volume, run and phase, and the exit label its run's start carried, which the
+    /// `Withdrawn` status the fleet makes once the run's publication stops carries too.
+    published: Vec<(
+        crate::net::ownership::Shard,
+        VolumeId,
+        Run,
+        OwnerPhase,
+        Option<report::Ended>,
+    )>,
     /// The volume a case watches at the host's agents, and none outside such a case.
     pub(super) watch: Option<VolumeId>,
     /// Each status of the watched volume that a turn of the host's agents received, with the round since the
-    /// hosts started, in the order the agents received them. A boot of the host keeps it.
+    /// hosts started, in the order the agents received them: the fleet reads them from the slice it hands the
+    /// agent's turn ([`Fleet::agent_turn`]). A boot of the host keeps it.
     pub(super) watched: Vec<(u64, LinkStatus)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -3947,6 +3957,13 @@ impl<'c> Fleet<'c> {
             // `ReconcilerReadUnaimed` removed the aimed read a running reconciler would have served.
             self.planted |= self.config.script().1 && !self.reconcilers.is_empty();
         }
+        // `NoCrashEpisode` and `FaultUnarmed` took an episode out of the scenario's script, which the fleet plays
+        // unless a test replaced it (`AlarmLog::scripted`): the plant took nothing out of a replacement.
+        let scenario = self.config.scenario;
+        let unarmed =
+            self.config.planted(Plant::NoCrashEpisode) || self.config.planted(Plant::FaultUnarmed);
+        let cut = scenario.episodes(true).len() < scenario.episodes(false).len();
+        self.planted |= unarmed && cut && !self.alarms.scripted;
         for member in 0..self.hosts.len() {
             self.boot_host(member);
         }
@@ -4014,6 +4031,7 @@ impl<'c> Fleet<'c> {
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
         let round = self.round;
+        let since = round - self.host_start;
         let probe_keys = &self.probe_keys;
         let host = &mut self.hosts[member];
         let own = host.host;
@@ -4067,6 +4085,17 @@ impl<'c> Fleet<'c> {
             wall_us: t,
             host: sample,
         };
+        // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
+        // watched volume, in the slice's order, with the round. A status a case builds through
+        // `Fleet::statuses` and hands to no agent is no receipt.
+        if let Some(volume) = host.watch {
+            let of = inputs
+                .statuses
+                .iter()
+                .filter(|status| status.volume == volume);
+            let seen: Vec<_> = of.map(|status| (since, *status)).collect();
+            host.watched.extend(seen);
+        }
         let agent = host.agent.as_mut().expect("a running host's agent");
         let published = agent.watch().census().nominations;
         let out = agent.turn(t, inputs);
@@ -4450,15 +4479,17 @@ impl<'c> Fleet<'c> {
     /// exit label of the run ahead of it, `Held` as every other ([`Fleet::behind`]); a held and a parked status
     /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
     /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
-    /// process of it published this turn, and under the planted early start it replaces the status its
-    /// successor built, behind the successor's `Starting` status where its `begin` published one.
+    /// process of it published this turn under a newer run, and under the planted early start it replaces the
+    /// status its successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
     /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
     /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
-    /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the status
-    /// the fleet made for the volume this turn, a later publication, but behind the `Withdrawn` status the fleet
+    /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
+    /// status the fleet made for the volume this turn under the incarnation's run or a newer one, each a later
+    /// publication, and ahead of the last status the fleet made for the volume where it made none under such a
+    /// run, but behind the `Withdrawn` status the fleet
     /// makes for an older run of the volume, whose publication stopped ahead of the newer run's start; and at
     /// the end of the turn's statuses for a volume with none. They are no part of the
     /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
@@ -4618,25 +4649,51 @@ impl<'c> Fleet<'c> {
             }
         }
         // A final status a supervisor handed over stands in its volume's cell until this take, which reads one
-        // status a volume, the later publication. A child that started since the hand-over closed emptied the
-        // cell, so the legal order leaves no final status beside a status built this turn. The planted early
-        // start publishes the final status here, behind its successor's status, and it replaces that status.
+        // status a volume, the later publication. A child that announced since the hand-over closed emptied the
+        // cell. A child that announces nothing left the final status there: a status the fleet built this turn
+        // under a newer run of the volume is the later publication and stands, and with none built the agent
+        // takes the final status. The planted early start publishes the final status here, behind its
+        // successor's status, and it replaces that status.
         for status in self.handed_over(member) {
+            let cell = self.cell_of(status.shard);
+            let late = cell.is_some_and(|at| self.config.planted_at(Plant::EarlyStart, at));
+            let newer = |built: &LinkStatus| {
+                built.volume == status.volume && built.incarnation > status.incarnation
+            };
+            if !late && statuses.iter().any(newer) {
+                continue;
+            }
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped.
+        // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped,
+        // under the exit label the stopped run's start carried, as every status of that run carried it.
         let stopped = statuses.len();
         let last = std::mem::take(&mut self.hosts[member].published);
-        for (shard, volume, pid, phase) in last {
+        for (shard, volume, pid, phase, behind) in last {
             let ended = matches!(phase, OwnerPhase::Withdrawn | OwnerPhase::Closing);
             if !ended && !statuses.iter().any(|status| status.volume == volume) {
-                statuses.push(LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn));
+                statuses.push(LinkStatus {
+                    ended: behind,
+                    ..LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn)
+                });
             }
         }
-        self.hosts[member].published = (statuses.iter())
-            .map(|status| (status.shard, status.volume, status.run(), status.phase))
+        // The label a run's start carried: the one its status carries, and for a held or a parked status,
+        // which carries the label of its own exit, the one its supervisor's child holds.
+        let published: Vec<_> = (statuses.iter())
+            .map(|status| {
+                let own = matches!(status.phase, OwnerPhase::Held | OwnerPhase::Parked);
+                let behind = match (own, self.cell_of(status.shard)) {
+                    (true, Some(at)) => self.behind(member, at, status.incarnation),
+                    (true, None) => None,
+                    (false, _) => status.ended,
+                };
+                let run = status.run();
+                (status.shard, status.volume, run, status.phase, behind)
+            })
             .collect();
+        self.hosts[member].published = published;
         let since = self.round - self.host_start;
         let restarts =
             |parked: &&super::handoff::Parked| parked.member == member && parked.last.is_none();
@@ -4653,27 +4710,46 @@ impl<'c> Fleet<'c> {
         // What the incarnations published to their volumes' cells reaches the agent in each volume's order of
         // publication: ahead of the status the fleet made for the volume this turn, the later publication, or
         // behind every status of the turn where the fleet made none for the volume. The `Withdrawn` status of
-        // an older run is no such later publication: that run stopped ahead of the newer run's start.
+        // an older run is no such later publication: that run stopped ahead of the newer run's start. Neither
+        // is the `Withdrawn` status the fleet made for the run whose held final status arrives this turn: that
+        // status is the run's last word, published behind the statuses whose stop the `Withdrawn` one stands
+        // for. It is the run's last status of the turn, so the agent ends the turn on it, with the latch it
+        // sets, where a `Withdrawn` status behind it would clear that latch before the turn's report seals.
         let (mut built, mut made) = (stopped, statuses.len());
         let announced = self.announced(member);
+        // Whether the status at each index is one this merge placed, and none the fleet made.
+        let mut placed = vec![false; statuses.len()];
         for status in &announced {
-            let later = statuses[..made].iter().enumerate().rposition(|(at, of)| {
-                let stopped_earlier = at >= built && of.incarnation < status.incarnation;
-                of.volume == status.volume && !stopped_earlier
+            let last_word = status.phase == OwnerPhase::Held
+                && status.tenure.is_none()
+                && status.ended == Some(report::Ended::Held);
+            // Each status the fleet built for the volume this turn under the announced status's run or a newer
+            // one is a later publication, so the announced status goes ahead of the first of them. A host that
+            // holds two tenures of the volume builds two statuses under one run: a place ahead of the last one
+            // alone would leave the first ahead of that run's `Starting` status.
+            let own = (statuses[..built].iter().zip(&placed)).position(|(of, merged)| {
+                !merged && of.volume == status.volume && of.incarnation >= status.incarnation
+            });
+            let later = own.or_else(|| {
+                statuses[..made].iter().enumerate().rposition(|(at, of)| {
+                    let older = of.incarnation < status.incarnation;
+                    let own = last_word && of.run() == status.run();
+                    let stopped_earlier = at >= built && (older || own);
+                    of.volume == status.volume && !stopped_earlier
+                })
             });
             match later {
                 Some(at) => {
                     statuses.insert(at, *status);
+                    placed.insert(at, true);
                     made += 1;
                     built += usize::from(at < built);
                 }
-                None => statuses.push(*status),
+                None => {
+                    statuses.push(*status);
+                    placed.push(true);
+                }
             }
-        }
-        if let Some(volume) = self.hosts[member].watch {
-            let of = statuses.iter().filter(|status| status.volume == volume);
-            let seen: Vec<_> = of.map(|status| (since, *status)).collect();
-            self.hosts[member].watched.extend(seen);
         }
         statuses
     }
@@ -5503,8 +5579,12 @@ impl<'c> Fleet<'c> {
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
     /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
     /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
-    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A view period that ended `Stopped` ends no
-    /// process: its wait goes on, and nothing is noted for it.
+    /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A rerun exit ended the process where it was
+    /// read, at a role read, a refusal or a wait's period, and the queued incarnation is its next run: the child
+    /// is marked ended here ([`Fleet::note_waited`]), at every caller, so nothing the host runs for the cell
+    /// ahead of that incarnation runs under the child that exited, and the wait runs no period ahead of it
+    /// ([`Fleet::awaits_rerun`]). A view period that ended `Stopped` ends no process: its wait goes on, and
+    /// nothing is noted for it.
     pub(super) fn queue_rerun(
         &mut self,
         at: usize,
@@ -5512,8 +5592,10 @@ impl<'c> Fleet<'c> {
         exit: &crate::host::Exit,
         after_loss: bool,
     ) {
-        if *exit != crate::host::Exit::Stopped {
-            self.note_exit(member, at, exit);
+        match exit {
+            crate::host::Exit::Stopped => {}
+            crate::host::Exit::Rerun(_) => self.note_waited(member, at, exit),
+            _ => self.note_exit(member, at, exit),
         }
         self.schedule_rerun(at, member, exit, after_loss);
     }
@@ -5786,7 +5868,10 @@ impl<'c> Fleet<'c> {
     /// (`owners::stand_by`) that reads the witness its host received at `received`, and, when that period ends
     /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
     /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
-    /// the shard on `volume` ([`Fleet::addressed`]).
+    /// the shard on `volume` ([`Fleet::addressed`]). A process that ended at a rerun exit and whose next
+    /// incarnation is queued starts none either ([`Fleet::awaits_rerun`]): no period reads the witness, as none
+    /// reads one that a host receives while it does not run, and the agent's next witness reaches the wait that
+    /// the queued incarnation's role read starts.
     ///
     /// A tenure the period or that incarnation acquires fences the tenure it deposes, makes `member` the cell's
     /// holder and rises from the source it carries: warm where the shard record the takeover read names a
@@ -5804,6 +5889,12 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         if self.hosts[member].up != Up::Running || self.cells[at].holder == member {
+            return Ok(());
+        }
+        // The queued incarnation is the ended process's next run and takes the one start behind its exit. A
+        // period ahead of it would take that start, and the incarnation a second one behind an end that no
+        // exit produced.
+        if self.awaits_rerun(member, at) {
             return Ok(());
         }
         let of = self.topology.members[member];
@@ -6050,10 +6141,15 @@ impl<'c> Fleet<'c> {
                             .push(attempt(Some(super::owners::blocker(&exit, refusal))));
                     }
                     // A takeover that ends `Exit::Held` holds the shard as a held restart does, and its exit is
-                    // the shard's blocker.
+                    // the shard's blocker. The hold stands for its process until the hold's rerun. Every other
+                    // exit ended the wait's process at this period, as an idle period's does: the supervisor
+                    // reads the child's end under that label where the host next runs the process, which takes a
+                    // start of its own from the core.
                     if let crate::host::Exit::Held { .. } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         self.held_as_marked(at, member, super::volumes::Held::of_takeover(refusal));
+                    } else {
+                        self.note_waited(member, at, &exit);
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
                     // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
@@ -6093,8 +6189,7 @@ impl<'c> Fleet<'c> {
                 self.log.deposed_unopened.push((shard, deposed.tenure));
             }
             live.push(Some(deposed));
-            self.deposed.push((at, self.cells[at].holder));
-            self.depose_child(self.cells[at].holder, at);
+            self.depose(at, self.cells[at].holder);
             self.successive_deposed(live, at);
         }
         let serving_own = self.serves_own(live, member);
