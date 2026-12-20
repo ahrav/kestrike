@@ -2,12 +2,12 @@
 //! members, the record and the inputs the command does not take.
 
 use std::cell::RefCell;
-use std::ffi::OsString;
-use std::fs::{self, File};
+use std::ffi::{CStr, OsString};
+use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -18,7 +18,7 @@ use super::super::fixtures::{
     latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{created, written};
+use super::{created, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1519,7 +1519,7 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         assert_eq!(entries(), before, "the bytes stand under no name");
         Err(io::Error::other("no room"))
     };
-    let failed = created(&path, partial, File::sync_all);
+    let failed = created(&path, partial, File::sync_all, linked);
     let reason = failed.expect_err("the write failed");
     assert!(
         reason.ends_with("the record is not written: no room"),
@@ -1527,9 +1527,9 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
     );
     assert_eq!(entries(), before, "the directory holds what it held");
     let whole = |file: &mut File| file.write_all(b"{}\n");
-    created(&path, whole, File::sync_all).expect("the path is free again");
+    created(&path, whole, File::sync_all, linked).expect("the path is free again");
     let other = |file: &mut File| file.write_all(b"another");
-    let stands = created(&path, other, File::sync_all).expect_err("an entry stands");
+    let stands = created(&path, other, File::sync_all, linked).expect_err("an entry stands");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(stands.ends_with(refused), "{stands}");
     assert_eq!(
@@ -1555,7 +1555,7 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
         fs::write(&path, "another")?;
         Err(io::Error::other("no room"))
     };
-    let reason = created(&path, failed, File::sync_all).expect_err("the write failed");
+    let reason = created(&path, failed, File::sync_all, linked).expect_err("the write failed");
     assert!(
         reason.ends_with("the record is not written: no room"),
         "{reason}"
@@ -1568,7 +1568,7 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
         file.write_all(b"{}\n")?;
         fs::write(&free, "another")
     };
-    let raced = created(&free, ended, File::sync_all).expect_err("the link is refused");
+    let raced = created(&free, ended, File::sync_all, linked).expect_err("the link is refused");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(raced.ends_with(refused), "{raced}");
     assert_eq!(other(&free), "another");
@@ -1592,12 +1592,83 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
     let before = listed();
     let whole = |file: &mut File| file.write_all(b"{}\n");
     let unsynced = |_: &File| Err(io::Error::other("no sync"));
-    let reason = created(&path, whole, unsynced).expect_err("the sync failed");
+    let reason = created(&path, whole, unsynced, linked).expect_err("the sync failed");
     assert!(
         reason.ends_with("the record is not written: no sync"),
         "{reason}"
     );
     assert_eq!(listed(), before, "the directory holds what it held");
+}
+
+/// A link can make its entry and still return an error, so the link's error alone is no word
+/// on the record: the record's name is read in the held directory, with no link followed, and
+/// held to the file that was written. A link that is made and then returns an error leaves a
+/// record written, and the publication returns no error. A link that returns an error and
+/// makes no entry, and one that returns it beside another file at the name, is a record not
+/// written, with the link's error, and the other file stays as it is. Where the name does not
+/// read, here in a directory whose every permission bit the link's step took away, the
+/// publication says that whether the record is written is unknown, with both causes, and the
+/// record in fact stands; the superuser reads the name whatever its directory's mode, and is
+/// answered that the record is written.
+///
+/// The case rejects a publication that reads every error of the link as a record not written,
+/// one that takes any entry at the name for the record, and one that reads a name it cannot
+/// read as no entry.
+#[test]
+fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
+    let desk = Desk::new();
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let lost = || io::Error::other("the reply is lost");
+    let read = |path: &Path| fs::read_to_string(path).expect("the file stands");
+
+    let made = desk.path("made.json");
+    let erring = |file: &File, held: &File, name: &CStr| {
+        linked(file, held, name)?;
+        Err(lost())
+    };
+    assert_eq!(created(&made, whole, File::sync_all, erring), Ok(()));
+    assert_eq!(read(&made), "{}\n", "the record that was linked");
+
+    let unwritten = "the record is not written: the reply is lost";
+    let unmade = desk.path("unmade.json");
+    let none = |_: &File, _: &File, _: &CStr| Err(lost());
+    let refused = created(&unmade, whole, File::sync_all, none).expect_err("no entry is made");
+    assert!(refused.ends_with(unwritten), "{refused}");
+    let entry = fs::symlink_metadata(&unmade).expect_err("no entry stands");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+
+    let taken = desk.path("taken.json");
+    let beside = |_: &File, _: &File, _: &CStr| {
+        fs::write(&taken, "another")?;
+        Err(lost())
+    };
+    let refused = created(&taken, whole, File::sync_all, beside).expect_err("another file");
+    assert!(refused.ends_with(unwritten), "{refused}");
+    assert_eq!(read(&taken), "another", "the other file is as it was");
+
+    let closed = desk.path("closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    let mode = |bits| fs::set_permissions(&closed, Permissions::from_mode(bits));
+    let unread = closed.join("record.json");
+    let shut = |file: &File, held: &File, name: &CStr| {
+        linked(file, held, name)?;
+        mode(0o000)?;
+        Err(lost())
+    };
+    let unknown = created(&unread, whole, File::sync_all, shut);
+    mode(0o700).expect("the directory takes its mode again");
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    let root = unsafe { libc::geteuid() } == 0;
+    let expected = match root {
+        true => Ok(()),
+        false => Err(format!(
+            "{unread:?}: whether the record is written is unknown: its link returned an error \
+             (the reply is lost), and its name is not held to the file that was written \
+             (Permission denied (os error 13))"
+        )),
+    };
+    assert_eq!(unknown, expected);
+    assert_eq!(read(&unread), "{}\n", "the record stands");
 }
 
 /// The record's directory is read from its path once: where the directory is moved aside
@@ -1615,7 +1686,7 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
         fs::rename(&run, &aside)?;
         fs::create_dir(&run)
     };
-    created(&run.join("record.json"), moved, File::sync_all).expect("the record is linked");
+    created(&run.join("record.json"), moved, File::sync_all, linked).expect("the record is linked");
     let record = fs::read_to_string(aside.join("record.json"));
     assert_eq!(
         record.expect("the record stands where it was opened"),
@@ -1674,7 +1745,7 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
             assert_eq!(closed, 0, "{}", io::Error::last_os_error());
         }
         let whole = |file: &mut File| file.write_all(b"{\"form\": 2}\n");
-        let linked = created(&to, whole, File::sync_all);
+        let linked = created(&to, whole, File::sync_all, linked);
         drop(filled);
         linked
     });
@@ -1705,7 +1776,7 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     let whole = |file: &mut File| file.write_all(b"{}\n");
     let unopened = "the record is not written: No such file or directory (os error 2)";
     for path in [desk.path("absent/record.json"), PathBuf::new()] {
-        let absent = created(&path, whole, File::sync_all);
+        let absent = created(&path, whole, File::sync_all, linked);
         let absent = absent.expect_err("the path names no directory that opens");
         assert!(absent.ends_with(unopened), "{path:?}: {absent}");
     }
@@ -1719,7 +1790,7 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     ];
     let ended = ended.into_iter().map(|name| desk.path(name));
     for path in ended.chain([".", ".."].map(PathBuf::from)) {
-        let refused = created(&path, whole, File::sync_all);
+        let refused = created(&path, whole, File::sync_all, linked);
         let refused = refused.expect_err("the path names a directory");
         let directory = "the record is not written: is a directory";
         assert!(refused.ends_with(directory), "{path:?}: {refused}");
@@ -1728,7 +1799,7 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
     for name in ["record.", ".record.json"] {
         let path = desk.path(name);
-        created(&path, whole, File::sync_all).expect("the path names a file");
+        created(&path, whole, File::sync_all, linked).expect("the path names a file");
         let record = fs::read_to_string(&path).expect("the record stands");
         assert_eq!(record, "{}\n", "{name}");
     }

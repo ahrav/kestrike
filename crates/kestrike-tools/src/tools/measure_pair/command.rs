@@ -9,12 +9,12 @@
 //! `--record`, which it creates new once the input is taken, ahead of its return, so a second
 //! call with the same words meets the entry and is refused.
 
-use std::ffi::{CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::run::numbered;
@@ -183,7 +183,11 @@ in the directory that was opened, also where its name is given to another direct
 Where the
 write or its sync fails no entry is made, and where an entry stands at FILE when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
-path at any point. A FILE that names a directory, by a slash, a . or a .. at its end, is
+path at any point. A link can make its entry and still return an error: where the link returns
+one, the command reads FILE's last name once in the held directory, with no link followed. The
+record's own file there is a record written; another file or no entry is a record not written;
+and where the name does not read, the command says that whether the record is written is
+unknown and exits 1. A FILE that names a directory, by a slash, a . or a .. at its end, is
 refused.
 FILE's directory must stand on a file system that takes a file with no name
 (an open with O_TMPFILE), and the host must mount /proc, under whose thread-self/fd the command
@@ -191,8 +195,9 @@ names the held directory and the open file by the calling thread's descriptors; 
 is missing the record is not written, with the system's text, and the
 command takes no other road to FILE. The sync covers the record's bytes and not the directory
 entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
-Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
-not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
+Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
+written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
+fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
 returns an error; standard output may then hold part of them, and a record that --record created
 stands.
@@ -447,7 +452,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref());
         let write = |file: &mut File| file.write_all(text.as_bytes());
-        created(path, write, File::sync_all)?;
+        created(path, write, File::sync_all, linked)?;
     }
     Ok((ended, observed))
 }
@@ -513,13 +518,20 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once
 /// and held, `write` is handed a file that has no name in it, `synced` then syncs that file,
-/// and once both have returned the file is linked in the held directory at the last name of
-/// `path` by a call that replaces nothing. The directory is so read from `path` once, and the
+/// and once both have returned `link`, which is [`linked`] in the command, links the file in
+/// the held directory at the last name of `path` by a call that replaces nothing. The
+/// directory is so read from `path` once, and the
 /// record stands in the directory that was opened, also where its name was given to another
 /// directory meanwhile. The open asks for the mode 0644, less what the umask takes: no write
 /// bit of the group or of others. A record that is not written and synced whole so leaves no
 /// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
 /// link is made stays as it is.
+///
+/// A link can make its entry and still report an error. Where `link` returns one, the last
+/// name of `path` is read once in the held directory, with no link followed, and its device
+/// and inode numbers are held to those of the file, which stays open through the look: the
+/// file itself there is a record written, and another file or no entry is a record not
+/// written, with the link's error.
 ///
 /// The file is opened with `O_TMPFILE` through the held directory's name under
 /// `/proc/thread-self/fd`, the descriptors of the calling thread, and linked through its own
@@ -528,18 +540,22 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// flag, so it would link the link of `/proc` and not the open file, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
-/// mounts `/proc`. The constants and the call are `libc`'s, named by their paths here and
-/// nowhere else in the tool: they place the record's bytes and compute none of them.
+/// mounts `/proc`. The constants and the call are `libc`'s, named by their paths here and in
+/// [`linked`] and nowhere else in the tool: they place the record's bytes and compute none of
+/// them.
 ///
 /// # Errors
 ///
 /// The path with the cause: an empty path, a path that names a directory, a directory that
 /// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
-/// is refused, an entry that stands at `path` among its causes.
+/// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
+/// and the look at the name fails for another cause than a missing entry, the error says that
+/// whether the record is written is unknown, with both causes.
 fn created(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
     synced: impl FnOnce(&File) -> io::Result<()>,
+    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
 ) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     // A path of one name lies in the working directory.
@@ -562,7 +578,6 @@ fn created(
     held.read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY);
     let held = held.open(directory).map_err(unwritten)?;
-    let through = |file: &File| format!("/proc/thread-self/fd/{}", file.as_raw_fd());
     let mut unnamed = OpenOptions::new();
     unnamed
         .write(true)
@@ -571,15 +586,45 @@ fn created(
     let mut file = unnamed.open(through(&held)).map_err(unwritten)?;
     write(&mut file).map_err(unwritten)?;
     synced(&file).map_err(unwritten)?;
-    let from = CString::new(through(&file)).map_err(|nul| unwritten(nul.into()))?;
     let to = CString::new(name).map_err(|nul| unwritten(nul.into()))?;
+    let Err(error) = link(&file, &held, &to) else {
+        return Ok(());
+    };
+    let numbers = |status: fs::Metadata| (status.dev(), status.ino());
+    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
+    let stands = fs::symlink_metadata(entry).map(numbers);
+    match (stands, file.metadata().map(numbers)) {
+        (Ok(stands), Ok(wrote)) if stands == wrote => Ok(()),
+        (Ok(_), Ok(_)) => Err(unwritten(error)),
+        (Err(none), _) if none.kind() == io::ErrorKind::NotFound => Err(unwritten(error)),
+        (Err(look), _) | (_, Err(look)) => Err(format!(
+            "{path:?}: whether the record is written is unknown: its link returned an error \
+             ({error}), and its name is not held to the file that was written ({look})"
+        )),
+    }
+}
+
+/// The name of the open `file` among the descriptors of the calling thread.
+fn through(file: &File) -> String {
+    format!("/proc/thread-self/fd/{}", file.as_raw_fd())
+}
+
+/// Links the open `file` at `name` in the open directory `held`, through the file's name
+/// under `/proc/thread-self/fd`, by a call that replaces nothing: it answers `EEXIST` where
+/// an entry stands at `name`.
+///
+/// # Errors
+///
+/// The system's error of a link that is refused.
+fn linked(file: &File, held: &File, name: &CStr) -> io::Result<()> {
+    let from = CString::new(through(file))?;
     let (cwd, at, follow) = (libc::AT_FDCWD, held.as_raw_fd(), libc::AT_SYMLINK_FOLLOW);
     // SAFETY: `linkat` reads its two paths, each a NUL-terminated string that lives through
     // the call, and no other memory of this process; `held` stays open through the call.
-    let linked = unsafe { libc::linkat(cwd, from.as_ptr(), at, to.as_ptr(), follow) };
+    let linked = unsafe { libc::linkat(cwd, from.as_ptr(), at, name.as_ptr(), follow) };
     match linked {
         0 => Ok(()),
-        _ => Err(unwritten(io::Error::last_os_error())),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
