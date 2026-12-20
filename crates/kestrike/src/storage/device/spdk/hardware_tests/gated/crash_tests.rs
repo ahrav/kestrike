@@ -9873,6 +9873,95 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
     }
 }
 
+/// A streaming fill whose pattern fails with no error of a call relays nothing behind the end of its work. The
+/// owner answers the fill's ask, the watcher reads that answer and is held ahead of its take, and the
+/// pattern's last act is answered with no acknowledgment: the standing fill fails, no call ended in an error,
+/// and the word is still open. The fill closes it behind its work, ahead of the flag that ends the watcher,
+/// so the watcher, which the case holds until that flag is raised, takes a closed word: the fill exits 1 and
+/// prints no line, though the owner's answer stands.
+#[test]
+fn a_streaming_fill_whose_pattern_ends_on_an_answer_that_is_no_acknowledgment_relays_nothing_behind_the_end_of_its_work()
+ {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        pace_ms: 1,
+    };
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let sent = cycle.acts.steps().count() as u64;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acked = AtomicU64::new(0);
+    let (_, (exit, relayed, (reached, over), printed), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let (seen, ended) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+            let (reached, over) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            // The watcher tells that it stands at its take, and waits there until the fill has raised the flag
+            // that ends it, behind its work.
+            let (at_take, waited) = (Arc::clone(&reached), Arc::clone(&over));
+            let taking = move |done: &AtomicBool| {
+                at_take.store(true, Ordering::Release);
+                let begun = Reading::now();
+                while !done.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                waited.store(done.load(Ordering::Acquire), Ordering::Release);
+            };
+            let answered = || reached.load(Ordering::Acquire);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = Cutting {
+                    call: commands::remote(exercise, acts, opening)?,
+                    left: sent - 1,
+                    kill: &ended,
+                    acked: &acked,
+                    answered: &answered,
+                };
+                Ok(Erring {
+                    call,
+                    ended: &ended,
+                    answer: Answer::Unacknowledged,
+                })
+            };
+            WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(taking)));
+            let mut out = Relayed::of(Instant::Streaming, &seen);
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let own = own_euid();
+            let exit = filling_with(exercise, own, &given, connect, timing, &mut out, hooked);
+            kill.store(true, Ordering::Release);
+            let stood = (
+                reached.load(Ordering::Acquire),
+                over.load(Ordering::Acquire),
+            );
+            let printed = String::from_utf8(out.text).unwrap();
+            (exit, seen.load(Ordering::Acquire), stood, printed)
+        });
+    assert_eq!(
+        (
+            cycle.ledger().lines.len() as u64,
+            acked.load(Ordering::Acquire)
+        ),
+        (sent - 1, sent - 1),
+        "the act that is answered with no acknowledgment is the pattern's last: the standing fill failed \
+         there, behind a row for each act ahead of it, and sent no refill"
+    );
+    assert!(
+        reached && over,
+        "the watcher read the owner's answer to the fill's ask and stood ahead of its take until the fill \
+         raised the flag that ends it: {reached}, {over}"
+    );
+    assert_eq!(
+        (exit, relayed, printed.as_str()),
+        (1, false, ""),
+        "a pattern that failed with no error of a call left the word open, and the fill closed it behind \
+         its work: exit 1 and no line, though the owner's answer to the fill's ask stands"
+    );
+}
+
 /// The longest a case's stopped clock holds one read back, so that a watcher that could read would relay ahead
 /// of the read's return: fifty periods of the watcher's reads.
 const HELD_BACK: Duration = Duration::from_millis(500);
@@ -10085,7 +10174,7 @@ enum Stands {
     /// over and the fill has raised the flag that ends the watcher.
     BehindTheWait,
     /// At a reading that the case holds until the watcher stands at its take, and until a watcher that could
-    /// take by itself would have relayed, and that then passes the limit.
+    /// take by itself would have relayed, and that then reads the limit itself, the first reading past it.
     AcrossTheLimit,
     /// At a reading that the case holds until the watcher stands at its take and that reads inside the limit.
     InTime,
@@ -10098,6 +10187,10 @@ enum Stands {
     Replaced,
     /// As `Replaced`, with the entry removed in the place of the other record.
     Removed,
+    /// At a reading inside the limit that the case holds until the watcher stands at its take and its ask has
+    /// followed: the ask lands behind the fill's sample of it for that reading, and the reading behind it
+    /// passes the limit.
+    BehindTheLastReading,
 }
 
 /// The relay is bound by the limit of the fill's wait for it. The fill sends every act and waits for the
@@ -10113,7 +10206,10 @@ enum Stands {
 /// asks and takes nothing by itself, no reading inside the limit follows its ask, and the fill exits 1 with no
 /// line. In the last two rows the record stands in time, and behind the watcher's ask the entry of its name
 /// holds another record, or none: the watcher keeps the record that raised its ask and reads no more while
-/// the ask stands, so the two lines that the fill prints at its grant are that record's, exit 0.
+/// the ask stands, so the two lines that the fill prints at its grant are that record's, exit 0. In the row
+/// behind those the record first stands inside a reading inside the limit, with the watcher's ask behind the
+/// fill's sample of it for that reading, and the next reading passes the limit: the fill found the ask only
+/// ahead of a reading past the limit, so it grants nothing and exits 1 with no line.
 #[test]
 fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_is_not_relayed_and_one_inside_it_is()
  {
@@ -10125,6 +10221,7 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
         Stands::AtTheLimitsStart,
         Stands::Replaced,
         Stands::Removed,
+        Stands::BehindTheLastReading,
     ] {
         let (held, unheld) = (
             Given {
@@ -10171,6 +10268,8 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                     }
                 };
                 let mut readings = 0;
+                let mut set = None;
+                let limit_us = exercise.base.limit_s * 1_000_000;
                 let mut clock = || {
                     readings += 1;
                     if stands == Stands::AtTheLimitsStart {
@@ -10186,12 +10285,19 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                         return sampled;
                     }
                     if readings != 2 {
+                        if stands == Stands::BehindTheLastReading && readings > 2 {
+                            return Some(u64::MAX);
+                        }
                         // A row that changes the entry behind the ask ends its wait at a bound of readings.
                         let changes = matches!(stands, Stands::Replaced | Stands::Removed);
-                        return match changes && readings > 300 {
+                        let reading = match changes && readings > 300 {
                             true => Some(u64::MAX),
                             false => clock_us(),
                         };
+                        if readings == 1 {
+                            set = reading;
+                        }
+                        return reading;
                     }
                     state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                     match stands {
@@ -10199,7 +10305,8 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                         Stands::AcrossTheLimit => {
                             until(&at_take, SPAN);
                             until(&seen, HELD_BACK);
-                            Some(u64::MAX)
+                            // The first reading that is past the limit: the limit itself.
+                            set.map(|set| set + limit_us)
                         }
                         Stands::InTime => {
                             until(&at_take, SPAN);
@@ -10219,6 +10326,13 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                                 }
                                 _ => std::fs::remove_file(dir.join(&name)).unwrap(),
                             }
+                            clock_us()
+                        }
+                        Stands::BehindTheLastReading => {
+                            // The watcher stands at its take with the record it read, and its ask follows
+                            // at once: behind the fill's sample of the ask for this reading.
+                            until(&at_take, SPAN);
+                            std::thread::sleep(Duration::from_millis(20));
                             clock_us()
                         }
                     }
@@ -10266,8 +10380,16 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
             Stands::AcrossTheLimit => assert_eq!(
                 (exit, out.as_str()),
                 (1, ""),
-                "a record first read while the fill's thread stood across the limit: the watcher's ask is \
-                 granted by no reading inside the limit, so the fill exits 1 and relays no line"
+                "a record first read while the fill's thread stood inside the reading that reads the limit \
+                 itself, the first reading past it: the watcher's ask is granted by no reading inside the \
+                 limit, so the fill exits 1 and relays no line"
+            ),
+            Stands::BehindTheLastReading => assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "a record first read inside the last reading that stood inside the limit, with the watcher's \
+                 ask behind the fill's sample of it: the fill found the ask only ahead of the reading that \
+                 passed the limit, so it granted nothing, exits 1 and relays no line"
             ),
             Stands::AtTheLimitsStart => assert_eq!(
                 (exit, out.as_str()),
@@ -10315,14 +10437,15 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
     }
 }
 
-/// A connection to no owner that acknowledges each call under its session and ends its `at`th call with no
-/// reply: ahead of its write where `written` is unset, so the hook of the call seam does not run, and behind it
-/// where `written` is set.
+/// A connection to no owner that acknowledges each call under its session and ends its `at`th call with the
+/// error `why`: ahead of its write where `written` is unset, so the hook of the call seam does not run, and
+/// behind it where `written` is set.
 struct Ending<'e> {
     sent: &'e Cell<u64>,
     session: u64,
     at: u64,
     written: bool,
+    why: &'e str,
 }
 
 impl Call for Ending<'_> {
@@ -10333,12 +10456,12 @@ impl Call for Ending<'_> {
     fn call_noting(&mut self, _: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
         let ends = self.sent.get() + 1 == self.at;
         if ends && !self.written {
-            return Err("the channel ended".to_owned());
+            return Err(self.why.to_owned());
         }
         sent();
         self.sent.set(self.sent.get() + 1);
         match ends {
-            true => Err("the channel ended".to_owned()),
+            true => Err(self.why.to_owned()),
             false => Ok(Reply {
                 session: self.session,
                 replied: Replied::Acked,
@@ -10351,7 +10474,8 @@ impl Call for Ending<'_> {
 /// call is the cut only behind the watcher's take. A refill that ends ahead of its write is noted as one that
 /// wrote no request and, where it is the stream's first call, leaves the flag `sent` unset; one that ends
 /// behind its write is noted as written and has raised the flag. No watcher runs here, so each failed call
-/// finds the word open, closes it and is no cut. Behind a take, a call with no reply is the cut, and one that
+/// finds the word open, closes it and is no cut, under the error of a call with no reply and under another
+/// error alike. Behind a take, a call with no reply is the cut, and one that
 /// wrote no request is the cut that the fill states on its error stream. A case reads no error stream of a
 /// fill, so it holds what `cut` returns.
 #[test]
@@ -10362,7 +10486,16 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
         rounds: 2,
         pace_ms: 0,
     };
-    for (at, written) in [(1, false), (1, true), (2, false), (2, true)] {
+    let ended = "the channel ended";
+    let rows = [
+        (1, false, ended),
+        (1, true, ended),
+        (2, false, ended),
+        (2, true, ended),
+        (1, true, "the clock is unreadable"),
+        (2, false, "the reply is of session 9"),
+    ];
+    for (at, written, why) in rows {
         let cycle = Cycle::new();
         let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
         let mut book = Book::create(dir, &exercise.header()).unwrap();
@@ -10376,13 +10509,14 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
             session: SESSION,
             at,
             written,
+            why,
         };
         let noted = Noted::connected(call, acts.clone(), SESSION);
         let streamed = streamed(exercise, &given, &noted, &mut |_| ());
-        assert_eq!(streamed, Err("the channel ended".to_owned()));
+        assert_eq!(streamed, Err(why.to_owned()));
         let unreplied = noted.failed.borrow().clone();
         let closing = Unreplied {
-            why: "the channel ended".to_owned(),
+            why: why.to_owned(),
             written,
             taken: false,
         };
@@ -10394,14 +10528,14 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
                 at - 1 + u64::from(written),
                 at > 1 || written
             ),
-            "refill {at}, written {written}: the refill ended with no reply; the relay notes whether its \
-             request was written and raised its flag behind a written request alone; no watcher took the \
-             word, so the call found it open"
+            "refill {at}, written {written}, {why}: the refill ended in that error; the relay notes \
+             whether its request was written and raised its flag behind a written request alone; no \
+             watcher took the word, so the call found it open"
         );
         assert!(
             noted.closed(),
-            "refill {at}, written {written}: the failed call closed the word behind its return, ahead of \
-             the end of the fill's work"
+            "refill {at}, written {written}, {why}: the failed call closed the word behind its return, \
+             ahead of the end of the fill's work, whatever its error reads"
         );
         assert_eq!(
             cut(unreplied.as_ref()),
