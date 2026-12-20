@@ -200,7 +200,7 @@ default build opens the gate, and step 13 decides it.
   entry of the campaign's decision ledger that `docs/DECISIONS.md` records with its terms; no measured span
   stands behind it, and the owner has adopted no value. The window's terms hold for a zone whose
   `silent_periods` reads 6, the zone loop's default, and whose `report_period_us` is longer than the host
-  agent's bound on a status's freshness (`STALE_US` in `host/agent.rs`, 3 s): at a period at or below that bound
+  agent's bound on a status's freshness (`STALE_US`, 3 s): at a period at or below that bound
   one owner status can stand in more than one report, and its count reads flat between them. Read both values
   from each zone's `{config}`. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.

@@ -1131,7 +1131,7 @@
           "`metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in phase `recovering` or `withdrawn`",
           "No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish one names a row or a monitor for it, or the gate stays closed.",
           "None of the four fires in a deployment until a build seals its entry.",
-          "The window's terms hold for a zone whose `silent_periods` reads 6, the zone loop's default, and whose `report_period_us` is longer than the host agent's bound on a status's freshness (`STALE_US` in `host/agent.rs`, 3 s)",
+          "The window's terms hold for a zone whose `silent_periods` reads 6, the zone loop's default, and whose `report_period_us` is longer than the host agent's bound on a status's freshness (`STALE_US`, 3 s)",
           "Read both values from each zone's `{config}`.",
           "so `owner-ended-fault`, which reads the label and no phase, fires on the serving successor of a faulted incarnation."],
    "out": ["the stall window the owner sets", "which no alarm row watches", "is read by no alarm row", "outside phase held"]},

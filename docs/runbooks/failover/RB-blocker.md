@@ -762,7 +762,7 @@ state first. `owner-ended-fault` (ticket, this slug) fires on an owner entry tha
 `entries.ended` `fault`; step 3 sends both here. No code of this tree publishes the entry of a bring-up that
 parked, held or faulted, as the list below states, so neither row fires on such a bring-up's own entry in a
 deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
-predecessor's exit label on every status (`Output::Start` in `host/supervise.rs`), the serving duties publish it
+predecessor's exit label on every status, the serving duties publish it
 and the host agent seals it. `owner-ended-fault` reads the label and no phase, so where a starter runs a
 successor behind a faulted incarnation, the row fires once on that successor's entry while it serves. That
 ticket reports a fault that a rerun cured, and step M1's Deviation ends it where the entry reads `serving`; it
@@ -1584,7 +1584,7 @@ an idle diagnosis opens no second ticket: step T1 keeps the first one open and r
   `TBD - BLOCKS EXECUTION`. Unanswered reads show demand and not receipt: a dropped path or a stale route leaves a
   healthy idle owner the same client-side read. So confirm on the owner as well that this tenure's process holds
   work outstanding with no progress: its own status counts `pending` above zero while its `io` and `completions`
-  stay flat over the span (`Status` in `host/link.rs`). Those counts are not in the host report, and the
+  stay flat over the span. Those counts are not in the host report, and the
   heartbeat header (`detect::beat::Header`) carries `io`, `completions` and `pending` summed over the host's owner
   processes; the tool that shows them: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
