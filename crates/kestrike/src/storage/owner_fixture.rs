@@ -1089,14 +1089,19 @@ pub(crate) fn hardware_storage_on(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (8, 8))
 }
 
-/// [`hardware_storage_on`] with room for `keys` objects at once: its index shard holds `keys` visible keys, and its volume holds an object slot for each beside the one slot its watermarks keep free.
+/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. It holds `keys` objects that are each published once, where the payload holds their bytes, and refuses a further fill at that count.
+///
+/// # Panics
+///
+/// Where `keys` is zero, which leaves the volume the one slot its watermarks keep free; where `keys + 1` passes `usize`; and where the index and the slot table of that room pass the storage's engine budget.
 pub(crate) fn hardware_storage_holding(
     payload_bytes: usize,
     body_cap: usize,
     metadata_cap: usize,
     keys: usize,
 ) -> Storage<TestPlatform> {
-    hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (keys, keys + 1))
+    let slots = keys.checked_add(1).expect("a slot count");
+    hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (keys, slots))
 }
 
 fn hardware_storage_sized(

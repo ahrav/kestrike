@@ -19,10 +19,7 @@
 //! `KESTRIKE_CLIENT` the client's index among the owner's peers (0 by
 //! default); at an owner, `KESTRIKE_PEER` lists its clients' ENI
 //! addresses, comma-separated, in index order. Start the owner, which serves
-//! for `KESTRIKE_SERVE_SECONDS` (600 by default), then the client. At an
-//! owner, `KESTRIKE_OWNER_KEYS` sets the count of objects its storage holds
-//! at once; without it the storage holds the fixture's eight keys in eight
-//! object slots, of which maintenance keeps one free:
+//! for `KESTRIKE_SERVE_SECONDS` (600 by default), then the client:
 //!
 //! ```text
 //! sudo KESTRIKE_MAPPINGS=/var/lib/kestrike/owner-1/mappings KESTRIKE_PEER=<client ENI IPv4> \
@@ -30,6 +27,19 @@
 //! sudo KESTRIKE_MAPPINGS=/run/kestrike/mappings KESTRIKE_PEER=<owner ENI IPv4> \
 //!     taskset -c 2 target/debug/deps/kestrike-<hash> --ignored net::host_pair_tests::the_client_fetches_the_volume --nocapture
 //! ```
+//!
+//! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
+//! limit of its index's visible keys, with one object slot more in the
+//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! objects that are each published once, the owner's four records among
+//! them, where the volume's 64 MiB of payload and its watermarks hold their
+//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! objects every further fill is refused, a put of a held key among them,
+//! and maintenance evicts nothing to admit one, so a run that puts a held
+//! key again counts that put as one more object. Without the word the
+//! storage is the fixture's, of eight keys and eight object slots: seven
+//! objects stay through maintenance, and an eighth takes the last slot until
+//! maintenance evicts one. A word of 8 is therefore not the default.
 //!
 //! For the PUT run, the owner lists both client addresses in
 //! `KESTRIKE_PEER` and grants each PUT. On the client host two processes
@@ -113,11 +123,11 @@ use crate::storage::device::scripted_reserving;
 use crate::storage::owner_fixture::{
     HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
     hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
-    publish, reserve, residents,
+    publish, reserve,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, Maintained, NodeMask, PoolKind,
-    QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
+    BufferArena, BufferConfig, Disk, EngineBudget, FillReserveError, HugepageSize, Maintained,
+    NodeMask, PoolKind, QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -133,7 +143,7 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 const SESSION: u64 = 0x4b36;
-/// Payload bytes of the storage's volume; `test_volume` adds two `IO_UNIT`s of metadata prefix.
+/// Payload bytes of the storage's volume; the fixture adds its metadata prefix, [`HARDWARE_METADATA_UNITS`] units for the hardware storage.
 const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
@@ -198,10 +208,26 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
     );
 }
 
-/// The storage of the owner's start. `room` is the word
-/// `KESTRIKE_OWNER_KEYS`, the count of objects the storage holds at once;
-/// with no word the storage is the fixture's, of eight keys and eight object
-/// slots, of which maintenance keeps one free.
+/// The room the word `KESTRIKE_OWNER_KEYS` asks, as the module's text
+/// defines it; `None` where the word is absent.
+///
+/// # Panics
+///
+/// Where the word is set and is no count, or is a count below the owner's
+/// records.
+fn room(word: Option<&std::ffi::OsStr>) -> Option<usize> {
+    let text = word?.to_str().expect("KESTRIKE_OWNER_KEYS is text");
+    let keys: usize = text.parse().expect("KESTRIKE_OWNER_KEYS is a count");
+    assert!(
+        keys >= RECORDS.len(),
+        "KESTRIKE_OWNER_KEYS of {keys} holds the owner's {} records",
+        RECORDS.len()
+    );
+    Some(keys)
+}
+
+/// The storage of the owner's start: the fixture's where `room` is `None`,
+/// and of that room otherwise.
 fn owner_storage(room: Option<usize>) -> Storage<TestPlatform> {
     match room {
         Some(keys) => hardware_storage_holding(RAW, BODY_CAP, PUT_METADATA, keys),
@@ -209,17 +235,59 @@ fn owner_storage(room: Option<usize>) -> Storage<TestPlatform> {
     }
 }
 
-/// The owner's storage with its room set to twelve holds twelve objects at
-/// once, through a maintenance pass. The twelve are what one run of a client
-/// program's words holds beside the owner's own records: the owner's four
-/// records, a fill set of four whose two largest bodies are 200,000 and
-/// 241,011 bytes, three puts of 30,000 bytes and the put key's object. Each is
-/// published through a simulated device, with the fill service the owner's
-/// poll gives a publication. One maintenance call then runs its headroom
-/// stage to its end and evicts nothing, every key is still found, and the
-/// storage counts twelve residents.
+/// The reader of the owner's room takes an absent word for the fixture's
+/// storage and a count of four or more for that room. It refuses every other
+/// word: text that is no count, a count below the owner's four records, and
+/// a word that is no text, which a reader through `std::env::var` takes for
+/// an absent one. A room whose slot count passes `usize`, a room whose tables
+/// pass the storage's engine budget and a room of zero fail where the
+/// storage is built.
+#[test]
+fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
+    use std::os::unix::ffi::OsStrExt;
+    let word = |bytes: &'static [u8]| room(Some(std::ffi::OsStr::from_bytes(bytes)));
+    assert_eq!(room(None), None);
+    assert_eq!(word(b"4"), Some(4));
+    assert_eq!(word(b"12"), Some(12));
+    let refused: [&[u8]; 7] = [
+        b"",
+        b"x",
+        b"-1",
+        b"0",
+        b"3",
+        b"99999999999999999999",
+        b"\xff",
+    ];
+    for bytes in refused {
+        let read = std::panic::catch_unwind(|| word(bytes));
+        assert!(read.is_err(), "the word {bytes:?} is refused");
+    }
+    for keys in [0, 1 << 24, usize::MAX] {
+        let built = std::panic::catch_unwind(|| drop(owner_storage(Some(keys))));
+        assert!(built.is_err(), "a room of {keys} is refused at the build");
+    }
+}
+
+/// The owner's storage of room twelve holds twelve objects at once, through
+/// a maintenance call, and no thirteenth. The twelve are four of the owner's
+/// record lengths and eight more: bodies of 8,192, 15,743, 200,000 and
+/// 241,011 bytes, three of 30,000 bytes, and one of the put's body and
+/// metadata lengths. Each is published once through a simulated device under
+/// a key of its position, with generated bytes, and a fill-service pass
+/// behind each publication frees its fill record. One maintenance call then
+/// runs its headroom stage to its end, reads no stage short and evicts
+/// nothing. Every key is still found, the slot ledger counts twelve
+/// residents and one free slot, and a thirteenth key's reservation is
+/// refused by the index.
+///
+/// Empty, a storage's free slots are its slot count: eight with no room, and
+/// nine at a room of eight, which is therefore not the storage of no room.
 #[test]
 fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
+    let slots =
+        |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
+    assert_eq!(slots(&owner_storage(None)).free, 8);
+    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
     let storage = owner_storage(Some(12));
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
@@ -248,17 +316,24 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
         matches!(maintained, Ok(Maintained::Open(report)) if report.headroom.done),
         "the maintenance call ran its headroom stage to its end"
     );
+    let totals = storage.maintain_totals();
     assert_eq!(
-        storage.maintain_totals().evicted,
-        0,
-        "maintenance kept its free slot without an eviction"
+        (totals.evicted, totals.short_stages),
+        (0, 0),
+        "maintenance found its free slot and evicted nothing"
     );
     let mut reader = storage.register().unwrap();
     for name in 1..=held.len() as u8 {
         let found = reader.lookup(&key(name), 4, &mut WorkBudget::new(1 << 16));
         assert!(found.is_ok(), "key {name} is held");
     }
-    assert_eq!(residents(&storage), 12);
+    let ledger = slots(&storage);
+    assert_eq!((ledger.resident, ledger.free), (12, 1));
+    let thirteenth = reserve(&storage, &key(13), 48, 30_000).err();
+    assert!(
+        matches!(thirteenth, Some(FillReserveError::IndexFull)),
+        "the index refuses a thirteenth key"
+    );
 }
 
 /// The owner attaches its volume's controller and its ENA port to one
@@ -278,16 +353,16 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
+    // The word is read and its storage built ahead of the mappings, the tenure's attempt and every device: a word that is no count, a count below the owner's records and a room the fixture cannot build fail here. The volume's attach, behind the devices, has a budget of its own.
+    let room = room(std::env::var_os("KESTRIKE_OWNER_KEYS").as_deref());
+    let storage = owner_storage(room);
+    if let Some(keys) = room {
+        eprintln!("owner room: {keys} keys");
+    }
     let (mappings, lock) = mappings();
     let authority = crate::soak::tenure_authority(lock);
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
-    let room: Option<usize> = std::env::var("KESTRIKE_OWNER_KEYS")
-        .ok()
-        .map(|text| text.parse().unwrap());
-    if let Some(keys) = room {
-        eprintln!("owner room: {keys} keys");
-    }
     // SAFETY: reads this thread's CPU.
     let core = unsafe { libc::sched_getcpu() };
     eprintln!(
@@ -313,7 +388,7 @@ fn the_owner_serves_the_volume() {
                 dataplane,
                 controller,
                 authority,
-                (seconds, room),
+                (seconds, &storage),
                 clients.len(),
             )
         },
@@ -407,15 +482,14 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 }
 
 /// The body of [`the_owner_serves_the_volume`] over the started `dataplane`,
-/// with the driver `controller` attached: over a storage of `room` it serves
-/// `clients` clients for `seconds`, closes, drains, shuts down and disables
-/// the controller, gives the driver back to `controller` and returns the
-/// port.
+/// with the driver `controller` attached: over `storage` it serves `clients`
+/// clients for `seconds`, closes, drains, shuts down and disables the
+/// controller, gives the driver back to `controller` and returns the port.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
     authority: crate::storage::ServingAuthority,
-    (seconds, room): (u64, Option<usize>),
+    (seconds, storage): (u64, &Storage<TestPlatform>),
     clients: usize,
 ) -> EnaPort<'e> {
     let Dataplane {
@@ -427,9 +501,8 @@ fn serve_the_volume<'e>(
     } = dataplane;
     let disk = controller.disk.take().expect("the stage attached it");
     let allowances = burst.port().allowances();
-    let storage = owner_storage(room);
     let mut volume = Volume::attach(
-        &storage,
+        storage,
         arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
@@ -466,7 +539,7 @@ fn serve_the_volume<'e>(
     let start = Instant::now();
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
-        let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+        let mut fill = reserve(storage, &key(n as u8 + 1), metadata, body).expect("a fill");
         let mut taken = 0;
         while !owner.fill_progress(&fill).is_ready() {
             assert!(
