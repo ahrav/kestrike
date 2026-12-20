@@ -233,6 +233,8 @@ echo "decoy $0 $*" >> '@ROOT@/log'
 exit 3
 "#;
 
+use rustix::process::{getpgrp, setpgid};
+
 use crate::chaos_receipt_replay::collected;
 use crate::fis_support::process::report;
 use crate::pre_push_checks::push::{self, waited};
@@ -541,51 +543,69 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
 }
 
 /// A call that hangs ends in the limit's kill and panic: a call that holds its output streams, a
-/// call that has closed them, and a call whose group signal reaches nobody. With the streams closed
-/// the helper's three threads have ended, so each pass polls the child, and the limit ends that call
-/// as it ends the first. In those two rows the signal function reads the leader as running, signals
-/// its group and reads the leader again until the kernel has ended it: the status names `SIGKILL`,
-/// so the signal ended the leader and its own minute did not. In the third row the signal function
-/// sends nothing, as where the leader has left its group or the signal cannot be sent, and the
-/// helper's own kill of the leader it holds ends the call: the panic comes well inside the leader's
-/// minute. The limit calls the signal function no earlier than the limit and less than [`PROMPT`]
-/// behind it, and behind the panic the calling thread has no such child: a wait of the helper took
-/// the status of the leader.
+/// call that has closed them, a call whose signal is not sent, and a call whose leader has left its
+/// group. With the streams closed the helper's three threads have ended, so each pass polls the
+/// child, and the limit ends that call as it ends the first. In those two rows the signal function
+/// reads the leader as running, signals its group and reads the leader again until the kernel has
+/// ended it: the status names `SIGKILL`, so the signal ended the leader and its own minute did not.
+/// In the third row the signal function sends nothing. In the fourth the leader has moved into the
+/// test process's group ahead of its exec, so the signal to the group of its number reaches nobody
+/// and the test process's group lives on. In both the leader still runs behind the signal function,
+/// and the helper's own kill of the leader it holds ends the call: the panic comes well inside the
+/// leader's minute. The limit calls the signal function no earlier than the limit and less than
+/// [`PROMPT`] behind it, and behind the panic the calling thread has no such child: a wait of the
+/// helper took the status of the leader.
 #[test]
 fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
-    let by_signal = Leader::Unreaped(libc::CLD_KILLED, libc::SIGKILL);
+    let home = getpgrp();
     let rows = [
-        ("open streams", "exec sleep 60", by_signal),
+        ("open streams", "exec sleep 60", true, false),
         (
             "closed streams",
             "exec sleep 60 > /dev/null 2>&1",
-            by_signal,
+            true,
+            false,
         ),
+        ("a signal that is not sent", "exec sleep 60", false, false),
         (
-            "a signal that reaches nobody",
+            "a leader that has left its group",
             "exec sleep 60",
-            Leader::Running,
+            true,
+            true,
         ),
     ];
-    for (row, hang, behind) in rows {
+    for (row, hang, sends, leaves) in rows {
         let mut command = Command::new(bash());
         command
             .args(["-c", hang])
             .env_clear()
             .env("PATH", PATH_TAIL);
+        if leaves {
+            // SAFETY: between fork and exec the child makes the one `setpgid` call, which is
+            // async-signal-safe. It runs behind the `setpgid` that makes the child a group's leader.
+            unsafe {
+                command.pre_exec(move || Ok(setpgid(None, Some(home))?));
+            }
+        }
         let mut seen = None;
         let begun = Instant::now();
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, b"", SHORT, |group| {
                 let at = begun.elapsed();
                 let before = leader(group);
-                let after = if behind == by_signal && before != Leader::Reaped {
+                let led = libc::pid_t::try_from(group)
+                    .ok()
+                    .and_then(|id| Stat::read(id).ok().flatten())
+                    .map(|stat| stat.group);
+                if sends && before != Leader::Reaped {
                     kill_group(group);
+                }
+                let after = if sends && !leaves {
                     settled(group)
                 } else {
-                    before
+                    leader(group)
                 };
-                seen = Some((group, at, before, after));
+                seen = Some((group, at, led, before, after));
             })
         }));
         let took = begun.elapsed();
@@ -598,11 +618,28 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
             Some(format!("the call ran past {SHORT:?}").as_str()),
             "{row}"
         );
-        let (group, at, before, after) =
+        let (group, at, led, before, after) =
             seen.unwrap_or_else(|| panic!("{row}: the limit calls the signal function"));
+        let own = libc::pid_t::try_from(group).expect("a process id fits pid_t");
+        assert_eq!(
+            led,
+            Some(if leaves {
+                home.as_raw_nonzero().get()
+            } else {
+                own
+            }),
+            "{row}: the group of the leader {group} at the limit"
+        );
         assert_eq!(
             (before, after),
-            (Leader::Running, behind),
+            (
+                Leader::Running,
+                if sends && !leaves {
+                    Leader::Unreaped(libc::CLD_KILLED, libc::SIGKILL)
+                } else {
+                    Leader::Running
+                }
+            ),
             "{row}: the leader {group} ahead of the group signal and behind it"
         );
         assert_eq!(
@@ -678,8 +715,8 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
 /// ended it.
 #[test]
 fn a_leader_stopped_under_a_tracer_reads_as_running() {
-    let mut command = Command::new("/usr/bin/sleep");
-    command.arg("60").stdin(Stdio::null());
+    let mut command = Command::new(bash());
+    command.args(["-c", ":"]).stdin(Stdio::null());
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe {
