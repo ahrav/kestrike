@@ -781,6 +781,11 @@
      "path": "crates/kestrike-reconciler/src/verdict.rs",
      "symbol": "pub fn report",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/process.rs",
+     "symbol": "pub fn verdict",
+     "sha256": null
     }
    ],
    "alarms": [
