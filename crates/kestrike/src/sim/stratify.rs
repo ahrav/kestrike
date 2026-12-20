@@ -18,7 +18,8 @@
 //!
 //! A candidate's class is its first [`CLASS`] bytes: the domain, the event
 //! code, the partition and the client of a cluster world's candidate, and
-//! the domain, the stage and the partition of a disk candidate there.
+//! the domain, the stage and the partition of a disk candidate there, whose
+//! fourth byte is zero while the device's acceptance ordinal is below 2^48.
 //!
 //! Invariants owned by this module:
 //!
