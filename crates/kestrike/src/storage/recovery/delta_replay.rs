@@ -791,10 +791,11 @@ fn resolve(
     });
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
-    load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let units = |at: usize| claims(at).map(|(start, end)| end - start).sum::<u64>();
-    let superseded = (0..entries.len()).filter(|&at| fate[at] == 2);
-    load.superseded_units += superseded.map(units).sum::<u64>();
+    // One walk of the superseded entries, in replay order, names each and sums its claims.
+    for at in (0..entries.len()).filter(|&at| fate[at] == 2) {
+        load.superseded.push(identity_of(&entries[at]));
+        load.superseded_units += claims(at).map(|(start, end)| end - start).sum::<u64>();
+    }
     let mut fates = fate.iter();
     entries.retain(|_| fates.next() == Some(&0));
     entries
