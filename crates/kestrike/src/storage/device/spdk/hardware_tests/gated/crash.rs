@@ -1773,7 +1773,13 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// that got no answer, and returns the `RESULT` object, which reads `ok` false and `check:1`, with the `CLOCK`
 /// text, which names no source since no hit was timed. It returns `None` for a cycle with no
 /// such hit and for one whose interrupted start was not armed with `late`: such a check ends as the standing
-/// check ended, with no result.
+/// check ended, with no result. The interrupted start is the latest earlier start with an accepted open, as
+/// [`instants::earlier`] finds it, whose end record reads no clean stop, and its armed record alone tells
+/// what it was armed with. `unfinished` reads no owner's record of that start and no other record of the
+/// start history: a record of it that [`Interrupted::read`] refuses, for its session or for what it claims of
+/// a hold or a range, and a start, tenure, ready or took record that the cell's reading of a clean stop
+/// refuses, hide no hit that the tap read. A reuse record still names a hit only as [`changed`] admits it
+/// against those records.
 ///
 /// `start` is the last start that [`checking`] sampled ahead of the standing check, the one the tap's reads
 /// are of. `unfinished` judges that start alone: where the cycle's last start, read again, is another one, or
@@ -1807,9 +1813,17 @@ fn unfinished(
             tapped.session, opening.session
         ));
     }
-    let late = Interrupted::read(dir, base, last)?
-        .is_some_and(|interrupted| interrupted.instant() == Some(Instant::Late));
-    if !late || clean(dir, last, &opening, base)? {
+    // The cycle is one behind `late` by the start that the last start stands behind and that start's armed
+    // record alone: no refusal of its owner's record, and none of another record of the start history, hides a
+    // hit that the tap read.
+    let late = match instants::earlier(dir, base, last)? {
+        Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
+            let armed = Armed::read(dir, base, earlier)?;
+            armed.is_some_and(|armed| armed.instant == Instant::Late)
+        }
+        _ => false,
+    };
+    if !late {
         return Ok(None);
     }
     let recorded = match changed(dir, base, (last, exercise.keys)) {

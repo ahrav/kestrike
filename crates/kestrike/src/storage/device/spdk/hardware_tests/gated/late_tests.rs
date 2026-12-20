@@ -4906,6 +4906,7 @@ fn second_tenure_of_the_marks_case(
             let ends = (
                 failed_publication(exercise, key),
                 overtaken_scan(exercise, (key, later)),
+                refused_record_scan(exercise, (key, later)),
             );
             let scans = (
                 unfinished_scans(exercise, (key, later)),
@@ -4988,7 +4989,7 @@ fn second_tenure_of_the_marks_case(
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
-    let ((unpublished, left, begun, stands), overtaken) = ends;
+    let ((unpublished, left, begun, stands), overtaken, unrecorded) = ends;
     assert_eq!(
         unpublished,
         (1, Value::Null),
@@ -5007,6 +5008,32 @@ fn second_tenure_of_the_marks_case(
         "a scan of start 2 that read a hit with other bytes gives no RESULT and no report under start 3, \
          which opened behind it: the check ends as the standing check did, and start 3's report stands \
          byte for byte"
+    );
+    let (judged, report, refusal_of_the_record, (unentered, refusal_of_the_history)) = unrecorded;
+    assert!(
+        (refusal_of_the_history.as_deref())
+            .is_some_and(|why| why.contains("stands with no tenure record of its start")),
+        "premise: the cell's reading of a clean stop refuses the start history: {refusal_of_the_history:?}"
+    );
+    assert!(
+        fails_on_bytes(unentered.0, &unentered.1),
+        "a hit with other bytes that the scan read fails the cycle, whatever a record of the start history \
+         beside the interrupted start's open, end and armed records reads: {unentered:?}"
+    );
+    assert!(
+        (refusal_of_the_record.as_deref())
+            .is_some_and(|why| why.contains("names another session than the open of its start")),
+        "premise: the owner's record of the interrupted start is refused: {refusal_of_the_record:?}"
+    );
+    assert!(
+        fails_on_bytes(judged.0, &judged.1),
+        "a hit with other bytes that the scan read ahead of the bare error fails the cycle, whatever the \
+         interrupted start's owner's record reads: {judged:?}"
+    );
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["scan_ended_at"]),
+        (&json!("unfinished"), &json!([key]), &json!(later)),
+        "the report names the hit and the read that got no answer: {report}"
     );
     assert_eq!(
         (refusal.0, tagged(&refusal.1, "RESULT"), refusal.2),
@@ -5200,6 +5227,52 @@ fn overtaken_scan(exercise: &Exercise, (key, later): (u64, u64)) -> (Checked, bo
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     (checked, stands)
+}
+
+/// The check of a scan that reads a hit of `key` with other bytes and ends at the bare error in answer to the
+/// read of `later`, over an owner's record of the interrupted start that states another session than that
+/// start's open record: the armed record of `late` stands as it was. It returns the check's exit and
+/// `RESULT`, the report it left, and the refusal of the interrupted start's records as `Interrupted::all`
+/// reads them. It puts the owner's record back. Then the same scan over a start history that the cell's
+/// reading of a clean stop refuses: the connection removes the tenure record of start 1 at its drop, as the
+/// standing check returns. It returns that check's exit and `RESULT` with the refusal, and puts the tenure
+/// record back.
+fn refused_record_scan(
+    exercise: &Exercise,
+    (key, later): (u64, u64),
+) -> (Checked, Value, Option<String>, (Checked, Option<String>)) {
+    use super::super::cell::exercise::clean;
+    let (dir, name) = (exercise.base.state.as_path(), record_name("instant", 1));
+    let stood = state::read(dir, &name).unwrap();
+    let stood = stood.expect("the owner's record of start 1");
+    let mut foreign: Record = serde_json::from_str(stood.trim_end()).unwrap();
+    foreign.session += 1;
+    state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
+    let (last, opening) = last_open(exercise, WORKLOAD).unwrap();
+    let refusal = Interrupted::all(dir, &exercise.base, (last, &opening)).err();
+    let checked = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(cut_short(call, opening, (Some(key), later)))
+    });
+    let report = check_report(dir, 2);
+    state::publish(dir, &name, stood.as_bytes()).unwrap();
+    let tenure = record_name("tenure", 1);
+    let entered = state::read(dir, &tenure).unwrap();
+    let entered = entered.expect("the tenure record of start 1");
+    let unentered = RefCell::new(None);
+    let behind: Box<dyn FnOnce() + '_> = Box::new(|| {
+        std::fs::remove_file(dir.join(&tenure)).unwrap();
+        *unentered.borrow_mut() = clean(dir, last, &opening, &exercise.base).err();
+    });
+    let unread = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(super::crash_tests::Behind {
+            call: cut_short(call, opening, (Some(key), later)),
+            behind: Some(behind),
+        })
+    });
+    state::publish(dir, &tenure, entered.as_bytes()).unwrap();
+    (checked, report, refusal, (unread, unentered.into_inner()))
 }
 
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
