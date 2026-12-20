@@ -1403,40 +1403,64 @@ fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
     assert_eq!(code, Some(125), "{log}");
 }
 
-/// The filter returns `EPERM` for every `kill` system call the tool makes, including its attempt
-/// to send SIGKILL to the group.
-#[test]
-fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
-    let case = Case::new();
+/// `cut` starts the tool with `--group` over a copy of `sleep` whose `execve` waits on a write
+/// lease, and returns the tool, the lease and the leader's process ID once the launch waits.
+/// The tool's filter answers each `kill` and each `getpgid` with `EPERM`: its SIGKILL of the
+/// group fails, and a scan of `/proc` for the group's members fails at its first `getpgid`.
+fn cut(case: &Case, err: Stdio, prepare: impl FnOnce(&mut Command)) -> (Hold, Lease, u32) {
     let leased = case.path("leased");
     fs::copy(program("sleep"), &leased).expect("a copy of sleep");
     let lease = Lease::taken(&leased);
-    let err = File::create(case.path("err")).expect("the log");
     let words = ["--group", "3", "4", text(&leased), "30"];
-    let failing = [(libc::SYS_kill, libc::EPERM)];
-    let mut hold = Hold::started_with(&case, &words, false, err.into(), |command| {
+    let failing = [
+        (libc::SYS_kill, libc::EPERM),
+        (libc::SYS_getpgid, libc::EPERM),
+    ];
+    let hold = Hold::started_with(case, &words, false, err, |command| {
         calls_fail(command, &failing);
+        prepare(command);
     });
     assert!(
         within(PROMPT, || lease.breaking()),
         "premise: the launch waits in execve on the lease"
     );
     let leader = only_child(hold.tool.id(), "the tool");
-    hold.stop();
+    (hold, lease, leader)
+}
+
+/// The stop is a byte on the stop end, so the tool waits for that end's close behind its answer
+/// and the leader's record shows whether the tool reaped it. A scan behind the failed send
+/// would fail under the filter of `cut`, hold the answer to the drain's deadline and add a line.
+#[test]
+fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
+    let case = Case::new();
+    let err = File::create(case.path("err")).expect("the log");
+    let (mut hold, lease, leader) = cut(&case, err.into(), |_| {});
+    hold.name(b"T");
     let line = hold.line_within(PROMPT);
+    let record = state(leader);
+    let waits = hold.exit_within(Duration::ZERO).is_none();
     drop(lease);
     let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{log}");
     let failed = format!(
         "reach-measure: the SIGKILL of the group of {} ({leader}) failed: ",
-        text(&leased)
+        text(&case.path("leased"))
     );
     assert!(
         log.starts_with(&failed) && log.contains("(os error 1)") && log.lines().count() == 1,
-        "the tool's one line names the group's SIGKILL that failed with EPERM: {log}"
+        "the tool's one line names the group's SIGKILL that failed with EPERM, and no line of \
+         a scan follows it: {log}"
     );
-    let gone = state(leader).is_none_or(|state| state == b'Z');
-    assert!(gone, "the leader {leader} outlives the cut: {log}");
+    assert!(
+        waits,
+        "premise: the tool waits for the close of its stop end: {log}"
+    );
+    assert_eq!(
+        record, None,
+        "the tool answers with the leader {leader} unreaped: {log}"
+    );
+    hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
 }
