@@ -2704,3 +2704,24 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
     assert_eq!(refusal(Which::Wire, &wire), (1, reason.to_owned()));
 }
+
+impl Raw {
+    /// The cases' accessor of a rate part, for files that hold five parts: [`Raw::rate_part`] of a part the
+    /// file holds.
+    pub(crate) fn rate(&self, above: bool) -> &Part {
+        let held = self.rate_part(above);
+        held.expect("a file of five parts holds each rate part")
+    }
+}
+
+/// The rate part of an operation is a value for every file the reader accepts. A file of a run that wrote
+/// nothing holds no write part, so its write's rate part is `None` and its read's the part `read`; the default
+/// run's file holds both.
+#[test]
+fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    assert_eq!((reads.parts().len(), reads.rate_part(true)), (3, None));
+    assert_eq!(reads.rate_part(false).map(Part::name), Some("read"));
+    let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
+}

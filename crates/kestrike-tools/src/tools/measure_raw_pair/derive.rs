@@ -375,17 +375,17 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     latency(&[(fill_p99, P99)], true, &every, &fills);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
-        // The volume's file of a run that wrote nothing holds no write part.
-        if above && volume.reads_only() {
+        // The volume's file of a run that wrote nothing holds no write part; a wire's file holds each part.
+        let (Some(device), Some(transport)) = (volume.rate_part(above), wire.rate_part(above))
+        else {
             notes.push(format!(
                 "{name}: no line: the volume's file is of a run that wrote nothing and holds no write part"
             ));
             continue;
-        }
+        };
         // The bound by record size, of the volume's part and of the wire's: a part that does not hold it gives
         // the row no line, whichever file's rate is the smaller.
-        let broken = |raw: &Raw| {
-            let part = raw.rate(above);
+        let broken = |(raw, part): (&Raw, &Part)| {
             let counts = started(part, bodies.len(), window_us);
             let by_size = |(body, [ended, started], _): &(u64, [usize; 2], u64)| {
                 format!("{body} bytes: {ended} of {started}")
@@ -403,12 +403,13 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                 )
             })
         };
-        let causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
+        let files = [(volume, device), (wire, transport)];
+        let causes: Vec<String> = files.into_iter().filter_map(broken).collect();
         if !causes.is_empty() {
             notes.push(format!("{name}: no line: {}", causes.join("; ")));
             continue;
         }
-        match slower(volume.rate(above), wire.rate(above), bodies, window_us) {
+        match slower(device, transport, bodies, window_us) {
             Some([value, low, high]) => {
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));
             }

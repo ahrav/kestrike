@@ -325,13 +325,10 @@ impl Raw {
     }
 
     /// The rate part at depth `concurrency` of one operation: of the write or the fill where `above` is set, of
-    /// the read or the hit where it is not. Both run over keys of the population.
-    ///
-    /// # Panics
-    ///
-    /// For the write of a file that [`reads_only`](Self::reads_only), which holds no write part.
-    pub fn rate(&self, above: bool) -> &Part {
-        &self.parts[if above { 4 } else { 2 }]
+    /// the read or the hit where it is not. Both run over keys of the population. `None` for the write of a
+    /// file that [`reads_only`](Self::reads_only), which holds no write part.
+    pub fn rate_part(&self, above: bool) -> Option<&Part> {
+        self.parts.get(if above { 4 } else { 2 })
     }
 
     /// Whether the file is a volume's of a run that wrote nothing: it holds the open part and the two read
