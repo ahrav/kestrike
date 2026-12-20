@@ -1266,6 +1266,9 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         fs::write(&file, text).expect("the file is written");
     }
     fs::write(scratch.0.join("untracked.md"), &name).expect("the file is written");
+    // The name between bytes that are no UTF-8: a holder is read by its bytes.
+    let between = [&[0xff][..], name.as_bytes(), &[0xc3]].concat();
+    fs::write(scratch.0.join("docs/bytes.bin"), between).expect("the file is written");
     let git = |args: &[&str]| {
         let mut command = std::process::Command::new("git");
         for (variable, _) in std::env::vars_os() {
@@ -1288,9 +1291,10 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     git(&["init", "-q"]);
     let mut add = vec!["add", "-f", "--"];
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
+    add.push("docs/bytes.bin");
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 10, "{listed:?}");
+    assert_eq!(listed.len(), 11, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
@@ -1309,6 +1313,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
             format!(".cargo/config.toml {outside}"),
             format!(".github/workflows/ci.yml {outside}"),
             format!("crates/kestrike/target/kept.rs {outside}"),
+            format!("docs/bytes.bin {outside}"),
             "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds".to_owned(),
             format!("scripts/tool.sh {outside}"),
         ]

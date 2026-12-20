@@ -988,16 +988,16 @@ const MEASURE_CLEARING_TEXTS: [&str; 3] = [
     "docs/agents/tools.md",
 ];
 
-/// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
+/// `holders` returns each tracked regular file under `top` whose bytes hold `name`. A file is
+/// read as text in which each run of bytes that is no UTF-8 stands as U+FFFD, so a `name` without
+/// that character stands in the text where its bytes stand in the file and nowhere else.
 fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
-    let finder = regex::bytes::Regex::new(&regex::escape(name))
-        .map_err(|error| fault(format!("{name}: {error}")))?;
     let mut found = BTreeSet::new();
     for path in tracked(top)? {
         let Some(bytes) = regular_bytes(&top.join(&path))? else {
             continue;
         };
-        if finder.is_match(&bytes) {
+        if String::from_utf8_lossy(&bytes).contains(name) {
             found.insert(path.to_string_lossy().into_owned());
         }
     }
