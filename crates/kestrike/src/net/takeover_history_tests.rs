@@ -268,8 +268,8 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
     },
-    /// A client GET a tenure answered, with the route's high-water when the GET ended and whether the client
-    /// admitted the response: false when its shard route refused a response frame during the GET.
+    /// A client GET a tenure answered, with the route's high-water and whether the client admitted the response:
+    /// false when its shard route refused a response frame during the GET.
     Read {
         n: u8,
         tenure: Tenure,
@@ -4097,6 +4097,49 @@ fn a_read_cut_short_over_bytes_that_splice_two_versions_fails_the_history() {
     }
 }
 
+#[test]
+fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_reading_of_the_call() {
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let (at_call, at_cut) = ((Some(c.tenure), true), (None, false));
+        assert_eq!(
+            world.high_water(),
+            at_call.0,
+            "premise: the route binds C's tenure"
+        );
+        let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+        let arms = [
+            (cut_short, Some(at_cut), at_cut),
+            (cut_short, None, at_call),
+            (Fetched::Complete, Some(at_cut), at_call),
+        ];
+        for (outcome, cut, reading) in arms {
+            let got = (outcome, content(1, first(1)), at_call.1);
+            c.record(world, 1, &[first(1)], got, cut);
+            let Some(Event::Read {
+                high_water,
+                accepted,
+                answer,
+                ..
+            }) = world.events.last()
+            else {
+                panic!("{outcome:?}: the GET added no read to the history");
+            };
+            assert_eq!(
+                (*high_water, *accepted),
+                reading,
+                "{outcome:?} under {cut:?}"
+            );
+            assert_eq!(
+                matches!(answer, Answer::Cut(..)),
+                outcome == cut_short,
+                "{outcome:?}"
+            );
+        }
+    });
+}
+
 /// What the client's route does with a reply of a deposed tenure, and the control "omit session check", under each
 /// owner clock strategy. C takes the volume over and serves. A GET's reply is read from the device and waits on the
 /// link while C stops answering its peers; the reconciler designates D, D takes the volume over and preempts C, and
@@ -4167,20 +4210,7 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
             if planted {
                 assert_eq!(got.1, content(1, first(1)), "the reply's bytes surfaced");
             }
-            if complete || !planted {
-                let surfaced = c.record(world, 1, &[first(1)], got, None);
-                assert_eq!(surfaced, planted, "the deposed reply is surfaced");
-            } else {
-                // The client surfaced the reply's bytes and the read ended incomplete.
-                assert!(matches!(got.0, Fetched::Incomplete(_)), "{:?}", got.0);
-                world.events.push(Event::Read {
-                    n: 1,
-                    tenure: c.tenure,
-                    high_water: world.high_water(),
-                    accepted: true,
-                    answer: Answer::Cut(first(1), got.1),
-                });
-            }
+            c.record(world, 1, &[first(1)], got, None);
         });
         if planted {
             let rule = "a client accepted a response tagged below its high-water";
