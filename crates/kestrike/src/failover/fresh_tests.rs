@@ -1325,6 +1325,57 @@ fn reaches_the_boundary_then_activates_in_order() {
     );
 }
 
+/// Shard 8 reuses shard 7's attachment because both shard records name the same active volume on the same owner
+/// host. The second activation preserves the activation unit's bytes. Each restart increments the restarting
+/// shard's `ShardRecord.attempts` by one.
+#[test]
+fn the_fresh_path_of_a_second_shard_of_one_host_activates_on_the_volume_its_first_shard_serves() {
+    let store = store(shard_record(0), unactivated_record());
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 activates");
+    let unit = card.unit0.clone();
+    let other = Shard::new(shard().get() + 1).unwrap();
+    let created = ShardRecord {
+        shard: other,
+        spare: None,
+        ..shard_record(0)
+    };
+    Reconciler::new(client(&store))
+        .create_shard(created)
+        .unwrap();
+    log.borrow_mut().clear();
+    let mut second = fresh_client(&store, &mut local);
+    let activated = fresh_of(other, holder()).run(
+        &mut second,
+        &mut plane(),
+        &mut local,
+        &mut card,
+        &mut Refusals::default(),
+    );
+    drop(second);
+    assert!(activated.is_ok(), "shard 8's fresh path");
+    assert_eq!(log.borrow().as_slice(), FULL);
+    assert_eq!(card.unit0, unit, "one activation record for both tenures");
+    let attempts = |shard| {
+        client(&store)
+            .read::<ShardRecord>(Key::Shard(shard))
+            .unwrap()
+            .value()
+            .attempts
+    };
+    assert_eq!((attempts(shard()), attempts(other)), (1, 1));
+    let again =
+        restart::tests::restart_of(other, holder()).run(&mut client(&store), &local, &mut card);
+    assert!(again.is_ok(), "shard 8's restart");
+    assert!(
+        restart_run(&store, &local, &mut card).is_ok(),
+        "shard 7's restart"
+    );
+    assert_eq!((attempts(shard()), attempts(other)), (2, 2));
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flip {
     None,

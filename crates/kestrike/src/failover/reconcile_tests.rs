@@ -9277,6 +9277,134 @@ fn two_shards_cannot_both_name_and_activate_one_volume() {
     assert_eq!(stored_volume(&store, spare).shard, Some(sid()));
 }
 
+/// `create_shard` accepts shard 7's first volume as shard 8's active volume. When the volume record is unnamed,
+/// shard 8's `flip_for` displaces the volume and records shard 8 in `volume.shard`. Shard 8 can then retire the
+/// volume. Shard 7's owner retires on the volume's state at its next poll, and shard 7's flip returns
+/// `ForeignVolume`. When the volume record names shard 7, shard 8's flip returns `ForeignVolume` and its
+/// retirement returns `Named`. The volume record keeps its value, shard 7's owner continues, and shard 7's flip
+/// commits.
+#[test]
+fn a_shard_created_over_another_shard_s_unnamed_first_volume_displaces_and_retires_it() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::{Holder, Reads, Verdict, fresh};
+    use crate::failover::poll_tests::{listed, owner, polled};
+    let other = Shard::new(sid().get() + 1).unwrap();
+    let first = record().active;
+    let serving = owner();
+    let second_owner = Holder {
+        volume: first,
+        host: host(SPARE),
+        instance: InstanceId::new("i-0aaaaaaaaaaaaaaa0").unwrap(),
+    };
+    for named in [false, true] {
+        let store = Shared::new();
+        provisioner(&store).create_shard(empty()).unwrap();
+        let mut reconciler = reconciler(&store);
+        if named {
+            attach(&mut reconciler, first, OWNER);
+        } else {
+            attach_unnamed(&mut reconciler, first, OWNER);
+        }
+        bump(&store);
+        let created = ShardRecord {
+            shard: other,
+            active: first,
+            owner: host(SPARE),
+            ..empty()
+        };
+        provisioner(&store).create_shard(created).unwrap();
+        let provisioned = stored_volume(&store, first);
+        assert_eq!(provisioned.shard, named.then(sid), "named {named}");
+        let both = listed(&[serving.instance.as_str(), second_owner.instance.as_str()]);
+        let second = stored_shard(&store, other);
+        let asked = fresh(
+            &second_owner,
+            &Reads {
+                shard: Some(&second),
+                volume: Some(&provisioned),
+                listed: Some(&both),
+                peers: &[],
+            },
+        );
+        let Verdict::Retire(request) = asked else {
+            panic!("named {named}: the fresh checks of shard 8's owner answered {asked:?}");
+        };
+        assert_eq!(
+            (request.volume, request.target),
+            (first, Target::of(&second)),
+            "named {named}"
+        );
+        assert!(
+            matches!(request.trigger(), Trigger::Attachment(Mismatch::Foreign(_))),
+            "named {named}: {:?}",
+            request.trigger()
+        );
+        let spare = attach_for(&mut reconciler, other, vol("vol-0e"), SPARE);
+        reconciler
+            .add_spare(other, Target::of(&second), &spare)
+            .unwrap();
+        let flipped = reconciler
+            .flip_for(&OperatorRelease::diagnosed(), other, &request)
+            .map(|flip| matches!(flip, Flip::Flipped(_)));
+        let retired = reconciler.retire(other, first).map(drop);
+        let displaced = stored_volume(&store, first);
+        let tenure = stored_shard(&store, sid());
+        let own = listed(&[serving.instance.as_str()]);
+        let verdict = polled(
+            &serving,
+            Target::of(&tenure),
+            Ok(()),
+            &Reads {
+                shard: Some(&tenure),
+                volume: Some(&displaced),
+                listed: Some(&own),
+                peers: &[],
+            },
+        );
+        let mine = attach(&mut reconciler, vol("vol-0b"), 21);
+        reconciler
+            .add_spare(sid(), Target::of(&tenure), &mine)
+            .unwrap();
+        let own_flip = reconciler
+            .flip(&StandbyGate::qualified(), sid(), Target::of(&tenure))
+            .map(|flip| matches!(flip, Flip::Flipped(_)));
+        let kept = stored_shard(&store, sid()).active;
+        if named {
+            assert_eq!(
+                (flipped, retired),
+                (
+                    Err(ReconcileError::ForeignVolume),
+                    Err(ReconcileError::Named)
+                )
+            );
+            assert_eq!(
+                displaced, provisioned,
+                "shard 8's steps write nothing on the volume"
+            );
+            assert_eq!(verdict, Verdict::Continue);
+            assert_eq!((own_flip, kept), (Ok(true), vol("vol-0b")));
+        } else {
+            assert_eq!((flipped, retired), (Ok(true), Ok(())));
+            assert_eq!(
+                (displaced.state, displaced.shard),
+                (VolumeState::Retired, Some(other))
+            );
+            assert_eq!(
+                tenure.active, first,
+                "shard 7's record behind shard 8's flip"
+            );
+            assert!(
+                matches!(&verdict, Verdict::Retire(asked) if *asked.trigger() == Trigger::VolumeState),
+                "{verdict:?}"
+            );
+            assert_eq!(
+                (own_flip, kept),
+                (Err(ReconcileError::ForeignVolume), first)
+            );
+        }
+    }
+}
+
 /// The retry of `create_replacement` over an issued receipt: receipt read, shard read, provider call, the volume
 /// record's create, then the receipt's volume write. It makes no issue write.
 const REISSUED_CREATED_WRITE: usize = CREATED_WRITE - 1;
