@@ -27,6 +27,8 @@ const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
                            [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
+       measure-pair -h | --help
+
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -129,6 +131,9 @@ not written, with standard output empty. Exit 2 for a usage fault, a target othe
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
 returns an error; standard output may then hold part of them, and a record that --record created
 stands.
+-h or --help as the one word prints this text on standard output and exits 0, or 3 where the write
+returns an error. A usage fault prints the usage lines above this text's blank line and, last, the
+fault on standard error, and none of the text below that line.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
@@ -195,10 +200,28 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     }
 }
 
+/// The usage lines of [`USAGE`], which stand above its blank line: the words a refused command
+/// line is shown, with none of the rules below them.
+fn synopsis() -> &'static str {
+    USAGE.split_once("\n\n").map_or(USAGE, |(lines, _)| lines)
+}
+
+/// `-h` or `--help` as the one word ends at 0 with [`USAGE`] for standard output, ahead of the
+/// target's check. A usage fault ends at 2 with one text for standard error, the usage lines
+/// and then the fault, so the fault is the last line its reader is given.
 pub(super) fn ended(args: &[OsString]) -> Ended {
+    if let [word] = args
+        && (word == "-h" || word == "--help")
+    {
+        let (code, out, err) = (0, format!("{USAGE}\n"), Vec::new());
+        return Ended { code, out, err };
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let (code, out, err) = match input::admit(os, arch, args, arguments) {
-        Err(reason) => (2, String::new(), vec![format!("{NAME}: {reason}\n{USAGE}")]),
+        Err(reason) => {
+            let fault = format!("{}\n{NAME}: {reason}", synopsis());
+            (2, String::new(), vec![fault])
+        }
         Ok(asked) => match judged(&asked) {
             Err(reason) => (1, String::new(), vec![format!("{NAME}: {reason}")]),
             Ok((out, notes)) => (0, out, notes),

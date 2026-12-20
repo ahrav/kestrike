@@ -8,7 +8,8 @@
 //! `run` returns the exit status: 0 where the plan is printed or the samples file closed, 1 where
 //! the driver stopped ahead of the closing line, the samples file did not take every byte or the
 //! plan is not printed whole, and 2 for a usage or input fault. A run that exits 2 prints nothing
-//! on standard output and creates no file.
+//! on standard output and creates no file. `-h` or `--help` as the one word prints the usage text
+//! on standard output: 0, or 1 where it is not printed whole.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -30,6 +31,8 @@ const TAPE_MAX_BYTES: u64 = 1 << 32;
 
 const USAGE: &str = "usage: measure-drive plan --workload FILE --run RUN
        measure-drive dry --plan FILE --tape FILE --samples FILE
+       measure-drive -h | --help
+
 plan prints the measuring driver's plan of a workload file: seven lines, each a name, a space and
 its values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s,
 saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64 lowercase
@@ -52,7 +55,23 @@ of the closing line or the samples file did not take every byte, with the sample
 driver wrote it, or the plan is not printed whole. Exit 2 for a usage fault, an input that is
 refused or unread, a samples file that is not created (an entry at the path of --samples, or a
 directory of that path that takes no new file), and a target other than 64-bit Linux on x86-64 or
-aarch64, with standard output empty and no file created.";
+aarch64, with standard output empty and no file created.
+-h or --help as the one word prints this text on standard output and exits 0, or 1 where it is not
+printed whole. A usage fault prints the usage lines above this text's blank line and, last, the
+fault on standard error, and none of the text below that line.";
+
+/// The usage lines of [`USAGE`], which stand above its blank line: the words a refused command
+/// line is shown, with none of the rules below them.
+fn synopsis() -> &'static str {
+    USAGE.split_once("\n\n").map_or(USAGE, |(lines, _)| lines)
+}
+
+/// Writes `text` to a duplicate of standard output's descriptor: the standard library's handle
+/// takes a write to a descriptor that is open for no writing as done.
+fn printed(text: &str) -> io::Result<()> {
+    let out = io::stdout().as_fd().try_clone_to_owned()?;
+    File::from(out).write_all(text.as_bytes())
+}
 
 enum Word {
     Plan {
@@ -140,10 +159,19 @@ pub(super) fn dry(plan: &Path, tape: &Path, samples: &Path) -> Result<(), (u8, S
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    if let [word] = args
+        && (word == "-h" || word == "--help")
+    {
+        let Err(error) = printed(&format!("{USAGE}\n")) else {
+            return 0;
+        };
+        let _ = writeln!(err, "{NAME}: the usage is not printed whole: {error}");
+        return 1;
+    }
     let word = match input::admit(os, arch, args, arguments) {
         Ok(word) => word,
         Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            let _ = writeln!(err, "{}\n{NAME}: {reason}", synopsis());
             return 2;
         }
     };
@@ -152,11 +180,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             Word::Plan { workload, run } => plan(workload, run)
                 .map_err(|reason| (2, reason))
                 .and_then(|plan| {
-                    // The plan goes to a duplicate of the descriptor: the standard library's
-                    // handle takes a write to a descriptor that is open for no writing as done.
-                    let out = io::stdout().as_fd().try_clone_to_owned();
-                    let printed =
-                        out.and_then(|out| File::from(out).write_all(plan.text().as_bytes()));
+                    let printed = printed(&plan.text());
                     printed.map_err(|error| (1, format!("the plan is not printed whole: {error}")))
                 }),
             Word::Dry {

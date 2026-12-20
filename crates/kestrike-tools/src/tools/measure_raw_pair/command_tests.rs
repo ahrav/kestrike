@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{USAGE, Word, admitted, arguments, decided};
+use super::{USAGE, Word, admitted, arguments, decided, ran};
 use crate::measure::bounds::COUNT_MAX;
 use crate::tools::measure_raw_pair::plan;
 use crate::tools::measure_raw_pair::raw::LINE_MAX_BYTES;
@@ -12,6 +12,61 @@ use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, paced};
 
 fn words(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
+}
+
+/// The usage lines of the command, which its text holds above a blank line.
+const USAGE_LINES: &str = "\
+usage: measure-raw-pair plan --workload FILE
+       measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
+       measure-raw-pair -h | --help
+";
+
+/// A usage fault ends at status 2 and writes no text. Standard error takes the usage lines and then the fault's
+/// sentence as the last line, with none of the rules that stand below the usage lines: a run that writes the
+/// rules behind the sentence, or ahead of it, is refused. `-h` and `--help` beside another word are usage
+/// faults.
+#[test]
+fn a_usage_fault_writes_the_usage_lines_and_its_sentence_last() {
+    for (args, sentence) in [
+        (&["lines"][..], "--volume is missing"),
+        (&["plan", "-h"], "unknown argument \"-h\""),
+        (&["--help", "plan"], "unknown word \"--help\""),
+    ] {
+        let mut err = Vec::new();
+        let fault = decided("linux", "aarch64", &words(args));
+        let status = ran(fault, |_| panic!("a usage fault writes no text"), &mut err);
+        let expected = format!("{USAGE_LINES}measure-raw-pair: {sentence}\n");
+        assert_eq!(
+            (status, String::from_utf8(err).unwrap()),
+            (2, expected),
+            "{args:?}"
+        );
+    }
+}
+
+/// `-h` and `--help`, each as the one word, end at status 0 on every target, with nothing on standard error and
+/// the whole text on standard output: the usage lines, a blank line and the rules to their last sentence. A
+/// text on standard error, a status of 2 and the usage lines alone are each refused.
+#[test]
+fn help_as_the_one_word_writes_the_whole_text_and_exits_0() {
+    for word in ["-h", "--help"] {
+        let (mut out, mut err) = (String::new(), Vec::new());
+        let written = |text: &str| {
+            out.push_str(text);
+            Ok(())
+        };
+        let status = ran(
+            decided("macos", "aarch64", &words(&[word])),
+            written,
+            &mut err,
+        );
+        assert_eq!((status, err.len()), (0, 0), "{word}");
+        let rules = out.strip_prefix(USAGE_LINES);
+        let rules = rules.and_then(|rules| rules.strip_prefix('\n'));
+        let rules = rules.unwrap_or_else(|| panic!("{word}: {out}"));
+        assert!(rules.starts_with("plan prints the figures of the workload"));
+        assert!(rules.ends_with("and none of the text below that line.\n"));
+    }
 }
 
 /// Each word takes its flags once, in any order, and a missing word or flag, another word and another flag are
@@ -347,7 +402,7 @@ mod on_files {
     /// its path, then the seven lines on standard output, at status 0. At a record path that holds an entry the
     /// run ends at status 1 with the notes and its sentence on standard error, standard output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
-    /// whole. A usage fault ends at status 2 with the usage behind its sentence.
+    /// whole.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -405,15 +460,6 @@ mod on_files {
             fs::read_to_string(&unwritten).unwrap(),
             held,
             "the record stands whole ahead of the lines"
-        );
-        let mut err = Vec::new();
-        let fault = decided("linux", "aarch64", &words(&["lines"]));
-        let status = ran(fault, |_| panic!("a usage fault writes no text"), &mut err);
-        let err = String::from_utf8(err).unwrap();
-        assert_eq!(status, 2);
-        assert!(
-            err.starts_with("measure-raw-pair: ") && err.ends_with(&format!("{USAGE}\n")),
-            "{err}"
         );
     }
 

@@ -55,7 +55,15 @@ raw_flush false
     assert_eq!((status, out.as_str(), err.as_str()), (Some(0), plan, ""));
 }
 
-/// A command line of another form exits 2 with the usage on standard error and standard output empty.
+/// The usage lines of the tool, which its text holds above a blank line.
+const USAGE_LINES: &str = "\
+usage: measure-raw-pair plan --workload FILE
+       measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
+       measure-raw-pair -h | --help
+";
+
+/// A command line of another form exits 2 with standard output empty. Standard error holds the usage lines and
+/// then the fault as its last line, and none of the text's rules.
 #[test]
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     let path = workload();
@@ -72,9 +80,27 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
     ] {
         let (status, out, err) = ran(words);
         assert_eq!((status, out.as_str()), (Some(2), ""), "{words:?}");
+        let fault = err.strip_prefix(USAGE_LINES);
+        let fault = fault.unwrap_or_else(|| panic!("{words:?}: {err}"));
         assert!(
-            err.starts_with("measure-raw-pair: ") && err.ends_with(&format!("{USAGE}\n")),
+            fault.starts_with("measure-raw-pair: ") && fault.ends_with('\n'),
             "{words:?}: {err}"
+        );
+        assert_eq!(fault.lines().count(), 1, "{words:?}: {err}");
+    }
+}
+
+/// `-h` and `--help`, each as the one word, exit 0 with the whole usage text on standard output and nothing on
+/// standard error.
+#[test]
+fn help_as_the_one_word_exits_0_with_the_text_on_standard_output() {
+    for word in ["-h", "--help"] {
+        let (status, out, err) = ran(&[word]);
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{word}");
+        assert_eq!(out, format!("{USAGE}\n"), "{word}");
+        assert!(
+            out.starts_with(&format!("{USAGE_LINES}\nplan prints")),
+            "{word}"
         );
     }
 }

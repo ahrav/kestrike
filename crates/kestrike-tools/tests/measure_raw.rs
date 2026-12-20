@@ -962,7 +962,7 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "an unset variable",
             |cell| cell.unset("KESTRIKE_CELL_LIMIT_S"),
             2,
-            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n",
+            "\nmeasure-raw: KESTRIKE_CELL_LIMIT_S is unset\n",
         ),
         (
             "a limit of the reserve alone",
@@ -992,6 +992,9 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         assert_eq!(run.status.code(), Some(code), "{row}: {}", stderr(&run));
         assert!(run.stdout.is_empty(), "{row}");
         assert!(stderr(&run).contains(reason), "{row}: {}", stderr(&run));
+        if code == 2 {
+            usage_fault(&stderr(&run), reason);
+        }
         assert!(!cell.started_fio(), "{row}: fio started");
         assert_eq!(listed(&cell), before, "{row}");
         if row == "a state directory that holds an entry" {
@@ -1000,10 +1003,47 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         }
     }
     let cell = Cell::new();
-    let run = cell.run(&["--help"]);
+    let run = cell.run(&["measure"]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-    assert!(stderr(&run).starts_with("measure-raw: the command takes no argument\nusage: "));
+    let fault = "\nmeasure-raw: the command takes no argument but -h or --help\n";
+    usage_fault(&stderr(&run), fault);
     assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+}
+
+/// Holds what a usage fault wrote on standard error to its form: the usage lines, the variables
+/// the command reads, and `fault` as the last line, with none of the rules that the text holds
+/// below its blank line. A text with the rules behind the fault, or ahead of it, is refused.
+fn usage_fault(said: &str, fault: &str) {
+    let opens = said.starts_with("usage: measure-raw\n       measure-raw -h | --help\n");
+    assert!(opens && said.ends_with(fault), "{said}");
+    let table =
+        said.contains("\n  KESTRIKE_CELL_RUN ") && said.contains("\n  KESTRIKE_CELL_TARGETS ");
+    assert!(table, "{said}");
+    let rules = said.contains("At its start the command") || said.contains("Exit 0 once");
+    assert!(!rules && said.lines().count() < 40, "{said}");
+}
+
+/// `-h` and `--help`, each as the one argument, exit 0 with the whole usage text on standard
+/// output and nothing on standard error, whatever the variables hold: the usage lines and the
+/// variables, a blank line, and the rules to their last sentence. The command makes no file in
+/// the state directory and starts no fio.
+#[test]
+fn help_as_the_one_argument_prints_the_whole_text_and_starts_nothing() {
+    for word in ["-h", "--help"] {
+        let mut cell = Cell::new();
+        cell.unset("KESTRIKE_CELL_RUN");
+        let run = cell.run(&[word]);
+        assert_eq!(run.status.code(), Some(0), "{word}: {}", stderr(&run));
+        assert!(run.stderr.is_empty(), "{word}: {}", stderr(&run));
+        let out = String::from_utf8(run.stdout).expect("the text is UTF-8");
+        let opens = "usage: measure-raw\n       measure-raw -h | --help\nOne raw-mode measure";
+        assert!(out.starts_with(opens), "{word}: {out}");
+        let rules = "The two numbers take leading zeros.\n\nAt its start the command clears";
+        assert!(out.contains(rules), "{word}: {out}");
+        let ends = "The command makes no cell-unstopped and no bind.lock.\n";
+        assert!(out.ends_with(ends), "{word}: {out}");
+        assert!(cell.state().is_empty() && !cell.started_fio(), "{word}");
+    }
 }
 
 #[test]

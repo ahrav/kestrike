@@ -31,6 +31,8 @@ pub(super) const PENDING: &str = ".pending";
 
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
        measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
+       measure-raw-pair -h | --help
+
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
@@ -164,7 +166,10 @@ entry among the causes, with standard output empty and no record created. Exit 2
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
 standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error:
 the record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
-another path.";
+another path.
+-h or --help as the one word prints this text on standard output and exits 0, or 3 where the write returns an
+error. A usage fault prints the usage lines above this text's blank line and, last, the fault on standard
+error, and none of the text below that line.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {
@@ -297,13 +302,25 @@ pub fn judged(
 /// `--record`, the record's path and text.
 pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
 
-/// Reads the arguments and the inputs for the target `os` and `arch` and derives what the run writes.
+/// The usage lines of [`USAGE`], which stand above its blank line: the words a refused command line is shown,
+/// with none of the rules below them.
+fn synopsis() -> &'static str {
+    USAGE.split_once("\n\n").map_or(USAGE, |(lines, _)| lines)
+}
+
+/// Reads the arguments and the inputs for the target `os` and `arch` and derives what the run writes. `-h` or
+/// `--help` as the one word gives [`USAGE`] as the run's text, ahead of the target's check.
 ///
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
 /// a workload whose open part holds more rows than a part may among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
+    if let [word] = args
+        && (word == "-h" || word == "--help")
+    {
+        return Ok((format!("{USAGE}\n"), Vec::new(), None));
+    }
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
@@ -369,7 +386,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
 /// created where the run names one, and the text goes through `out` last. A record that is not created ends
 /// the run at status 1, and one that is not written whole or not synced at status 3, each ahead of `out`, so
-/// standard output stays empty.
+/// standard output stays empty. A run that ends at status 2 writes the usage lines to `err` and its sentence
+/// behind them, as the last line.
 fn ran(
     decided: Result<Written, (u8, String)>,
     out: impl FnOnce(&str) -> io::Result<()>,
@@ -387,10 +405,10 @@ fn ran(
     let text = match written {
         Ok(text) => text,
         Err((status, reason)) => {
-            let _ = writeln!(err, "{NAME}: {reason}");
             if status == 2 {
-                let _ = writeln!(err, "{USAGE}");
+                let _ = writeln!(err, "{}", synopsis());
             }
+            let _ = writeln!(err, "{NAME}: {reason}");
             return status;
         }
     };

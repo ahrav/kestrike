@@ -49,8 +49,9 @@ const SETTLE: Duration = REAP;
 const POLL_MS: libc::c_int = 100;
 
 pub(super) const USAGE: &str = "usage: measure-raw
+       measure-raw -h | --help
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
-measure-judge fio over the receipt that run published. The command takes no argument and reads
+measure-judge fio over the receipt that run published. A measure takes no argument and reads
 these variables, each UTF-8:
   KESTRIKE_CELL_RUN       the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CLASS     baseline, noise, characterization or candidate
@@ -80,6 +81,7 @@ these variables, each UTF-8:
                           link, of at most 1 MiB, with the class candidate and no other. It
                           names one raw target of the workload's kind or more
 The two numbers take leading zeros.
+
 At its start the command clears the owner's three bits of its file mode creation mask and keeps
 the six others. Its steps inherit that mask, so the files fio-run makes at mode 0644 keep the
 owner's read and write bits, which fio's opens of them need, whatever mask the caller set. A
@@ -315,8 +317,11 @@ recorded and no process of the run alive. Exit 1 for a refusal, with standard ou
 and where the lines are not written whole inside the limit or a signal is recorded by the
 write's return: standard output may then hold none of the lines, part of them or all of them,
 and cell-record states exit 0. Exit 2 for a command line of another form or a variable that is
-unset or of another form, with this text, and on a target other than 64-bit Linux on x86-64 or
+unset or of another form, with the usage lines and the variables above this text's blank line
+and the fault as the last line, and on a target other than 64-bit Linux on x86-64 or
 aarch64, where the command is not built, with one line.
+-h or --help as the one argument prints this text on standard output, reads no variable and
+starts no step: exit 0, or 1 where the text is not written whole.
 The command makes no cell-unstopped and no bind.lock.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,7 +535,7 @@ fn at(name: &str) -> String {
 fn read(args: &[OsString]) -> Result<Inputs, String> {
     match args.is_empty() {
         true => Inputs::read(&|name| std::env::var_os(name)),
-        false => Err("the command takes no argument".to_owned()),
+        false => Err("the command takes no argument but -h or --help".to_owned()),
     }
 }
 
@@ -1162,11 +1167,28 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         said(format!("{NAME}: SIGXFSZ is not caught: {error}\n"), None);
         return 1;
     }
+    if let [word] = args
+        && (word == "-h" || word == "--help")
+    {
+        let out = io::stdout().as_fd().try_clone_to_owned();
+        let text = format!("{USAGE}\n");
+        let Err(error) = out.and_then(|out| File::from(out).write_all(text.as_bytes())) else {
+            return 0;
+        };
+        said(
+            format!("{NAME}: the usage is not written whole: {error}\n"),
+            None,
+        );
+        return 1;
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let inputs = match input::admit(os, arch, args, read) {
         Ok(inputs) => Arc::new(inputs),
         Err(reason) => {
-            said(format!("{NAME}: {reason}\n{USAGE}\n"), None);
+            // The lines of the text above its blank line name every variable the command reads, and
+            // the fault stands behind them, as the last line its reader is given.
+            let variables = USAGE.split_once("\n\n").map_or(USAGE, |(lines, _)| lines);
+            said(format!("{variables}\n{NAME}: {reason}\n"), None);
             return 2;
         }
     };

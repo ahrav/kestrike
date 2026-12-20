@@ -1531,12 +1531,22 @@ fn a_failed_record_write_whose_entry_is_unread_says_that_the_entry_may_stay() {
     assert_eq!(stands.expect("the created file stands"), "{\"form\"");
 }
 
-/// A command line outside the usage exits 2 with the usage, which names `--samples-sha256`
-/// with its value among the command's words, and prints no line. A value of
-/// `--samples-sha256` is outside it unless it is 64 lowercase hexadecimal digits: an empty
+/// The usage lines of the command, which its text holds above a blank line.
+const USAGE_LINES: &str = "\
+usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
+                           [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
+       measure-pair -h | --help
+";
+
+/// A command line outside the usage exits 2 and prints no line. Its one text for standard
+/// error is the usage lines, which name `--samples-sha256` with its value among the command's
+/// words, and then the fault as the last line, with none of the rules that stand below the
+/// usage lines: a text with the rules behind the fault, or ahead of it, is refused. A value of
+/// `--samples-sha256` is outside the usage unless it is 64 lowercase hexadecimal digits: an empty
 /// value, 63 digits, 65 digits, upper case, a letter past `f`, the digits behind `0x` or
 /// `sha256:`, ahead of a line feed or behind a blank, and bytes that are no UTF-8. A missing
-/// `--workload` or `--samples` is named ahead of such a value.
+/// `--workload` or `--samples` is named ahead of such a value. `-h` and `--help` beside
+/// another word are outside the usage as well.
 #[test]
 fn a_command_line_outside_the_usage_exits_2() {
     fn stated(value: &str) -> Vec<&str> {
@@ -1548,6 +1558,8 @@ fn a_command_line_outside_the_usage_exits_2() {
     for (words, reason) in [
         (&[][..], "the word is missing"),
         (&["judge"], "unknown word"),
+        (&["lines", "-h"], "unknown argument \"-h\""),
+        (&["--help", "lines"], "unknown word \"--help\""),
         (&["lines", "--samples", "s"], "--workload is missing"),
         (&["lines", "--workload", "w"], "--samples is missing"),
         (&["lines", "--class", "noise"], "unknown argument"),
@@ -1603,13 +1615,14 @@ fn a_command_line_outside_the_usage_exits_2() {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let ended = ended(&args);
         assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{words:?}");
-        assert!(ended.err[0].contains(reason), "{words:?}: {:?}", ended.err);
-        assert!(
-            ended.err[0].contains("usage: measure-pair lines"),
-            "{words:?}"
-        );
-        let named = ended.err[0].contains("[--samples-sha256 DIGEST]");
-        assert!(named, "{words:?}: {:?}", ended.err);
+        let [text] = &ended.err[..] else {
+            panic!("{words:?}: {:?}", ended.err);
+        };
+        let fault = text.strip_prefix(USAGE_LINES);
+        let fault = fault.unwrap_or_else(|| panic!("{words:?}: {text}"));
+        let named = fault.starts_with("measure-pair: ") && fault.contains(reason);
+        assert!(named, "{words:?}: {fault}");
+        assert_eq!(fault.lines().count(), 1, "{words:?}: {fault}");
     }
     let mut args: Vec<OsString> = stated("").into_iter().map(OsString::from).collect();
     args.pop();
@@ -1617,6 +1630,26 @@ fn a_command_line_outside_the_usage_exits_2() {
     let ended = ended(&args);
     assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{args:?}");
     assert!(ended.err[0].contains(outside), "{:?}", ended.err);
+}
+
+/// `-h` and `--help`, each as the one word, exit 0 with nothing for standard error and the
+/// whole text for standard output: the usage lines, a blank line, and the rules to their last
+/// sentence. A text on standard error, an exit of 2 and the usage lines alone are each refused.
+#[test]
+fn help_as_the_one_word_prints_the_whole_text_and_exits_0() {
+    for word in ["-h", "--help"] {
+        let ended = ended(&[OsString::from(word)]);
+        assert_eq!((ended.code, &ended.err[..]), (0, &[][..]), "{word}");
+        let rules = ended.out.strip_prefix(USAGE_LINES);
+        let rules = rules.and_then(|rules| rules.strip_prefix('\n'));
+        let rules = rules.unwrap_or_else(|| panic!("{word}: {}", ended.out));
+        assert!(
+            rules.starts_with("Prints the MEASURE lines of one"),
+            "{word}"
+        );
+        assert!(rules.contains("\nExit 0 once the lines are written whole."));
+        assert!(rules.ends_with("refusal the tool detects, as exit 1.\n"));
+    }
 }
 
 /// A samples file whose first line names neither form prints no line and exits 1, as an absent
