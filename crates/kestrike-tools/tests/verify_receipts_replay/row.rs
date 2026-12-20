@@ -498,7 +498,12 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
+/// It opens with the two arrays in which the lane's script holds what its two builds of
+/// library test targets leave out, the first on two lines.
 const LANE: &str = r#"
+library=(--exclude replay-guest
+  --exclude replay-step)
+tools_library=(--exclude replay-step)
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
@@ -673,6 +678,12 @@ exec "$git" "$@"
 /// identity of its package as the metadata states it: first that of a sibling package
 /// `replay-guest`, a program that fails every call, and then the package's own, so a rerun
 /// that took a test executable by its place, or by its target alone, ends with no verdict.
+/// A build with no words for Cargo's messages is one of the lane's selections of library
+/// tests: it adds its words as a line to the file `selections` of the build directory and
+/// builds nothing. The reproducer's build of a library's test then requires that file to
+/// hold the lane's two builds, in the lane's order, with the exclusions that the stand-in
+/// lane script states, and its build of another target requires no such file; a file in the
+/// receipts' directory says where either found otherwise.
 /// Under `twice-built` the build names the package's own test executable twice, and under
 /// `unnamed-package` the metadata states no identity of the package.
 /// Started in a scratch copy
@@ -805,6 +816,17 @@ case "$1" in
       exit 101
     fi
     mkdir -p "$CARGO_TARGET_DIR/debug/deps"
+    case " $* " in
+      *" --message-format=json "*)
+        wanted='test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step
+test --locked --workspace --no-run --lib --exclude replay-step'
+        case " $* " in *" --lib "*) ;; *) wanted= ;; esac
+        [ "$(cat "$CARGO_TARGET_DIR/selections" 2> /dev/null)" = "$wanted" ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-built-a-test-behind-other-builds-than-the-lane-s-selections" ;;
+      *)
+        printf '%s\n' "$*" >> "$CARGO_TARGET_DIR/selections"
+        exit 0 ;;
+    esac
     kind=lib built=replay
     case "${ROW_STANDIN-}: $* " in
       library-renamed:*" --lib "*) built=replay_core ;;
@@ -2684,7 +2706,11 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant that does not build",
         shows: "the mutant: a build failure is a tool failure, not an incomplete run; exit 2",
         mutant: [OLD, "fetch_add(7, Ordering::Relaxed)"],
-        said: "the reproducer gave no verdict on unit::one: exit ", ..UNJUDGED },
+        said: "the build of the lane's selection library of library tests gave no test executables: exit 101", ..UNJUDGED },
+    Case { name: "a mutant of a library's test at a commit whose lane script states no selection of library tests",
+        shows: "the mutant's build is the lane's: a rerun of a library's test that builds every member's library tests in one call of Cargo, where the lane builds them by two selections so that its two largest compilers never run in one build: the judged commit's script holds its first array under another name, so the command reads no selection and runs no build; exit 2 and no receipt",
+        committed: &[("scripts/rust-lane.sh", "\nlibrary=(", "\nlibraries=(")],
+        said: "scripts/rust-lane.sh of the judged commit states no array library of --exclude and a member's name", ..UNJUDGED },
     Case { name: "a cancelled lane run under --mutant",
         shows: "a live exit 3 passes through under --mutant, and no mutant is run; the rejection is the row's own check's: a mutant receipt from an unapplied line, so the run leaves none",
         evidence: CANCELLED, mutated: true, exit: 3, said: "unit-one: workspace timeout: ", leaves: "", ..GOOD },

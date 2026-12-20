@@ -62,6 +62,7 @@ use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, absolute, refusal};
 use super::starts::STARTUP_FILES;
+use super::unheld::LANE_SCRIPT;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Text, Value};
 use crate::plants::LOCKFILE_PATH;
@@ -125,6 +126,21 @@ const RUN_ID: &str = "row";
 /// features that the members of a selection ask of it, so the build of one package can leave
 /// out code that a sibling turns on in the lane's run.
 const SELECTION: &str = "--workspace";
+/// The arrays of the lane's script that hold what the lane leaves out of its two builds of
+/// library test targets, in the lane's order: the first build holds the kernel library's test
+/// target, and the second, which finds that one built, the tools library's.
+const LIBRARY_SELECTIONS: [&str; 2] = ["library", "tools_library"];
+/// The words by which the lane's script builds a selection of library test targets, ahead of
+/// the selection's exclusions, with the Cargo of the caller's search path in the place of
+/// the lane's.
+const LIBRARY_BUILD: [&str; 6] = [
+    "cargo",
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-run",
+    "--lib",
+];
 /// The variable that each rerun's environment holds as `1`: under it a case of the product's
 /// tests whose body cannot run on the host, a mount that the host refuses say, fails where
 /// it passes without it, as in the lane's own rerun of its mount cases. A rerun that passes
@@ -1256,6 +1272,94 @@ fn step(
     })
 }
 
+/// `excluded` is the words of the array `name` of `script`, the text of the lane's script at
+/// the judged commit: the members that the lane leaves out of one of its builds of library
+/// test targets, each behind `--exclude`. The array opens a line of the script, behind the
+/// line's spaces, and ends at the next `)`.
+///
+/// # Errors
+///
+/// The script holds no such array, or its words are not pairs of `--exclude` and a member's
+/// name: the build of a selection that the lane does not state would leave the two largest
+/// compilers in one build.
+fn excluded<'a>(script: &'a str, name: &str) -> Result<Vec<&'a str>, Fault> {
+    let opening = format!("{name}=(");
+    let stated = script.match_indices(&opening).find_map(|(at, _)| {
+        let line = script[..at].rsplit('\n').next().unwrap_or_default();
+        let (words, _) = script[at + opening.len()..].split_once(')')?;
+        line.trim().is_empty().then_some(words)
+    });
+    let words: Vec<&str> = stated.into_iter().flat_map(str::split_whitespace).collect();
+    let member = |word: &str| {
+        !word.starts_with('-')
+            && word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    };
+    let paired = |pair: &[&str]| matches!(pair, ["--exclude", name] if member(name));
+    if stated.is_none() || !words.chunks(2).all(paired) {
+        return Err(refusal(format!(
+            "{LANE_SCRIPT} of the judged commit states no array {name} of --exclude and a member's name, the lane's selection of library tests"
+        )));
+    }
+    Ok(words)
+}
+
+/// `selections` builds the workspace's library test targets in the copy as the lane's script
+/// builds them: by the lane's two selections, [`LIBRARY_SELECTIONS`], in the lane's order,
+/// each as the words [`LIBRARY_BUILD`] and the selection's exclusions, which [`excluded`]
+/// reads of the judged commit's script. The first holds the kernel library's test target and
+/// leaves the tools library's out; the second finds the first's targets built. The
+/// reproducer's own build of a library's test, one Cargo call over every member, then
+/// compiles what both selections leave out and never the two largest compilers of the
+/// workspace together, which pass a build runner's memory. The reproducer's call is the
+/// build that a rerun's verdict rests on, and it is as it was. It returns the verdict of a
+/// build that a signal stopped.
+///
+/// # Errors
+///
+/// The judged commit holds no lane script of UTF-8 text; the refusal of [`excluded`]; the
+/// entry at the home's name is no directory of the caller's alone; a build does not start or
+/// ends other than at exit 0, as under a mutant that does not build.
+fn selections(
+    run: &Run<'_>,
+    copy: &Scratch<'_>,
+    environ: &Environ,
+) -> Result<Option<Verdict>, Fault> {
+    let unstated = || {
+        refusal(format!(
+            "{LANE_SCRIPT} is no UTF-8 file of the judged commit"
+        ))
+    };
+    let script = run.side.file(LANE_SCRIPT)?.ok_or_else(unstated)?;
+    let script = String::from_utf8(script).map_err(|_| unstated())?;
+    for name in LIBRARY_SELECTIONS {
+        let words = excluded(&script, name)?;
+        let argv: Vec<&OsStr> = LIBRARY_BUILD.iter().chain(&words).map(OsStr::new).collect();
+        copy.made("home")?;
+        match child(copy, &format!("build-{name}"), &argv, environ)? {
+            Ended::Exit(0) => {}
+            Ended::Exit(status) => {
+                return Err(refusal(format!(
+                    "the build of the lane's selection {name} of library tests gave no test executables: exit {status}"
+                )));
+            }
+            Ended::Signal(signal) => {
+                let reason =
+                    format!("signal {signal} stopped the build of the lane's selection {name}");
+                let incomplete = Outcome::Incomplete;
+                return Ok(Some(Verdict::ended(
+                    run.judge,
+                    incomplete,
+                    "interrupted",
+                    &reason,
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
@@ -1273,13 +1377,17 @@ fn step(
 /// test of an earlier rerun can leave a link or another entry at the name, below which a
 /// later test would write outside the copy. Each rerun holds [`REQUIRE_BODY`], so a case
 /// whose body does not run on the host fails, with no text of the row's, and leaves no
-/// verdict.
+/// verdict. Ahead of the first rerun of a selection that holds a library's test, the
+/// workspace's library test targets are built by the lane's two selections, by
+/// [`selections`], and the copy is held to the judged commit and the mutant's line behind
+/// them.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, ahead
 /// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
+/// refusals of [`selections`]; the
 /// entry at the home's name is no directory of the caller's alone ahead of a rerun; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
@@ -1302,6 +1410,13 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     alone()?;
     let mut environ = children(run.environ, &workflow(run)?, copy)?;
     environ::set(&mut environ, REQUIRE_BODY, "1".into());
+    if tests.iter().any(|rerun| rerun.target == LIBRARY) {
+        let stopped = selections(run, copy, &environ)?;
+        alone()?;
+        if let Some(verdict) = stopped {
+            return Ok(verdict);
+        }
+    }
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         copy.made("home")?;

@@ -242,7 +242,13 @@ block device.
   `cargo test --locked --workspace` does, so its test executable holds each
   package with the features that the workspace's members ask of it, and it
   runs the test executable of the test's own package and target: a build
-  that names no one such executable is exit 2. A rerun holds
+  that names no one such executable is exit 2. Ahead of the reruns of a
+  selection that holds a library's test it builds the workspace's library
+  tests as the lane does, by the two selections that the judged commit's
+  `scripts/rust-lane.sh` states in its arrays `library` and
+  `tools_library`, so that the two largest compilers of the workspace never
+  run in one build; a commit whose script states no such array, and a
+  build that fails, are exit 2. A rerun holds
   `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
   the host fails, so such a case gives no verdict. The head, the
   evidence and each scratch copy name one commit, the checkout holds no

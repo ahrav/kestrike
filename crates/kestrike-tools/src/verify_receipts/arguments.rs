@@ -74,7 +74,11 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     a test's other writes are not bounded. A rerun builds its target over the workspace's\n\
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
-    package and target; a build that names no one such executable is exit 2. A rerun holds\n\
+    package and target; a build that names no one such executable is exit 2. Ahead of the\n\
+    reruns of a selection that holds a library's test, row builds the workspace's library tests\n\
+    by the lane's two selections, the arrays library and tools_library of HEAD's\n\
+    scripts/rust-lane.sh, so that the workspace's two largest compilers never run in one build;\n\
+    a script that states no such array, and a build that fails, are exit 2. A rerun holds\n\
     KESTRIKE_REQUIRE_BODY=1, under which a case whose body cannot run on the host fails, so such a\n\
     case gives no verdict. Exit 0 is credited, or a surviving mutant, 1 a mismatch, or a mutant\n\
     the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
