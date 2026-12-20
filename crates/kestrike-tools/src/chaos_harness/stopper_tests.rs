@@ -280,8 +280,14 @@ fn under_an_ignored_sigchld_the_stop_kills_the_group_reads_exit_0_and_keeps_the_
     assert_eq!(quick.run(&mut stopper, "listing"), Ok(Some(0)));
 }
 
+/// The command's fork counts against the run's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group() {
+    let name = "the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let bench = Bench::new(SLEEPER);
     let interrupt = Interrupt::new();
     let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(400));
@@ -317,8 +323,14 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
     );
 }
 
+/// Each command's fork counts against the run's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
+    let name = "the_deadline_bounds_the_commands_together_from_the_first_ones_start";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let body = r#"case "$1" in listing) /usr/bin/sleep 0.7;; *) exec /usr/bin/sleep 600;; esac"#;
     let bench = Bench::new(body);
     let interrupt = Interrupt::new();
@@ -373,8 +385,14 @@ fn a_deadline_that_passes_ahead_of_a_start_starts_no_command() {
     assert_eq!(bench.file("ran"), "ran\n", "one command ran");
 }
 
+/// The command's fork counts against the run's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_wait() {
+    let name = "each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_wait";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let bench = Bench::new(SLEEPER);
     let interrupt = Interrupt::new();
     let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
@@ -419,8 +437,14 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
     );
 }
 
+/// The command's fork counts against the run's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired() {
+    let name = "a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let bench = Bench::new(SLEEPER);
     let interrupt = Interrupt::new();
     let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));

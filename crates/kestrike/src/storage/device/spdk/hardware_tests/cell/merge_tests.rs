@@ -26,7 +26,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::sha256_of;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, IO_UNIT, MAX_READ_AHEAD};
 
 const MERGED: &str = include_str!("fixtures/merged.jsonl");
@@ -93,6 +93,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         samples: Samples::bounded(0),
         opens: Vec::new(),
         drained: Vec::new(),
+        busy: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -1201,7 +1202,7 @@ fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_dig
 
 #[test]
 fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_command() {
-    let entry = "fn merge() {\n    super::said::entered();\n    let ready = \
+    let entry = "fn merge() {\n    run();\n}\n\npub(crate) fn run() -> ! {\n    super::said::entered();\n    let ready = \
                  super::tools::limits_as_errors().and_then(|()| \
                  writable(libc::STDOUT_FILENO));\n    if let Err(why) = ready {\n        \
                  std::process::exit(usage(&why));\n    }\n    std::process::exit(command(";
@@ -1436,6 +1437,32 @@ fn a_run_directory_given_through_a_link_under_another_spelling_is_a_usage_refusa
     let units = [pair.units[0].path(), pair.units[1].path()];
     let (exit, record) = merging(Path::new(&given), &units, None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+}
+
+/// A unit's samples file whose get ended `mismatched` is read with that row among its phase's rows and outside its hit bytes, as the same get written `error` is. A fill that reads `mismatched` is no row of the form.
+#[test]
+fn a_get_that_ended_mismatched_is_a_row_of_a_unit_s_samples_and_a_fill_that_did_is_none() {
+    let golden = parts(SAMPLES, &header()).unwrap();
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(SAMPLES.matches(hit).count(), 1);
+    let written = |word: &str| SAMPLES.replacen(hit, &hit.replace("\"hit\"", word), 1);
+    let figures = |parts: &[Part]| -> Vec<(u64, u64, u64)> {
+        let figures = parts.iter();
+        figures
+            .map(|part| (part.rows, part.hit_bytes, part.fill_bytes))
+            .collect()
+    };
+    let mut less = figures(&golden);
+    less[1].1 -= 1_048_576;
+    for word in ["\"mismatched\"", "\"error\""] {
+        let read = parts(&written(word), &header()).unwrap();
+        assert_eq!(figures(&read), less, "{word}");
+    }
+    let fill = "[6333333,6333627,6334517,\"fill\",8,1048576,\"acked\"]\n";
+    assert_eq!(SAMPLES.matches(fill).count(), 1);
+    let filled = SAMPLES.replacen(fill, &fill.replace("\"acked\"", "\"mismatched\""), 1);
+    let unread = "the samples file holds no whole steady in its place".to_owned();
+    assert_eq!(parts(&filled, &header()).map(drop), Err(unread));
 }
 
 #[test]

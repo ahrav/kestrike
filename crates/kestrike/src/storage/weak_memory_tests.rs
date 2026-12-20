@@ -1,6 +1,8 @@
 //! Weak-memory kernels that drive the production sequence bracket, the
 //! publication anchor, the parked-credit steps and the journal's attachment
-//! words (`JournalWords::attachment`) on real threads. They are
+//! words (`JournalWords::attachment`, `JournalWords::claim` with its
+//! `Publication::publish` against `JournalWords::admits`, and two claims
+//! against each other) on real threads. They are
 //! sized for a Miri many-seed sweep, and the ordinary suite runs them too.
 //!
 //! Each kernel races one bounded attempt per participant on shared atomics.
@@ -176,4 +178,98 @@ fn miri_weak_memory_attachment_verdict_carries_the_pair() {
         }
     });
     assert_eq!(words.attachment(), Some((BlockWrite::Sealed, Some(pair))));
+}
+
+/// The attach's publication stores the bound layout ahead of the verdict, so a reader that observes the verdict
+/// admits the bound layout: it reads every word of it. The writer runs the production publication, the claim of
+/// `JournalWords::claim` and its `Publication::publish`, and the reader loads the verdict and then asks for the
+/// layout.
+#[test]
+fn miri_weak_memory_attach_verdict_carries_the_bound_layout() {
+    use crate::failover::records::Layout;
+    let words = JournalWords::default();
+    let pair = (Shard::new(7).expect("a nonzero shard"), SESSION);
+    let bound = Layout {
+        units: 40,
+        slots: 3,
+        slot_units: 4,
+        entries: 123,
+    };
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            let publication = words.claim().expect("the words' first claim");
+            publication.publish(pair, Some(bound), BlockWrite::Sealed);
+        });
+        start.wait();
+        if words.block_write().is_some() {
+            assert!(
+                words.admits(&bound, bound.units),
+                "a verdict read ahead of the layout stored before it"
+            );
+        }
+    });
+    assert!(words.admits(&bound, bound.units));
+    assert_eq!(words.attachment(), Some((BlockWrite::Sealed, Some(pair))));
+}
+
+/// Two attaches race for the words' one publication, each with its own pair, layout and verdict. One claim wins.
+/// A reader that observes a verdict reads the pair and the layout of the publication that stored that verdict, and
+/// none of the other's: the refused claim stores no word.
+#[test]
+fn miri_weak_memory_one_of_two_racing_publications_binds_every_word() {
+    use crate::failover::records::Layout;
+    let words = JournalWords::default();
+    let shard = Shard::new(7).expect("a nonzero shard");
+    let layouts = [(4, 123), (2, 41)].map(|(slot_units, entries)| Layout {
+        units: 40,
+        slots: 3,
+        slot_units,
+        entries,
+    });
+    let bound = [BlockWrite::Atomic, BlockWrite::Sealed];
+    let pairs = [(shard, SESSION), (shard, SESSION + 1)];
+    // What a reader behind a verdict must read: the pair and the layout of the publication that stored it.
+    let whole = |words: &JournalWords| {
+        let (write, pair) = words.attachment()?;
+        let by = usize::from(write == bound[1]);
+        assert_eq!(pair, Some(pairs[by]), "a pair of another publication");
+        let admits = layouts.map(|layout| words.admits(&layout, layout.units));
+        assert_eq!(
+            admits,
+            [by == 0, by == 1],
+            "a layout of another publication"
+        );
+        Some(by)
+    };
+    let start = Barrier::new(3);
+    let won = thread::scope(|scope| {
+        let publishers = [0, 1].map(|by| {
+            let (words, start) = (&words, &start);
+            scope.spawn(move || {
+                start.wait();
+                let claimed = words.claim();
+                let won = claimed.is_some();
+                if let Some(publication) = claimed {
+                    publication.publish(pairs[by], Some(layouts[by]), bound[by]);
+                }
+                won
+            })
+        });
+        start.wait();
+        whole(&words);
+        publishers.map(|publisher| publisher.join().expect("a publisher's thread"))
+    });
+    assert_eq!(
+        won.iter().filter(|won| **won).count(),
+        1,
+        "one claim wins: {won:?}"
+    );
+    let by = usize::from(won[1]);
+    assert_eq!(
+        whole(&words),
+        Some(by),
+        "the words hold the winner's verdict"
+    );
 }

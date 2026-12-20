@@ -357,7 +357,7 @@ fn a_state_directory_with_no_host_key_ends_with_status_1_and_gives_the_owner_loc
     );
     let (files, state, config) = lab_host("run-unprovisioned", None);
     key_file(&files);
-    let (host, trees) = identity_host(Some((INSTANCE, BOOT)), None);
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
     let run = ran(&line(&config), &host, &Reader(Some(ZONE)));
     std::fs::remove_dir_all(trees).expect("the trees' removal");
     assert_eq!(run.status, 1, "{}{}", run.direct, run.lines);

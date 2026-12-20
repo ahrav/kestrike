@@ -1,7 +1,7 @@
 use super::{Line, MEASURES, Refusal, Unit, Verdict, acknowledged, judge, judge_within};
 use crate::heap::asked;
 use crate::measure::bounds::COUNT_MAX;
-use crate::measure::samples::{PhaseName, Samples};
+use crate::measure::samples::{PHASES, PhaseName, Samples};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 
@@ -302,6 +302,421 @@ fn made_with_refill_keys(keys: &[u64]) -> Made {
         .map(|&key| row(12_000_100, 12_100_000 + key, "fill", key, LARGE, "acked"))
         .collect();
     made
+}
+
+/// `made_with_refill_keys(first)` with one more acknowledged fill of each key of `second` on a
+/// later clock that starts behind the last fill of `first`, so a key of both lists holds two
+/// rows that differ in every time and do not overlap.
+fn made_with_refills_of_two_units(first: &[u64], second: &[u64]) -> Made {
+    let mut made = made_with_refill_keys(first);
+    let later = |&key: &u64| row(12_150_000, 12_200_000 + key, "fill", key, LARGE, "acked");
+    made.rows(4).extend(second.iter().map(later));
+    made
+}
+
+/// Two units whose acknowledged refill keys are disjoint and together are the made workload's 8
+/// keys, with each unit's 8 load fills in the load phase, as a merge of the two units' files
+/// holds them.
+fn made_with_disjoint_units() -> Made {
+    let mut made = made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
+    let load = made.rows(0).clone();
+    made.rows(0).extend(load);
+    made
+}
+
+/// The rendered lines of `verdict` other than its `refill-time` line.
+fn other_lines(verdict: &Verdict) -> Vec<String> {
+    let mut lines = rendered(verdict);
+    lines.retain(|line| !line.contains(".refill-time\""));
+    lines
+}
+
+/// The notes of `verdict` that do not open `refill-time:`.
+fn other_notes(verdict: &Verdict) -> Vec<String> {
+    let mut notes = verdict.notes().to_vec();
+    notes.retain(|note| !note.starts_with("refill-time:"));
+    notes
+}
+
+/// The rendered `refill-time` lines of `verdict` and its notes that open `refill-time:`.
+fn refill_time(verdict: &Verdict) -> (Vec<String>, Vec<String>) {
+    let mut lines = rendered(verdict);
+    lines.retain(|line| line.contains(".refill-time\""));
+    let mut notes = verdict.notes().to_vec();
+    notes.retain(|note| note.starts_with("refill-time:"));
+    (lines, notes)
+}
+
+/// The `refill-time` line of the made workload at `seconds`.
+fn refill_line(seconds: &str) -> String {
+    format!(
+        r#"MEASURE {{"target": "made.refill-time", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+    )
+}
+
+/// The note of a refill phase whose acknowledged fills hold 7 of the made workload's 8 keys.
+const SHORT_OF_A_KEY: &str =
+    "refill-time: the acknowledged fills hold 7 of 8 keys below population_objects";
+
+/// The note of a refill phase whose acknowledged fills hold none of the made workload's 8 keys.
+const NO_KEY: &str =
+    "refill-time: the acknowledged fills hold 0 of 8 keys below population_objects";
+
+/// The note of a refill phase whose acknowledged fills hold each of the made workload's 8 keys,
+/// `repeated` of them more than once.
+fn several(repeated: u64) -> String {
+    format!(
+        "refill-time: phase refill holds more than one acknowledged fill for {repeated} of 8 keys \
+         below population_objects; a refill time is one unit's, and one unit's refill \
+         acknowledges no key twice"
+    )
+}
+
+/// The note of a load phase that holds `loaded` acknowledged fills of the made workload's 8 keys.
+fn pooled_load(loaded: u64) -> String {
+    format!(
+        "refill-time: phase load holds {loaded} acknowledged fills of the 8 keys below \
+         population_objects; a refill time is one unit's, and one unit's load acknowledges no \
+         key twice"
+    )
+}
+
+#[test]
+fn a_refill_of_two_units_each_short_of_another_key_prints_no_refill_line_and_one_note() {
+    let units = [[0, 1, 2, 3, 4, 6, 7], [0, 1, 2, 3, 4, 5, 7]];
+    for unit in units {
+        let alone = made_with_refill_keys(&unit).verdict().expect("judged");
+        let short = SHORT_OF_A_KEY.to_owned();
+        assert_eq!(refill_time(&alone), (vec![], vec![short]));
+    }
+    let pooled = made_with_refill_keys(&units.concat());
+    let verdict = pooled.verdict().expect("judged");
+    assert_eq!(refill_time(&verdict), (vec![], vec![several(6)]));
+}
+
+#[test]
+fn refill_time_ends_at_the_last_acknowledged_fill_of_a_key_below_the_population() {
+    let line = refill_line("0.106960");
+    let mut made = made();
+    let before = made.verdict().expect("judged");
+    assert_eq!(refill_time(&before), (vec![line.clone()], vec![]));
+    made.rows(4)
+        .push(row(12_000_100, 12_900_000, "fill", 8, LARGE, "acked"));
+    let after = made.verdict().expect("judged");
+    assert_eq!(refill_time(&after), (vec![line], vec![]));
+}
+
+#[test]
+fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledged_exactly_once() {
+    let mut greatest_first = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
+    let first = row(12_000_100, 12_050_000, "fill", 7, LARGE, "acked");
+    greatest_first.rows(4).push(first);
+    // A merged file whose load phase was cut out, or holds one fill of each key between its
+    // units, shows no more load fills than one unit's: its disjoint units read as one unit.
+    let disjoint = || made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
+    let mut cut_out = disjoint();
+    cut_out.rows(0).clear();
+    // Each unit's load was cut behind its fourth key: the load phase holds two acknowledged fills
+    // of each of keys 0 to 3, which are the population's 8 fills and no more.
+    let mut short_loads = disjoint();
+    short_loads.rows(0).truncate(4);
+    let half = short_loads.rows(0).clone();
+    short_loads.rows(0).extend(half);
+    let mut another_size = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let small = row(12_150_000, 12_200_003, "fill", 3, 4096, "acked");
+    another_size.rows(4).push(small);
+    let cases = [
+        (
+            "one complete unit whose greatest key ends first",
+            greatest_first,
+            (vec![refill_line("0.099966")], vec![]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, each unit's load fills in the file",
+            made_with_disjoint_units(),
+            (vec![], vec![pooled_load(16)]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, the load phase cut out of the file",
+            cut_out,
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, one load fill of each key in the file",
+            disjoint(),
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, each unit's load cut behind key 3",
+            short_loads,
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
+            "two complete units",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
+            (vec![], vec![several(8)]),
+        ),
+        (
+            "one key twice, the second fill at other times",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6, 7], &[3]),
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "one key twice, the second fill of another byte count",
+            another_size,
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "one key three times, two of the fills at the same times",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 3, 4, 5, 6, 7], &[3]),
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "a key outside the population twice, once ahead of every key below it",
+            made_with_refill_keys(&[8, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            (vec![refill_line("0.099967")], vec![]),
+        ),
+        (
+            "a missing key beside a key twice",
+            made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 6]),
+            (vec![], vec![SHORT_OF_A_KEY.to_owned()]),
+        ),
+        (
+            "two units short of the same key",
+            made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6], &[0, 1, 2, 3, 4, 5, 6]),
+            (vec![], vec![SHORT_OF_A_KEY.to_owned()]),
+        ),
+        (
+            "no key below the population",
+            made_with_refill_keys(&[8]),
+            (vec![], vec![NO_KEY.to_owned()]),
+        ),
+    ];
+    let one_unit = made().rows(4).clone();
+    // Each row that expects a note holds the made run's four other phases and no refill row that
+    // was refused or failed, so its other notes are those of one complete unit of such rows.
+    let complete = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let phase_notes = other_notes(&complete.verdict().expect("judged"));
+    assert_eq!(phase_notes.len(), 5);
+    for (name, mut made, expected) in cases {
+        let verdict = made.verdict().expect("judged");
+        assert_eq!(refill_time(&verdict), expected, "{name}");
+        // A note in the place of the `refill-time` line leaves the nine other lines as the four
+        // other phases give them: the lines of the same file with the made run's refill rows.
+        // It leaves the five phases' notes as well.
+        if expected.0.is_empty() {
+            assert_eq!(other_notes(&verdict), phase_notes, "{name}");
+            *made.rows(4) = one_unit.clone();
+            let others = other_lines(&made.verdict().expect("judged"));
+            assert_eq!(others.len(), 9, "{name}");
+            assert_eq!(other_lines(&verdict), others, "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_row_limit_of_refill_time_counts_an_acknowledged_fill_of_a_key_outside_the_population() {
+    let mut made = made();
+    for phase in 0..4 {
+        made.rows(phase).clear();
+    }
+    made.rows(4)
+        .push(row(12_000_100, 12_050_000, "fill", 8, LARGE, "acked"));
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(made.within(8), Err(Refusal::Rows { measure, count }));
+}
+
+#[test]
+fn the_row_limit_of_refill_time_refuses_ahead_of_the_note_of_a_key_acknowledged_twice() {
+    let mut made = made_with_refill_keys(&[0, 0, 1, 2, 3, 4, 5, 6, 7]);
+    for phase in 0..4 {
+        made.rows(phase).clear();
+    }
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(made.within(8), Err(Refusal::Rows { measure, count }));
+    let admitted = made.within(9).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
+}
+
+/// The note of a refill of the made workload's keys that takes `seconds`, the cap of `cap_s`
+/// seconds or longer.
+fn capped(seconds: &str, cap_s: u64) -> String {
+    format!(
+        "refill-time: the last acknowledged fill of a key below population_objects ends \
+         {seconds} s behind command_us, at or above refill_cap_s of {cap_s} s; a refill that \
+         takes the cap or longer prints no line"
+    )
+}
+
+#[test]
+fn a_refill_that_takes_refill_cap_s_or_longer_prints_no_refill_line_and_one_note() {
+    let cap_us = 12_000_040 + 60_000_000;
+    let judged = |end: u64| {
+        let mut made = made_with_refill_keys(&[0, 1, 2, 4, 5, 6, 7]);
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        // The fill that decides is of a key between the others and stands among their rows. An
+        // acknowledged fill of a key outside the population and two fills of population keys
+        // that were not acknowledged end later and move nothing.
+        let deciding = row(12_000_100, end, "fill", 3, LARGE, "acked");
+        made.rows(4).insert(3, deciding);
+        made.rows(4).extend([
+            row(12_000_100, cap_us + 5, "fill", 8, LARGE, "acked"),
+            row(12_000_100, cap_us + 6, "fill", 5, LARGE, "refused"),
+            row(12_000_100, cap_us + 7, "fill", 6, LARGE, "error"),
+        ]);
+        made.verdict().expect("judged")
+    };
+    let found = [judged(cap_us - 1), judged(cap_us), judged(cap_us + 1)];
+    let expected = [
+        (vec![refill_line("59.999999")], vec![]),
+        (vec![], vec![capped("60.000000", 60)]),
+        (vec![], vec![capped("60.000001", 60)]),
+    ];
+    assert_eq!(found.each_ref().map(refill_time), expected);
+    let others = found.each_ref().map(other_lines);
+    assert_eq!(others[0].len(), 9);
+    assert_eq!(others[1], others[0]);
+    assert_eq!(others[2], others[0]);
+    // The cap's note stands beside the five phases' notes, which the three files share.
+    let notes = found.each_ref().map(other_notes);
+    assert_eq!(notes[0].len(), 5);
+    assert_eq!(notes[1], notes[0]);
+    assert_eq!(notes[2], notes[0]);
+}
+
+#[test]
+fn the_cap_of_refill_time_follows_the_refill_cap_s_of_the_workload() {
+    let cap = (r#""refill_cap_s": 60"#, r#""refill_cap_s": 7200"#);
+    let (long, mut made) = rewritten(&[cap]);
+    made.phases[4].2 = r#"{"phase":"refill","end_us":8000000000}"#.to_owned();
+    let mut judged = |time_us: u64| {
+        let keys = (0..7).map(|key| row(12_000_100, 12_100_000 + key, "fill", key, LARGE, "acked"));
+        *made.rows(4) = keys.collect();
+        let last = row(12_000_100, 12_000_040 + time_us, "fill", 7, LARGE, "acked");
+        made.rows(4).push(last);
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        refill_time(&judge(&long, &samples).expect("judged"))
+    };
+    let found = [
+        judged(60_000_000),
+        judged(7_199_999_999),
+        judged(7_200_000_000),
+    ];
+    let expected = [
+        (vec![refill_line("60.000000")], vec![]),
+        (vec![refill_line("7199.999999")], vec![]),
+        (vec![], vec![capped("7200.000000", 7200)]),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_refill_past_refill_cap_s_keeps_the_row_limit_and_the_notes_of_a_missing_and_a_repeated_key() {
+    let past_the_cap = 12_000_040 + 60_000_001;
+    let late = |keys: &[u64], key: u64| {
+        let mut made = made_with_refill_keys(keys);
+        for phase in 0..4 {
+            made.rows(phase).clear();
+        }
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        let last = row(12_000_100, past_the_cap, "fill", key, LARGE, "acked");
+        made.rows(4).push(last);
+        made
+    };
+    let short = late(&[0, 1, 2, 3, 4, 5], 6).verdict().expect("judged");
+    let missing = SHORT_OF_A_KEY.to_owned();
+    assert_eq!(refill_time(&short), (vec![], vec![missing]));
+    let twice = late(&[0, 1, 2, 3, 4, 5, 6, 7], 3);
+    let admitted = twice.within(9).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(twice.within(8), Err(Refusal::Rows { measure, count }));
+}
+
+#[test]
+fn a_load_that_acknowledges_more_population_fills_than_keys_prints_no_refill_line_and_one_note() {
+    let judged = |key: u64| {
+        let mut made = made();
+        // A ninth acknowledged fill stands among the load's rows. Two fills of population keys
+        // that were not acknowledged end later and count for nothing.
+        let ninth = row(1_000_000, 1_950_000, "fill", key, LARGE, "acked");
+        made.rows(0).insert(3, ninth);
+        made.rows(0).extend([
+            row(1_000_000, 1_960_000, "fill", 5, LARGE, "refused"),
+            row(1_000_000, 1_970_000, "fill", 6, LARGE, "error"),
+        ]);
+        made.verdict().expect("judged")
+    };
+    // The three files differ in the key of the ninth fill alone. A key outside the population
+    // leaves the load at the population's 8 fills; the greatest key below it and the least make
+    // it 9.
+    let found = [judged(8), judged(7), judged(0)];
+    let expected = [
+        (vec![refill_line("0.106960")], vec![]),
+        (vec![], vec![pooled_load(9)]),
+        (vec![], vec![pooled_load(9)]),
+    ];
+    assert_eq!(found.each_ref().map(refill_time), expected);
+    let others = found.each_ref().map(other_lines);
+    assert_eq!(others[0].len(), 9);
+    assert_eq!(others[1], others[0]);
+    assert_eq!(others[2], others[0]);
+    // The load's note stands beside the five phases' notes, which the three files share.
+    let notes = found.each_ref().map(other_notes);
+    assert_eq!(notes[0].len(), 5);
+    assert_eq!(notes[1], notes[0]);
+    assert_eq!(notes[2], notes[0]);
+}
+
+#[test]
+fn a_targets_file_that_names_refill_time_gets_no_value_from_disjoint_units_and_a_pooled_load() {
+    let named = r#"{"kind":"made","targets":[{"id":"made.refill-time"}]}"#;
+    let targets = Targets::read(named.as_bytes(), "made").expect("the targets read");
+    let selected = |made: Made| {
+        let verdict = made.verdict().expect("judged");
+        verdict.select(&targets).expect("kinds match")
+    };
+    // The made run gives the target its value: the one line the targets file names.
+    assert_eq!(rendered(&selected(made())), [refill_line("0.106960")]);
+    let pooled = selected(made_with_disjoint_units());
+    assert_eq!(rendered(&pooled), Vec::<String>::new());
+    assert_eq!(refill_time(&pooled), (vec![], vec![pooled_load(16)]));
+    assert!(!noted(&pooled, "\"made.refill-time\": left out"));
+}
+
+#[test]
+fn a_pooled_load_gives_its_note_behind_the_row_limit_and_the_key_notes_and_ahead_of_the_cap() {
+    let past_the_cap = 12_000_040 + 60_000_001;
+    // A load of 9 acknowledged fills of the 8 keys, and a refill of `keys` whose last
+    // acknowledged fill, of `key`, ends past the cap.
+    let pooled = |keys: &[u64], key: u64| {
+        let mut made = made_with_refill_keys(keys);
+        for phase in 1..4 {
+            made.rows(phase).clear();
+        }
+        let ninth = row(1_000_000, 1_950_000, "fill", 0, LARGE, "acked");
+        made.rows(0).push(ninth);
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        let last = row(12_000_100, past_the_cap, "fill", key, LARGE, "acked");
+        made.rows(4).push(last);
+        made
+    };
+    let short = pooled(&[0, 1, 2, 3, 4, 5], 6).verdict().expect("judged");
+    let missing = SHORT_OF_A_KEY.to_owned();
+    assert_eq!(refill_time(&short), (vec![], vec![missing]));
+    let twice = pooled(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 3);
+    let admitted = twice.within(10).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
+    let (measure, count) = ("refill-time", 10);
+    assert_eq!(twice.within(9), Err(Refusal::Rows { measure, count }));
+    let mut whole = pooled(&[0, 1, 2, 3, 4, 5, 6], 7);
+    let ahead = whole.verdict().expect("judged");
+    assert_eq!(refill_time(&ahead), (vec![], vec![pooled_load(9)]));
+    // The same refill behind a load of the population's 8 fills reads the cap's note.
+    whole.rows(0).pop();
+    let behind = whole.verdict().expect("judged");
+    let cap = capped("60.000001", 60);
+    assert_eq!(refill_time(&behind), (vec![], vec![cap]));
 }
 
 #[test]
@@ -681,6 +1096,12 @@ fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
         let target = format!(r#"MEASURE {{"target": "other.{name}", "value": "#);
         assert!(written.starts_with(&target), "{written}");
     }
+    let gets = verdict.gets_text();
+    assert_eq!(gets.lines().count(), PHASES.len());
+    for (written, phase) in gets.lines().zip(PHASES) {
+        let phase = format!(r#"GETS {{"phase": "{}", "gets": "#, phase.word());
+        assert!(written.starts_with(&phase), "{written}");
+    }
 }
 
 #[test]
@@ -1042,4 +1463,202 @@ fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
         assert!(text.contains(&printed), "{text}");
         assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
     }
+}
+
+/// The `GETS` lines that a count over the made file's text gives: for each phase, the rows whose
+/// op is `get`, and those of them whose outcome is `refused` and `error`.
+fn counted_gets(made: &Made) -> String {
+    let mut phases: Vec<(String, [usize; 3])> = Vec::new();
+    for line in made.text().lines() {
+        if let Some(opened) = line.strip_prefix("{\"phase\":\"") {
+            if line.contains("\"begin_us\"") {
+                let name = opened.split('"').next().unwrap_or_default();
+                phases.push((name.to_owned(), [0; 3]));
+            }
+        } else if line.contains(",\"get\",") {
+            let (_, counts) = phases.last_mut().expect("a row stands in a phase");
+            counts[0] += 1;
+            counts[1] += usize::from(line.ends_with("\"refused\"]"));
+            counts[2] += usize::from(line.ends_with("\"error\"]"));
+        }
+    }
+    let lines = phases.iter().map(|(name, [gets, refused, error])| {
+        format!(
+            "GETS {{\"phase\": \"{name}\", \"gets\": {gets}, \"refused\": {refused}, \"error\": {error}}}\n"
+        )
+    });
+    lines.collect()
+}
+
+fn counts(verdict: &Verdict) -> Vec<(PhaseName, usize, usize, usize)> {
+    let gets = verdict.gets().iter();
+    gets.map(|gets| (gets.phase(), gets.gets(), gets.refused(), gets.error()))
+        .collect()
+}
+
+fn copy(made: &Made) -> Made {
+    Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    }
+}
+
+/// A get that ended `mismatched` refuses the file, with the first phase that holds one and that
+/// phase's count, ahead of the refusal of a phase the file lacks. The same row written `error`
+/// is judged, with the `MEASURE` lines of the file without it.
+#[test]
+fn a_get_that_ended_mismatched_refuses_the_file_with_its_phase_and_its_count() {
+    let base = made();
+    let lines = rendered(&base.verdict().expect("judged"));
+    let steady = |outcome: &str| row(3_600_000, 3_600_100, "get", 1, LARGE, outcome);
+    let mismatched = |phase, count| Err(Refusal::Mismatched { phase, count });
+    let mut one = copy(&base);
+    one.rows(1).push(steady("mismatched"));
+    assert_eq!(one.verdict(), mismatched(PhaseName::Steady, 1));
+    let said = one.verdict().expect_err("refused").to_string();
+    assert!(
+        said.starts_with("1 of the gets of phase steady ended mismatched: "),
+        "{said}"
+    );
+    assert_eq!(one.within(0), mismatched(PhaseName::Steady, 1));
+    let mut failed = copy(&base);
+    failed.rows(1).push(steady("error"));
+    assert_eq!(rendered(&failed.verdict().expect("judged")), lines);
+    let mut later = copy(&base);
+    for end in [5_000_200, 5_000_300] {
+        let get = row(5_000_000, end, "get", 0, 1000, "mismatched");
+        later.rows(2).push(get);
+    }
+    let restart = row(7_000_100, 7_500_000, "get", 3, LARGE, "mismatched");
+    later.rows(3).push(restart);
+    assert_eq!(later.verdict(), mismatched(PhaseName::Saturation, 2));
+    let said = later.verdict().expect_err("refused").to_string();
+    assert!(
+        said.starts_with("2 of the gets of phase saturation ended mismatched: "),
+        "{said}"
+    );
+    let mut short = copy(&one);
+    short.phases.truncate(2);
+    assert_eq!(short.verdict(), mismatched(PhaseName::Steady, 1));
+    short.rows(1).pop();
+    assert_eq!(short.verdict(), Err(Refusal::Absent(PhaseName::Saturation)));
+}
+
+#[test]
+fn a_mismatched_get_in_restart_alone_past_the_span_and_the_population_refuses_the_file() {
+    let mut last = made();
+    let past = row(10_400_000, 10_600_000, "get", 40, LARGE, "mismatched");
+    last.rows(3).push(past);
+    let (phase, count) = (PhaseName::Restart, 1);
+    assert_eq!(last.verdict(), Err(Refusal::Mismatched { phase, count }));
+}
+
+#[test]
+fn refused_and_error_gets_are_counted_by_phase_and_change_no_measure_line() {
+    let base = made();
+    let before = base.verdict().expect("judged");
+    let mut failed = copy(&base);
+    for (at, outcome) in ["refused", "refused", "error"].into_iter().enumerate() {
+        let intended = 3_700_000 + at as u64;
+        let get = row(intended, 3_700_100, "get", 2, LARGE, outcome);
+        failed.rows(1).push(get);
+    }
+    for outcome in ["refused", "error", "error"] {
+        let get = row(5_000_000, 5_300_000, "get", 0, 1000, outcome);
+        failed.rows(2).push(get);
+    }
+    for outcome in ["refused", "error"] {
+        let get = row(10_400_000, 10_600_000, "get", 4, LARGE, outcome);
+        failed.rows(3).push(get);
+    }
+    let after = failed.verdict().expect("judged");
+    assert_eq!(after.lines(), before.lines());
+    let (was, is) = (before.text(), after.text());
+    assert_eq!(is, was);
+    assert_eq!(was.lines().count(), 10);
+    assert!(
+        was.lines().all(|line| line.starts_with("MEASURE ")),
+        "{was}"
+    );
+    use PhaseName::{Load, Refill, Restart, Saturation, Steady};
+    let held = |steady, saturation, restart| {
+        vec![
+            (Load, 0, 0, 0),
+            steady,
+            saturation,
+            restart,
+            (Refill, 0, 0, 0),
+        ]
+    };
+    assert_eq!(
+        counts(&before),
+        held(
+            (Steady, 802, 1, 0),
+            (Saturation, 12, 0, 0),
+            (Restart, 8, 0, 0)
+        )
+    );
+    assert_eq!(
+        counts(&after),
+        held(
+            (Steady, 805, 3, 1),
+            (Saturation, 15, 1, 2),
+            (Restart, 10, 1, 1)
+        )
+    );
+    assert_eq!(before.gets_text(), counted_gets(&base));
+    assert_eq!(after.gets_text(), counted_gets(&failed));
+    let saturation =
+        "GETS {\"phase\": \"saturation\", \"gets\": 15, \"refused\": 1, \"error\": 2}\n";
+    let listed = after.gets_text();
+    assert!(listed.contains(saturation), "{listed}");
+    for gets in after.gets() {
+        assert!(gets.refused() + gets.error() <= gets.gets(), "{gets:?}");
+    }
+}
+
+#[test]
+fn a_file_with_no_refused_or_error_get_gives_five_gets_lines_of_0_and_the_same_measure_text() {
+    let base = made();
+    let mut clean = copy(&base);
+    clean
+        .rows(1)
+        .retain(|row| !(row.contains("\"get\"") && row.contains("\"refused\"")));
+    assert_eq!(clean.rows(1).len() + 1, made().rows(1).len());
+    let verdict = clean.verdict().expect("judged");
+    let lines: String = rendered(&base.verdict().expect("judged"))
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let gets = "GETS {\"phase\": \"load\", \"gets\": 0, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"steady\", \"gets\": 801, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"saturation\", \"gets\": 12, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"restart\", \"gets\": 8, \"refused\": 0, \"error\": 0}\n\
+                GETS {\"phase\": \"refill\", \"gets\": 0, \"refused\": 0, \"error\": 0}\n";
+    assert_eq!(verdict.text(), lines);
+    assert_eq!(verdict.gets_text(), gets);
+    assert_eq!(gets, counted_gets(&clean));
+}
+
+/// A targets file selects `MEASURE` lines alone: the five `GETS` lines stand with a targets file
+/// of no row. A verdict made of `MEASURE` lines alone, as a judged fio output's is, holds no
+/// `GETS` line.
+#[test]
+fn a_targets_file_keeps_the_five_gets_lines_and_a_verdict_of_measure_lines_alone_holds_none() {
+    let base = made();
+    let judged = base.verdict().expect("judged");
+    let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
+    let selected = copy(&base)
+        .verdict()
+        .expect("judged")
+        .select(&empty)
+        .expect("kinds match");
+    assert_eq!(selected.gets(), judged.gets());
+    assert_eq!(selected.text(), "");
+    assert_eq!(selected.gets_text(), counted_gets(&base));
+    assert_eq!(selected.gets_text().lines().count(), PHASES.len());
+    let raw = Verdict::new("made", &MEASURES, judged.lines().to_vec(), Vec::new());
+    assert!(raw.gets().is_empty());
+    assert_eq!(raw.gets_text(), "");
+    assert_eq!(raw.text(), judged.text());
 }

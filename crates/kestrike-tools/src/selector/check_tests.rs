@@ -2,9 +2,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, load, problems, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::CATALOG;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -105,6 +107,136 @@ fn the_checkout_holds_every_rule() {
         (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
         (0, &b""[..], "")
     );
+}
+
+/// The committed catalog stands in its form exactly when the list of `check` names the rule that
+/// holds it there. `check` holds a catalog to the form where it refuses, in the rule's words and
+/// with the rule's cure, a top that loads and whose catalog stands on one line. A list that loses
+/// the rule fails here while the file is in the form; a file that leaves the form fails here while
+/// the list names the rule, and the failure prints the rule's refusal with the line that restores
+/// the form.
+#[test]
+fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    fs::write(&path, json::line(&catalog)).expect("the catalog is written");
+    // A top that does not load gives the load's one problem and runs no rule.
+    scratch.loaded();
+    let listed = shown(&problems(&scratch.scratch.0))
+        .iter()
+        .any(|problem| problem.starts_with("the catalog's ") && problem.contains(REWRITE));
+    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed).expect("the committed catalog is judged");
+    let found = refused
+        .as_ref()
+        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    assert_eq!(
+        refused.is_none(),
+        listed,
+        "the list of `check` {} the rule of the catalog's form, which finds in {CATALOG}: {found}",
+        if listed { "names" } else { "lacks" }
+    );
+}
+
+/// `formed` writes the scratch top's catalog in its form, the records in the order of their ids in
+/// the layout with one final line feed, and returns the document and the text it wrote.
+fn formed(scratch: &Top) -> (Value, String) {
+    let path = scratch.scratch.0.join(CATALOG);
+    let mut catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    let id = |record: &Value| match super::at(record, &["id"]) {
+        Some(Value::String(id)) => Some(id.clone()),
+        _ => None,
+    };
+    records(&mut catalog).sort_by_key(id);
+    let formed = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &formed).expect("the catalog is written");
+    (catalog, formed)
+}
+
+/// The rule's refusal of a catalog that is no longer the one the check loaded.
+const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
+/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
+/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
+/// line, with the line of the cure, since the file still reads as the document the check loaded.
+/// It judges those bytes against that document, so a catalog replaced since the load by another
+/// in its form is refused as well, as one that changed, with no line.
+#[test]
+fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (mut catalog, formed) = formed(&scratch);
+    assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let line =
+        "the catalog's line 1 holds '\\r\\n' where its layout writes '\\n', from character 2; ";
+    assert!(found[0].starts_with(line), "{found:?}");
+    assert!(found[0].contains(REWRITE), "{found:?}");
+
+    fs::write(&path, &formed).expect("the catalog is written");
+    let loaded = scratch.loaded();
+    records(&mut catalog).pop().expect("a last record");
+    let shorter = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &shorter).expect("the catalog is written");
+    let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
+    assert_eq!(found, [CHANGED]);
+}
+
+/// The line of `jq` cures the document the check judged and no other. A text that took the
+/// catalog's place behind the load is one whose values the rule has not judged: it may hold a
+/// lone surrogate or a number, which the line does not write as the layout does, or be no JSON.
+/// Each is refused as a catalog that changed since the load, with no line.
+#[test]
+fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    let surrogate = formed.replacen("\"invariant\": \"", "\"invariant\": \"\\udc00", 1);
+    let number = formed.replacen("{\n", "{\n  \"count\": 1,\n", 1);
+    let cut = formed
+        .strip_suffix("}\n")
+        .expect("the catalog's last line closes its object");
+    let found = [surrogate.as_str(), number.as_str(), cut].map(|replaced| {
+        assert_ne!(replaced, formed);
+        fs::write(&path, replaced).expect("the catalog is written");
+        shown(&catalog_form(&loaded).expect("the rule reads its inputs"))
+    });
+    assert_eq!(found, [[CHANGED], [CHANGED], [CHANGED]]);
+}
+
+/// The line names the catalog by a path relative to the directory it runs in, so in another tree
+/// it reads that tree's catalog. A refusal of the rule that holds the line therefore names the
+/// top whose catalog the check read, and its end is the whole sentence on that tree, held here by
+/// its exact words: the line is run in that tree and in no other, on its catalog as the check
+/// read it, and where that tree is gone or is not the reader's own tree, or its catalog has
+/// changed since, `check` runs first in the reader's own tree. Between the line and that
+/// sentence it holds the instruction to run the line with a home that holds no `.jq`, as every
+/// refusal that holds the line does.
+#[test]
+fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    let tree = format!(
+        "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; this \
+         check read the tree {}: run the line in that tree and in no other, on its catalog as \
+         this check read it; where that tree is gone or is not your own tree, or its catalog \
+         has changed since, run `check` in your own tree first",
+        scratch.scratch.0.display()
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with(&tree), "{found:?}");
 }
 
 /// A writer whose every write fails.
@@ -1092,12 +1224,17 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     let scratch = Scratch::new("selector-measure");
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+    let tools = "crates/kestrike-tools/src/tools/";
     let tracked = [
         (
             "crates/kestrike/src/storage/volume/warm.rs".to_owned(),
             name.clone(),
         ),
         (format!("{cell}start-commit-recipe.md"), name.clone()),
+        (
+            format!("{tools}baseline_executor/environment.rs"),
+            name.clone(),
+        ),
         (
             "scripts/rust-lane.sh".to_owned(),
             format!(
@@ -1153,7 +1290,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 9, "{listed:?}");
+    assert_eq!(listed.len(), 10, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
@@ -1165,14 +1302,15 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
+    let outside = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
     assert_eq!(
         shown(&found),
         [
-            ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
-            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            format!(".cargo/config.toml {outside}"),
+            format!(".github/workflows/ci.yml {outside}"),
+            format!("crates/kestrike/target/kept.rs {outside}"),
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds".to_owned(),
+            format!("scripts/tool.sh {outside}"),
         ]
     );
 }
@@ -1254,7 +1392,9 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     let recipe =
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let both: std::collections::BTreeSet<String> =
+        [warm.clone(), recipe.to_owned(), setter.to_owned()].into();
     let none = std::collections::BTreeSet::new();
     let probes = [probe.to_owned(), probe.to_owned()];
     assert_eq!(
@@ -1288,16 +1428,17 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     assert_eq!(
         shown(&super::measure_problems(&launcher, &none, &probes)),
         [
-            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
         ],
         "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
         shown(&super::measure_problems(&alone, &none, &probes)),
-        [format!(
-            "{recipe} no longer names the measure tick's variable"
-        )]
+        [
+            format!("{recipe} no longer names the measure tick's variable"),
+            format!("{setter} no longer names the measure tick's variable"),
+        ]
     );
     let other = [probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
@@ -1305,6 +1446,77 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
         [format!(
             "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
         )]
+    );
+}
+
+/// The problems of the three paths that must name the measure tick's variable with `more` beside
+/// them and `less` taken out, under the probe's two registry rows and no setting clearer.
+fn measure_problems_of(more: &[&str], less: &[&str]) -> Vec<String> {
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let must = [
+        "crates/kestrike/src/storage/volume/warm.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
+        "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
+    ];
+    let found: std::collections::BTreeSet<String> = must
+        .iter()
+        .chain(more)
+        .filter(|path| !less.contains(path))
+        .map(|path| (*path).to_owned())
+        .collect();
+    let none = std::collections::BTreeSet::new();
+    shown(&super::measure_problems(
+        &found,
+        &none,
+        &[probe.to_owned(), probe.to_owned()],
+    ))
+}
+
+const OUTSIDE: &str = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
+
+#[test]
+fn a_holder_inside_the_baseline_tool_s_directory_passes() {
+    let tool = "crates/kestrike-tools/src/tools/baseline_executor/";
+    let inside = [
+        format!("{tool}tests.rs"),
+        format!("{tool}kind.rs"),
+        format!("{tool}below/environment.rs"),
+    ];
+    let inside: Vec<&str> = inside.iter().map(String::as_str).collect();
+    assert_eq!(measure_problems_of(&inside, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn a_holder_in_a_sibling_tool_s_directory_is_reported() {
+    let sibling = "crates/kestrike-tools/src/tools/reach_measure/environment.rs";
+    assert_eq!(
+        measure_problems_of(&[sibling], &[]),
+        [format!("{sibling} {OUTSIDE}")]
+    );
+}
+
+#[test]
+fn a_holder_whose_path_only_begins_as_the_baseline_tool_s_directory_is_reported() {
+    let longer = "crates/kestrike-tools/src/tools/baseline_executor_more/environment.rs";
+    let file = "crates/kestrike-tools/src/tools/baseline_executor.rs";
+    assert_eq!(
+        measure_problems_of(&[longer, file], &[]),
+        [format!("{file} {OUTSIDE}"), format!("{longer} {OUTSIDE}")],
+        "a directory whose name only begins with the tool's, and a file named as the directory \
+         with `.rs`"
+    );
+}
+
+#[test]
+fn the_baseline_tool_s_setter_without_the_name_is_reported() {
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let tests = "crates/kestrike-tools/src/tools/baseline_executor/tests.rs";
+    assert_eq!(
+        measure_problems_of(&[tests], &[setter]),
+        [format!(
+            "{setter} no longer names the measure tick's variable"
+        )],
+        "another file of the directory that names the variable does not stand in for the setter"
     );
 }
 

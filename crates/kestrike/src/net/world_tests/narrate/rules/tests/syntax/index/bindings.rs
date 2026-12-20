@@ -18,7 +18,15 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
 
 pub(super) fn single_name(pat: &Pat) -> Option<&syn::PatIdent> {
     match pat {
-        Pat::Ident(pat) => Some(pat),
+        // A subpattern can bind names of its own, a macro's among them.
+        Pat::Ident(pat)
+            if pat
+                .subpat
+                .as_ref()
+                .is_none_or(|(_, sub)| matches!(**sub, Pat::Wild(_))) =>
+        {
+            Some(pat)
+        }
         Pat::Paren(pat) => single_name(&pat.pat),
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
@@ -68,10 +76,13 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                         !Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active)
                     })
                     .collect();
-                let rest = parts.iter().position(|part| matches!(part, Pat::Rest(_)));
-                let width = rest.is_none().then_some(parts.len());
+                let unknown_from = parts.iter().position(|pat| {
+                    matches!(pat, Pat::Rest(_))
+                        || Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| attrs.conditional)
+                });
+                let width = unknown_from.is_none().then_some(parts.len());
                 for (index, pat) in parts.into_iter().enumerate() {
-                    if rest.is_some_and(|rest| index >= rest) {
+                    if unknown_from.is_some_and(|first| index >= first) {
                         let saved = self.projection.take();
                         self.visit_pat(pat);
                         self.projection = saved;
@@ -117,14 +128,38 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
 
 impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
-        if let Some(scope) = self.scopes.last_mut() {
-            let names = match &binding {
-                Binding::Callable(_, Callee::Item)
+        let key = name(ident);
+        let item = matches!(
+            binding,
+            Binding::Callable(_, Callee::Item)
                 | Binding::Rule(_, true)
-                | Binding::Undetermined(_, Hiding::Import | Hiding::Gated) => &mut scope.items,
-                _ => &mut scope.locals,
+                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput | Hiding::Gated)
+        );
+        // An incoming `Binding::Undetermined(..)` or `Binding::Rule(_, true)`
+        // can leave a call to the outer conditional function possible, so the
+        // conditional function's binding stands, and `Scope::qualifiers`
+        // holds the name where the incoming binding can stand for a module.
+        let (binding, qualifier) = match (self.lookup(&key), binding) {
+            (
+                Some(&Binding::Undetermined(outer, Hiding::ConditionalItem)),
+                incoming @ (Binding::Undetermined(..) | Binding::Rule(_, true)),
+            ) => (
+                Binding::Undetermined(outer, Hiding::ConditionalItem),
+                incoming.rebinds_module(),
+            ),
+            (_, binding) => (binding, false),
+        };
+        if let Some(scope) = self.scopes.last_mut() {
+            if qualifier {
+                scope.qualifiers.insert(key.clone());
+            }
+            scope.words.remove(&key);
+            let names = if item {
+                &mut scope.items
+            } else {
+                &mut scope.locals
             };
-            names.insert(name(ident), binding);
+            names.insert(key, binding);
         }
     }
 
@@ -163,19 +198,41 @@ impl Index {
         }
     }
 
-    pub(super) fn mask(&mut self, pat: &Pat) {
+    /// Binds each name of an `if let` or `while let` pattern as an
+    /// unresolved rule that carries the words its scrutinee can read, which
+    /// a forwarding entry's producer check reads.
+    fn bind_binder(&mut self, pat: &Pat, scrutinee: &Expr) {
+        let mut words = expr_words(scrutinee);
+        let named: Vec<String> = words.iter().cloned().collect();
+        for word in named {
+            if let Some(more) = self.let_words(&word) {
+                words.extend(more.iter().cloned());
+            }
+        }
+        let words = Arc::new(words);
         let function = self.function;
-        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
+        self.bind_pattern(pat, |ident, _| {
+            Value::Unbound(name(ident), function, Some(Arc::clone(&words)))
+        });
     }
 
-    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr) {
+    pub(super) fn mask(&mut self, pat: &Pat) {
+        let function = self.function;
+        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function, None));
+    }
+
+    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
         let mut found = Vec::new();
         let mut borrowed = false;
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
             borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
-            let value = path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
-                self.value(expr, path)
-            });
+            let value = if conditional {
+                Value::Unknown(CONDITIONAL)
+            } else {
+                path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
+                    self.value(expr, path)
+                })
+            };
             found.push((pat.ident.clone(), pat.mutability.is_some(), value));
         };
         let mut names = Names {
@@ -189,9 +246,44 @@ impl Index {
             self.mark_place_written(expr);
         }
         for (ident, mutable, value) in found {
-            self.bind(&ident, Binding::rule(value, mutable));
+            if conditional {
+                // The name holds this binding in some builds and the outer
+                // one in the rest.
+                let outer = self.outer_callable(&name(&ident));
+                self.bind(&ident, Binding::Undetermined(outer, Hiding::Conditional));
+            } else {
+                self.bind(&ident, Binding::rule(value, mutable));
+            }
         }
         self.bind_possible(possible);
+    }
+
+    /// Binds each name of an uninitialized `let` under an undecided `cfg`
+    /// as undetermined: the name holds this binding in some builds and the
+    /// outer binding in the rest.
+    pub(super) fn bind_conditional(&mut self, pat: &Pat) {
+        let mut found = Vec::new();
+        let mut collect = |pat: &syn::PatIdent, _: Option<&[Slot]>| found.push(pat.ident.clone());
+        let mut names = Names {
+            bind: &mut collect,
+            projection: Some(Vec::new()),
+            possible: Vec::new(),
+        };
+        names.visit_pat(pat);
+        let possible = names.possible;
+        for ident in found {
+            let outer = self.outer_callable(&name(&ident));
+            self.bind(&ident, Binding::Undetermined(outer, Hiding::Conditional));
+        }
+        self.bind_possible(possible);
+    }
+
+    pub(super) fn outer_callable(&self, key: &str) -> Option<usize> {
+        match self.lookup(key) {
+            Some(Binding::Callable(id, _)) => Some(*id),
+            Some(Binding::Undetermined(id, _)) => *id,
+            _ => None,
+        }
     }
 
     pub(super) fn condition(&mut self, expr: &Expr) {
@@ -204,7 +296,7 @@ impl Index {
                 self.mark_place(expr);
                 self.visit_expr(&node.expr);
                 self.visit_pat(&node.pat);
-                self.mask(&node.pat);
+                self.bind_binder(&node.pat, &node.expr);
             }
             _ => self.visit_expr(expr),
         }
@@ -230,7 +322,7 @@ impl Index {
                 for arm in &expr.arms {
                     if self.active(&arm.attrs) {
                         self.scopes.push(Scope::default());
-                        self.mask(&arm.pat);
+                        self.bind_binder(&arm.pat, &expr.expr);
                         if let Some((_, guard)) = &arm.guard {
                             self.mask_condition(guard);
                         }
@@ -249,29 +341,30 @@ impl Index {
             }
             Expr::Block(expr) => self.block_operand(&expr.block, indices),
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => Value::Diverges,
-            Expr::Macro(expr)
-                if expr.mac.path.is_ident("panic") || expr.mac.path.is_ident("unreachable") =>
-            {
-                Value::Diverges
-            }
+            Expr::Macro(expr) if self.diverges(&expr.mac) => Value::Diverges,
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);
-                if width.is_some_and(|width| elems.len() != width) {
-                    return Value::Unknown("rule tuple has the wrong arity");
-                }
                 // A tuple rest pattern permits variable arity. An element under an
                 // undetermined `cfg`, at the slot or ahead of it, decides which
                 // element the slot binds.
                 if width.is_none()
                     && elems
+                        .values
                         .iter()
                         .take(index.saturating_add(1))
                         .any(|elem| conditional(expr_attrs(elem)))
                 {
                     return Value::Unknown("conditional rule slot");
                 }
+                if !elems.stable(index) {
+                    return Value::Unknown("conditional tuple rule slot");
+                }
+                if width.is_some_and(|width| !elems.contains_arity(width)) {
+                    return Value::Unknown("rule tuple has the wrong arity");
+                }
                 elems
+                    .values
                     .get(index)
                     .map_or(Value::Unknown("tuple arm binds no rule"), |elem| {
                         self.value(elem, &indices[1..])
@@ -286,33 +379,38 @@ impl Index {
                         .iter()
                         .all(|seg| seg.arguments.is_empty()) =>
             {
-                let parts = path_names(&expr.path);
+                let parts = self.block_path(fact_path(&expr.path));
                 let name = parts.last().expect("a parsed path has a segment");
                 if expr.path.leading_colon.is_none()
                     && parts.len() == 1
                     && let Some(binding) = self.lookup(name)
                 {
+                    if self.glob_over_binding(name) {
+                        return Value::Unknown("a block glob import can rebind the rule");
+                    }
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
+                        Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
+                        Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput) => {
+                            Value::Unknown("unsupported named rule source")
+                        }
                         Binding::Undetermined(_, Hiding::MacroPattern) => {
                             Value::Unknown("a macro pattern can bind the rule")
                         }
-                        Binding::Undetermined(_, Hiding::Gated) => Value::Unknown(CONDITIONAL),
-                        Binding::Undetermined(None, Hiding::Import) => {
-                            Value::Unknown("unsupported named rule source")
-                        }
-                        Binding::Callable(..) | Binding::Undetermined(..) => {
-                            Value::Unknown("a callable is not a rule")
-                        }
+                        Binding::Undetermined(
+                            _,
+                            Hiding::Conditional | Hiding::ConditionalItem | Hiding::Gated,
+                        ) => Value::Unknown(CONDITIONAL),
+                        Binding::Undetermined(_, Hiding::Rebound) => Value::Unknown(QUALIFIER),
                     };
                 }
-                if expr.path.leading_colon.is_none() && parts.len() > 1 && self.rebound(&parts[0]) {
+                if self.rebound_path(&expr.path) {
                     return Value::Unknown(QUALIFIER);
                 }
                 if rule_name(name) {
-                    Value::Constant(parts)
+                    Value::Constant(parts, expr.path.span().into())
                 } else {
-                    Value::Unbound(name.clone(), self.function)
+                    Value::Unbound(name.clone(), self.function, None)
                 }
             }
             expr => {
@@ -355,11 +453,7 @@ impl Index {
                 if init.diverge.is_some() || !self.pure_operand(&init.expr) {
                     return false;
                 }
-                if attrs.conditional {
-                    self.bind_pattern(&local.pat, |_, _| Value::Unknown(CONDITIONAL));
-                } else {
-                    self.bind_expr(&local.pat, &init.expr);
-                }
+                self.bind_expr(&local.pat, &init.expr, attrs.conditional);
                 true
             }
             Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
@@ -382,7 +476,7 @@ impl Index {
     }
 
     fn pure_operands(&mut self, args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>) -> bool {
-        for arg in self.active_args(args) {
+        for arg in self.active_args(args).values {
             if !self.pure_operand(arg) {
                 return false;
             }

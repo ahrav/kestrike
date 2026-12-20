@@ -32,10 +32,11 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
+use super::held_directory::Place;
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::tool::{Word, raw};
-use super::walk::{Directory, Node, RECORDS};
+use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -44,6 +45,11 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 #[cfg(test)]
 pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
+/// The file a case plants in a base of a fixture to state the ID of the
+/// mount that base stands on, which [`Host::stands_on`] reads there, and
+/// [`Host::base_mount`] as the ID of the mount whose root the base is.
+#[cfg(test)]
+pub(super) const PLANTED_BASE: &str = ".base-mount-id";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -277,7 +283,9 @@ pub enum IdentityError {
     /// [`recount`](super::count::recount) names. Resolution answers
     /// `Unverifiable("controllers")` when a mount covers the controller
     /// listing, its open fails with an error other than not found, or its
-    /// read fails to yield an entry.
+    /// read fails to yield an entry. A reading of the processes that has no
+    /// answer carries the label of its cause, as
+    /// [`Host::check_unused`] lists them.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names, or an open the count made is not
@@ -343,6 +351,46 @@ impl fmt::Display for IdentityError {
 
 impl std::error::Error for IdentityError {}
 
+/// The label [`IdentityError::Unverifiable`] carries when a mount covers an
+/// entry of `proc` that the process readings judge, or when the check
+/// cannot resolve such an entry or place `proc` in the mount table and so
+/// cannot tell: the cover test fails closed under this one label.
+pub(super) const COVERED: &str = "processes-covered";
+
+/// The label [`IdentityError::Unverifiable`] carries for a descriptor walk
+/// that has no answer for `cause`. A walk reads no ring, so a cause of a
+/// ring's rereading bounds is none of its own and takes the label of its
+/// other failed reads.
+pub(super) const fn walk_label(cause: Unanswered) -> &'static str {
+    match cause {
+        Unanswered::Moving => "processes-moving",
+        Unanswered::Listing => "processes-listing",
+        Unanswered::Threads => "processes-threads",
+        Unanswered::Descriptors => "processes-descriptors",
+        Unanswered::Capability => "processes-capability",
+        Unanswered::Walker => "processes-walker",
+        Unanswered::Reads | Unanswered::Passes | Unanswered::Unread => "processes-unread",
+    }
+}
+
+/// The label [`IdentityError::Unverifiable`] carries for a ring pass that
+/// has no answer for `cause`. A ring pass makes no capability check, starts
+/// no walker and has no bound on a table's descriptors, so such a cause is
+/// none of its own and takes the label of its other failed reads.
+pub(super) const fn ring_label(cause: Unanswered) -> &'static str {
+    match cause {
+        Unanswered::Moving => "rings-moving",
+        Unanswered::Listing => "rings-listing",
+        Unanswered::Threads => "rings-threads",
+        Unanswered::Reads => "rings-reads",
+        Unanswered::Passes => "rings-passes",
+        Unanswered::Descriptors
+        | Unanswered::Capability
+        | Unanswered::Walker
+        | Unanswered::Unread => "rings-unread",
+    }
+}
+
 impl Host {
     /// The resolver selects the unique controller matching the stated serial
     /// or, if omitted, the volume ID's `vol` form, checks the controller's
@@ -356,8 +404,15 @@ impl Host {
     /// scan with no match the listing's path must still name the opened
     /// directory, by device and inode. Matching device and inode
     /// establishes directory identity; the completeness of the kernel scan
-    /// remains uncertain. The scan accepts a controller match whether or not
-    /// `sys` has a `sysfs` mount record.
+    /// remains uncertain.
+    ///
+    /// A controller match has a requirement of its own: the controller
+    /// listing and each attribute the match reads pass
+    /// [`shown`](Self::shown). Where the table holds no record at or below
+    /// the canonical name of `sys`, that requires `sys` as spelled to be
+    /// the root of a mount that one record of the table names by its ID as
+    /// a whole `sysfs`, under whatever spelling the table prints for its
+    /// place.
     ///
     /// # Errors
     ///
@@ -597,17 +652,66 @@ impl Host {
     /// unreadable where a mount of that table covers (`Host::shown`) it,
     /// and so are the host's last task ID and its uptime, which the walk
     /// reads, and its count of the tasks it has entered in the process
-    /// table, which the walk and each ring reading read (`"processes"`).
+    /// table, which the walk and each ring reading read
+    /// (`"processes-covered"`).
+    ///
+    /// A reading of the processes that has no answer refuses under the
+    /// label of its cause, and the list of labels is closed. Ahead of the
+    /// first reading the check tests what the walk tests of its caller,
+    /// `CAP_SYS_PTRACE` and the initial user namespace, and refuses a
+    /// caller without them under the walk's label for that cause: the
+    /// kernel refuses such a caller the descriptors of another user's
+    /// process, which the first ring reading would meet as a failed read
+    /// of its own. The check then
+    /// reads the rings, then the descriptors, then the rings again, and
+    /// refuses with the first reading that has no answer, so a failure
+    /// that every reading meets prints a ring's label. With closing
+    /// passes, each reading waits for a window in which the host starts no
+    /// task through up to 300 windows, each one closing pass and the
+    /// 100 ms behind it. The
+    /// descriptor walk (`Host::opened_through`): `"processes-moving"`
+    /// when the count of entered tasks moved across every window of its
+    /// closing passes' budget; `"processes-listing"` when every listing its
+    /// rounds allow found a process no earlier one listed, or followed a
+    /// fall of the last task ID; `"processes-threads"` and
+    /// `"processes-descriptors"` at its bounds on listing a process's
+    /// threads and a table's descriptors again; `"processes-capability"`
+    /// when the caller lacks `CAP_SYS_PTRACE` or runs outside the initial
+    /// user namespace, or `proc` does not show either, its user namespace
+    /// file or its `CapEff` line being unreadable or malformed, which the
+    /// check tests ahead of its first ring reading and the walk again;
+    /// `"processes-walker"` when a walker thread failed to
+    /// start or panicked; `"processes-unread"` for any other failed or
+    /// malformed read, among them an unreadable count of entered tasks and
+    /// a process that a listing finds without a start tick under an ID an
+    /// earlier one found without one, and for a wait behind a closing pass
+    /// that the host refused or interrupted to the wait's bound. Each ring
+    /// reading
+    /// (`Host::registered_through`): `"rings-moving"` as the walk's;
+    /// `"rings-listing"` when every listing a run's rounds allow found a
+    /// process no earlier one listed; `"rings-threads"` when its
+    /// bound on listing a process's threads holds no exact pair of
+    /// listings; `"rings-reads"` when every read it allows of one ring's
+    /// `fdinfo` showed no whole listing of the ring's registered files;
+    /// `"rings-passes"` when every pass it allows over one task's table
+    /// showed a sign of a moved ring; `"rings-unread"` for
+    /// any other failed or malformed read, an unreadable descriptor table
+    /// among them, and for a failed wait as the walk's.
+    /// `"processes-covered"` when the mount table names a mount at a
+    /// process's directory or inside it, or one that covers the kernel's
+    /// release, the host's last task ID, its uptime or its count of
+    /// entered tasks, or when one of those entries cannot be resolved or
+    /// `proc` cannot be placed in the mount table, so the check cannot
+    /// tell.
+    ///
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
     /// listing after the process walk holds a partition the listing before
     /// it lacks, or one whose node is not the node resolved before the walk
     /// (`"partitions"`), or when the namespace's
-    /// partition or holder listing, the mount, swap or process table, or a
-    /// process's directory under a mount the mount table names
-    /// (`"processes"`), the
-    /// block device listing or a loop device's backing file (`"loops"`), a
-    /// ring's registered-file listing (`"processes"`), the RNBD server's
+    /// partition or holder listing, the mount or swap table, the
+    /// block device listing or a loop device's backing file (`"loops"`),
+    /// the RNBD server's
     /// export listing, or one that changed across every pass (`"rnbd"`), an
     /// OCFS2 cluster or heartbeat region listing or a region's device entry,
     /// or a watch for changes to them, or a cluster changed under every pass
@@ -639,8 +743,7 @@ impl Host {
     /// server's export listing or the block layout driver's use count under
     /// `sys` (`"xen-backends"`, `"rnbd"`, `"layouts"`), or a mount
     /// covers (`Host::shown`) the kernel's symbol table on a host
-    /// without the module (`"layouts"`) or the kernel's release
-    /// (`"processes"`), or
+    /// without the module (`"layouts"`), or
     /// when a mass-storage LUN's backing file path ends with ` (deleted)` or
     /// resolves to no node or to a node other than the namespace's or a
     /// partition's, or a mount covers (`Host::shown`) the legacy
@@ -831,15 +934,25 @@ impl Host {
             // kernel's release, the walk judges the tasks it may have missed
             // by the host's last task ID and its uptime, and both judge them
             // by the host's count of the tasks it has entered in the process
-            // table, so one of them under a mount is no evidence.
+            // table, so one of them that a mount covers is no evidence.
             let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| {
-                    self.judged(&mounts, "processes", &self.proc.join(read))
+                    self.judged(&mounts, COVERED, &self.proc.join(read))
                         .is_err()
                 })
             {
-                return Err(IdentityError::Unverifiable("processes"));
+                return Err(IdentityError::Unverifiable(COVERED));
+            }
+            // The kernel refuses a caller without `CAP_SYS_PTRACE` the
+            // descriptors of another user's process, and a ring reading
+            // meets that refusal as a failed read of its own. The walk's
+            // test of its caller therefore stands ahead of the first ring
+            // reading too, so such a caller reads the capability's label.
+            if !traces_every_process(&self.proc) {
+                return Err(IdentityError::Unverifiable(walk_label(
+                    Unanswered::Capability,
+                )));
             }
             // A use handed between a descriptor and a ring's registered-file
             // table while the walk runs is in one of the two ring readings: a
@@ -857,7 +970,7 @@ impl Host {
                     },
                     closing,
                 )
-                .ok_or(IdentityError::Unverifiable("processes"))
+                .map_err(|cause| IdentityError::Unverifiable(ring_label(cause)))
             };
             let mut registered = rings()?;
             let open = self
@@ -865,7 +978,7 @@ impl Host {
                     |node| nodes.contains(&node) || characters.contains(&node),
                     closing,
                 )
-                .ok_or(IdentityError::Unverifiable("processes"))?;
+                .map_err(|cause| IdentityError::Unverifiable(walk_label(cause)))?;
             registered.extend(rings()?);
             image.settle()?;
             if !self.layout_module_idle(&mounts)? {
@@ -1636,21 +1749,31 @@ impl Host {
     /// directory when the process exits, so a listed one covers a process
     /// that may hold the namespace. Each directory is decoded and taken under
     /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does.
-    fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
+    ///
+    /// The table names a mount below `proc` from the place it prints for
+    /// the `proc` mount, and that place and the canonical name of `proc`
+    /// are two texts. A directory therefore counts where it lies at or
+    /// inside `<pid>` below either: the canonical name, or
+    /// [the place of the whole `proc` mount whose root `proc` as spelled
+    /// is](Self::mounted_at), where the table gives one.
+    pub(super) fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
         let Some((_, proc)) = self.placed(mounts, &self.proc) else {
             return true;
         };
+        let mounted = self.mounted_at(mounts, &self.proc, "proc");
+        let places = [Some(proc.as_path()), mounted.as_deref()];
         let table = &mounts.table;
         (0..table.len()).any(|index| {
             let directory = unescaped(table[index].at);
             let inside = directory.is_some_and(|at| {
-                let process = (at.strip_prefix("/").unwrap_or(&at))
-                    .strip_prefix(&proc)
-                    .ok()
-                    .and_then(|inside| inside.components().next());
-                process.is_some_and(|pid| {
-                    let pid = pid.as_os_str().as_encoded_bytes();
-                    pid.iter().all(u8::is_ascii_digit)
+                let at = at.strip_prefix("/").unwrap_or(&at);
+                places.iter().flatten().any(|place| {
+                    let process =
+                        (at.strip_prefix(place).ok()).and_then(|inside| inside.components().next());
+                    process.is_some_and(|pid| {
+                        let pid = pid.as_os_str().as_encoded_bytes();
+                        pid.iter().all(u8::is_ascii_digit)
+                    })
                 })
             });
             inside && mounts.reachable(index)
@@ -1819,7 +1942,7 @@ impl Host {
     /// [`aliased`](Self::aliased) returns false for a pin, or when
     /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
     /// `Unverifiable` with an entry's recorded label when the reread table
-    /// covers the entry, and `Unverifiable("processes")` when
+    /// covers the entry, and `Unverifiable("processes-covered")` when
     /// [`process_covered`](Self::process_covered) returns true for the
     /// reread table.
     fn configfs_kept(&self, first: &Mounts<'_>, pinned: &[Pinned]) -> Result<(), IdentityError> {
@@ -1834,7 +1957,7 @@ impl Host {
             (self.shown(&mounts, &entry)).map_err(|_| IdentityError::Unverifiable(what))?;
         }
         if self.process_covered(&mounts) {
-            return Err(IdentityError::Unverifiable("processes"));
+            return Err(IdentityError::Unverifiable(COVERED));
         }
         let aliased = pinned.iter().all(|pin| {
             let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));
@@ -1965,23 +2088,58 @@ impl Host {
             Some(alias) => mount_id(libc::AT_FDCWD, alias, 0)?,
             None => mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?,
         };
-        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
-        let reported = found.stx_attributes_mask & root != 0;
-        (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
+        mount_root(&found)
+    }
+
+    /// Whether `base` as spelled stands on the mount whose ID is `id`, the
+    /// mount a read through `base` starts on. [`placed`](Self::placed)
+    /// keeps the canonical name of `base`, and the table names the mount on
+    /// top at that name. A base spelled through the working directory, a
+    /// descriptor link or a link whose text names a `..` can stand on
+    /// another mount under the same name, the lower of two mounts stacked
+    /// at one place among them. [`covered`](Self::covered) therefore takes
+    /// a mount's answer for an entry only where this holds for that mount.
+    /// An ID that cannot be read refuses.
+    fn stands_on(&self, base: &Path, id: u64) -> bool {
+        // A fixture's base is a plain directory, and its table names no
+        // mount by an ID of the kernel's. A test host over a fixture stands
+        // on the mount whose ID a case planted at the base, and on the
+        // mount the table selects where the case planted none.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return match fs::read_to_string(base.join(PLANTED_BASE)) {
+                Ok(planted) => planted.trim_end().parse() == Ok(id),
+                Err(unplanted) => unplanted.kind() == io::ErrorKind::NotFound,
+            };
+        }
+        let Ok(spelled) = CString::new(base.as_os_str().as_bytes()) else {
+            return false;
+        };
+        mount_id(libc::AT_FDCWD, &spelled, 0).is_some_and(|found| found.stx_mnt_id == id)
     }
 
     /// Detects mount coverage that makes a missing `entry`, a path under
     /// [`sys`](Self::sys), inconclusive evidence of disuse. Sysfs class links
     /// lead into `sys/devices` and the mount table names a mount by its
     /// resolved directory, so `entry` is matched by its nearest existing
-    /// ancestor with links followed and the absent names below it. The last
-    /// line of `mounts` whose mount point is at or below `sys` and at or above
-    /// the resolved entry path, or at or above a place where a name is
-    /// looked up on the way to it, decides coverage. Bind mounts of sysfs
-    /// subtrees retain the `sysfs` type, so a mount strictly below `sys`
-    /// counts as coverage regardless of type, and a mount at `sys` counts
-    /// unless it is a `sysfs` mount whose root is `/`. Resolution failures
-    /// and paths outside `sys` also count as coverage.
+    /// ancestor with links followed and the absent names below it. Among
+    /// the mounts path lookup reaches whose mount points are at or below
+    /// `sys` and at or above the resolved entry path, or at or above a
+    /// place where a name is looked up on the way to it, the one
+    /// [on top](Mounts::on_top) by parent links decides coverage; list
+    /// order decides only between mounts the links leave unordered, and
+    /// mounts the table leaves [tied](Mounts::tied) count as coverage. Bind
+    /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
+    /// strictly below `sys` counts as coverage regardless of type, and a
+    /// mount at `sys` counts unless it is a `sysfs` mount whose root is
+    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Where the
+    /// table holds no record at or below the resolved `sys` on that way,
+    /// the entry counts as coverage unless `sys` as spelled is the root of
+    /// a mount, the table names that mount by its ID as a `sysfs` mount
+    /// whose root is `/`, and these rules pass the entry from that mount's
+    /// place, as [`covered`](Self::covered) states. Resolution
+    /// failures and paths outside `sys` also count as
+    /// coverage.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
     }
@@ -1989,7 +2147,70 @@ impl Host {
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
-    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`.
+    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`
+    /// and `proc` as spelled [stands on](Self::stands_on) it.
+    ///
+    /// One layout below `proc` shows the kernel's own entries and counts as
+    /// no cover. The entry's lookup reaches one mount below `proc`, and
+    /// that mount is a `proc` mount at `proc/sys` whose root is `/sys`,
+    /// attached to the whole `proc` mount on top at `proc` and on that
+    /// mount's device. Parent links alone place that mount on top: a mount
+    /// at `proc` that the links leave unordered against it refuses the
+    /// layout. Where [`Mounts::on_top`], which takes the last candidate in
+    /// list order that is no parent-link ancestor of another, selects a
+    /// mount at `proc` and not the bind, the rule for a mount at `proc`
+    /// judges the entry. A
+    /// container runtime keeps `/proc/sys` read-only by
+    /// binding the directory on itself and remounting the bind read-only,
+    /// and that bind has this record. It shows the `sys` directory of the
+    /// `proc` instance at `proc`, the directory path lookup reaches without
+    /// it, so the entries below it are the kernel's own. The layout is the
+    /// record's place, type, root, parent and device. The bind's access
+    /// mode is no part of it: the bind ahead of its read-only remount shows
+    /// the same directory. The layout answers for an entry spelled as a
+    /// descent alone. An entry whose path names a `..`, below `proc` or in
+    /// the spelling of `proc` itself, counts as covered under the bind, and
+    /// so does an entry that is not absolute, which the kernel looks up
+    /// from the working directory. The
+    /// rule resolves `proc` to its canonical name, so its lookups walk no
+    /// `..` of that spelling, and they step a `..` below `proc` back
+    /// lexically; the kernel's step up to the thread's root directory
+    /// enters a mount on that directory. The guard reads the entry's own
+    /// path: a `..` in the text of a link on the way is stepped as every
+    /// lookup steps it.
+    ///
+    /// Where the candidate [on top](Mounts::on_top) stands below `proc`,
+    /// every other layout counts:
+    ///
+    /// - a mount of another type at `proc/sys`;
+    /// - a `proc` mount there with another root, another device or another
+    ///   parent;
+    /// - that bind where `proc` as spelled does not
+    ///   [stand on](Self::stands_on) the whole `proc` mount it is attached
+    ///   to;
+    /// - a second mount the lookup reaches below `proc`. On top of the bind
+    ///   or on another branch of the lookup, a name looked up inside it is
+    ///   that mount's entry. Under the bind, the bind is attached to it,
+    ///   where the layout requires the whole `proc` mount;
+    /// - a `proc` mount at any other place below `proc`. The same record
+    ///   there shows another directory than the one lookup reaches without
+    ///   it, and the bind of a deeper directory on itself has, below
+    ///   `sys/net`, the root text of another network namespace's directory.
+    ///
+    /// The exception is derived: its evidence is the kernel's path lookup,
+    /// the runtimes' sources and runs of the two mount calls on one kernel
+    /// family (6.12, aarch64). A mount table read inside a container is
+    /// outside that evidence. The other records of such a table are judged
+    /// as every record is: the container's root, whose parent the table
+    /// omits, passes [`Mounts::of`] only with a readable root mount ID
+    /// where no record away from `/` names that parent; the runtime's
+    /// other read-only binds and masks below `proc` and `sys` cover the
+    /// entries below them; and a mount on top at `sys` passes only as the
+    /// whole `sysfs`, while a lookup with no record at or below `sys` in
+    /// the table is judged by the record that carries the ID of the mount
+    /// whose root `sys` as spelled is: it passes only where `sys` is a
+    /// mount's root, that record is the whole `sysfs` and the rule passes
+    /// the lookup from that record's place.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
@@ -2033,9 +2254,12 @@ impl Host {
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
     /// [`sys`](Self::sys), when it is the kernel's own: no mount of
-    /// `mounts` covers it. Every read of kernel state the binder takes as
-    /// evidence resolves its path here first, so the text or the entries
-    /// of a mount over the path are never read as the kernel's state. An
+    /// `mounts` covers it. A read of kernel state that the binder takes as
+    /// evidence through this rule resolves its path here first and reads
+    /// the path returned, so the text or the entries of a mount of `mounts`
+    /// that covers the path are not read as the kernel's state. The
+    /// fixed-path reads that the `bind` module's text lists, the overflow
+    /// user ID below `proc/sys` among them, do not pass through it. An
     /// entry under `proc` is judged as
     /// [`procfs_covered`](Self::procfs_covered) does and one under `sys` as
     /// [`sysfs_covered`](Self::sysfs_covered) does. Debugfs is a mount of
@@ -2044,13 +2268,33 @@ impl Host {
     /// hides it. An entry that is absent is the kernel's own absence only
     /// when this returns it.
     ///
+    /// The base an entry lies under names the rule that judges it, so an
+    /// entry under both bases is refused. Under a host whose `sys` stands
+    /// at or below its `proc`, or whose `proc` stands at or below its
+    /// `sys`, the path of such an entry names no one rule, and the `proc`
+    /// rule passes a bind that shows no `sysfs`. The bases of
+    /// [`Host::system`] stand apart, so no entry lies under both of them.
+    ///
+    /// The answer assumes of its caller a base spelled as [`Host::system`]
+    /// spells it and an entry that is absolute, names no `..` and passes on
+    /// its lookup no link of `proc` that leads to a held place and not
+    /// along a path, as a descriptor link and a process's `cwd`, `root` and
+    /// `exe` links do. The rule walks the entry from its base's canonical
+    /// name and a link by its text, where the kernel starts an entry that
+    /// is not absolute at the working directory, steps up at a `..` into a
+    /// mount on the thread's root directory, and follows such a link to the
+    /// place it holds, not along the path it prints for that place.
+    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
-    /// `entry`, so a caller that reads `NotFound` as absence does not read
-    /// a cover as one.
+    /// `entry` or `entry` lies under both bases, so a caller that reads
+    /// `NotFound` as absence does not read a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
         (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
+        if entry.starts_with(&self.proc) && entry.starts_with(&self.sys) {
+            return Err(io::Error::other("the entry lies under both bases"));
+        }
         let debug = self.sys.join("kernel/debug");
         let covered = if entry.starts_with(&self.proc) {
             self.procfs_covered(mounts, entry)
@@ -2085,6 +2329,12 @@ impl Host {
     /// parent directory, and a mount that path lookup reaches at the link's
     /// own path covers it. The link's target stays unresolved.
     ///
+    /// A record names the link by its resolved path or by the link as
+    /// spelled, each taken from the root. The table names a mount below
+    /// `proc` from the place it prints for the `proc` mount, so each record
+    /// is also held against both paths taken from
+    /// [that place](Self::mounted_at), where the table gives one.
+    ///
     /// # Errors
     ///
     /// `shown_link` propagates errors from [`shown`](Self::shown) and
@@ -2094,18 +2344,28 @@ impl Host {
         let covered = || io::Error::other("a mount covers the entry");
         let (directory, name) = (link.parent().zip(link.file_name())).ok_or_else(covered)?;
         let directory = self.shown(mounts, directory)?;
-        let (root, _) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
+        let (root, proc) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
         let resolved = fs::canonicalize(directory)?.join(name);
         let unplaced = |_| covered();
-        let spelled = [
-            resolved.strip_prefix(root).map_err(unplaced)?,
-            link.strip_prefix(&self.root).map_err(unplaced)?,
+        let mut spelled = vec![
+            resolved.strip_prefix(root).map_err(unplaced)?.to_owned(),
+            link.strip_prefix(&self.root).map_err(unplaced)?.to_owned(),
         ];
+        if let Some(place) = self.mounted_at(mounts, &self.proc, "proc") {
+            let below = [
+                spelled[0].strip_prefix(&proc),
+                link.strip_prefix(&self.proc),
+            ];
+            let from_mount: Vec<PathBuf> = (below.into_iter().flatten())
+                .map(|below| place.join(below))
+                .collect();
+            spelled.extend(from_mount);
+        }
         let table = &mounts.table;
         let at_link = |index: usize| {
             let point = table[index].point();
             let point = point.strip_prefix("/").unwrap_or(&point);
-            spelled.contains(&point)
+            spelled.iter().any(|path| path == point)
         };
         if (0..table.len()).any(|index| at_link(index) && mounts.reachable(index)) {
             return Err(covered());
@@ -2132,19 +2392,64 @@ impl Host {
 
     /// Candidates are mounts that path lookup reaches and whose mount points
     /// are at or below `base` and at or above `entry`. The candidate
-    /// [on top](Mounts::on_top) decides: a mount strictly below `base`
-    /// covers the entry, and a mount at `base` covers it unless it is a
-    /// mount of `own`, the type of the file system the kernel mounts there,
-    /// with root `/`. An entry whose mounts at or below `base` are all
-    /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
+    /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry
+    /// unless it is a mount of `own`, the type of the file system the kernel
+    /// mounts there, with root `/`, and a mount strictly below `base` covers
+    /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
+    /// is the only candidate below `base`, it is the
+    /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
+    /// and `entry` is absolute and names no `..`, the exception
+    /// [`procfs_covered`](Self::procfs_covered) states. An
+    /// entry whose mounts at or below `base` are all
+    /// [hidden](Mounts::hidden) counts as covered. An entry that is not
+    /// absolute or that names a `..` counts as covered where the table
+    /// lists a mount [on the thread's root directory](Mounts::on_root):
+    /// the kernel starts the first at the working directory and steps up
+    /// at the second to that directory, into the mount, and the candidates
+    /// hold no mount of its tree. Resolution failures and
     /// entries outside `base` count as covered.
+    ///
+    /// A mount answers for the entry only where `base` as spelled
+    /// [stands on](Self::stands_on) it: the whole mount on top at `base`,
+    /// and for the exception the whole mount the bind is attached to. The
+    /// candidates are chosen by the canonical name of `base`, and the read
+    /// starts on the mount that `base` as spelled reaches.
+    ///
+    /// The canonical name of `base` is resolved once for a table and the
+    /// entry's lookups are walked from it, while the read starts at `base`
+    /// as spelled. Either judgment therefore answers only where `base` as
+    /// spelled and that name are one directory when the entry is judged:
+    /// [one `statx`](Self::base_place) on each gives the same [`Place`],
+    /// whose mount ID and inode the kernel must report. A base that names
+    /// another directory, as a link does once it leads elsewhere, and a
+    /// directory whose mount ID or inode the kernel does not report count
+    /// as covered.
+    ///
+    /// The canonical name of `base` and the place the table prints for a
+    /// mount are two texts, so a table with no record at or below that name
+    /// on the entry's lookup is no evidence that no mount stands there: it
+    /// can name the mount `base` stands on, and a mount over the entry,
+    /// under another spelling. Such an entry counts as covered unless
+    /// `base` as spelled is the [root of a mount](Self::base_mount), one
+    /// record of the table carries that mount's ID, that record is the
+    /// whole mount of `own`, and the entry, [judged once
+    /// more](Self::covered_at) with [that record's place](Self::mounted_at)
+    /// in the place of the canonical name, has a candidate that passes it
+    /// by the rules above. That place is the origin of the second
+    /// judgment, and it is the place of `base` only where `base` is the
+    /// mount's root: for a plain directory inside the mount the table
+    /// gives no origin. The mount is read from the `statx` record that
+    /// held `base` to its canonical name, so the origin is that of the
+    /// directory the lookups were walked from. The second judgment counts
+    /// the places looked up below the canonical name of `base`, and no
+    /// name looked up at a place spelled through the place the table
+    /// prints.
     ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
-        let table = &mounts.table;
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -2174,6 +2479,17 @@ impl Host {
         if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
             return true;
         }
+        // `real` is a name the table keeps for its life and the walk below
+        // starts there, while the read starts at `base` as spelled. A
+        // judgment answers for the read only where the two are one
+        // directory now. A base that names another directory, and an
+        // identity the kernel does not report, count as covered.
+        let Some((spelled, rooted)) = self.base_place(base) else {
+            return true;
+        };
+        if place_of(&real) != Some(spelled) {
+            return true;
+        }
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
@@ -2184,6 +2500,46 @@ impl Host {
         else {
             return true;
         };
+        let judge =
+            |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups);
+        if let Some(covered) = judge(&named) {
+            return covered;
+        }
+        // A fixture's base is a plain directory and its table names no
+        // mount by an ID of the kernel's, so a case that plants no ID at
+        // the base states nothing of the mount there. A test host over a
+        // fixture shows the entry to such a case.
+        #[cfg(test)]
+        if self.unplanted(base) {
+            return false;
+        }
+        // One second pass at the most: an entry it does not pass stays
+        // covered. Its origin is the mount whose root the directory held to
+        // `real` above is, by the same `statx` record.
+        (rooted.and_then(|id| Self::mounted_from(mounts, id, own)))
+            .is_none_or(|place| judge(&place).unwrap_or(true))
+    }
+
+    /// [`covered`](Self::covered) with the table's places held against
+    /// `named`, a place of `base` relative to the root. `inside` is the
+    /// entry's resolved path below `base`. `lookups` holds the end of each
+    /// descent below `base` on the way to it, and a prefix of one stands
+    /// for an earlier place where a name is looked up in that descent.
+    /// `None` where no rule refuses the entry and no record of the table,
+    /// reached or hidden, stands at or below `named` on that way, so that
+    /// no mount there answers for it.
+    #[expect(clippy::too_many_arguments)]
+    fn covered_at(
+        &self,
+        mounts: &Mounts<'_>,
+        base: &Path,
+        own: &str,
+        entry: &Path,
+        named: &Path,
+        inside: &Path,
+        lookups: &[PathBuf],
+    ) -> Option<bool> {
+        let table = &mounts.table;
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
         // `Some(at_base)` marks a candidate at or below `base`.
         let mut on_path = Vec::new();
@@ -2203,7 +2559,7 @@ impl Host {
                 continue;
             };
             let at = at.strip_prefix("/").unwrap_or(&at);
-            if let Ok(below) = at.strip_prefix(&named) {
+            if let Ok(below) = at.strip_prefix(named) {
                 if inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below))
                 {
@@ -2214,28 +2570,128 @@ impl Host {
             }
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
+        // The lookups follow the entry down from the canonical name of
+        // `base`. The kernel starts an entry that is not absolute at the
+        // working directory, and its step up at a `..` to the thread's root
+        // directory enters a mount on that directory, whose tree the
+        // candidates leave out.
+        let strays =
+            !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
+        if strays && indices.iter().any(|&index| mounts.on_root(index)) {
+            return Some(true);
+        }
         let hidden = mounts.hidden(&indices);
         let reached: Vec<usize> = (indices.iter().zip(&hidden))
             .filter(|&(_, &hidden)| !hidden)
             .map(|(&index, _)| index)
             .collect();
         if mounts.tied(&reached) {
-            return true;
+            return Some(true);
         }
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
             .collect();
         if candidates.is_empty() {
-            return on_path.iter().any(|&(_, at_base)| at_base.is_some());
+            return (on_path.iter())
+                .any(|&(_, at_base)| at_base.is_some())
+                .then_some(true);
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
-        match mounts.on_top(&indices) {
+        Some(match mounts.on_top(&indices) {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
-                !at_base || !table[top].whole(own)
+                if at_base {
+                    !table[top].whole(own) || !self.stands_on(base, table[top].id)
+                } else {
+                    // The admitted bind is attached to the whole mount at
+                    // `base`, the mount `base` must stand on.
+                    base != self.proc
+                        || own != "proc"
+                        || strays
+                        || !mounts.own_sys_bind(&candidates, top, own)
+                        || !(mounts.parent(top))
+                            .is_some_and(|whole| self.stands_on(base, table[whole].id))
+                }
             }
             Top::Ambiguous | Top::Absent => true,
+        })
+    }
+
+    /// The place, relative to the root as the table names places, of the
+    /// whole mount of `own` whose root `base` as spelled is. `None` where
+    /// `base` is [no mount's root that can be read](Self::base_mount),
+    /// where no record of the table or more than one carries the mount's
+    /// ID, and where the record that carries it is no mount of `own` with
+    /// root `/`: `base` is then the root of a mount of another kind or of
+    /// a bind of a subtree.
+    ///
+    /// The mount's ID is read now and held against a record of a table
+    /// read earlier, with no handle kept on the mount between the two
+    /// reads. The comparison therefore assumes that no mount was released
+    /// and another placed at its ID in between.
+    fn mounted_at(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<PathBuf> {
+        let id = self.base_mount(base)?;
+        Self::mounted_from(mounts, id, own)
+    }
+
+    /// [`mounted_at`](Self::mounted_at) for the mount whose ID is `id`: the
+    /// place of the one record of the table that carries `id`, where that
+    /// record is a mount of `own` with root `/`.
+    fn mounted_from(mounts: &Mounts<'_>, id: u64, own: &str) -> Option<PathBuf> {
+        let mut carrying = mounts.table.iter().filter(|mount| mount.id == id);
+        let (Some(mount), None) = (carrying.next(), carrying.next()) else {
+            return None;
+        };
+        let at = unescaped(mount.at).filter(|_| mount.whole(own))?;
+        Some(at.strip_prefix("/").unwrap_or(&at).to_owned())
+    }
+
+    /// The ID of the mount whose root `base` as spelled is, the mount a
+    /// read through `base` starts on: one `statx` on that spelling, which
+    /// gives the mount ID [`stands_on`](Self::stands_on) holds a record's
+    /// ID against and the [mount-root attribute](mount_root). `None` where
+    /// the call fails or reports no mount ID, where it does not report the
+    /// attribute, and where `base` is a plain directory inside its mount.
+    fn base_mount(&self, base: &Path) -> Option<u64> {
+        // A fixture makes no mount, so a case's plant at a base states
+        // both: the ID of a mount, and that the base is its root.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok()?;
+            return planted.trim_end().parse().ok();
         }
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        mount_id(libc::AT_FDCWD, &spelled, 0).and_then(|found| mount_root(&found))
+    }
+
+    /// What one `statx` on `base` as spelled tells [`covered`](Self::covered)
+    /// of the directory a read through `base` starts at: its [`Place`], and
+    /// the ID of the mount whose root it is, as
+    /// [`base_mount`](Self::base_mount) reads it. Both come from one record,
+    /// so the mount is the one the directory of that place is the root of.
+    /// `None` where the call fails or reports no mount ID or no inode: the
+    /// directory judgment needs the whole place, where the mount's ID alone
+    /// serves `base_mount`.
+    fn base_place(&self, base: &Path) -> Option<(Place, Option<u64>)> {
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        let found = mount_id(libc::AT_FDCWD, &spelled, 0)?;
+        let place = Place::read(&found).ok()?;
+        // A fixture makes no mount: the place is its directory's own, and
+        // the mount is the one a case plants at the base.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return Some((place, self.base_mount(base)));
+        }
+        Some((place, mount_root(&found)))
+    }
+
+    /// Whether this is a test host over a fixture whose case planted no
+    /// mount ID at `base`.
+    #[cfg(test)]
+    fn unplanted(&self, base: &Path) -> bool {
+        let planted = fs::read_to_string(base.join(PLANTED_BASE));
+        (self.file_nodes || self.root != Path::new("/"))
+            && planted.is_err_and(|unplanted| unplanted.kind() == io::ErrorKind::NotFound)
     }
 
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
@@ -2900,6 +3356,11 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(opened) })
 }
 
+/// The `statx` record of `path`, taken from `at`, where the kernel reports
+/// the file's mount ID. The call asks for the inode beside it, which a
+/// [`Place`] read from the record needs. In a unit-test build the record
+/// loses the mask bits a case withholds on its own thread, as a held
+/// directory's does, and stands for a kernel that does not report them.
 fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     let mut found = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one
@@ -2909,7 +3370,7 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
             at,
             path.as_ptr(),
             flags,
-            libc::STATX_MNT_ID,
+            libc::STATX_MNT_ID | libc::STATX_INO,
             found.as_mut_ptr(),
         )
     };
@@ -2919,7 +3380,35 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     // SAFETY: the record is plain integers and every byte of it is
     // initialized to zero ahead of the call.
     let found = unsafe { found.assume_init() };
+    #[cfg(test)]
+    let found = {
+        let mut found = found;
+        found.stx_mask &= !super::held_directory::UNREPORTED.get();
+        found
+    };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
+}
+
+/// The [`Place`] of the directory `path` names, links followed: its mount
+/// ID and its inode, by one `statx`. `None` where the call fails or the
+/// kernel reports no mount ID or no inode.
+fn place_of(path: &Path) -> Option<Place> {
+    let spelled = CString::new(path.as_os_str().as_bytes()).ok()?;
+    Place::read(&mount_id(libc::AT_FDCWD, &spelled, 0)?).ok()
+}
+
+/// The ID of the mount whose root the file of `found` is: the record's
+/// mount ID where the kernel reports that ID, reports the mount-root
+/// attribute and sets it. `None` for a file that is no mount's root, for a
+/// record whose attribute mask lacks the bit, and for a record whose mask
+/// lacks the mount ID: an attribute the kernel does not report is read
+/// neither as a root nor as no root, and an ID it does not report is no
+/// mount's.
+pub(super) fn mount_root(found: &libc::statx) -> Option<u64> {
+    let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
+    let identified = found.stx_mask & libc::STATX_MNT_ID != 0;
+    let reported = found.stx_attributes_mask & root != 0;
+    (identified && reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
 }
 
 /// Whether `opened` is a block device whose device number is `number`.
@@ -3012,6 +3501,19 @@ pub(super) struct Mount<'a> {
     pub(super) id: u64,
     /// The ID of the mount this mount is attached to, the second field.
     pub(super) parent: u64,
+    /// The device number of the file system the mount shows, the third
+    /// field: `major:minor` in decimal digits, as the record spells it.
+    /// Every mount of one file system instance names that instance's
+    /// device, a bind mount of a subtree among them, and the kernel gives
+    /// no two instances mounted at once one device, so two records of one
+    /// table with equal texts show one instance. The kernel may give a
+    /// released instance's number to a later one, so texts of two tables
+    /// settle nothing. Equality of the texts is the one comparison the
+    /// field supports: the field keeps the record's own spelling, so equal
+    /// texts name one device and unequal texts leave the question open. It
+    /// is no decoded device number: a comparison with a numeric device
+    /// takes a decoding that the reader brings.
+    pub(super) device: &'a str,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
     /// The mount point, relative to the process's root.
@@ -3035,9 +3537,15 @@ impl<'a> Mount<'a> {
         unescaped(self.at).unwrap_or(Cow::Borrowed(Path::new(self.at)))
     }
 
+    /// A mount of `own` whose decoded root is `directory` shows that
+    /// directory of the file system.
+    fn shows(&self, own: &str, directory: &str) -> bool {
+        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new(directory))
+    }
+
     /// A mount of `own` with decoded root `/` exposes the whole file system.
     fn whole(&self, own: &str) -> bool {
-        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new("/"))
+        self.shows(own, "/")
     }
 }
 
@@ -3211,14 +3719,25 @@ impl<'a> Mounts<'a> {
         attached.windows(2).any(|pair| pair[0] == pair[1])
     }
 
+    /// Whether the mount at `index` stands on the thread's root directory:
+    /// its mount point is `/`, and the table lists its parent or
+    /// `root_holders` holds its parent ID. Path lookup starts at that
+    /// directory, below such a mount, and the kernel's step up to the
+    /// directory enters the mount.
+    fn on_root(&self, index: usize) -> bool {
+        let mount = &self.table[index];
+        let holds_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
+        mount.point() == Path::new("/")
+            && (self.parent(index).is_some() || mount.attached().is_some_and(holds_root))
+    }
+
     /// `hidden` flags each mount of `on_path` that path lookup cannot reach:
     /// a mount attached to the same parent at a strictly higher mount point
     /// hides that mount and every mount attached below it. `on_path` holds
     /// every mount whose mount point is a prefix of the lookup path.
     ///
     /// Path lookup starts at the thread's root directory, below a mount on
-    /// that directory. A mount at `/` is hidden when the table lists its
-    /// parent or `root_holders` holds its parent ID.
+    /// that directory. A mount [on that directory](Self::on_root) is hidden.
     fn hidden(&self, on_path: &[usize]) -> Vec<bool> {
         let table = &self.table;
         let find = position(on_path);
@@ -3231,10 +3750,7 @@ impl<'a> Mounts<'a> {
             for &(parent, mount) in group {
                 let at = table[mount].point();
                 let root = Path::new("/");
-                let on_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
-                let stacked =
-                    at == root && (self.parent(mount).is_some() || parent.is_some_and(on_root));
-                let shadowed = stacked
+                let shadowed = self.on_root(mount)
                     || parent.is_some()
                         && group.iter().any(|&(_, other)| {
                             let above = table[other].point();
@@ -3274,6 +3790,46 @@ impl<'a> Mounts<'a> {
             .collect::<Vec<_>>();
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+
+    /// Whether the one mount an entry's lookup reaches below a base is the
+    /// bind of the base's `sys` directory on itself, the layout
+    /// [`Host::procfs_covered`] admits. [`Host::covered_at`], its one
+    /// caller, asks it for the `proc` base alone, with `own` the `proc`
+    /// kind, where `sys` is one entry of the file system's root.
+    /// `candidates` holds each mount that path lookup reaches at or below
+    /// the base on the way to the entry, marked where its mount point is
+    /// the base; `top`, the one on top among them, stands below the base.
+    ///
+    /// The mount at the base is the candidate there that `top` names as its
+    /// parent. Parent links alone place it on top there: each other
+    /// candidate at the base is a mount it is attached above, and one the
+    /// links leave unordered against it refuses the layout, so the order of
+    /// the table's records decides nothing here. The parent link and the
+    /// device tie the bind to the instance at the base, and the root to
+    /// that instance's own `sys` directory, so path lookup reaches through
+    /// `top` the directory it reaches without it. A second candidate below
+    /// the base, under `top` or on another branch of the lookup, refuses
+    /// the layout: the bind answers for its own directory alone.
+    fn own_sys_bind(&self, candidates: &[(usize, bool)], top: usize, own: &str) -> bool {
+        let table = &self.table;
+        let based = |above: &usize| candidates.contains(&(*above, true));
+        let Some(whole) = self.parent(top).filter(based) else {
+            return false;
+        };
+        let under: Vec<usize> =
+            std::iter::successors(self.parent(whole), |&lower| self.parent(lower)).collect();
+        table[top].shows(own, "/sys")
+            && table[whole].whole(own)
+            && table[top].device == table[whole].device
+            && table[top].point() == table[whole].point().join("sys")
+            && (candidates.iter()).all(|&(index, at_base)| {
+                if at_base {
+                    index == whole || under.contains(&index)
+                } else {
+                    index == top
+                }
+            })
     }
 }
 
@@ -3324,6 +3880,7 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
         (fields && placed && flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
+            device,
             source,
             at,
             kind,

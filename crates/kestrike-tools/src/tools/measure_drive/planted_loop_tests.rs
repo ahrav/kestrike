@@ -41,5 +41,5 @@ pub(super) fn drive(
     tape: &tape::Tape,
     out: &mut Vec<u8>,
 ) -> Result<(), driver::Stop> {
-    driver::drive(rig, tape, out)
+    driver::drive(rig, tape, false, out)
 }

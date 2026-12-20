@@ -5,9 +5,9 @@
 //! over the view's layout and named checkpoint, confirms the shard record by the tenure's own exact-version write
 //! ([`Job::Confirm`]), and opens the tenure's suffix ([`Job::Open`]) over the predecessor ends the warm load
 //! certified. A warm tenure publishes a FILL only after its log opens. The open stops before the set is built when
-//! the view's volume record holds a layout the volume does not admit: another layout than a warm load read under,
-//! or one over another metadata prefix. A later view whose layout differs from the one the set was built under also
-//! stops it.
+//! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
+//! bound, or one over another metadata prefix. A later view whose layout differs from the one the set was built
+//! under also stops it.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
