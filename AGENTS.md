@@ -34,6 +34,24 @@ block device.
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
+- A case of `kestrike` that makes a scratch directory or a state directory
+  makes it below the temporary directory or below `HOME`, and only where each
+  directory from `/` down reads as root's or yours, closed to writes by group
+  and others, on a local file system (`select` in
+  `crates/kestrike/src/scratch.rs`, `prepare_state_dir` in
+  `crates/kestrike/src/bind/binder.rs`). A user namespace that maps your user
+  alone shows root's directories, `/home` and `/tmp` among them, as the
+  kernel's overflow user's, so there each such case panics, with
+  `scratch base ... refused at /home` or with
+  `/home must be root's or the owner's, writable by them alone, on a local file system type`,
+  and has no verdict. Where the cases of the code you changed are among them,
+  give the `cargo test` command two directories of your own that meet the
+  rule, neither inside the other:
+  `TMPDIR=<one> HOME=<the other> CARGO_HOME=<Cargo's home> RUSTUP_HOME=<rustup's home> cargo test ...`.
+  Put the four on that command only. A case that still fails there on an act
+  the namespace withholds, as a `bind::` case that ends in
+  `Unverifiable("processes-capability")` does, has no verdict on that host:
+  report it by name as not run.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
