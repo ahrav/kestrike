@@ -649,13 +649,13 @@ fn scratch_dir(prefix: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&crate::bind::fixture::temp_base(), prefix, 0o700)
 }
 
-/// The directory a case of this file writes in by name admits this user alone, and each directory from the root down to it is one that the suite's check of a scratch base admits, so no other account can lead such a write elsewhere.
+/// The directory a case of this file writes in by name admits this user alone, and each directory from the root down to it is one that the suite's check of a scratch base admits, so no other account can lead such a write elsewhere. The mode's assertion reads the nine access bits: a directory made under a base with the set-group bit takes that bit, which grants no account access.
 #[test]
 fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = scratch_dir("segment-v2-own");
-    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(mode, 0o700, "{}", dir.display());
     let base = dir.parent().unwrap();
