@@ -572,7 +572,7 @@
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. While the action stays unverified, follow this step's Timeout and escalate as for the takeover.
+  `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff once enrollment names the former owner standby.
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
