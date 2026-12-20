@@ -3064,6 +3064,65 @@ fn a_missing_status_line_that_standard_error_refuses_still_ends_the_script_with_
     assert!(!host.root.join("state").exists());
 }
 
+/// Writes to standard error fail in both cases: a FIFO after its last reader closes, and a
+/// regular file under a file size limit of 0.
+const REFUSING: [(&str, &str); 2] = [
+    (
+        "pipe",
+        "mkfifo \"$REACH_FIXTURE/sink\" && exec {reach_end}<> \"$REACH_FIXTURE/sink\" && \
+         exec 2> \"$REACH_FIXTURE/sink\" && exec {reach_end}>&-",
+    ),
+    (
+        "limit",
+        "ulimit -c 0 -f 0 && exec 2> \"$REACH_FIXTURE/sink\"",
+    ),
+];
+
+/// A write to the FIFO raises SIGPIPE and a write to the file raises SIGXFSZ. The `DEBUG`
+/// trap creates `refused` if the probe ignores both signals and its write fails. If any of the
+/// four diagnostic writes fails, the script still exits with status 125 and leaves its
+/// temporary directory empty.
+#[test]
+fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
+    let silent = "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        let starts = HOLDS.map(|(word, test, next)| (word, Some(test), next, "gave no status"));
+        let answer = ("answer", None, "state", "cannot be read or is empty");
+        for (word, test, next, line) in starts.into_iter().chain([answer]) {
+            let mut host = Host::new(&format!("refused-{sink}-{word}"));
+            match test {
+                Some(test) => host.ahead_where(test, silent),
+                None => {
+                    host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"))
+                }
+            }
+            let entry = format!(
+                "trap 'if [[ $BASH_COMMAND == *\"{line}\"* ]]; then\n  {lines}\n  \
+                 (trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"\nfi' DEBUG"
+            );
+            let mut command = host.measure_behind(&entry);
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let mut fail = |what: String| wrong.push(format!("{sink} {word}: {what}: {stderr}"));
+            if !host.root.join("refused").exists() {
+                fail("premise: the script's standard error took a write".to_owned());
+            }
+            if code != Some(125) {
+                fail(format!("exit {code:?}, not 125"));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_start_whose_tool_gives_no_status_line_ends_the_script_with_125() {
     let mut host = Host::new("no-line");
