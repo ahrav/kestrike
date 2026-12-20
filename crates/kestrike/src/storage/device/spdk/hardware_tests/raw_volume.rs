@@ -42,7 +42,9 @@
 //!   is refused, and so is a span that reaches the volume's last whole block: a span ends one logical block below
 //!   the capacity the device layer validates, or lower. Both refusals stand where the span is fixed, ahead of the
 //!   prefill and of the samples header. The rig holds each range to the span once more where it submits it,
-//!   ahead of the range's first command, and ends the case on a range that ends behind the span.
+//!   ahead of the range's first command, and ends the case on a range that ends behind the span. A write
+//!   command is held to the span again where it takes its queue entry, and the held read of HELD is the one
+//!   range that starts at the span's end.
 //! - SPAN: a row's `start_us` is the clock read at the submit of its first command, and its `end_us` the clock read
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
@@ -920,7 +922,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         let start_us = clock();
         for at in (0..len).step_by(transfer as usize) {
             // SAFETY: a chunk is cut at the transfer, a multiple of the unit the block divides, from a length the
-            // check at this method's top found a positive multiple of the block.
+            // check at this method's top found a positive multiple of the block. `row` is the row this call
+            // opens below, whose `left` counts each chunk, and the range lies in the span by the check above.
             unsafe { self.command(row, write, start + u64::from(at), (len - at).min(transfer)) };
         }
         if self.live == 0 {
@@ -943,12 +946,28 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Panics
     ///
-    /// When the command is outside the driver's form or the driver refuses a command it has a free entry for.
+    /// Ahead of the entry's take: when `row` lies above the storage's bound, and when a write ends behind the
+    /// shape's span, EXTENT's rule, whatever the caller checked. Behind it: when the command is outside the
+    /// driver's form or the driver refuses a command it has a free entry for.
     ///
     /// # Safety
     ///
-    /// `bytes` is a positive multiple of the device's block.
+    /// `bytes` is a positive multiple of the device's block. `row` is the row of the storage that counts the
+    /// command among its outstanding ones, or the storage's bound for the held read of a run that holds one, so
+    /// the token's product stays inside a `u64`, no other outstanding command holds the token, and the completion
+    /// ends the command its row counted. A write ends at or below the shape's span. The method asserts the row's
+    /// bound and the write's end; that the row counts the command is the caller's alone to hold.
     unsafe fn command(&mut self, row: u64, write: bool, at: u64, bytes: u32) {
+        let (limit, span) = (self.limit as u64, self.shape.span);
+        assert!(
+            row <= limit,
+            "a command's row {row} lies above the storage's {limit}"
+        );
+        let ended = at.checked_add(u64::from(bytes));
+        assert!(
+            !write || ended.is_some_and(|end| end <= span),
+            "a write at {at} ends behind the span of {span} bytes"
+        );
         let slots = self.buffers.len() as u64;
         let Some(slot) = self.free.pop() else {
             unreachable!("the caller found a free entry for the command")
@@ -994,7 +1013,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         };
         held.flying = true;
         let (row, at, block) = (self.limit as u64, self.shape.span, self.shape.sector);
-        // SAFETY: the read is one block of the device, by the shape `Rig::new`'s caller vouched for.
+        // SAFETY: the read is one block of the device, by the shape `Rig::new`'s caller vouched for. Its row is
+        // the storage's bound, which `poll` reads back as the held read's, and it writes nothing.
         unsafe { self.command(row, false, at, block) };
     }
 

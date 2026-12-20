@@ -3795,3 +3795,42 @@ fn a_run_that_writes_nothing_takes_the_open_section_s_reads_alone() {
     let (_, held, ..) = admitted(texts.0, texts.1, COMMIT, HOLDS).unwrap();
     assert_eq!(held, tape());
 }
+
+/// The sentence by which [`Rig::command`] refuses the command of one block at `at` under the row `row`, with no
+/// submit recorded and no queue entry taken.
+fn refused_command(rig: &mut Rig<'_, '_, ScriptedDisk>, row: u64, write: bool, at: u64) -> String {
+    let (base, free) = (submitted().len(), rig.free.len());
+    // SAFETY: the method refuses the command ahead of its entry's take and of the driver, as its `# Panics`
+    // section states, so nothing is submitted and nothing rests on the command's row or range.
+    let command = std::panic::AssertUnwindSafe(|| unsafe { rig.command(row, write, at, 512) });
+    let ended = std::panic::catch_unwind(command).unwrap_err();
+    assert_eq!((submitted().len(), rig.free.len()), (base, free));
+    *ended.downcast::<String>().unwrap()
+}
+
+/// EXTENT at the command: the rig holds each write to the shape's span once more where the command takes its
+/// queue entry, whatever its caller checked of the range. The scripted volume holds eight blocks above the
+/// plan's span, so the device itself would take a write of the held read's block. A write of that block and a
+/// write whose end passes the last byte a start counts each end the case with no command submitted.
+#[test]
+fn a_write_command_that_ends_behind_the_span_is_refused_ahead_of_the_driver() {
+    let (arena, mut disk) = scripted("command-extent", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    for at in [GIB, u64::MAX - 511] {
+        let behind = format!("a write at {at} ends behind the span of {GIB} bytes");
+        assert_eq!(refused_command(&mut rig, 0, true, at), behind);
+    }
+}
+
+/// The token at the command: a command's row is a row of the storage or the storage's bound, which a
+/// completion's token reads back as the held read's. A command of a row above that bound ends the case with no
+/// command submitted: its token would read back as no row of the rig, or wrap.
+#[test]
+fn a_command_of_a_row_above_the_storage_s_bound_is_refused_ahead_of_the_driver() {
+    let (arena, mut disk) = scripted("command-row", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    for row in [9, u64::MAX] {
+        let above = format!("a command's row {row} lies above the storage's 8");
+        assert_eq!(refused_command(&mut rig, row, false, 0), above);
+    }
+}
