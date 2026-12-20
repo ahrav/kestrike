@@ -86,6 +86,9 @@ struct World {
     /// The incarnation runs as C, the warm volume's named standby, in place of the volume's owner: it issues as
     /// C's pair, reads C's local record, and its lookup resolves each host's instance, as a takeover's peers need.
     standby: bool,
+    /// The incarnation runs as D in C's place, a standby attached with no enrolled pair: it issues as the pair of
+    /// D's local record and reads that record.
+    unenrolled: bool,
 }
 
 impl World {
@@ -97,6 +100,7 @@ impl World {
             registry: own_holds(),
             media: Some(media),
             standby: false,
+            unenrolled: false,
         }
     }
 
@@ -114,6 +118,7 @@ impl World {
             registry: shared_table(Vec::new()),
             media: None,
             standby: false,
+            unenrolled: false,
         }
     }
 
@@ -131,6 +136,7 @@ impl World {
 
     fn pair(&self) -> Pair {
         match self.media {
+            Some(_) if self.unenrolled => crate::host::standby_tests::d_record().pair(),
             Some(_) if self.standby => c_pair(),
             Some(_) => own(),
             None => fresh_own(),
@@ -147,6 +153,9 @@ impl World {
     fn local(&self) -> fresh_tests::Records {
         let log = fresh_tests::Log::default();
         match self.media {
+            Some(_) if self.unenrolled => {
+                fresh_tests::holding(&log, crate::host::standby_tests::d_record())
+            }
             Some(_) if self.standby => {
                 let record = stored_c().0.expect("C's local record");
                 fresh_tests::holding(&log, record)

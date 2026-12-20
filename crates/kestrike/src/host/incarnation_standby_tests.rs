@@ -731,6 +731,60 @@ fn control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period
     );
 }
 
+/// The driver lends the wait the caller's step that persists the local record. Through the driver a named
+/// standby whose live attach holds no enrolled pair enrolls as it does through `begin`: the caller's step is
+/// asked once, with the key of that attach, the wait's one write enrolls the pair of the record the step
+/// answered, and the wait goes on to its stop request with no device connected and no call of the caller's
+/// stop. Where the driver lends a step of its own, the caller's is never asked and the pair stays out of the
+/// volume record.
+#[test]
+fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_caller_s_persist_step() {
+    let world = World {
+        unenrolled: true,
+        ..World::standby()
+    };
+    fence_page_zero(&world.store);
+    record_d(&world.store);
+    designate(&world.store, Some(d_host()));
+    let link = Link::default();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let keys = Rc::clone(&asked);
+    let drive = Drive {
+        holder: Holder {
+            host: d_host(),
+            instance: instance_of(d_host()),
+            ..*inputs().holder()
+        },
+        persist: Box::new(move |key| {
+            keys.borrow_mut().push(key);
+            Ok(d_record())
+        }),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a standby's wait ends");
+    assert_eq!(ending.exit, Exit::Stopped);
+    assert_eq!(
+        *asked.borrow(),
+        [d_record().pair().key],
+        "one call, with the key of D's live attach"
+    );
+    assert_eq!(
+        volume_now(&world.store).enrolled(d_host()),
+        Some(d_record().pair())
+    );
+    let requests = keyed(&ran.recorder);
+    let writes: Vec<_> = requests.iter().filter(|(write, _)| *write).collect();
+    assert_eq!(
+        writes,
+        [&(true, Key::Volume(volume_id()))],
+        "the one enrollment"
+    );
+    assert_eq!(ran.events, ["park", "park", "told"]);
+    assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    assert!(commands(&world.registry).is_empty());
+}
+
 /// A drive of C through the driver whose first view period delivers `witness` to the link's inbox, read at
 /// 999 on the witness clock, one microsecond ahead of its expiry.
 fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
@@ -1209,16 +1263,24 @@ impl Drop for Limited {
     }
 }
 
-/// A driver that answers the ready step's own two reads of its reservation limits and unwinds at the next one,
-/// which the command table's build makes, stays the fencer's. The build reads the driver through a borrow and
-/// the driver leaves the fencer's state for the table's assembly alone, which calls no method of it: no call
-/// can unwind between the two. The sequence ends `Rerun(Unwound)`, the fencer releases the driver, and the
-/// caller's stop runs once with it, under a standby's takeover and under a restart. Where the build reads the
-/// driver it took by value, behind a first check through a borrow, it drops the driver in its own frame and no
-/// stop runs.
+/// A driver that answers the ready step's own two reads of its reservation limits and unwinds at a later one
+/// stays the fencer's, whichever read that is: each of the four that the command table's build makes, and the
+/// first one behind the build, which the table makes with the driver in it. The build reads the driver through
+/// a borrow and the driver leaves the fencer's state for the table's assembly alone, which calls no method of
+/// it: no call can unwind between the two. The sequence ends `Rerun(Unwound)`, the fencer releases the driver,
+/// and the caller's stop runs once with it, under a standby's takeover and under a restart. Where the build
+/// reads the driver it took by value, behind a first check through a borrow, it drops the driver in its own
+/// frame and no stop runs; where the assembly reads the driver itself, the read behind the build's four unwinds
+/// in the assembly's frame, with the driver out of the fencer's state, and no stop runs either.
 #[test]
 fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_stop() {
-    for takeover in [true, false] {
+    // The reads of the limits a ready step answers ahead of the one that unwinds: its own two, then none to
+    // four of the build's.
+    let answered = 2..=6;
+    for (takeover, passes) in [true, false]
+        .into_iter()
+        .flat_map(|takeover| answered.clone().map(move |passes| (takeover, passes)))
+    {
         let world = match takeover {
             true => World::standby(),
             false => World::warm(false),
@@ -1236,20 +1298,28 @@ fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_sto
             false => Drive::plain(),
         };
         let drive = Drive {
-            connecting: Box::new(|| LIMITS_UNWIND_BEHIND.set(Some(2))),
+            connecting: Box::new(move || LIMITS_UNWIND_BEHIND.set(Some(passes))),
             ..role
         };
         let ran = incarnation(&world, &link, drive);
         let left = LIMITS_UNWIND_BEHIND.replace(None);
-        assert_eq!(left, Some(0), "{takeover}: the build's read unwound");
+        assert_eq!(
+            left,
+            Some(0),
+            "{takeover} {passes}: a read behind the answered ones unwound"
+        );
         let ending = ran.ending.expect("the sequence ended the incarnation");
-        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
+        assert_eq!(
+            ending.exit,
+            Exit::Rerun(Rerun::Unwound),
+            "{takeover} {passes}"
+        );
         assert_eq!(
             (ending.stopped, ran.custody),
             (Stopped::Custody(Ok(())), Some(Handed::Driver)),
-            "{takeover}: the stop ran once, with the driver"
+            "{takeover} {passes}: the stop ran once, with the driver"
         );
         let stops = ran.events.iter().filter(|event| **event == "stop").count();
-        assert_eq!(stops, 1, "{takeover}: {:?}", ran.events);
+        assert_eq!(stops, 1, "{takeover} {passes}: {:?}", ran.events);
     }
 }
