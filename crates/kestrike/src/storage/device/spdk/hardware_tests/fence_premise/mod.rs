@@ -17,7 +17,10 @@
 //! word follows the issuer's window, whenever the issuer saw its fence end. The word stands ahead of the
 //! issuer's closing scans, and nothing is claimed of them. The holder's record shows the order on that side's
 //! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
-//! the driver.
+//! the driver. A last trial that ends the run early, by a word that stops it, by a line its record refused or
+//! by a command still owed its terminal, is followed by no look for the word; where such a trial holds a
+//! meeting, the stop still begins no sooner than the window and five seconds behind it, so on no leave of the
+//! holder's loop is the disable written inside the window the issuer scans.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -80,7 +83,8 @@
 //! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. A
 //! holder's trial that ends with a command still owed its terminal, a write silent past the collection's thirty
 //! seconds among them, is written into the record as it stands under `ahead_of_stop`. The holder's stop then
-//! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
+//! ends that command within its own thirty seconds, behind the wait of the window and five seconds where the
+//! trial holds a meeting, and the trial's line, its `TRIAL` line and `RESULT` hold
 //! what the stop returned: a write set up behind the first refused completion that the device served only there
 //! reads as a landing, and a stop the controller's reset proves gives a write no end. No
 //! case sends a clear, removes a file or compares two hosts' clocks, and a run leaves the

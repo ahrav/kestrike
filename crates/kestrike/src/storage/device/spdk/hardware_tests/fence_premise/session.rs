@@ -34,8 +34,8 @@ pub(super) struct Inputs {
     pub(super) region_bytes: u64,
     pub(super) trials: u32,
     /// The time behind a fence through which the fencing side scans. A holder waits the window and a minute for
-    /// its fence, and starts its next trial, or its stop behind the last, no sooner than the window and five
-    /// seconds behind the fence's meeting.
+    /// its fence, and starts its next trial, or its stop behind a trial that holds a meeting, no sooner than the
+    /// window and five seconds behind the fence's meeting.
     pub(super) window: u64,
     /// The time between two planned scans of the fencing side; a writer's steps read it nowhere.
     pub(super) interval: u64,
@@ -495,14 +495,17 @@ pub(super) fn hold<'a, D: Disk>(
 /// whenever the issuer saw its fence end; the word stands ahead of the issuer's closing scans, and nothing is
 /// claimed of them. Where no word comes by the deadline the loop returns all the same, with an `unadmitted`
 /// line in the record: the stop follows, and the side ends at a status other than 0. A trial that stopped the
-/// run is followed by the stop at once.
+/// run, by its word or by a line the record refused, is followed by no look for the word: where it holds a
+/// meeting the loop returns no sooner than the window and five seconds behind it, as behind every other
+/// trial, and where it holds none, at once, since no fence met its writes.
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop
 /// ends that command. The trial is written into the record as it stands, synced, ahead of the stop's quiesce,
 /// so a side that ends inside the driver's calls of that quiesce leaves the trial in its record. The line counts
 /// under no word of the record's end, and the trial is returned for [`settle`], which records it with the
-/// terminals the stop returns.
+/// terminals the stop returns. Where that trial holds a meeting the loop keeps the same wait between the line
+/// and its return, so the disable of that stop is written behind the issuer's window as well.
 pub(super) fn holding<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
@@ -512,19 +515,22 @@ pub(super) fn holding<'a, D: Disk>(
 ) -> Option<Trial> {
     for number in 0..side.inputs.trials {
         let trial = hold(side, table, arena, (number, in_flight), issuer);
+        let met = trial.writes.as_ref().and_then(|writer| writer.met);
+        // Ahead of this time no step of the side follows the trial, on any leave of the loop: a trial with no
+        // meeting has none to wait behind.
+        let waited = met.map_or(0, |met| met.at + side.inputs.window + 5_000_000_000);
         let owned = table.report();
         if owned.pending + owned.abandoned > 0 {
             side.record.ahead_of_stop(&trial);
+            side.steps.pace.until(waited);
             return Some(trial);
         }
-        let met = trial.writes.as_ref().and_then(|writer| writer.met);
         let word = side.record.trial(&trial);
         let goes_on = !word.stops() && side.record.refused().is_none();
+        side.steps.pace.until(waited);
         let Some(met) = met.filter(|_| goes_on) else {
             break;
         };
-        let pace = side.steps.pace;
-        pace.until(met.at + side.inputs.window + 5_000_000_000);
         if !admitted(side, number, met.at) {
             break;
         }

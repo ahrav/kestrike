@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::super::cases::{holder, issuer, restart};
+use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
 use super::super::record::standard_output;
@@ -339,6 +340,8 @@ fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
 enum Leave {
     /// The record's file refuses the trial's line.
     Refused,
+    /// The trial reads `landing`, a word that stops the run.
+    Stops,
     /// A command of the table is still owed its terminal.
     Owed,
 }
@@ -355,14 +358,19 @@ struct Left {
     began: u64,
     /// Whether the loop kept the trial back for the stop, a command of the table still owed its terminal.
     owed: bool,
+    /// The lines the side said through its end, and the lines of its record that its file took.
+    said: String,
+    lines: Vec<serde_json::Value>,
 }
 
 /// A run of one trial of the holder at depth two, under a window of [`WINDOW`], through its loop, its stop and
-/// its end. Past the twentieth millisecond the fence is scripted as the device's answers. For
-/// [`Leave::Refused`] both writes end with the preempt's abort status, and the record's file refuses every
-/// line from the run's start. For [`Leave::Owed`] the first write ends with that status and the second with
-/// success in one poll, so the round that meets the fence sets one write up behind it, which the device keeps
-/// past the collection's thirty seconds; the controller's reset then proves the stop.
+/// its end. Past the twentieth millisecond the fence is scripted as the device's answers, and from then on the
+/// issuer's word on the trial, which reads `counted`, stands in the record directory. For [`Leave::Refused`]
+/// both writes end with the preempt's abort status, and the record's file refuses every line from the run's
+/// start. For the two other leaves the first write ends with that status and the second with success in one
+/// poll, so the round that meets the fence sets one write up behind it. For [`Leave::Stops`] the double serves
+/// that write, and the trial reads `landing`. For [`Leave::Owed`] the device keeps it past the collection's
+/// thirty seconds, and the controller's reset then proves the stop.
 fn left(leave: Leave) -> Left {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, (WINDOW, PLAN.1));
@@ -370,6 +378,14 @@ fn left(leave: Leave) -> Left {
     if leave == Leave::Refused {
         side.record.file = std::fs::File::open("/dev/null").unwrap();
     }
+    let word = Handoff {
+        trial: 0,
+        seed: 9,
+        holders: vec![side.nonce],
+        issuer: 0x15,
+        read: Word::Counted,
+    };
+    let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, fenced) = (rig.pace.devices[0].clone(), Rc::new(Cell::new(None)));
     let (at, mut kept) = (Rc::clone(&fenced), None);
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
@@ -378,11 +394,12 @@ fn left(leave: Leave) -> Left {
             (None, _) if now > 20 * MS && ready.len() == 2 => {
                 let aborted = match leave {
                     Leave::Refused => &ready[..],
-                    Leave::Owed => &ready[..1],
+                    Leave::Stops | Leave::Owed => &ready[..1],
                 };
                 for write in aborted {
                     device.fault(*write, Fault::Status(status(PREEMPT_ABORTED)));
                 }
+                std::fs::write(&file, format!("{}\n", word.line())).unwrap();
                 at.set(Some(now));
             }
             (Some(_), None) if leave == Leave::Owed => {
@@ -404,6 +421,8 @@ fn left(leave: Leave) -> Left {
         fenced: fenced.get().expect("the fence was scripted"),
         began,
         owed: kept_back,
+        said: rig.said(),
+        lines: rig.record("holder").1,
     }
 }
 
@@ -422,6 +441,39 @@ fn a_holder_that_leaves_its_loop_behind_a_meeting_begins_its_stop_no_sooner_than
             "{leave:?}: the stop began {} ns behind the fence",
             left.began - left.fenced
         );
+    }
+}
+
+/// The planted history of the holder's wait: no trial that the issuer counted has a stop of the holder inside
+/// its window. The issuer's word on the trial reads `counted` and stands from the fence on, as an issuer leaves
+/// it whose fence completed and whose window's scans found no landing: by the issuer's record alone the trial
+/// counts. The holder leaves its loop early behind the meeting in each of its three ways, by a line its
+/// record's file refused, by a word that stops the run and by a write still owed its terminal. In each the
+/// holder begins its stop, whose quiesce writes the controller disable, no sooner than the window and five
+/// seconds behind the fence, so behind the window the issuer scanned, on the one clock the case steps; and the
+/// holder's own side reads no counted trial: it says no `TRIAL` that reads `counted`, each `RESULT` it says and
+/// each end line its record took count none, and the side ends at a status other than 0. With the wait taken
+/// out of either leave of the holder's loop, a disable stands inside a window whose trial the issuer counted.
+#[test]
+fn no_trial_the_issuer_counted_has_a_stop_of_the_holder_inside_its_window() {
+    for leave in [Leave::Refused, Leave::Stops, Leave::Owed] {
+        let left = left(leave);
+        assert!(
+            left.began >= left.fenced + WINDOW + 5_000 * MS,
+            "{leave:?}: the stop began {} ns behind the fence, inside the issuer's window",
+            left.began - left.fenced
+        );
+        let said: Vec<&str> = left.said.lines().collect();
+        let counted = |line: &&str| line.starts_with("TRIAL other-keys 0 counted");
+        assert!(!said.iter().any(counted), "{leave:?}: {said:?}");
+        let results = said.iter().filter(|line| line.starts_with("RESULT "));
+        let none = |line: &&str| line.starts_with("RESULT other-keys counted=0 ");
+        assert!(results.clone().all(none), "{leave:?}: {said:?}");
+        assert_eq!(results.count(), usize::from(leave != Leave::Refused));
+        let ends = left.lines.iter().filter(|line| line["end"].is_object());
+        let counts: Vec<_> = ends.map(|line| line["counts"][0].clone()).collect();
+        let expected = vec![json!("counted=0"); usize::from(leave != Leave::Refused)];
+        assert_eq!(counts, expected, "{leave:?}");
     }
 }
 
