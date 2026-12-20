@@ -50,7 +50,8 @@
   `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
   control-plane outage, step 2); the unit is inactive or failed with an exit status (a stopped service, step 3).
-- **Timeout:** none.
+- **Timeout:** two tick periods (`tick_us`, default 10 s) for the unit's next document, where the Deviation asks
+  for one; none otherwise.
 - **Deviation:** the unit runs but prints no line: a reader stopped draining its output, or a tick is still running
   its reads; read the journal's last overrun line. The unit runs and the journal prints a line
   `directory file {directory_file}: ...` at each tick, or the shard rows read `Unobserved` with source `Directory`
@@ -63,10 +64,14 @@
   `systemctl show -p ExecMainStartTimestamp kestrike-reconciler`, which prints in whole seconds: the document
   counts as that process's only where its `observed_at_us`, the tick's start on the wall clock
   ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the second
-  that the start prints, so that a document dated inside the start's second does not count. Take this branch
-  on no document older than that: such a document is an earlier run's, so read the unit's next document in its
-  place, and where the unit publishes none, this Deviation's first case and the journal's lines of the running
-  process stand. The unit runs and prints a line every tick, `status.json` is
+  that the start prints, so that a document dated inside the start's second does not count. Read the start
+  again behind the document. Where the two readings of the start differ, a reading fails, or a step of the
+  wall clock between the times cannot be ruled out, since each of these times is that clock's, no document
+  counts: escalate to `{escalation_owner}` with the journal and both readings, and this Deviation's first
+  case and the journal's lines of the running process stand. Take this branch on no document that does not
+  count: an older one is an earlier run's, so read the unit's next document in its place, and where the unit
+  publishes none inside this step's timeout, this Deviation's first case and the journal's lines of the
+  running process stand. The unit runs and prints a line every tick, `status.json` is
   fresh and `complete.instances` and `complete.volumes` read true, and `status-absent` still fires: the sealed
   status does not reach the evaluator, and step 2 does not apply. Read the journal for the tick's seal error (a
   tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
@@ -76,7 +81,8 @@
   with the journal.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit status and journal.
+- **Evidence:** the unit status and journal; for the directory branch, the two readings of the start and the
+  document the branch was taken on, or that no document counted.
 
 ### Step 2: Confirm static behavior during a control-plane outage
 
