@@ -306,6 +306,13 @@ const SLOTS: u32 = 1;
 /// The retry time of the program's own client for its uploads and its
 /// handshake, in microseconds. Its resends reach the silent transport alone.
 const RETRY_US: u64 = 1_000_000;
+/// The session policy of the program's own client, in microseconds: the
+/// backoff ceiling at the client's opening time, its bootstrap resends
+/// and one more each [`RETRY_US`] apart, and the silence floor at
+/// [`RETRY_US`], the larger retry interval of its fetch and its upload.
+/// Its openings reach the silent transport alone.
+const BACKOFF_CEILING_US: u64 = (CONFIRM_REPEATS as u64 + 2) * RETRY_US;
+const SILENCE_FLOOR_US: u64 = RETRY_US;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 15] = [
@@ -446,9 +453,9 @@ impl Start {
     /// own values for what the words do not give: its principal, key and
     /// epoch, one engine client of one request slot and a batch of one, whose
     /// fetch ladder is the engine's two defaults by name, a table of that one
-    /// entry with both caps zero, and [`TURN`] as the period of the polling
-    /// thread's idle turns. The words' budget is the limit of the start's one
-    /// budget.
+    /// entry with both caps zero, [`TURN`] as the period of the polling
+    /// thread's idle turns, and the program's own session policy. The words'
+    /// budget is the limit of the start's one budget.
     pub(crate) fn hosted(&self) -> Config {
         let client = ClientConfig {
             endpoint: 0,
@@ -496,6 +503,8 @@ impl Start {
             metadata_cap: 0,
             body_cap: 0,
             idle_sleep_us: u64::try_from(TURN.as_micros()).unwrap_or(u64::MAX),
+            backoff_ceiling_us: BACKOFF_CEILING_US,
+            silence_floor_us: SILENCE_FLOOR_US,
         }
     }
 }

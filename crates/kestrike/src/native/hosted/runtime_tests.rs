@@ -242,6 +242,10 @@ fn link_config() -> Config {
     config.entries = 8;
     (config.metadata_cap, config.body_cap) = (64, 26 * FRAGMENT_LEN);
     config.idle_sleep_us = 1_000;
+    // The session policy of the link's own scenes: four opening times of the linked client, and the retry interval of its fetch and its upload.
+    let open_us = (u64::from(client.bootstrap_attempts) + 1) * client.bootstrap_retry_us;
+    config.backoff_ceiling_us = 4 * open_us;
+    config.silence_floor_us = client.fetch.retry_us.max(client.upload.retry_us);
     config
 }
 

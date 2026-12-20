@@ -36,7 +36,9 @@ use super::handle::{Handle, Shell};
 use super::lock::Report;
 use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
-use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
+use crate::net::driver::{
+    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, SessionPolicy,
+};
 use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
@@ -705,6 +707,11 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             limits: config.limits(),
             slots: &[&[0]],
             key_function: one_slot,
+            // The session policy is the configuration's own two values, passed on as given.
+            policy: SessionPolicy {
+                backoff_ceiling_us: config.backoff_ceiling_us,
+                silence_floor_us: config.silence_floor_us,
+            },
         },
         DriverMemory {
             receive: parts.view,

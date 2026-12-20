@@ -75,6 +75,9 @@ pub(super) fn config() -> Config {
         metadata_cap: 64,
         body_cap: 16_384,
         idle_sleep_us: 5_000,
+        // The session policy the driver's build admits for [`client`]: four opening times, and the retry interval of its fetch and its upload.
+        backoff_ceiling_us: 4 * (u64::from(CONFIRM_REPEATS) + 3) * 2_000_000,
+        silence_floor_us: 2_000_000,
     }
 }
 

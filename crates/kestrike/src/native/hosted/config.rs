@@ -171,6 +171,10 @@ pub struct Config {
     ///
     /// A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it turns within the smaller of 100 microseconds, [`OUTSTANDING_PERIOD_US`](super::OUTSTANDING_PERIOD_US), and this value, so every reply is read up to that much late, beside the kernel's timer slack. And the value itself bounds how late an idle runtime services its device.
     pub idle_sleep_us: u64,
+    /// The session policy's backoff ceiling, in microseconds: the most an opening of a session waits behind a failed one. The runtime passes it to the request driver as given; the driver's build holds it at or above the client's opening time, `(bootstrap_attempts + 1) × bootstrap_retry_us`.
+    pub backoff_ceiling_us: u64,
+    /// The session policy's silence floor, in microseconds: the least time from the admission of a request that ended in silence to the opening that silence starts. The runtime passes it to the request driver as given; the driver's build holds it at or above the larger retry interval of the client's fetch and upload.
+    pub silence_floor_us: u64,
 }
 
 /// The key stays out of every printed form.
@@ -186,6 +190,8 @@ impl std::fmt::Debug for Config {
             .field("metadata_cap", &self.metadata_cap)
             .field("body_cap", &self.body_cap)
             .field("idle_sleep_us", &self.idle_sleep_us)
+            .field("backoff_ceiling_us", &self.backoff_ceiling_us)
+            .field("silence_floor_us", &self.silence_floor_us)
             .finish_non_exhaustive()
     }
 }

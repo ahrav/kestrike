@@ -388,9 +388,9 @@ impl Operation {
         self.pending() && self.admission.is_none()
     }
 
-    /// The time of the turn whose engine call admitted the operation, once one did.
+    /// The time of the turn whose engine call admitted the operation, once one did: the instant of the saved admission, as the terminal carries it.
     pub(super) fn admitted_us(&self) -> Option<u64> {
-        self.admitted_us
+        self.admission.map(|admitted| admitted.now_us)
     }
 
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.
