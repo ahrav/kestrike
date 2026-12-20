@@ -22,8 +22,8 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, StopReport,
-    Wire, native, placed, returned, serve, source_slots, spawn,
+    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError,
+    StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::bind::fixture::Live;
@@ -78,6 +78,10 @@ struct Gate {
     timed: Mutex<(Vec<Instant>, usize)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
     cut: Mutex<Cut>,
+    /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, reports no frame taken, and sets the frame aside.
+    uncertain: AtomicBool,
+    /// The INVALIDATE frames the driver's transport handed to the link.
+    invalidates: AtomicUsize,
 }
 
 /// The owner's replies to one get, each by its kind and its index.
@@ -91,10 +95,19 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them; with no cut armed it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, and that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken; with neither armed it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
+    /// Whether an uncertain post set a frame aside that no reclaim has settled: the transport then refuses each send, as a poisoned burst does.
+    poisoned: bool,
+}
+
+impl<D> Cutting<'_, D> {
+    /// Whether the send that just returned its prefix set aside the frame behind it.
+    fn set_aside(&self) -> bool {
+        self.poisoned
+    }
 }
 
 impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
@@ -126,6 +139,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn reclaim(&mut self) {
+        // The next turn's reclaim settles a frame set aside, as the burst's recovery does.
+        self.poisoned = false;
         self.end.reclaim();
     }
 
@@ -134,7 +149,31 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.end.send(batch)
+        if self.poisoned {
+            let code = Some(libc::EIO);
+            return Err(DatagramError::Failed { code });
+        }
+        let invalidates = |datagram: &Outgoing<'_, '_>| {
+            let header = Message::decode(0, 0, 0, datagram.header).header;
+            header.is_some_and(|header| header.kind == Kind::Invalidate)
+        };
+        // The uncertain post: the link gets the frame, the send reports no frame taken, and the transport stands poisoned with that frame set aside.
+        if batch.first().is_some_and(invalidates)
+            && self.gate.uncertain.swap(false, Ordering::SeqCst)
+        {
+            assert_eq!(
+                self.end.send(&batch[..1]),
+                Ok(1),
+                "the link takes the frame"
+            );
+            self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
+            self.poisoned = true;
+            return Ok(0);
+        }
+        let taken = self.end.send(batch)?;
+        let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
+        (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
+        Ok(taken)
     }
 }
 
@@ -435,7 +474,7 @@ fn link_start(
                 let refused = serve(
                     &early,
                     shell,
-                    &mut end,
+                    OnLoan::plain(&mut end),
                     parts(),
                     &mut budget,
                     fixed,
@@ -448,7 +487,7 @@ fn link_start(
                 let refused = serve(
                     &charged,
                     shell,
-                    &mut end,
+                    OnLoan::plain(&mut end),
                     parts(),
                     &mut budget,
                     spent,
@@ -464,11 +503,12 @@ fn link_start(
             let mut cutting = Cutting {
                 end: &mut end,
                 gate: &gate,
+                poisoned: false,
             };
             let served = serve(
                 &charged,
                 shell,
-                &mut cutting,
+                OnLoan::new(&mut cutting, Cutting::set_aside),
                 parts(),
                 &mut budget,
                 fixed,
@@ -963,7 +1003,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            &mut end,
+            OnLoan::plain(&mut end),
             parts(),
             &mut short,
             fixed,
@@ -981,7 +1021,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            &mut end,
+            OnLoan::plain(&mut end),
             parts(),
             &mut exact,
             fixed,
@@ -2321,6 +2361,37 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
         (Outcome::Complete, &b"new"[..])
     );
     drop(read);
+    assert_eq!(handle.counters().late_results, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// An invalidate whose one INVALIDATE met an uncertain post is not offered again. The driver's transport hands the frame to the link, reports no frame taken and sets the frame aside, as the port's burst does with a post its device may have taken. The owner gets that one frame and answers it, so the ticket reads `Acknowledged` with one INVALIDATE on the link and no late result: one ticket, one purge at the owner.
+///
+/// The case rejects a runtime that passes the transport's count of zero on to the engine, which reads the frame as not sent and offers the invalidate again under a new request number: the owner then gets two INVALIDATE frames for one ticket.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_invalidate_whose_post_the_device_may_have_taken_reaches_the_owner_once() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    gate.uncertain.store(true, Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + FAR_US);
+    let ticket = submitted.expect("the table takes the invalidate").ticket;
+    assert_eq!(done(handle.wait(ticket)).outcome(), Outcome::Acknowledged);
+    assert!(
+        !gate.uncertain.load(Ordering::SeqCst),
+        "the premise: the INVALIDATE met the uncertain post"
+    );
+    assert_eq!(
+        gate.invalidates.load(Ordering::SeqCst),
+        1,
+        "one ticket puts one INVALIDATE on the link"
+    );
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }

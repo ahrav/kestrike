@@ -9,6 +9,7 @@
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what it decided, so a caller that holds a completion a turn published reads counters that hold that turn, and never counters of a turn before it.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission ahead of the thread's last turn, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
@@ -34,6 +35,7 @@ use super::super::bringup::{
 };
 #[cfg(test)]
 use super::super::burst::BurstReport;
+use super::super::burst::{Burst, Port};
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
@@ -518,7 +520,14 @@ where
                     let served = match wire {
                         Wire::Port => {
                             let served = serve(
-                                charged, shell, &mut burst, parts, budget, nonce, lent, between,
+                                charged,
+                                shell,
+                                OnLoan::port(&mut burst),
+                                parts,
+                                budget,
+                                nonce,
+                                lent,
+                                between,
                             );
                             #[cfg(test)]
                             crossed(burst.report(), None);
@@ -533,7 +542,7 @@ where
                             let served = serve(
                                 charged,
                                 shell,
-                                &mut silent,
+                                OnLoan::plain(&mut silent),
                                 parts,
                                 budget,
                                 nonce,
@@ -622,7 +631,35 @@ impl<P: Platform> CallerStage<P> for Timed {
 }
 
 /// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it.
-pub(crate) struct OnLoan<'t, D>(pub(crate) &'t mut D);
+///
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD: where the transport's send set aside, as one its device may have taken, the frame behind the prefix it reports, the loan reports that frame to the driver as taken. Such a frame is not the driver's to send again: the engine reads a frame no send took as one to offer again, and for an invalidate under a new request number, so the owner could apply one ticket's purge twice. The request behind a frame reported so waits for the owner's reply, and ends at its deadline where the device never sent it.
+pub(crate) struct OnLoan<'t, D> {
+    transport: &'t mut D,
+    /// Whether the send that just returned its prefix set aside the frame behind it.
+    set_aside: fn(&D) -> bool,
+}
+
+impl<'t, D> OnLoan<'t, D> {
+    /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken.
+    pub(crate) fn new(transport: &'t mut D, set_aside: fn(&D) -> bool) -> Self {
+        Self {
+            transport,
+            set_aside,
+        }
+    }
+
+    /// `transport` on loan, for a transport that sets no frame aside: each frame its send does not report taken stays with the driver.
+    pub(crate) fn plain(transport: &'t mut D) -> Self {
+        Self::new(transport, |_| false)
+    }
+}
+
+impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside.
+    pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
+        Self::new(burst, Burst::poisoned)
+    }
+}
 
 impl<'a, D: Datagrams<'a>> Datagrams<'a> for OnLoan<'_, D> {
     fn receive<'p>(
@@ -631,23 +668,26 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for OnLoan<'_, D> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        self.0.receive(pool, into, meta)
+        self.transport.receive(pool, into, meta)
     }
 
     fn rx_ring(&self) -> u32 {
-        self.0.rx_ring()
+        self.transport.rx_ring()
     }
 
     fn reclaim(&mut self) {
-        self.0.reclaim();
+        self.transport.reclaim();
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
-        self.0.egress_exceeded()
+        self.transport.egress_exceeded()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.0.send(batch)
+        let taken = self.transport.send(batch)?;
+        // A SEND REPORTS WHAT THE DEVICE MAY HOLD: the frame behind the prefix is one the device may have taken, so it is reported taken with the prefix.
+        let held = (self.set_aside)(self.transport) && taken < batch.len();
+        Ok(taken + usize::from(held))
     }
 }
 
@@ -786,7 +826,7 @@ pub(crate) fn returned(
 pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     charged: &Charged,
     shell: &Shell,
-    transport: &mut D,
+    transport: OnLoan<'_, D>,
     parts: Parts<'m, P>,
     budget: &mut EngineBudget,
     nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
@@ -822,7 +862,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             sources,
             routes: Arc::new(routes),
         },
-        OnLoan(transport),
+        transport,
         &[KeyEntry {
             principal: config.principal,
             key: config.key.bytes(),
