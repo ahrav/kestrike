@@ -3192,28 +3192,7 @@ fn silenced(host: &Host, test: Option<&str>) {
 /// exits with 143 and leaves its temporary directory empty.
 #[test]
 fn one_signal_ends_a_diagnostic_s_write_that_a_full_pipe_holds() {
-    let mut wrong = Vec::new();
-    for (word, test, line, next) in diagnostics() {
-        let mut host = Host::new(&format!("stalled-{word}"));
-        silenced(&host, test);
-        let entry = format!(
-            "trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {STALLED}\nfi' DEBUG"
-        );
-        let mut command = host.measure_behind(&entry);
-        let mut fail = |what: String| wrong.push(format!("{word}: {what}"));
-        match stopped_once(&mut host, &mut command) {
-            Err(premise) => fail(premise),
-            Ok(Some(143)) => {}
-            Ok(code) => fail(format!("exit {code:?}, not 143")),
-        }
-        if host.root.join(next).exists() {
-            fail(format!("{next} stands"));
-        }
-        let left = host.temporary();
-        if host.script.is_none() && !left.is_empty() {
-            fail(format!("the script's files stand: {left:?}"));
-        }
-    }
+    let wrong = stopped_under("stalled", ":");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -3418,6 +3397,98 @@ fn a_function_named_exec_leaves_the_stop_of_a_start_whole() {
 #[test]
 fn a_function_named_printf_leaves_the_stop_of_a_start_whole() {
     stopped_behind("printf() { :; }", "printf-function");
+}
+
+/// `stopped_under` runs `lines` in a startup file and sends one SIGTERM while each diagnostic
+/// write waits on a full FIFO. `stopped_under` returns one message per failed check; a leg can
+/// produce several messages.
+fn stopped_under(label: &str, lines: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (word, test, line, next) in diagnostics() {
+        let mut host = Host::new(&format!("{label}-{word}"));
+        silenced(&host, test);
+        let entry = format!(
+            "{lines}\ntrap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; \
+             then\n  {STALLED}\nfi' DEBUG"
+        );
+        let mut command = host.measure_behind(&entry);
+        let mut fail = |what: String| wrong.push(format!("{label} {word}: {what}"));
+        match stopped_once(&mut host, &mut command) {
+            Err(premise) => fail(premise),
+            Ok(Some(143)) => {}
+            Ok(code) => fail(format!("exit {code:?}, not 143")),
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+        let left = host.temporary();
+        if host.script.is_none() && !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    wrong
+}
+
+/// A stop trap reads `status` through Bash's dynamic scope, so a signal inside a function
+/// named `echo` would exit with that function's local `status`. With the `echo` builtin
+/// disabled, an external `echo` would run as a foreground child and defer the stop trap.
+#[test]
+fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_echo() {
+    let mut wrong = stopped_under(
+        "echo-local-status",
+        "echo() { local status=1; builtin echo \"$@\"; :; }",
+    );
+    wrong.extend(stopped_under("echo-disabled", "enable -n echo"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_function_named_mapfile_or_rm_leaves_the_answer_s_read_and_its_directory_s_removal() {
+    let mut wrong = Vec::new();
+    let unread = "measure.sh: the answer file of campaign-executable cannot be read or is empty";
+    let legs: [(&str, &str, Option<Option<&str>>, i32, &str); 3] = [
+        (
+            "mapfile",
+            "mapfile() { lines=(/reach/none); }",
+            Some(None),
+            125,
+            unread,
+        ),
+        (
+            "rm-at-the-exit",
+            "rm() { :; }",
+            Some(Some(HOLDS[0].1)),
+            125,
+            "gave no status",
+        ),
+        ("rm-behind-the-answer", "rm() { :; }", None, 0, ""),
+    ];
+    for (leg, function, stand_in, code, line) in legs {
+        let mut host = Host::new(&format!("function-{leg}"));
+        if let Some(test) = stand_in {
+            silenced(&host, test);
+        }
+        let mut command = host.measure_behind(function);
+        let (ended, stdout, stderr) = within(&mut host, &mut command, 120);
+        let mut fail = |what: String| wrong.push(format!("{leg}: {what}: {stderr}"));
+        if ended != Some(code) {
+            fail(format!("exit {ended:?}, not {code}"));
+        }
+        if !stderr.contains(line) {
+            fail(format!("the line {line:?} is absent"));
+        }
+        if host.root.join("state").exists() != (code == 0) {
+            fail("the state directory".to_owned());
+        }
+        if code == 0 && !stdout.contains("upload: 50 of 50 roots pass") {
+            fail("the run's tally is absent".to_owned());
+        }
+        let left = host.temporary();
+        if !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
