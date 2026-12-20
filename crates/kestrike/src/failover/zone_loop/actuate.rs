@@ -819,6 +819,10 @@ impl Budget {
     pub(super) fn writes_left(&self) -> bool {
         self.writes > 0
     }
+
+    pub(super) fn calls_left(&self) -> bool {
+        self.calls > 0
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the

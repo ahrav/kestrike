@@ -605,7 +605,10 @@ fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_
         let (mut twin, _, replacement, survey) = staged(VolumeStatus::Warning);
         let before = stands(&twin, replacement);
         let outcomes = twin.actuate(&survey);
-        let unhealthy = Some((Verdict::Wait(Reason::Unhealthy), None));
+        let unhealthy = match effect {
+            Replaced::Flipped => Some((Verdict::Alarm(Reason::Fence), None)),
+            _ => Some((Verdict::Wait(Reason::Unhealthy), None)),
+        };
         assert_eq!(replaced(&outcomes), unhealthy, "{stage}");
         assert_eq!(stands(&twin, replacement), before, "{stage}");
 
@@ -1171,6 +1174,7 @@ pub(super) fn open_at(
         phase: Phase::Open,
         held: false,
         released,
+        fence: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3200,6 +3204,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3242,6 +3247,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -8090,7 +8096,15 @@ fn a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired
         (false, false, unheld.attempt),
         "the receipt takes no hold, no release and no further attempt"
     );
-    assert_eq!(after, unheld);
+    let mark = after
+        .fence
+        .expect("the fence's first barrier writes its mark");
+    assert_eq!(mark.volume, lost.active);
+    let unmarked = crate::failover::loss::Receipt {
+        fence: None,
+        ..after.clone()
+    };
+    assert_eq!(unmarked, unheld);
     assert_eq!(
         effects_of(&cell).versions,
         effects.versions + 2,

@@ -373,8 +373,13 @@ pub struct ListedLayout {
 }
 
 pub(crate) const RECEIPT_VERSION: u16 = 1;
+/// The format of a receipt that carries a [`FenceMark`].
+pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
 /// A receipt's encoded length.
 pub const RECEIPT_LEN: usize = 4 + 2 + 16 + 4 + 4 + 4 + 20 + 1 + 1 + 1 + VOLUME;
+/// The encoded length of a receipt that carries a [`FenceMark`]: [`RECEIPT_LEN`], then the mark's volume field, its
+/// run and its origin.
+pub const RECEIPT_FENCE_LEN: usize = RECEIPT_LEN + VOLUME + 4 + 8;
 
 /// Where one attempt of a replacement stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,10 +411,11 @@ impl Phase {
 }
 
 /// One shard's replacement receipt: the replacement it is for, the layout every attempt creates, the attempt, its
-/// [`Phase`], and whether the operator released a hold of this replacement. The encoding starts with the magic
-/// `RPLC`. The encoding contains the format version, namespace, shard, generation, attempt, layout
-/// `(M, K, S, N_max)`, phase byte, held and released flags, and volume field. The volume field stores
-/// [`Phase::volume`] when present and zero otherwise. Multi-byte fields use big-endian encoding.
+/// [`Phase`], whether the operator released a hold of this replacement, and the loss fence's mark of the attempt.
+/// The encoding starts with the magic `RPLC`. The encoding contains the format version, namespace, shard,
+/// generation, attempt, layout `(M, K, S, N_max)`, phase byte, held and released flags, and volume field. The volume
+/// field stores [`Phase::volume`] when present and zero otherwise. A receipt with a mark encodes format 2: format 1's
+/// fields, then the mark's volume field, its run and its origin. Multi-byte fields use big-endian encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
     pub request: Request,
@@ -420,6 +426,18 @@ pub struct Receipt {
     /// An operator hold keeps the replacement at its phase until release.
     pub held: bool,
     pub released: bool,
+    /// The loss fence's mark of this attempt (FENCE-MARK).
+    pub fence: Option<FenceMark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FenceMark {
+    /// The active volume the fence displaces.
+    pub volume: VolumeId,
+    /// The run of complete views of the loss judgement that admitted the fence.
+    pub streak: u32,
+    /// The fence's settle origin in microseconds on the writer's survey clock.
+    pub origin_us: u64,
 }
 
 /// A token's length: the namespace's 32 hex digits, then three fields of a hyphen and 8 hex digits.
@@ -437,6 +455,13 @@ impl Receipt {
             hex(&mut token, &field.to_be_bytes());
         }
         String::from_utf8(token).expect("hex digits and hyphens are ASCII")
+    }
+
+    /// Whether the receipt's fence mark, if any, stands on a [`Phase::Created`] attempt and names a volume other than
+    /// the one the attempt created.
+    fn marks_created(&self) -> bool {
+        self.fence
+            .is_none_or(|mark| (self.phase.volume()).is_some_and(|created| created != mark.volume))
     }
 }
 
@@ -470,14 +495,24 @@ impl Record for Receipt {
         out.push(u8::from(self.held));
         out.push(u8::from(self.released));
         out.extend(self.phase.volume().map_or([0; VOLUME], |v| v.field()));
+        let Some(mark) = self.fence else {
+            return out;
+        };
+        out[4..6].copy_from_slice(&RECEIPT_FENCE_VERSION.to_be_bytes());
+        out.reserve_exact(RECEIPT_FENCE_LEN - RECEIPT_LEN);
+        out.extend(mark.volume.field());
+        out.extend(mark.streak.to_be_bytes());
+        out.extend(mark.origin_us.to_be_bytes());
         out
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        if bytes.len() != RECEIPT_LEN {
-            return Err(CodecError::Length);
-        }
-        let mut r = Reader::open(bytes, b"RPLC", RECEIPT_VERSION)?;
+        let version = match bytes.len() {
+            RECEIPT_LEN => RECEIPT_VERSION,
+            RECEIPT_FENCE_LEN => RECEIPT_FENCE_VERSION,
+            _ => return Err(CodecError::Length),
+        };
+        let mut r = Reader::open(bytes, b"RPLC", version)?;
         let request = Request {
             namespace: Namespace::new(r.take()?).ok_or(CodecError::Field)?,
             shard: Shard::new(r.u32()?).ok_or(CodecError::Field)?,
@@ -511,6 +546,22 @@ impl Record for Receipt {
             (2, None) => return Err(CodecError::Field),
             _ => return Err(CodecError::Flag),
         };
+        let fence = match version {
+            RECEIPT_FENCE_VERSION => {
+                let field = r.take::<VOLUME>()?;
+                let volume = VolumeId::from_field(&field).ok_or(CodecError::Field)?;
+                let (streak, origin_us) = (r.u32()?, r.u64()?);
+                if phase.volume().is_none_or(|created| created == volume) {
+                    return Err(CodecError::Field);
+                }
+                Some(FenceMark {
+                    volume,
+                    streak,
+                    origin_us,
+                })
+            }
+            _ => None,
+        };
         Ok(Self {
             request,
             layout,
@@ -518,6 +569,7 @@ impl Record for Receipt {
             phase,
             held,
             released,
+            fence,
         })
     }
 
@@ -530,7 +582,7 @@ impl Record for Receipt {
         if next.namespace != old.namespace || next.shard != old.shard {
             return Err(SuccessorRule::Identity);
         }
-        if next.generation < old.generation {
+        if next.generation < old.generation || !self.marks_created() {
             return Err(SuccessorRule::State);
         }
         if next.generation > old.generation {
@@ -547,7 +599,14 @@ impl Record for Receipt {
                 Phase::Created(_) => self.phase != prior.phase,
                 phase => self.phase.rank() < phase.rank(),
             };
-        if lowered || regressed || (prior.released && !self.released) || unheld != releases {
+        let unmarked =
+            self.attempt == prior.attempt && prior.fence.is_some() && self.fence != prior.fence;
+        if lowered
+            || regressed
+            || unmarked
+            || (prior.released && !self.released)
+            || unheld != releases
+        {
             return Err(SuccessorRule::State);
         }
         Ok(())

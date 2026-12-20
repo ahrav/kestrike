@@ -453,6 +453,44 @@ fn bar_returns_conflict_where_a_peer_moves_the_shard_or_the_receipt_version_behi
 }
 
 #[test]
+fn bar_marked_writes_its_mark_into_an_unmarked_receipt_and_keeps_a_standing_one() {
+    use crate::failover::loss::{FenceMark, Receipt};
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let mut peer = super::peer(&cell);
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let mark = |origin_us| FenceMark {
+        volume: lost.active,
+        streak: 3,
+        origin_us,
+    };
+    let witness = (peer.displacement(&gate, shard(1), target, named, &[])).unwrap();
+    let other = FenceMark {
+        volume: named.0,
+        ..mark(1)
+    };
+    let refused = peer.bar_marked(&gate, &witness, Some(other)).map(drop);
+    assert_eq!(refused, Err(ReconcileError::Conflict));
+    let unmarked: Receipt = stored(cell.store(), Key::Replacement(shard(1)));
+    assert_eq!(unmarked.fence, None);
+    let barred = peer.bar_marked(&gate, &witness, Some(mark(1))).unwrap();
+    let marked: Receipt = stored(cell.store(), Key::Replacement(shard(1)));
+    assert_eq!(marked.fence, Some(mark(1)));
+    assert_eq!(
+        Receipt {
+            fence: None,
+            ..marked.clone()
+        },
+        unmarked
+    );
+    (peer.bar_marked(&gate, &barred, Some(mark(2)))).unwrap();
+    let kept: Receipt = stored(cell.store(), Key::Replacement(shard(1)));
+    assert_eq!(kept.fence, Some(mark(1)), "the first mark stands");
+}
+
+#[test]
 fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() {
     let (cell, lost) = flip_tick();
     let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
@@ -950,11 +988,16 @@ fn started_fence() -> (Cell, Lost, Turn) {
 #[test]
 fn a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound() {
     use super::super::observe::{error, in_use};
-    let (mut cell, lost, _) = started_fence();
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
     cell.fixture.world.volume(lost.active, in_use());
     for _ in 0..3 {
-        turn(&mut cell);
+        let waited = turn(&mut cell);
+        assert_eq!(verdict(&waited), Some(Verdict::Wait(Reason::Unconfirmed)));
+        assert_eq!(waited.detaches, []);
     }
+    let unmarked = super::receipt(&cell, 1).unwrap();
+    assert_eq!(unmarked.fence, None, "no detach, no fence mark");
     cell.restart();
     let started = cell.now_us;
     let bound = started + TICK_US + 3 * SETTLE_US;
@@ -974,6 +1017,36 @@ fn a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound() {
         alarms > 0,
         "the restarted loop raises Fence at its own bound"
     );
+    cell.fixture.world.volume(lost.active, error());
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn a_loop_restarted_in_the_unconfirmed_wait_behind_the_fence_s_detach_alarms_fence_on_every_survey()
+{
+    use super::super::observe::{error, in_use};
+    let (mut cell, lost, first) = started_fence();
+    let marked = super::receipt(&cell, 1).unwrap().fence;
+    let mark = marked.expect("the fence's first detach stands behind its mark");
+    assert_eq!(mark.volume, lost.active);
+    assert!(mark.origin_us <= first.at + TICK_US, "{mark:?}");
+    cell.fixture.world.volume(lost.active, in_use());
+    let fence = Some(Verdict::Alarm(Reason::Fence));
+    let waited = turn(&mut cell);
+    assert_eq!(verdict(&waited), fence, "the survey behind the detach");
+    cell.restart();
+    let mut alarms = 0;
+    for _ in 0..6 {
+        let waited = turn(&mut cell);
+        let step = verdict(&waited);
+        assert!(step.is_none() || step == fence, "{} {step:?}", waited.at);
+        alarms += usize::from(step == fence);
+        assert_eq!(waited.detaches, [], "{}", waited.at);
+        assert!(!flipped(&cell, &lost));
+    }
+    assert!(alarms >= 3, "{alarms}");
+    assert_eq!(super::receipt(&cell, 1).unwrap().fence, marked);
     cell.fixture.world.volume(lost.active, error());
     turns_to_flip(&mut cell, &lost);
     flipped_once(&cell, &lost);
@@ -1234,13 +1307,12 @@ enum Ahead {
 }
 
 impl Ahead {
-    fn reason(self) -> Reason {
+    /// After the fence sends a detach, a wait that held `Replace` ahead of the fence surfaces as a fence alarm, and
+    /// `Ahead::Budget` preserves `Wait(Reason::Budget)` after the detach.
+    fn behind_detach(self) -> Verdict {
         match self {
-            Self::Unconfirmed => Reason::Unconfirmed,
-            Self::Unhealthy => Reason::Unhealthy,
-            Self::Unlisted => Reason::Unlisted,
-            Self::Attacher => Reason::Attacher,
-            Self::Budget => Reason::Budget,
+            Self::Budget => Verdict::Wait(Reason::Budget),
+            _ => Verdict::Alarm(Reason::Fence),
         }
     }
 
@@ -1280,10 +1352,6 @@ fn parked_shard_write(store: Shared) {
     assert_eq!(parked, Err(StoreError::Unknown));
 }
 
-/// With the fence's first listing retained, `ahead` holds the `Replace` step before the fence. After a shard write
-/// parks at the witness's version and the displaced owner lists again, the held step returns its own wait, sends
-/// zero detaches and keeps the shard unflipped. The parked write then reads `NotCommitted(Condition)` at its
-/// release.
 fn barred_ahead_of_the_fence(ahead: Ahead) {
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
@@ -1296,7 +1364,7 @@ fn barred_ahead_of_the_fence(ahead: Ahead) {
     assert!(cell.zone.fence_kept(shard(1)).is_some(), "{ahead:?}");
     let spare = cell.shard(1).spare.unwrap();
     ahead.hold(&mut cell, &lost, spare);
-    let wait = Some(Verdict::Wait(ahead.reason()));
+    let wait = Some(ahead.behind_detach());
     for _ in 0..4 {
         if verdict(&turn(&mut cell)) == wait {
             break;
@@ -1327,25 +1395,25 @@ fn barred_ahead_of_the_fence(ahead: Ahead) {
     assert!(!flipped(&cell, &lost), "{ahead:?}");
 }
 
-/// The step waits `Unconfirmed` while the displaced volume reads in use.
+/// After the fence sends a detach, `Replace` returns `Alarm(Fence)` for `Ahead::Unconfirmed`.
 #[test]
 fn a_relisting_seen_on_an_unconfirmed_wait_writes_the_barrier() {
     barred_ahead_of_the_fence(Ahead::Unconfirmed);
 }
 
-/// The step waits `Unhealthy` while the spare reads `warning`.
+/// After the fence sends a detach, `Replace` returns `Alarm(Fence)` for `Ahead::Unhealthy`.
 #[test]
 fn a_relisting_seen_on_an_unhealthy_wait_writes_the_barrier() {
     barred_ahead_of_the_fence(Ahead::Unhealthy);
 }
 
-/// The step waits `Unlisted` while the spare's attachment listing fails.
+/// After the fence sends a detach, `Replace` returns `Alarm(Fence)` for `Ahead::Unlisted`.
 #[test]
 fn a_relisting_seen_on_an_unlisted_wait_writes_the_barrier() {
     barred_ahead_of_the_fence(Ahead::Unlisted);
 }
 
-/// The step waits `Attacher` while a move holds the spare's attaching host.
+/// After the fence sends a detach, `Replace` returns `Alarm(Fence)` for `Ahead::Attacher`.
 #[test]
 fn a_relisting_seen_on_an_attacher_wait_writes_the_barrier() {
     barred_ahead_of_the_fence(Ahead::Attacher);
@@ -1714,10 +1782,10 @@ fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_
     );
     for ahead in [Ahead::Unconfirmed, Ahead::Unhealthy, Ahead::Unlisted] {
         let (detached, flip_at, behind) = flip_behind_a_peer_s_detach(Some(ahead));
-        let waits = [Verdict::Wait(ahead.reason()), Verdict::Alarm(Reason::Fence)];
-        assert!(behind.contains(&waits[0]), "{ahead:?}: {behind:?}");
+        let fence = Verdict::Alarm(Reason::Fence);
+        assert!(!behind.is_empty(), "{ahead:?}");
         assert!(
-            behind.iter().all(|verdict| waits.contains(verdict)),
+            behind.iter().all(|verdict| *verdict == fence),
             "{ahead:?}: {behind:?}"
         );
         assert!(

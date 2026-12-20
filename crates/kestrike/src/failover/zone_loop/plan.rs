@@ -2321,6 +2321,17 @@ pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
     })
 }
 
+pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
+    let receipt = pending(records).filter(|receipt| next_generation(&records.record, receipt))?;
+    let mark = receipt.fence?;
+    let created = receipt.phase.volume()?;
+    let named = records
+        .record
+        .spare
+        .is_some_and(|(spare, _)| spare == created);
+    (named && mark.volume == records.record.active).then_some(mark)
+}
+
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
 /// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
 /// while that record reads short of retired (`retired`).

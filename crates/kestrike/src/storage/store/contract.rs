@@ -13,7 +13,7 @@
 
 use core::num::NonZeroU64;
 
-use crate::failover::loss::RECEIPT_LEN;
+use crate::failover::loss::RECEIPT_FENCE_LEN;
 use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
@@ -89,7 +89,7 @@ const _: () = assert!(
     SINGLE_REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
-        && RECEIPT_LEN <= ITEM_LIMIT
+        && RECEIPT_FENCE_LEN <= ITEM_LIMIT
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
