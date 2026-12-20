@@ -1457,15 +1457,16 @@ pub(super) fn misses(
 /// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight`, an
 /// `acked` equal to the count of its session's ledger rows and a `taken` equal to its `acked`: a hold's record,
 /// written on the turn the owner parked, that names no act in flight, counts no acknowledgment beyond the rows
-/// and counts no act of which the wire carried a frame beyond the acknowledged ones. Every other record, and an
-/// absent one, leaves the invalidation in flight: the owner may have applied it behind its last acknowledgment.
+/// and counts no invalidation of which a frame left the wire beyond the acknowledged acts. Every other record,
+/// and an absent one, leaves the invalidation in flight: the owner may have applied it behind its last
+/// acknowledgment.
 ///
 /// The member `taken` shows an invalidation that the wire carried and ended with no acknowledgment, late or
 /// refused: its record counts one act more as taken than as acknowledged, so the invalidation stays in flight
 /// and the miss of its key is excused. That one take excuses the key of the pattern's first act that the ledger
-/// lacks and no other, and an invalidation that the wire took and sent no frame of is counted nowhere and
-/// excuses nothing. What stays unseen: `taken` counts acts and names none, so a record whose wire carried
-/// another act that ended with no acknowledgment, a fill among them, leaves the invalidation in flight as well.
+/// lacks and no other. An invalidation that the wire took and sent no frame of, and a fill that ended with no
+/// acknowledgment, are counted nowhere and excuse nothing. What stays unseen: the count shows that a frame of
+/// an invalidation left the wire, and not that the owner received it.
 pub(super) fn in_flight(
     pattern: &Pattern,
     ledger: &Ledger,

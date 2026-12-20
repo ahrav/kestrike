@@ -658,11 +658,13 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
-    /// The count of the fills and invalidations of which the owner's wire carried a frame in this tenure: an
-    /// invalidation whose INVALIDATE the transport took at least once, and a fill whose put the client admitted,
-    /// behind which the client sends the upload's frames. An act that the wire took and ended ahead of any frame
-    /// counts in none of the record's counts, and every acknowledged act counts here, so `taken` above `acked`
-    /// tells that the wire carried an act that ended with no acknowledgment, or carries one at the record's turn.
+    /// The count of the fills and invalidations that the owner's wire counts as carried in this tenure: an
+    /// invalidation from the turn the transport took its first INVALIDATE, and a fill from its acknowledgment.
+    /// A fill has no earlier point: the wire reads no answer of the transport for a fill's frame. An act that
+    /// the wire took and ended ahead of any frame, and a fill that ended with no acknowledgment, count in none
+    /// of the record's counts, and every acknowledged act counts here. So `taken` less `acked` is the count of
+    /// the invalidations of which a frame left the wire and which hold no acknowledgment: one in flight at the
+    /// record's turn, or one that ended late or refused.
     pub(crate) taken: u64,
     /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
     /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's

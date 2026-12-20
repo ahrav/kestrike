@@ -989,16 +989,20 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
     );
 }
 
-/// The pattern's first invalidation ends at its wait with no acknowledgment, in two tenures. In the first the
+/// The pattern's first invalidation ends at its wait with no acknowledgment, in three tenures. In the first the
 /// wire carries its frames: each INVALIDATE names a wider interval, so the owner removes the key and answers no
 /// interval the wire waits for. In the second the wire takes the invalidation at its start and sends no frame of
 /// it: the transport refuses every send toward the owner from the end of the last first fill to the end of the
-/// invalidation. Each tenure's record is the owner's answer to an ask behind that end, read as the hold's record
-/// of that turn: a held word with no ask's number.
+/// invalidation. The third is the second with a fill behind the invalidation's end that the client admits and
+/// that ends with no acknowledgment: the transport refuses every send while that fill is in flight. Each
+/// tenure's record is the owner's answer to an ask behind those ends, read as the hold's record of that turn: a
+/// held word with no ask's number.
 #[test]
 fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_where_it_sent_none()
 {
+    use super::super::cell::channel::{Call, Replied};
     use super::crash::{Interrupted, in_flight, misses};
+    use super::ops::Seen;
     use crate::net::link::Faults;
     const WAIT_US: u64 = 500_000;
     let acts = acts();
@@ -1011,27 +1015,38 @@ fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_
     );
     let last_fill = asked(&acts, acts.steps().nth(fills - 1).expect("a first fill"));
     let invalidation = asked(&acts, gone);
+    let unacknowledged = Request {
+        version: last_fill.version + 1,
+        ..last_fill
+    };
     let widened = Plant {
         wait_us: Some(WAIT_US),
         high_past: 1,
         ..Plant::default()
     };
-    let mut refusing = false;
-    let link: Link = Box::new(move |(request, ended), net| {
-        let ended_at = |at: Request| request == Some(at) && ended.is_some();
-        refusing = (refusing || ended_at(last_fill)) && !ended_at(invalidation);
-        let faults = Faults {
-            would_block: if refusing { 100 } else { 0 },
-            ..Faults::default()
-        };
-        net.set_faults(1, faults);
-    });
-    let refused = Plant {
-        wait_us: Some(WAIT_US),
-        link: Some(link),
-        ..Plant::default()
+    // The transport refuses every send toward the owner from the end of the last first fill to the end of the
+    // invalidation, and while `held` is in flight.
+    let refusing = |held: Option<Request>| {
+        let mut refused = false;
+        let link: Link = Box::new(move |(request, ended), net| {
+            let at = |at: Request| request == Some(at);
+            let begun =
+                (at(last_fill) && ended.is_some()) || (held.is_some_and(at) && ended.is_none());
+            let over = ended.is_some() && (at(invalidation) || held.is_some_and(at));
+            refused = (refused || begun) && !over;
+            let faults = Faults {
+                would_block: if refused { 100 } else { 0 },
+                ..Faults::default()
+            };
+            net.set_faults(1, faults);
+        });
+        Plant {
+            wait_us: Some(WAIT_US),
+            link: Some(link),
+            ..Plant::default()
+        }
     };
-    let run = |plant: Plant| {
+    let run = |plant: Plant, behind: Option<Request>| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -1039,20 +1054,29 @@ fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_
         let (dir, base) = (setup.state.clone(), based(&setup.state));
         PLANT.with(|planted| *planted.borrow_mut() = plant);
         let unarmed = (None, None, None, None, None);
-        let (tenured, asked, _) = first(&setup, &mut rig, &mut doubled, unarmed, |_, filled| {
-            let answer = answered(&dir, 1, ask(&dir, &base, 1)?)?;
-            Ok::<_, String>((filled, answer))
-        });
-        let (filled, answer) = asked.unwrap().unwrap();
+        let (tenured, asked, _) =
+            first(&setup, &mut rig, &mut doubled, unarmed, |remote, filled| {
+                let replied = match behind {
+                    Some(request) => Some(remote.call(request)?.replied),
+                    None => None,
+                };
+                let answer = answered(&dir, 1, ask(&dir, &base, 1)?)?;
+                Ok::<_, String>((filled, replied, answer))
+            });
+        let (filled, replied, answer) = asked.unwrap().unwrap();
         let cut = filled.expect_err("the fill ends at the invalidation");
         assert!(cut.contains("answered Error"), "{cut}: {tenured:?}");
+        assert!(
+            (replied.as_ref()).is_none_or(|replied| *replied != Replied::Acked),
+            "the fill behind the invalidation is not acknowledged: {replied:?}"
+        );
         assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
         let ledger = ledger(&setup.state);
         assert_eq!(ledger.lines.len(), fills, "a row for each first fill");
         assert_eq!(
             (answer.acked, &answer.in_flight),
             (fills as u64, &None),
-            "the answer stands behind the invalidation's end: {answer:?}"
+            "the answer stands behind the end of each act: {answer:?}"
         );
         let mut hold = answer.clone();
         (hold.instant, hold.ask) = (Instant::SuffixWrite.word().to_owned(), None);
@@ -1073,16 +1097,39 @@ fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_
     };
     let (acked, flown) = (fills as u64, Some((fills, gone.key)));
     assert_eq!(
-        run(widened),
+        run(widened, None),
         (acked + 1, flown, (0, 1)),
         "the wire carried a frame of the invalidation, which ended with no acknowledgment: the record counts \
          it as taken, and the miss of its key is not judged a missed fill"
     );
     assert_eq!(
-        run(refused),
+        run(refusing(None), None),
         (acked, None, (1, 0)),
         "the wire took the invalidation at its start and sent no frame of it: the record counts as many \
          taken as acknowledged acts, and the miss of its key is judged a missed fill"
+    );
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let logged = Plant {
+        seen: Some(Rc::clone(&log)),
+        ..refusing(Some(unacknowledged))
+    };
+    assert_eq!(
+        run(logged, Some(unacknowledged)),
+        (acked, None, (1, 0)),
+        "a fill that the client admitted and that ended with no acknowledgment counts as no taken act: the \
+         miss of the invalidation's key is judged a missed fill"
+    );
+    let seen = log.borrow();
+    let admitted = |seen: &Seen| match seen {
+        Seen::Uploaded(outcome) => *outcome != crate::net::UploadOutcome::Published,
+        Seen::Cancelled(op) => *op == Op::Fill,
+        _ => false,
+    };
+    let unadmitted = [Seen::Late(Op::Fill), Seen::Refused(Op::Fill)];
+    assert!(
+        seen.iter().any(admitted) && !seen.iter().any(|seen| unadmitted.contains(seen)),
+        "premise: the client admitted the put of the fill behind the invalidation, which ended with the \
+         client's own end or at the wire's backstop: {seen:?}"
     );
 }
 
