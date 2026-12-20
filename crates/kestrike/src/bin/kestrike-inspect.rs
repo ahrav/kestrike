@@ -42,7 +42,11 @@ mod clock_probe {
     //! `DEFAULT_MARKER`, with the scale, the read attempts and the bracket limit it is given, takes its `read`, and
     //! prints on standard output what each read gave:
     //!
-    //! - a first line with the words it took and the target architecture, written once the reader stands;
+    //! - a first line with the words it took, the target architecture and the word `time-ns`, written once the reader
+    //!   stands. `time-ns` names the time namespace of the word's own process, the one whose clocks its reader samples:
+    //!   the text of the link `/proc/self/ns/time`, in quotes, as the word read it once ahead of its first reading;
+    //!   `time-ns=absent` where that directory holds no entry `time`; and `time-ns=unreadable` where the link cannot
+    //!   be read for another cause;
     //! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
     //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
     //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
@@ -65,7 +69,8 @@ mod clock_probe {
     //! the wait; 1 for every other reading; 2 for a refused command line, a reader that refuses its construction and
     //! a report that cannot be written.
     //!
-    //! The word opens the two files for reading and writes to its two standard streams alone: it creates no file and
+    //! The word opens the two files for reading, reads the link `/proc/self/ns/time` and writes to its two standard
+    //! streams alone: it creates no file and
     //! changes no byte, and it takes no gate. Its reading is its own reader's and says nothing of the reading an
     //! owner's reader takes. The reader's open of a path that names a FIFO with no writer waits for one, as an
     //! owner's open of that path does, and the word's wait bounds no open.
@@ -74,7 +79,7 @@ mod clock_probe {
     use std::fs::File;
     use std::io::{self, Write};
     use std::os::fd::AsFd;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::str::FromStr;
     use std::time::{Duration, Instant};
@@ -162,6 +167,38 @@ mod clock_probe {
             return Err("--max-uncertainty-ns needs a width above zero".into());
         }
         Ok(words)
+    }
+
+    /// What the `ns` directory of a process gives for its time namespace.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) enum TimeNs {
+        /// The text of the link `time`, which names the namespace.
+        Link(OsString),
+        /// The directory holds no entry `time`.
+        Absent,
+        /// The link cannot be read for another cause.
+        Unreadable,
+    }
+
+    impl TimeNs {
+        /// The value of the first line's word `time-ns`: the link's text in quotes, with the bytes that are not UTF-8
+        /// escaped, or the bare word `absent` or `unreadable`, which no quoted text equals.
+        fn word(&self) -> String {
+            match self {
+                Self::Link(text) => format!("{text:?}"),
+                Self::Absent => "absent".to_owned(),
+                Self::Unreadable => "unreadable".to_owned(),
+            }
+        }
+    }
+
+    /// Reads the link `time` of `ns`, the `ns` directory of a process, once. The read opens no file for writing.
+    pub(super) fn time_ns(ns: &Path) -> TimeNs {
+        match std::fs::read_link(ns.join("time")) {
+            Ok(text) => TimeNs::Link(text.into_os_string()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => TimeNs::Absent,
+            Err(_) => TimeNs::Unreadable,
+        }
     }
 
     /// Whether a reading's width lies inside the width the word was given.
@@ -340,6 +377,8 @@ mod clock_probe {
             Ok(words) => words,
             Err(message) => return refused(format!("{message}; {USAGE}")),
         };
+        // The link of this process, the one whose clocks the reader samples, read once ahead of every reading.
+        let time_ns = time_ns(Path::new("/proc/self/ns"));
         let reader = match SegmentV2::open(
             &words.segment,
             &words.marker,
@@ -364,6 +403,7 @@ mod clock_probe {
             &words,
             reader,
             arch,
+            &time_ns,
             &mut out,
             || start.elapsed(),
             std::thread::sleep,
@@ -374,13 +414,15 @@ mod clock_probe {
     }
 
     /// Writes the report of one run on the target `arch` to `out` and returns its exit status: the first line once
-    /// the reader stands and ahead of the first reading, then the three reads behind the last reading. `elapsed`
+    /// the reader stands and ahead of the first reading, with `time_ns` as its last word, then the three reads behind
+    /// the last reading. `elapsed`
     /// gives the time since the run's start and `pause` waits the time it is given, so the function reads no clock
     /// of its own beside the reader's.
     pub(super) fn reported(
         words: &Words,
         mut reader: SegmentV2,
         arch: &str,
+        time_ns: &TimeNs,
         out: &mut impl Write,
         elapsed: impl FnMut() -> Duration,
         pause: impl FnMut(Duration),
@@ -388,7 +430,7 @@ mod clock_probe {
         // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly. The line
         // goes out in one write.
         let first = format!(
-            "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch}\n",
+            "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch} time-ns={}\n",
             words.segment,
             words.marker,
             words.scale.0,
@@ -396,6 +438,7 @@ mod clock_probe {
             words.bracket_limit_ns,
             words.max_uncertainty_ns,
             words.wait_ms,
+            time_ns.word(),
         );
         out.write_all(first.as_bytes())?;
         out.flush()?;
@@ -557,7 +600,8 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
 mod clock_probe_tests {
     //! The word's decisions, over words and readings the cases write out and a clock that only the cases move: the
     //! lines `report` prints with the exit status they stand for, how long `take` goes on reading, what `words`
-    //! takes from a command line, the wait that `wait` builds from it, and the report `reported` writes over two
+    //! takes from a command line, the wait that `wait` builds from it, the word `time_ns` gives for a process's `ns`
+    //! directory, and the report `reported` writes over two
     //! inputs that give nothing and over a fresh segment that the case writes behind the reader's construction.
 
     use std::cell::{Cell, RefCell};
@@ -571,7 +615,12 @@ mod clock_probe_tests {
     };
     use kestrike::storage::{ClockScale, SegmentV2, Trust, Untrusted};
 
-    use crate::clock_probe::{PAUSE, Taken, Wait, report, reported, take, wait, words};
+    use crate::clock_probe::{
+        PAUSE, Taken, TimeNs, Wait, report, reported, take, time_ns, wait, words,
+    };
+
+    /// The link text the cases give a run whose time namespace they do not judge.
+    const TIME_NS: &str = "time:[4026531834]";
 
     /// The width the cases give the word, in nanoseconds.
     const WIDTH: u64 = 1_000_000;
@@ -1022,6 +1071,7 @@ mod clock_probe_tests {
                 &words,
                 reader,
                 arch,
+                &TimeNs::Link(TIME_NS.into()),
                 &mut Shared(&out),
                 || {
                     held.borrow_mut().push(out.borrow().clone());
@@ -1036,7 +1086,7 @@ mod clock_probe_tests {
             assert_eq!(status, 1, "{arch} {marker}");
             assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
             let first = format!(
-                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch}\n"
+                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\"\n"
             );
             let held = held.into_inner();
             assert!(
@@ -1048,6 +1098,74 @@ mod clock_probe_tests {
                 format!(
                     "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
                 )
+            );
+        }
+    }
+
+    /// The first line of a run that is given `time_ns`, over two inputs that give nothing, on a target where the run
+    /// takes one reading.
+    fn first_line(time_ns: &TimeNs) -> String {
+        let settings = "--segment /dev/null --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0";
+        let words = words(settings.split(' ').map(OsString::from))
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let reader = SegmentV2::open(
+            &words.segment,
+            &words.marker,
+            words.scale.1,
+            words.read_attempts,
+            words.bracket_limit_ns,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        reported(
+            &words,
+            reader,
+            "aarch64",
+            time_ns,
+            &mut out,
+            || Duration::ZERO,
+            |_| panic!("one reading is followed by no pause"),
+        )
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        out.lines().next().unwrap().to_owned()
+    }
+
+    /// The first line's last word names the time namespace of the process whose `ns` directory the word is given.
+    /// Read on this process's own directory, it is the text of the link `/proc/self/ns/time` in quotes, as
+    /// `readlink` gives it here, where the kernel keeps one. Read on a directory that holds no entry `time`, here the
+    /// process's directory of open files, it is `absent`, and read where the entry is reached through no directory,
+    /// here under a device, it is `unreadable`. A link's text prints in quotes with the bytes that are not UTF-8
+    /// escaped, so a link whose text is the word `absent` is not read as the bare word.
+    #[test]
+    fn the_first_line_names_the_time_namespace_by_its_link_or_as_absent_or_unreadable() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let own = Path::new("/proc/self/ns");
+        let read = time_ns(own);
+        match std::fs::read_link(own.join("time")) {
+            Ok(text) => {
+                let line = first_line(&read);
+                let word = format!(" wait-ms=0 arch=aarch64 time-ns={:?}", text.as_os_str());
+                assert!(line.ends_with(&word), "{line}");
+                assert_eq!(read, TimeNs::Link(text.into_os_string()));
+            }
+            Err(error) => assert!(!matches!(read, TimeNs::Link(_)), "no link is read: {error}"),
+        }
+        assert_eq!(time_ns(Path::new("/proc/self/fd")), TimeNs::Absent);
+        assert_eq!(time_ns(Path::new("/dev/null")), TimeNs::Unreadable);
+        let bytes = std::ffi::OsStr::from_bytes(b"time:[\xff]");
+        for (word, printed) in [
+            (TimeNs::Link(TIME_NS.into()), "\"time:[4026531834]\""),
+            (TimeNs::Link(bytes.into()), "\"time:[\\xFF]\""),
+            (TimeNs::Link("absent".into()), "\"absent\""),
+            (TimeNs::Absent, "absent"),
+            (TimeNs::Unreadable, "unreadable"),
+        ] {
+            let line = first_line(&word);
+            assert!(
+                line.ends_with(&format!(" wait-ms=0 arch=aarch64 time-ns={printed}")),
+                "{word:?}: {line}"
             );
         }
     }
@@ -1158,6 +1276,7 @@ mod clock_probe_tests {
                 &words,
                 reader,
                 arch,
+                &TimeNs::Link(TIME_NS.into()),
                 &mut out,
                 || Duration::ZERO,
                 |_| panic!("a bound of zero is followed by no pause"),
@@ -1169,7 +1288,7 @@ mod clock_probe_tests {
             assert_eq!(
                 lines[0],
                 format!(
-                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=100000000 max-uncertainty-ns={width} wait-ms=0 arch={arch}"
+                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=100000000 max-uncertainty-ns={width} wait-ms=0 arch={arch} time-ns=\"{TIME_NS}\""
                 )
             );
             assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");

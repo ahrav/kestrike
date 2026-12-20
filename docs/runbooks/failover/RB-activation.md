@@ -1014,14 +1014,19 @@ file under such a name, as a staging name.
   for reading and opens nothing else, constructs its own reader by `SegmentV2::open`, takes its `read` and writes
   no file; the access under which an operator starts it as that user is the Required access row's. It runs in
   the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
-  monotonic stamps with its own clock: the operator reads, each by `readlink`, the link `ns/time` under
-  `/proc/self` in the shell that starts the probe and under the process directory of the clock daemon, and the
+  monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
+  reads the clocks, once ahead of its first reading, and prints it as the word `time-ns` of its first line: the
+  link's text in quotes, `time-ns=absent` where its process's `ns` directory holds no entry `time`, or
+  `time-ns=unreadable` where the link cannot be read for another cause. The operator compares the link the
+  probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
+  directory of the clock daemon, and with the
   link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
-  that cannot be read reads the run blocked, and only a `/proc` that holds no `ns/time` entry for the
-  operator's own process counts as one time namespace; and a run whose link is not shown equal to theirs reads
+  that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked, and only a `/proc`
+  that holds no `ns/time` entry for the probe's own process, which the probe prints as `time-ns=absent`, counts
+  as one time namespace; and a run whose printed link is not shown equal to theirs reads
   each of its three reads blocked and not passed. It prints a
-  first line with the words it took and its target architecture, which records the paths and the settings of the
-  run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
+  first line with the words it took, its target architecture and the word `time-ns`, which records the paths,
+  the settings and the time namespace of the run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
   device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
   the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
   `unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
@@ -1066,7 +1071,7 @@ file under such a name, as a staging name.
   that this step compared: a compared link, the clock daemon's `ns/time` or the starter's
   `ns/time_for_children`, that reads another value at the owner's start than it read at the probe's run; and
   the owner's own `ns/time`, which the operator reads once the owner's process runs, beside the observation of
-  the owner reader's first reading, where it differs from the link recorded for the probe's shell. In either
+  the owner reader's first reading, where it differs from the link the probe printed. In either
   case the three reads count as blocked and not passed, and the probe makes them again in the owner's time
   namespace. A same-host restart of an owner process
   that the deploy gate admits under a `Start` or a `Rollback` of the release that step 11's record names, onto a
@@ -1260,7 +1265,7 @@ file under such a name, as a staging name.
   contract and of each writing host's time source and leap-second policy, daemon executable with the error bound
   and the drift rate it declared, and owner executables; the three reads for each distinct set of reader inputs
   and contract, each with its result and its time against the daemon's start and against the start of the cache's
-  process; the `ns/time` link of the shell that started the probe, the link of each process it was compared
+  process; the word `time-ns` of the probe's first line, the link of each process it was compared
   with and, once the owner's process runs, that process's own `ns/time` link, or the words that `/proc` holds no such entry or that a link could not be read; each owner reader's own reading behind its construction, for the build that runs and for each build
   its supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its
   earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be

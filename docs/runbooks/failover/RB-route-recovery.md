@@ -497,11 +497,14 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   process holds, and it constructs a reader by `SegmentV2::open` and takes its `read`. It prints a first line with
   the paths and the settings it took and one line for each read, and writes no file; the text of the module
   `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
-  in the time namespace of the clock daemon and of the cache's process, shown by the reads of the links that
-  RB-activation step 12 names: `ns/time` of the probe's shell and of the clock daemon and, where the cache's
-  process runs, that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
+  in the time namespace of the clock daemon and of the cache's process, shown by the links that
+  RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is
+  the `ns/time` of the probe's own process and no link of a shell, compared with the `ns/time` of the clock
+  daemon and, where the cache's
+  process runs, with that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
   the process that starts the cache is the compared link only where the cache's process does not run yet; a link
-  that cannot be read, and a run that is not shown to share the namespace, reads each read blocked. A read whose paths,
+  that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
+  namespace, reads each read blocked. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
@@ -704,7 +707,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, the `ns/time` link of the shell that started the probe and the link of each
+  settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
   process it was compared with, the cache's own `ns/time` among them where its process runs, or the words that `/proc` holds no such entry or that a link could not be read, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;

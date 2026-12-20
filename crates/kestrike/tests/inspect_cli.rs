@@ -433,6 +433,11 @@ mod clock_probe {
         let [first, read_1, read_2, read_3] = lines[..] else {
             panic!("the report holds four lines: {stdout}");
         };
+        // The first line's last word names the run's time namespace; one case holds its value.
+        let (first, time_ns) = first
+            .rsplit_once(" time-ns=")
+            .expect("the time namespace's word");
+        assert!(!time_ns.is_empty() && !time_ns.contains(' '), "{stdout}");
         assert_eq!(
             first,
             format!(
@@ -842,6 +847,87 @@ mod clock_probe {
                 eprintln!("not run: {reason}");
             }
         }
+    }
+
+    /// The first line's word `time-ns` is the link `ns/time` of the probe's own process, the one that reads the
+    /// clocks, as `readlink` gives it under that process's directory. The case holds the child at its first
+    /// write: its standard output is a pipe the case filled, so the child lives while the case reads its link
+    /// and ends once the case has read the pipe empty. On a kernel that keeps no time namespace the word is
+    /// `absent`. A child that has not ended ten seconds behind that is killed, and the case fails.
+    #[test]
+    fn the_probe_prints_the_time_namespace_link_its_own_process_holds() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::time::{Duration, Instant};
+
+        let fixture = Fixture::new("time-ns");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let mut ends = [0; 2];
+        // SAFETY: `ends` holds the two descriptors the call writes.
+        let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: the two descriptors are open and nothing else owns them.
+        let (mut reader, mut writer) = unsafe {
+            (
+                fs::File::from_raw_fd(ends[0]),
+                fs::File::from_raw_fd(ends[1]),
+            )
+        };
+        let mut filled = 0;
+        loop {
+            match writer.write(&[0; 4096]) {
+                Ok(written) => filled += written,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("filling the pipe: {error}"),
+            }
+        }
+        for end in [&reader, &writer] {
+            // SAFETY: `end` is an open descriptor, and the call sets its status flags alone.
+            assert_eq!(unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFL, 0) }, 0);
+        }
+        let mut child = {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command
+                .env_clear()
+                .current_dir(&fixture.0)
+                .arg("clock-probe")
+                .arg("--segment")
+                .arg(fixture.segment())
+                .arg("--marker")
+                .arg(fixture.marker())
+                .args(SETTINGS)
+                .stdout(writer);
+            command.spawn().unwrap()
+        };
+        let link = fs::read_link(format!("/proc/{}/ns/time", child.id()));
+        let mut filler = vec![0; filled];
+        reader.read_exact(&mut filler).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the probe did not end behind its report");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut report = String::new();
+        reader.read_to_string(&mut report).unwrap();
+        let expected = match link {
+            Ok(text) => format!("{:?}", text.as_os_str()),
+            Err(error) if error.kind() == ErrorKind::NotFound => "absent".to_owned(),
+            Err(error) => panic!("premise: the child's link is read: {error}"),
+        };
+        let first = report.lines().next().expect("the first line");
+        assert!(
+            first.ends_with(&format!(
+                " arch={} time-ns={expected}",
+                std::env::consts::ARCH
+            )),
+            "{report}"
+        );
+        assert_eq!(report.lines().count(), 4, "{report}");
     }
 
     /// `clock-probe` is a command word as the first argument alone, and by its whole text alone. Behind another
