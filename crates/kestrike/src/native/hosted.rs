@@ -89,7 +89,7 @@
 //!   record a later step reads is that start's and a removal cut short
 //!   leaves no end record alone; a start refused by a lock another holder
 //!   has, or that it cannot take, leaves the records as they are. A start
-//!   waits up to [`LOCK_WAIT`] for the state directory's lock, which a
+//!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
 //!   that is another directory has a lock no `check` and no `stop` takes,
@@ -123,7 +123,7 @@
 //!   behind the first count to the end of the bring-up's last stage, and so
 //!   holds the configuration's checks, the table's allocation and the
 //!   polling thread's start ahead of the first stage.
-//! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
+//! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
 //!   first count until its end line is written or its wait for that line
 //!   has ended, on its starter's thread, so the service manager's
 //!   stop ends the starter's wait, the starter stops its runtime, and the
@@ -158,15 +158,15 @@
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
-//!   most [`TOLD`]. A line that did not go out whole in that time leaves
+//!   most `TOLD`. A line that did not go out whole in that time leaves
 //!   ready unreported: the start tells the service manager nothing, waits
 //!   for no stop and stops its runtime. The notify behind a line that went out
-//!   waits at most [`TOLD`] too, so the two waits keep the starter from
+//!   waits at most `TOLD` too, so the two waits keep the starter from
 //!   its wait for the stop, or from the stop of its runtime, for at most twice
-//!   [`TOLD`] behind the ready record's publication. Behind the end
+//!   `TOLD` behind the ready record's publication. Behind the end
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
-//!   most [`SAID`]: a line no reader takes is lost, changes no status and
+//!   most `SAID`: a line no reader takes is lost, changes no status and
 //!   holds the process and its locks no longer than that. The
 //!   environment's native log of its initialization goes out there too,
 //!   ahead of the start's own lines: the start has its environment stage
@@ -192,7 +192,7 @@
 //! way to start. The program proves a client host's lifecycle, the
 //! bring-up, the ready record, the park, the stop and the return of its
 //! pages: it opens no session on an owner and serves no request. So its
-//! client is its own, [`Start::hosted`], with the program's values for
+//! client is its own, `Start::hosted`, with the program's values for
 //! what the words do not give, and its rig lends that client's driver a
 //! transport that sends and receives nothing. The service of an idle port
 //! is the polling thread's of a service that links the library's start;
