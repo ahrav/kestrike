@@ -1315,7 +1315,9 @@ impl<C: Call> Call for Tap<'_, C> {
 /// covers its last range, or at a read that ended on its own error, lists that key last, and the key is no
 /// miss. `filled` holds the filled keys of the cycle's ledger, as [`domain`] reads them, where
 /// the caller holds that ledger: a pass reads those keys alone, so each key of the list is one of them, and a
-/// list whose last key is a miss holds every one of them. A
+/// list whose last key is a miss holds every one of them. The set is the pass's own at each later judgment
+/// too: one fill writes a cycle's pattern, every `reuse` runs behind it, and a refill appends a fill of a
+/// filled key. A
 /// caller that holds no ledger hands `None`, and the record is then held to its own list alone.
 ///
 /// # Errors
