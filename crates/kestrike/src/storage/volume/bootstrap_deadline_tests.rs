@@ -1,5 +1,4 @@
 //! Each bootstrap metadata command's deadline starts at the platform's monotonic sample for its accepted submission.
-//! A check whose valid sample exceeds that stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`](super::metadata::BOOTSTRAP_COMMAND_BOUND_US) ends the open held.
 //! Timeout cases script the platform's clock samples and hold the selected command's completion in the simulated device.
 
 use std::cell::Cell;
@@ -33,8 +32,8 @@ use crate::storage::{IO_UNIT, ServingAuthority};
 
 const T0: u64 = 7_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
-const COUNT: u8 = 4;
-const REMOVED: u8 = 2;
+pub(crate) const COUNT: u8 = 4;
+pub(crate) const REMOVED: u8 = 2;
 const ROUNDS: usize = 512;
 
 type Tested<'s, 'a, D> = Volume<'s, 'a, TestPlatform, D>;
@@ -255,6 +254,31 @@ fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
 }
 
+/// Tenure A writes a checkpoint of [`COUNT`] objects while holding `area`'s facts, and one suffix block sealed under
+/// `write` removes object [`REMOVED`]; the shard store's record names both.
+pub(crate) fn removal_tenure(
+    area: BlockWrite,
+    write: BlockWrite,
+) -> (Media, crate::storage::store::sim::Shared) {
+    let held = facts(area);
+    let a = tenure_a_with(COUNT, content);
+    drop(held);
+    let records = shard_store(a.named, false);
+    let entry = (a.entries.iter())
+        .find(|entry| entry.key == object_key(REMOVED))
+        .expect("premise: the checkpoint holds the removed object");
+    let appended = append_suffix_as(&records, (0, write), &[removal_of(entry)], false);
+    assert!(
+        appended.unreserved.is_none(),
+        "premise: the suffix reserves"
+    );
+    for (lsn, bytes) in &appended.blocks {
+        let at = block_unit(*lsn) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
+    }
+    (a.media, records)
+}
+
 fn warm<R>(
     area: BlockWrite,
     other_encoding: bool,
@@ -274,27 +298,12 @@ fn warm_on<R>(
     commands: u32,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> (R, bool) {
-    let held = facts(area);
-    let a = tenure_a_with(COUNT, content);
-    drop(held);
-    let records = shard_store(a.named, false);
-    let entry = (a.entries.iter())
-        .find(|entry| entry.key == object_key(REMOVED))
-        .expect("premise: the checkpoint holds the removed object");
     let write = match (other_encoding, area) {
         (false, _) => area,
         (true, BlockWrite::Atomic) => BlockWrite::Sealed,
         (true, BlockWrite::Sealed) => BlockWrite::Atomic,
     };
-    let appended = append_suffix_as(&records, (0, write), &[removal_of(entry)], false);
-    assert!(
-        appended.unreserved.is_none(),
-        "premise: the suffix reserves"
-    );
-    for (lsn, bytes) in &appended.blocks {
-        let at = block_unit(*lsn) as usize * IO_UNIT;
-        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
-    }
+    let (media, records) = removal_tenure(area, write);
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
@@ -303,7 +312,7 @@ fn warm_on<R>(
         takeover_with(
             commands,
             &records,
-            &a.media,
+            &media,
             (c_host(), &mut card, &stored_c()),
             |storage, volume, control| {
                 let record = shard_now(&records);
@@ -2315,11 +2324,49 @@ fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
+        let account = |volume: &Successor<'_, '_>| {
+            (
+                volume.recovery_report().warm,
+                volume.report().metadata_failed,
+                volume.warm_decided(),
+            )
+        };
+        let before = account(volume);
+        assert_eq!(
+            (before.0.cause, before.2),
+            (Some(crate::storage::LoadCause::Limit), false),
+            "premise: the refused load records the cause `Limit` and decides no warm load ahead of the held cold-root read: {before:?}"
+        );
         at(storage, Some(T0 + BOUND + 1));
+        spend_picks(1);
+        let spent = decisive(volume, 16);
+        assert_eq!(
+            (
+                spent.picks,
+                spent.delivered,
+                spent.stale,
+                spent.drained,
+                spent.eligible,
+                end(ended(storage, volume))
+            ),
+            (1, 0, 0, false, false, LOADING),
+            "premise: the overdue cold-root read waits behind a pick whose driver word reads false: {spent:?}"
+        );
+        assert_eq!(
+            account(volume),
+            before,
+            "the deferring pick leaves the warm report, the failed count and the warm decision as the refused load left them"
+        );
         ticks(volume, control, 4);
+        assert_eq!(
+            account(volume),
+            before,
+            "the expiry leaves the warm report, the failed count and the warm decision as the refused load left them"
+        );
         let warm = volume.recovery_report().warm;
         (end(ended(storage, volume)), warm.cause, warm.cold_root)
     });
+    spend_picks(0);
     assert!(
         kept,
         "no record version clears the checkpoint and the cold fallback's decision over the ended volume is a hold: {seen:?}"

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::Text;
 use kestrike_tools::shell;
 
-use super::Scratch;
+use super::Folder;
 
 const SHELL: &str = "/bin/sh";
 
@@ -43,7 +43,7 @@ esac
 "#;
 
 pub(crate) struct StandIn {
-    pub(crate) scratch: Scratch,
+    pub(crate) scratch: Folder,
     script: PathBuf,
 }
 
@@ -55,7 +55,7 @@ impl StandIn {
                 "{program} stands on this host"
             );
         }
-        let scratch = Scratch::new(label);
+        let scratch = Folder::new(label);
         let script = scratch.file("aws.sh", SCRIPT.as_bytes());
         Self { scratch, script }
     }

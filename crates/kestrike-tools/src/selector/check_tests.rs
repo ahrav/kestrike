@@ -1224,12 +1224,17 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     let scratch = Scratch::new("selector-measure");
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+    let tools = "crates/kestrike-tools/src/tools/";
     let tracked = [
         (
             "crates/kestrike/src/storage/volume/warm.rs".to_owned(),
             name.clone(),
         ),
         (format!("{cell}start-commit-recipe.md"), name.clone()),
+        (
+            format!("{tools}baseline_executor/environment.rs"),
+            name.clone(),
+        ),
         (
             "scripts/rust-lane.sh".to_owned(),
             format!(
@@ -1285,7 +1290,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 9, "{listed:?}");
+    assert_eq!(listed.len(), 10, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
@@ -1297,14 +1302,15 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
+    let outside = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
     assert_eq!(
         shown(&found),
         [
-            ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
-            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            format!(".cargo/config.toml {outside}"),
+            format!(".github/workflows/ci.yml {outside}"),
+            format!("crates/kestrike/target/kept.rs {outside}"),
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds".to_owned(),
+            format!("scripts/tool.sh {outside}"),
         ]
     );
 }
@@ -1386,7 +1392,9 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     let recipe =
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let both: std::collections::BTreeSet<String> =
+        [warm.clone(), recipe.to_owned(), setter.to_owned()].into();
     let none = std::collections::BTreeSet::new();
     let probes = [probe.to_owned(), probe.to_owned()];
     assert_eq!(
@@ -1420,16 +1428,17 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     assert_eq!(
         shown(&super::measure_problems(&launcher, &none, &probes)),
         [
-            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
         ],
         "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
         shown(&super::measure_problems(&alone, &none, &probes)),
-        [format!(
-            "{recipe} no longer names the measure tick's variable"
-        )]
+        [
+            format!("{recipe} no longer names the measure tick's variable"),
+            format!("{setter} no longer names the measure tick's variable"),
+        ]
     );
     let other = [probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
@@ -1437,6 +1446,77 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
         [format!(
             "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
         )]
+    );
+}
+
+/// The problems of the three paths that must name the measure tick's variable with `more` beside
+/// them and `less` taken out, under the probe's two registry rows and no setting clearer.
+fn measure_problems_of(more: &[&str], less: &[&str]) -> Vec<String> {
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let must = [
+        "crates/kestrike/src/storage/volume/warm.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
+        "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
+    ];
+    let found: std::collections::BTreeSet<String> = must
+        .iter()
+        .chain(more)
+        .filter(|path| !less.contains(path))
+        .map(|path| (*path).to_owned())
+        .collect();
+    let none = std::collections::BTreeSet::new();
+    shown(&super::measure_problems(
+        &found,
+        &none,
+        &[probe.to_owned(), probe.to_owned()],
+    ))
+}
+
+const OUTSIDE: &str = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
+
+#[test]
+fn a_holder_inside_the_baseline_tool_s_directory_passes() {
+    let tool = "crates/kestrike-tools/src/tools/baseline_executor/";
+    let inside = [
+        format!("{tool}tests.rs"),
+        format!("{tool}kind.rs"),
+        format!("{tool}below/environment.rs"),
+    ];
+    let inside: Vec<&str> = inside.iter().map(String::as_str).collect();
+    assert_eq!(measure_problems_of(&inside, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn a_holder_in_a_sibling_tool_s_directory_is_reported() {
+    let sibling = "crates/kestrike-tools/src/tools/reach_measure/environment.rs";
+    assert_eq!(
+        measure_problems_of(&[sibling], &[]),
+        [format!("{sibling} {OUTSIDE}")]
+    );
+}
+
+#[test]
+fn a_holder_whose_path_only_begins_as_the_baseline_tool_s_directory_is_reported() {
+    let longer = "crates/kestrike-tools/src/tools/baseline_executor_more/environment.rs";
+    let file = "crates/kestrike-tools/src/tools/baseline_executor.rs";
+    assert_eq!(
+        measure_problems_of(&[longer, file], &[]),
+        [format!("{file} {OUTSIDE}"), format!("{longer} {OUTSIDE}")],
+        "a directory whose name only begins with the tool's, and a file named as the directory \
+         with `.rs`"
+    );
+}
+
+#[test]
+fn the_baseline_tool_s_setter_without_the_name_is_reported() {
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let tests = "crates/kestrike-tools/src/tools/baseline_executor/tests.rs";
+    assert_eq!(
+        measure_problems_of(&[tests], &[setter]),
+        [format!(
+            "{setter} no longer names the measure tick's variable"
+        )],
+        "another file of the directory that names the variable does not stand in for the setter"
     );
 }
 

@@ -1,0 +1,796 @@
+//! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
+//!
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+
+use std::sync::Arc;
+
+use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
+use super::lock::Report;
+use crate::net::driver::table::{Table, Work};
+use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
+use crate::net::{AdmissionRefusals, FetchReport, Status};
+use crate::storage::CacheVersion;
+
+const LIMITS: Limits = Limits {
+    metadata_cap: 4,
+    body_cap: 12,
+};
+
+const KEY: [u8; 32] = [7; 32];
+
+/// A deadline no case reaches: one minute, in microseconds.
+const FAR_US: u64 = 60_000_000;
+
+fn shell(entries: u32) -> Arc<Shell> {
+    Shell::new(Table::new(entries, LIMITS))
+}
+
+/// A get whose deadline no case reaches.
+fn get(handle: &Handle) -> Ticket {
+    let submitted = handle.get(KEY, 0, handle.now_us() + FAR_US);
+    submitted.expect("the table takes the get").ticket
+}
+
+/// One polling turn with no engine: every request the table starts is answered by `answer`, which gets the request and the turn's time, and retires in the same turn. Returns the requests the turn started.
+fn turn(shell: &Shell, mut answer: impl FnMut(Submit, u64) -> Terminal) -> Vec<Request> {
+    let (mut work, mut reports, mut started) = (Vec::new(), Vec::new(), Vec::new());
+    let (now_us, _) = shell.lock.drain(&mut work);
+    for next in work {
+        let Work::Start {
+            started: key,
+            submit,
+        } = next
+        else {
+            continue;
+        };
+        started.push(submit.request);
+        reports.push(Report::Admitted {
+            started: key,
+            admitted_us: now_us,
+        });
+        let terminal = answer(submit, now_us);
+        reports.push(Report::Ended {
+            started: key,
+            terminal,
+        });
+        reports.push(Report::Retired { started: key });
+    }
+    let refused = shell.lock.publish(&mut reports);
+    assert_eq!(refused, 0, "the table takes each report of a turn");
+    started
+}
+
+/// A turn that answers every started request `outcome`, with no status, endpoint or object.
+fn answer(shell: &Shell, outcome: Outcome) -> Vec<Request> {
+    turn(shell, |submit, now_us| {
+        Terminal::of(submit, outcome, now_us)
+    })
+}
+
+fn done(taken: Taken) -> Completion {
+    match taken {
+        Taken::Done(completion) => completion,
+        other => panic!("the request has its completion: {other:?}"),
+    }
+}
+
+/// A loan of `handle` with `bytes` written.
+fn written(handle: &Handle, bytes: &[u8]) -> Lent {
+    let mut lent = handle.lend().expect("the table lends an entry");
+    assert!(lent.write(bytes), "the bytes fit the buffer");
+    lent
+}
+
+/// A put of `lent` at version 1 with a deadline no case reaches.
+fn put(
+    lent: Lent,
+    handle: &Handle,
+    metadata_len: u32,
+    body_len: u32,
+) -> Result<Submitted, Refusal> {
+    let deadline_us = handle.now_us() + FAR_US;
+    lent.put(KEY, 1, metadata_len, body_len, 1_000, 0, deadline_us)
+        .map_err(|refused| refused.cause)
+}
+
+#[test]
+fn a_handle_is_shared_between_threads_and_its_loans_and_completions_move_between_them() {
+    fn shared<T: Send + Sync + Clone>() {}
+    fn moved<T: Send>() {}
+    shared::<Handle>();
+    moved::<Lent>();
+    moved::<Completion>();
+    moved::<Taken>();
+    assert_eq!(format!("{:?}", shell(1).handle()), "Handle { .. }");
+}
+
+#[test]
+fn a_dropped_loan_returns_its_entry() {
+    let handle = shell(1).handle();
+    let lent = handle.lend().expect("the one entry is free");
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
+    drop(lent);
+    assert_eq!(handle.counters().entries_in_use, 0);
+    assert!(
+        handle.lend().is_ok(),
+        "the dropped loan's entry is lent again"
+    );
+}
+
+#[test]
+fn a_dropped_completion_returns_its_entry_once_its_request_retired() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    let completion = done(handle.take(ticket));
+    assert_eq!(completion.outcome(), Outcome::Missing);
+    assert_eq!(
+        handle.lend().unwrap_err().cause,
+        Refusal::Busy,
+        "a completion that is held holds its entry"
+    );
+    drop(completion);
+    assert_eq!(handle.counters().entries_in_use, 0);
+    assert!(
+        handle.lend().is_ok(),
+        "the dropped completion's entry is lent again"
+    );
+}
+
+#[test]
+fn a_put_past_the_bytes_written_on_its_loan_is_refused_whatever_an_earlier_loan_wrote() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    drop(written(&handle, b"abc"));
+    let lent = written(&handle, b"xy");
+    assert_eq!(lent.written(), 2, "the count starts at zero on every loan");
+    assert_eq!(put(lent, &handle, 0, 3), Err(Refusal::Invalid));
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the refused put queued no work"
+    );
+    assert_eq!(handle.counters().entries_in_use, 0);
+    assert!(
+        handle.lend().is_ok(),
+        "the refused put's entry is lent again"
+    );
+}
+
+#[test]
+fn a_put_inside_the_cap_and_above_the_written_count_is_refused_on_a_fresh_loan() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let lent = written(&handle, b"m");
+    const { assert!(LIMITS.body_cap >= 2) };
+    assert_eq!(put(lent, &handle, 1, 1), Err(Refusal::Invalid));
+    let unwritten = handle
+        .lend()
+        .expect("the refused put's entry is lent again");
+    assert_eq!(put(unwritten, &handle, 0, 1), Err(Refusal::Invalid));
+    let lengths = handle
+        .lend()
+        .expect("the refused put's entry is lent again");
+    assert_eq!(
+        put(lengths, &handle, u32::MAX, u32::MAX),
+        Err(Refusal::Invalid),
+        "lengths whose sum passes every count"
+    );
+    assert_eq!(answer(&shell, Outcome::Published), []);
+}
+
+#[test]
+fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let mut lent = written(&handle, b"mb");
+    assert!(lent.write(b"ody"), "a second write follows the first");
+    assert!(!lent.write(&[0; 12]), "bytes past the room are not written");
+    assert_eq!(lent.written(), 5);
+    let submitted =
+        put(lent, &handle, 1, 3).expect("declared lengths below the count stay admitted");
+    let mut carried = Vec::new();
+    let started = turn(&shell, |submit, now_us| {
+        carried.extend_from_slice(&submit.buffer[..5]);
+        Terminal::of(submit, Outcome::Published, now_us)
+    });
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 1,
+        body_len: 3,
+        ttl_ms: 1_000,
+    };
+    assert_eq!(started, [put]);
+    assert_eq!(carried, b"mbody");
+    let completion = done(handle.wait(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::Published);
+    assert_eq!(completion.attempted_us(), submitted.attempted_us);
+}
+
+/// A loan's room is both caps of the table: a write that exactly fills what is left is taken, one byte more is not, and a put of both caps, the whole of what the loan wrote, is admitted and carries each byte.
+#[test]
+fn a_write_that_exactly_fills_the_room_is_taken_and_one_byte_more_is_not() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let room = (LIMITS.metadata_cap + LIMITS.body_cap) as usize;
+    let mut lent = written(&handle, &[1; 3]);
+    assert!(
+        lent.write(&vec![2; room - 3]),
+        "a write that exactly fills the room left is taken"
+    );
+    assert_eq!(lent.written(), room);
+    assert!(!lent.write(&[3]), "a full buffer takes no further byte");
+    assert_eq!(lent.written(), room);
+    let submitted = put(lent, &handle, LIMITS.metadata_cap, LIMITS.body_cap);
+    let submitted = submitted.expect("a put of both caps, all written, is admitted");
+    let mut carried = Vec::new();
+    turn(&shell, |submit, now_us| {
+        carried.extend_from_slice(&submit.buffer);
+        Terminal::of(submit, Outcome::Published, now_us)
+    });
+    let mut filled = vec![1; 3];
+    filled.resize(room, 2);
+    assert_eq!(carried, filled);
+    let completion = done(handle.take(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::Published);
+}
+
+/// A wait blocks for its request: with no polling turn, a wait on a get that has no terminal returns at the get's deadline with the expiry it wrote there, stamped by its own clock read, and never `Pending`. The wait runs on a thread of its own under the case's time bound: one that its deadline does not bring back is woken by a cancel, so that its thread ends and the case fails and does not hang.
+#[test]
+fn a_wait_on_a_request_with_no_terminal_blocks_to_its_deadline_and_reads_its_expiry() {
+    let handle = shell(1).handle();
+    let (ticket, deadline_us) = loop {
+        let deadline_us = handle.now_us() + 20_000;
+        match handle.get(KEY, 0, deadline_us) {
+            Ok(submitted) => break (submitted.ticket, deadline_us),
+            Err(refused) => assert_eq!(refused.cause, Refusal::Invalid),
+        }
+    };
+    let (waited, waits) = std::sync::mpsc::channel();
+    let waiter = {
+        let handle = handle.clone();
+        std::thread::spawn(move || waited.send(handle.wait(ticket)))
+    };
+    let Ok(taken) = waits.recv_timeout(std::time::Duration::from_secs(20)) else {
+        assert!(handle.cancel(ticket), "the request stands unread");
+        panic!("a wait returned by its request's deadline with no polling turn");
+    };
+    waiter.join().unwrap().expect("the case reads the wait");
+    let expired = done(taken);
+    assert_eq!(expired.outcome(), Outcome::Expired);
+    assert!(
+        deadline_us <= expired.decided_us() && expired.decided_us() == expired.end_us(),
+        "the wait wrote the expiry with its own clock read at or after the deadline"
+    );
+    assert!(expired.end_us() <= handle.now_us());
+    assert!(
+        matches!(handle.wait(ticket), Taken::Gone),
+        "it is read once"
+    );
+}
+
+#[test]
+fn a_put_through_a_loan_held_across_a_stop_is_refused_stopped_whatever_it_declares() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let (whole, short) = (written(&handle, b"abc"), written(&handle, b"a"));
+    shell.lock.close();
+    shell.lock.stop();
+    assert_eq!(put(whole, &handle, 1, 2), Err(Refusal::Stopped));
+    assert_eq!(put(short, &handle, 1, 2), Err(Refusal::Stopped));
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+    assert_eq!(handle.counters().entries_in_use, 0);
+}
+
+#[test]
+fn a_refusal_is_numbered_as_the_contract_numbers_it_and_changes_nothing_but_the_busy_count() {
+    assert_eq!(
+        [
+            Refusal::Busy as u8,
+            Refusal::Invalid as u8,
+            Refusal::Stopped as u8
+        ],
+        [1, 2, 3]
+    );
+    let handle = shell(1).handle();
+    let now_us = handle.now_us();
+    assert_eq!(
+        handle.get(KEY, 0, now_us).unwrap_err().cause,
+        Refusal::Invalid
+    );
+    let backwards = handle.invalidate(KEY, 2, 1, 0, now_us + FAR_US);
+    assert_eq!(backwards.unwrap_err().cause, Refusal::Invalid);
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let ticket = get(&handle);
+    let refused = handle.get(KEY, 0, handle.now_us() + FAR_US).unwrap_err();
+    assert_eq!(refused.cause, Refusal::Busy);
+    assert!(refused.attempted_us >= now_us);
+    let counters = handle.counters();
+    assert_eq!((counters.entries_in_use, counters.busy), (1, 1));
+    assert!(matches!(handle.take(ticket), Taken::Pending));
+}
+
+#[test]
+fn a_completion_reads_a_present_status_and_endpoint_as_given_and_absence_never_as_zero() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let (decided, local) = (get(&handle), get(&handle));
+    let mut first = true;
+    turn(&shell, |submit, now_us| {
+        let mut terminal = Terminal::of(submit, Outcome::Failed, now_us);
+        if std::mem::take(&mut first) {
+            (terminal.status, terminal.endpoint) = (Some(Status::Contended), Some(0));
+        }
+        terminal
+    });
+    let completion = done(handle.take(decided));
+    assert_eq!(completion.status(), Some(Status::Contended as u16));
+    assert_eq!(completion.status(), Some(3));
+    assert_eq!(
+        completion.endpoint(),
+        Some(0),
+        "endpoint 0 is present, not absent"
+    );
+    let completion = done(handle.take(local));
+    assert_eq!(
+        (
+            completion.status(),
+            completion.endpoint(),
+            completion.allocation()
+        ),
+        (None, None, None),
+        "what the driver did not observe is absent"
+    );
+    assert_eq!(
+        completion.admitted_us(),
+        None,
+        "a terminal that names no admission reads none, not its deciding turn's time"
+    );
+    assert_eq!((completion.metadata_len(), completion.body_len()), (0, 0));
+    assert!(completion.bytes().is_empty());
+}
+
+/// The runtime's clock once it reads later than `than_us`.
+fn later(handle: &Handle, than_us: u64) -> u64 {
+    loop {
+        let now_us = handle.now_us();
+        if now_us > than_us {
+            return now_us;
+        }
+        std::hint::spin_loop();
+    }
+}
+
+/// A complete get's completion reads its object and each of its instants through that value's own accessor. The polling side publishes two complete gets whose terminals name five instants that all differ: one with an object of one metadata byte and three body bytes at allocation 7, and one with an object of no byte, from which the driver took no fragment, whose allocation is absent and never zero.
+#[test]
+fn a_complete_get_reads_its_object_and_each_instant_through_its_own_accessor() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let deadline_us = handle.now_us() + FAR_US;
+    let whole = handle.get(KEY, 5, deadline_us);
+    let whole = whole.expect("the table takes the get");
+    let empty = handle.get(KEY, 6, deadline_us);
+    let empty = empty.expect("the table takes the get");
+    later(&handle, whole.attempted_us.max(empty.attempted_us));
+    let (mut work, mut reports) = (Vec::new(), Vec::new());
+    let (turn_us, _) = shell.lock.drain(&mut work);
+    let decided_us = later(&handle, turn_us);
+    for next in work {
+        let Work::Start {
+            started,
+            mut submit,
+        } = next
+        else {
+            panic!("the turn starts both gets");
+        };
+        let object = if submit.intended_us == 5 {
+            submit.buffer[..4].copy_from_slice(b"mbod");
+            Object {
+                metadata_len: 1,
+                body_len: 3,
+                allocation: Some(7),
+            }
+        } else {
+            Object {
+                metadata_len: 0,
+                body_len: 0,
+                allocation: None,
+            }
+        };
+        let mut terminal = Terminal::of(submit, Outcome::Complete, decided_us);
+        (terminal.object, terminal.admitted_us) = (Some(object), Some(turn_us));
+        reports.extend([
+            Report::Ended { started, terminal },
+            Report::Retired { started },
+        ]);
+    }
+    later(&handle, decided_us);
+    assert_eq!(shell.lock.publish(&mut reports), 0);
+
+    let completion = done(handle.take(whole.ticket));
+    assert_eq!(completion.outcome(), Outcome::Complete);
+    assert_eq!(completion.bytes(), b"mbod", "metadata then body");
+    assert_eq!((completion.metadata_len(), completion.body_len()), (1, 3));
+    assert_eq!(completion.allocation(), Some(7));
+    assert_eq!(completion.intended_us(), 5);
+    assert_eq!(completion.attempted_us(), whole.attempted_us);
+    assert_eq!(completion.admitted_us(), Some(turn_us));
+    assert_eq!(completion.decided_us(), decided_us);
+    let end_us = completion.end_us();
+    assert!(
+        whole.attempted_us < turn_us && turn_us < decided_us && decided_us < end_us,
+        "the instants differ, so each accessor reads its own"
+    );
+    assert!(end_us <= handle.now_us() && end_us < deadline_us);
+
+    let completion = done(handle.take(empty.ticket));
+    assert_eq!(completion.outcome(), Outcome::Complete);
+    assert_eq!(
+        completion.allocation(),
+        None,
+        "an allocation the driver did not observe is absent, not zero"
+    );
+    assert_eq!((completion.metadata_len(), completion.body_len()), (0, 0));
+    assert!(completion.bytes().is_empty());
+    assert_eq!(completion.intended_us(), 6);
+}
+
+#[test]
+fn a_completion_s_instants_stand_in_order_and_none_is_the_deadline() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle
+        .get(KEY, 5, deadline_us)
+        .expect("the table takes the get");
+    // The driver's terminal carries the time of the turn that admitted its request.
+    turn(&shell, |submit, now_us| {
+        let mut terminal = Terminal::of(submit, Outcome::Missing, now_us);
+        terminal.admitted_us = Some(now_us);
+        terminal
+    });
+    let completion = done(handle.wait(submitted.ticket));
+    let admitted_us = completion
+        .admitted_us()
+        .expect("the terminal names its admission");
+    assert_eq!(completion.intended_us(), 5);
+    assert_eq!(completion.attempted_us(), submitted.attempted_us);
+    assert!(submitted.attempted_us <= admitted_us);
+    assert!(admitted_us <= completion.decided_us());
+    assert!(completion.decided_us() <= completion.end_us());
+    assert!(completion.end_us() < deadline_us);
+}
+
+#[test]
+fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let counters = handle.counters();
+    assert_eq!(
+        (counters.fetch, counters.refusals),
+        (None, None),
+        "no turn has finished"
+    );
+    let refusals = AdmissionRefusals {
+        request_pressure: 4,
+        ..AdmissionRefusals::default()
+    };
+    shell.report(driver::Counters {
+        fetch: FetchReport::default(),
+        refusals,
+        entries_in_use: 0,
+        late_results: 2,
+        failed_polls: 0,
+        last_failure: None,
+    });
+    late_result(&shell, &handle);
+    let counters = handle.counters();
+    assert_eq!(counters.fetch, Some(FetchReport::default()));
+    assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(
+        counters.late_results, 3,
+        "the driver's two and the table's one"
+    );
+    // The entries in use are a count, published at the width the contract gives every count.
+    let in_use: u64 = counters.entries_in_use;
+    assert_eq!(in_use, 0);
+}
+
+/// The table's own late result: the result of a get published behind its cancel, which is dropped and counted.
+fn late_result(shell: &Shell, handle: &Handle) {
+    let ticket = get(handle);
+    let (mut work, mut reports) = (Vec::new(), Vec::new());
+    let (now_us, _) = shell.lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the turn starts the get");
+    };
+    assert!(handle.cancel(ticket));
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    reports.extend([
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ]);
+    assert_eq!(
+        shell.lock.publish(&mut reports),
+        0,
+        "a result behind a cancel is dropped and counted late, not refused"
+    );
+}
+
+/// The late count saturates: with one late result of the table's beside a driver's report at the largest count, the sum of the two reads the largest count. A plain sum would pass it there, and a counter read neither panics nor wraps.
+#[test]
+fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_the_largest_count() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    late_result(&shell, &handle);
+    shell.report(driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: u64::MAX,
+        failed_polls: 0,
+        last_failure: None,
+    });
+    assert_eq!(
+        handle.counters().late_results,
+        u64::MAX,
+        "the table's one and the driver's largest count"
+    );
+}
+
+/// The other entry's buffer of a table of two that `shell` keeps alive, shown by a loan of it at both caps of the table, which is returned.
+fn the_other_entry_s_buffer_stands(shell: &Shell) {
+    let mut lent = shell.lock.lend().expect("the other entry is free");
+    assert_eq!(
+        lent.buffer().len(),
+        (LIMITS.metadata_cap + LIMITS.body_cap) as usize
+    );
+    shell.lock.unlend(lent);
+}
+
+/// The table's end today, with a taken completion kept: behind the runtime's reference and every handle, the completion alone keeps the table with its other entry's buffer, and the table goes with the completion's drop.
+#[test]
+fn a_taken_completion_kept_behind_the_last_handle_keeps_the_table() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    let completion = done(handle.take(ticket));
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("the completion keeps the table");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    assert_eq!(completion.outcome(), Outcome::Missing);
+    drop(completion);
+    assert!(
+        table.upgrade().is_none(),
+        "the table goes with the last value that held it"
+    );
+}
+
+/// The table's end today, with a loan kept: behind the runtime's reference and every handle, the loan alone keeps the table with its other entry's buffer, and the table goes with the loan's drop.
+#[test]
+fn a_loan_kept_behind_the_last_handle_keeps_the_table() {
+    let shell = shell(2);
+    let handle = shell.handle();
+    let lent = written(&handle, b"kept");
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("the loan keeps the table");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    assert_eq!(lent.written(), 4);
+    drop(lent);
+    assert!(
+        table.upgrade().is_none(),
+        "the table goes with the last value that held it"
+    );
+}
+
+/// The control of the two cases above: with no loan and no completion kept, the table stands while one handle is left, behind the runtime's reference and a request that ran its whole course, and the last handle's drop frees it.
+#[test]
+fn with_no_value_kept_the_last_handle_s_drop_frees_the_table() {
+    let shell = shell(2);
+    let (handle, last) = (shell.handle(), shell.handle());
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    drop(done(handle.take(ticket)));
+    drop(written(&handle, b"gone"));
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let kept = table.upgrade().expect("one handle is left");
+    the_other_entry_s_buffer_stands(&kept);
+    drop(kept);
+    drop(last);
+    assert!(
+        table.upgrade().is_none(),
+        "the last handle's drop frees the table"
+    );
+}
+
+/// A result that no one read stays takeable by the one handle that is left, behind the runtime's reference and the handle that submitted it.
+#[test]
+fn the_last_handle_still_takes_an_unread_result() {
+    let shell = shell(1);
+    let (handle, last) = (shell.handle(), shell.handle());
+    let ticket = get(&handle);
+    assert_eq!(answer(&shell, Outcome::Missing), [Request::Get]);
+    let table = Arc::downgrade(&shell);
+    drop((shell, handle));
+    let completion = done(last.take(ticket));
+    assert_eq!(completion.outcome(), Outcome::Missing);
+    assert!(matches!(last.take(ticket), Taken::Gone), "it is read once");
+    drop((completion, last));
+    assert!(table.upgrade().is_none());
+}
+
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it.
+#[test]
+fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let finished = |pressure: u64| driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals {
+            request_pressure: pressure,
+            ..AdmissionRefusals::default()
+        },
+        entries_in_use: 0,
+        late_results: 5,
+        failed_polls: 0,
+        last_failure: None,
+    };
+    shell.report(finished(4));
+    let first = handle.counters();
+    assert_eq!((first.entries_in_use, first.busy), (0, 0));
+    assert_eq!(first.refusals, Some(finished(4).refusals));
+    let lent = handle.lend().expect("the one entry is free");
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
+    let second = handle.counters();
+    assert_eq!((second.entries_in_use, second.busy), (1, 1));
+    assert_eq!(
+        (second.fetch, second.refusals, second.late_results),
+        (first.fetch, first.refusals, first.late_results),
+        "no turn finished between the two reads"
+    );
+    shell.report(finished(9));
+    let third = handle.counters();
+    assert_eq!(third.refusals, Some(finished(9).refusals));
+    assert_eq!((third.entries_in_use, third.busy), (1, 1));
+    drop(lent);
+}
+
+/// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
+fn two_runtimes() -> ([Arc<Shell>; 2], [Ticket; 2]) {
+    let (reused, fresh) = (shell(1), shell(1));
+    let handle = reused.handle();
+    assert!(
+        handle.cancel(get(&handle)),
+        "the entry's first request is cancelled unstarted"
+    );
+    let tickets = [get(&handle), get(&fresh.handle())];
+    assert_eq!(
+        tickets.map(|ticket| (ticket.entry, ticket.generation)),
+        [(0, 2), (0, 1)]
+    );
+    ([reused, fresh], tickets)
+}
+
+#[test]
+fn a_runtime_s_own_ticket_takes_its_own_completion() {
+    let ([reused, fresh], [own, other]) = two_runtimes();
+    answer(&reused, Outcome::Missing);
+    answer(&fresh, Outcome::Complete);
+    assert_eq!(done(reused.handle().take(own)).outcome(), Outcome::Missing);
+    assert_eq!(
+        done(fresh.handle().take(other)).outcome(),
+        Outcome::Complete
+    );
+}
+
+#[test]
+fn a_ticket_of_another_runtime_at_another_generation_reads_gone_and_cancels_nothing() {
+    let ([reused, fresh], [of_reused, of_fresh]) = two_runtimes();
+    answer(&fresh, Outcome::Complete);
+    let handle = fresh.handle();
+    assert!(matches!(handle.take(of_reused), Taken::Gone));
+    assert!(matches!(handle.wait(of_reused), Taken::Gone));
+    assert!(!handle.cancel(of_reused));
+    assert_eq!(done(handle.take(of_fresh)).outcome(), Outcome::Complete);
+    assert!(!reused.handle().cancel(of_fresh));
+}
+
+/// The limit a ticket's two numbers leave: no mark of the runtime that issued it. Two tables' first tickets are one pair, so the first runtime's ticket, given to another runtime, is handed that runtime's own request: a take reads that request's completion and leaves its rightful ticket reading `Gone`, and a cancel ends it unread. A change that adds a mark turns this case.
+#[test]
+fn a_ticket_of_another_runtime_at_the_same_entry_and_generation_names_that_runtime_s_own_request() {
+    let (first, second, third) = (shell(1), shell(1), shell(1));
+    let (of_first, of_second) = (get(&first.handle()), get(&second.handle()));
+    let of_third = get(&third.handle());
+    assert_eq!(
+        [of_second, of_third],
+        [of_first; 2],
+        "every table issues entry 0 at generation 1"
+    );
+    answer(&second, Outcome::Complete);
+    let read = done(second.handle().take(of_first));
+    assert_eq!(
+        read.outcome(),
+        Outcome::Complete,
+        "the second runtime's own request"
+    );
+    assert!(
+        matches!(second.handle().take(of_second), Taken::Gone),
+        "the request's rightful ticket finds its completion taken"
+    );
+    assert!(
+        third.handle().cancel(of_first),
+        "the carried ticket cancels the third runtime's own request"
+    );
+    assert!(
+        matches!(third.handle().wait(of_third), Taken::Gone),
+        "the cancelled request ends unread"
+    );
+    assert!(matches!(first.handle().take(of_first), Taken::Pending));
+}
+
+#[test]
+fn the_all_zero_ticket_names_no_request_of_a_runtime() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let zero = Ticket {
+        entry: 0,
+        generation: 0,
+    };
+    let own = get(&handle);
+    assert_ne!(own, zero, "a table's first ticket names generation 1");
+    assert!(matches!(handle.take(zero), Taken::Gone));
+    assert!(matches!(handle.wait(zero), Taken::Gone));
+    assert!(!handle.cancel(zero));
+    answer(&shell, Outcome::Missing);
+    assert!(matches!(handle.take(zero), Taken::Gone));
+    assert_eq!(done(handle.take(own)).outcome(), Outcome::Missing);
+}
+
+#[test]
+fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop() {
+    let shell = shell(3);
+    let handle = shell.handle();
+    // The window holds the two lends, writes and puts ahead of the deadline also where the thread stalls for some milliseconds between them.
+    let soon_us = handle.now_us() + 50_000;
+    let (taken, turned) = (written(&handle, b"abc"), written(&handle, b"abc"));
+    let put_at = |lent: Lent, deadline_us| {
+        let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
+        submitted.expect("the table takes the put").ticket
+    };
+    let (taken, turned) = (put_at(taken, soon_us), put_at(turned, soon_us));
+    while handle.now_us() < soon_us {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        done(handle.take(taken)).outcome(),
+        Outcome::NotStarted,
+        "a take at the deadline"
+    );
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the turn starts none"
+    );
+    assert_eq!(
+        done(handle.take(turned)).outcome(),
+        Outcome::NotStarted,
+        "a turn at the deadline"
+    );
+    let stopped = written(&handle, b"abc");
+    let (stopped, read) = (put_at(stopped, handle.now_us() + FAR_US), get(&handle));
+    shell.lock.close();
+    shell.lock.stop();
+    assert_eq!(done(handle.take(stopped)).outcome(), Outcome::NotStarted);
+    assert_eq!(
+        done(handle.take(read)).outcome(),
+        Outcome::Stopped,
+        "a get that waits in its entry ends as the stop's"
+    );
+}
