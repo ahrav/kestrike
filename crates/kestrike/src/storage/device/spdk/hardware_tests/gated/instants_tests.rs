@@ -1209,6 +1209,7 @@ fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_
             ordinal: 1,
             session: Some(answer.session),
             armed: None,
+            loss: None,
             record: Some(hold),
         };
         let flight = in_flight(&acts, &ledger, &[interrupted]);

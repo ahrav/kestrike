@@ -3015,6 +3015,7 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
             ordinal: 1,
             session: Some(session),
             armed: Some(armed(payload, None)),
+            loss: None,
             record,
         };
         let flight = super::crash::in_flight(&acts, &ledger, &[interrupted]);
@@ -3072,16 +3073,58 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
         (flown, (0, 1)),
         "the hold of a session that wrote none of the pattern's rows: the miss passes"
     );
+    // A start that was armed with `loss`: its loss record stands in the hold's record's place and is read by
+    // its `taken`, whatever its owner's answer of an earlier turn counts.
+    let lost = |session: u64, (taken, counted): (u64, u64)| {
+        let mut loss = loss_record(Some(counted));
+        (loss.taken, loss.acked) = (taken, counted);
+        let mut answer = hold(counted, Value::Null);
+        (answer.instant, answer.ask) = ("asked".to_owned(), Some(1));
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(session),
+            armed: Some(armed("loss", None)),
+            loss: Some(loss),
+            record: Some(answer),
+        };
+        let flight = super::crash::in_flight(&acts, &ledger, &[interrupted]);
+        let missed = BTreeSet::from([gone.key]);
+        (
+            flight,
+            misses(&ledger, &[(SESSION, acked)], &missed, flight),
+        )
+    };
+    assert_eq!(
+        lost(SESSION, (acked, acked)),
+        (None, (1, 0)),
+        "a loss record that counts no act taken beyond its acknowledged acts, with a row for each: the miss \
+         fails"
+    );
+    for (session, counts) in [
+        (SESSION, (acked + 1, acked)),
+        (SESSION, (acked + 1, acked + 1)),
+        (SESSION + 2, (0, 0)),
+    ] {
+        assert_eq!(
+            lost(session, counts),
+            (flown, (0, 1)),
+            "a loss record whose wire carried a frame of one act more than it acknowledged, one that counts \
+             an acknowledged act with no row, and one of a session that wrote no row: the miss passes \
+             (session {session}, taken and acknowledged {counts:?})"
+        );
+    }
     let writer = Interrupted {
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
+        loss: None,
         record: Some(hold(acked, Value::Null)),
     };
     let later = Interrupted {
         ordinal: 2,
         session: Some(SESSION + (1 << 32)),
         armed: None,
+        loss: None,
         record: None,
     };
     assert_eq!(
@@ -5113,6 +5156,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
             ordinal: 2,
             session: Some(SESSION),
             armed: None,
+            loss: None,
             record,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -5204,6 +5248,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             ordinal: 1,
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
+            loss: None,
             record,
         };
         let why = unreached(
@@ -5272,7 +5317,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     assert_eq!(cut("streaming", Some(asked.clone()), None, 15), "");
     // A start that was armed with `loss` falls into no rule of the streaming word: beside an answer to an ask
     // that the streaming rule passes, beside a ledger that holds a stream's last act and beside no record, its
-    // cycle is no result in the words of the loss.
+    // cycle is no result in the words of the loss, since it left no loss record.
     for (record, rows) in [
         (Some(asked.clone()), 15),
         (Some(asked.clone()), 16),
@@ -5280,7 +5325,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     ] {
         assert_eq!(
             cut("loss", record, None, rows),
-            "start 1 was armed with loss, and the check reads no loss record",
+            "start 1 was armed with loss and its owner left no loss record",
             "{rows} rows"
         );
     }
@@ -5288,6 +5333,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed("streaming", Some(2))),
+        loss: None,
         record: Some(asked.clone()),
     };
     let mut mixed = stream[..15].to_vec();
@@ -5316,6 +5362,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         ordinal: 1,
         session: Some(SESSION),
         armed: None,
+        loss: None,
         record: Some(held_record("asked", (0, 0), &[])),
     };
     let acts = [
@@ -5378,6 +5425,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
+        loss: None,
         record: Some(held_record(payload, (1, 0), &range)),
     };
     let ended = met_record(1, 0, 3);
@@ -5430,6 +5478,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         ordinal: 1,
         session: Some(SESSION),
         armed: None,
+        loss: None,
         record: None,
     };
     let unmissed = BTreeSet::new();
@@ -5500,6 +5549,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed(word, (word == "streaming").then_some(2))),
+        loss: None,
         record,
     };
     let mut answer = held_record("asked", (0, 0), &[]);
@@ -5524,6 +5574,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         ordinal,
         session: Some(SESSION),
         armed: None,
+        loss: None,
         record: Some(twin.clone()),
     };
     let withheld = [
@@ -5577,6 +5628,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
                 ordinal: 1,
                 session: Some(SESSION),
                 armed: None,
+                loss: None,
                 record: None,
             }],
             pattern,
@@ -5743,6 +5795,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             ordinal: 1,
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
+            loss: None,
             record: Some(record),
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -5850,6 +5903,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             ordinal: 1,
             session: Some(SESSION),
             armed: None,
+            loss: None,
             record: Some(record),
         };
         let result = json!({"ok": false, "reason_code": standing});
@@ -5900,6 +5954,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             ordinal: 1,
             session: Some(SESSION),
             armed: None,
+            loss: None,
             record: Some(record),
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -5948,6 +6003,7 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
         ordinal: 1,
         session: Some(session),
         armed: None,
+        loss: None,
         record,
     };
     let (ledger, lost) = (rows(3), acts.steps().nth(3).expect("a fourth act"));
@@ -5982,6 +6038,36 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
         None,
         "the record of a session that wrote none of the pattern's rows"
     );
+    // A start that was armed with `loss`: the two counts are its loss record's, and its owner's answer, which
+    // is of a turn ahead of the loss, is read only where the loss record states no count of owed acts.
+    let behind_loss = |(counted, owed): (u64, Option<u64>), answer: Option<Record>| {
+        let mut loss = loss_record(owed);
+        (loss.taken, loss.acked) = (counted, counted);
+        let lost = Interrupted {
+            armed: Some(armed("loss", None)),
+            loss: Some(loss),
+            ..start(SESSION, answer)
+        };
+        owing(&acts, &ledger, &[lost])
+    };
+    assert_eq!(
+        behind_loss((4, Some(4)), None),
+        Some(lost.key),
+        "a loss record of one acknowledged and owed act more than the session's rows"
+    );
+    let unowed = [
+        ((4, Some(3)), None, "owed acts that equal the rows"),
+        ((3, Some(3)), None, "acknowledged acts that equal the rows"),
+        ((4, None), None, "no count of owed acts and no answer"),
+        (
+            (5, Some(5)),
+            Some(answer(4, 4)),
+            "an answer that counts one act more beside a loss record that counts two more",
+        ),
+    ];
+    for (counts, answer, why) in unowed {
+        assert_eq!(behind_loss(counts, answer), None, "a loss record: {why}");
+    }
     // The refill of a key whose last ledger row is its invalidation: no filled key either.
     let again = acts
         .steps()
@@ -6044,6 +6130,7 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
+        loss: None,
         record: Some(held_record(payload, (1, 0), &range)),
     };
     let counts = |read: u64, exact: u64, missed: &[u64], other: &[u64], covered: u64| {
@@ -6170,6 +6257,7 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
+        loss: None,
         record: Some(held_record(payload, (1, 0), &range)),
     };
     let counts = |read: u64, other: &[u64], covered: u64| {
@@ -6265,6 +6353,7 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
             ordinal,
             session: Some(session),
             armed: None,
+            loss: None,
             record: Some(record),
         }
     };
@@ -6470,6 +6559,7 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
             ordinal: 1,
             session: Some(SESSION),
             armed: held.then(|| armed(payload, None)),
+            loss: None,
             record: Some(record),
         };
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
@@ -9631,6 +9721,502 @@ fn a_tenure_armed_with_loss_records_the_loss_its_owner_reports_and_one_with_no_w
         assert_eq!(
             record.outstanding.payload_writes, 0,
             "no fill is in flight at the loss: {record:?}"
+        );
+    }
+}
+
+/// A loss record of start 1 that counts 4 acts as taken and acknowledged. Its turn of the loss read the journal
+/// where `owed` is some count, and none where it is `None`.
+fn loss_record(owed: Option<u64>) -> Lost {
+    let record = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "instant": "loss", "session": SESSION,
+        "outstanding": {"payload_writes": 0, "metadata_commands": 1, "table_commands": 1},
+        "journal": owed.map(|_| json!({"certified": 0, "persisted": 5, "head": 5})),
+        "taken": 4, "acked": 4, "owed": owed, "exit": CONTROLLER_EVENT,
+        "stop": {"cut": "shutdown", "unproven": true},
+    });
+    serde_json::from_value(record).unwrap()
+}
+
+#[test]
+fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_record_s_owed() {
+    let stream = |ledger: &Ledger| Stream {
+        acts: 4,
+        refilled: 2,
+        written: ledger.lines.len() as u64,
+    };
+    // Start 1, armed with `loss`, beside its owner's answer to an ask where `asked`: 4 acts, each of them owed.
+    let behind = |asked: bool, loss: Option<Lost>| Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed("loss", None)),
+        loss,
+        record: asked.then(|| {
+            let mut answer = held_record("asked", (0, 0), &[]);
+            answer.ask = Some(1);
+            answer
+        }),
+    };
+    let counted = |(acked, owed): (u64, u64)| {
+        let mut loss = loss_record(Some(owed));
+        (loss.taken, loss.acked) = (acked, acked);
+        Some(loss)
+    };
+    let fills = |keys: u64| {
+        let rows: Vec<_> = (0..keys).map(|key| (Op::Fill, key, 1, SESSION)).collect();
+        rows_of(&rows)
+    };
+    let ledger = fills(4);
+    let cut =
+        |start: &Interrupted| unreached(start, None, stream(&ledger), &ledger).unwrap_or_default();
+    for asked in [false, true] {
+        let absent = cut(&behind(asked, None));
+        assert!(absent.contains("left no loss record"), "{absent}");
+        assert_eq!(
+            cut(&behind(asked, Some(loss_record(Some(0))))),
+            "",
+            "a loss owes no record of an instant, no range and no stream"
+        );
+    }
+    let unread = cut(&behind(false, Some(loss_record(None))));
+    assert!(unread.contains("states a count of owed acts"), "{unread}");
+    assert_eq!(
+        cut(&behind(true, Some(loss_record(None)))),
+        "",
+        "an answer of the owner that counts every act the loss record acknowledges as owed states the count"
+    );
+    let changed: [&dyn Fn(&mut Record); 3] = [
+        &|answer| answer.owed = 3,
+        &|answer| (answer.taken, answer.acked, answer.owed) = (3, 3, 3),
+        &|answer| (answer.taken, answer.acked) = (5, 5),
+    ];
+    for change in changed {
+        let mut lower = behind(true, Some(loss_record(None)));
+        change(lower.record.as_mut().unwrap());
+        let bound = cut(&lower);
+        assert!(
+            bound.contains("states a count of owed acts"),
+            "an answer that counts fewer acts owed than the loss acknowledges is a lower bound, and one \
+             whose acknowledged acts are not the loss record's is of another count: {bound}"
+        );
+    }
+    let rule = |starts: &[Interrupted], ledger: &Ledger, missed: &[u64], failed: Option<&str>| {
+        let code = failed.unwrap_or("opened warm");
+        let result = json!({"ok": failed.is_none(), "open": "warm", "reason_code": code});
+        let report = json!({"missed_fills": missed.len(), "result": result});
+        let read = (ledger, stream(ledger), None);
+        let (opens, missed) = (opens_of(starts, ledger), missed.iter().copied().collect());
+        let (report, verdict) = ruled((starts, &opens), None, read, &missed, (result, report));
+        (verdict.map(|result| result["reason_code"].clone()), report)
+    };
+    let one = |asked: bool, loss: Option<Lost>, ledger: &Ledger| {
+        rule(&[behind(asked, loss)], ledger, &[], None).0
+    };
+    let (reason, report) = rule(&[behind(true, counted((4, 2)))], &ledger, &[1], None);
+    assert_eq!(
+        reason,
+        Ok(json!("check:missed-fill")),
+        "the missed fill lies inside the loss record's owed"
+    );
+    assert_eq!(
+        (&report["owed"], &report["open"], &report["loss"]["owed"]),
+        (&json!(2), &json!("warm"), &json!(2)),
+        "the count is the loss record's, whatever the owner's record of an ask counts: {report}"
+    );
+    let (reason, report) = rule(&[behind(true, counted((4, 1)))], &ledger, &[1], None);
+    assert_eq!(
+        (reason, &report["missed_passing"]),
+        (Ok(json!("opened warm")), &json!(1)),
+        "a fill beyond the loss record's owed binds nothing"
+    );
+    let (reason, report) = rule(
+        &[behind(true, Some(loss_record(None)))],
+        &ledger,
+        &[1],
+        None,
+    );
+    assert_eq!(
+        (reason, &report["owed"], &report["loss"]["owed"]),
+        (Ok(json!("check:missed-fill")), &json!(4), &Value::Null),
+        "a loss record with no count leaves the rule the 4 acts the owner's answer counts, each of them owed"
+    );
+    // The loss record stands in the place of the owner's record for the rules on the session's rows.
+    assert_eq!(
+        one(false, counted((4, 4)), &fills(4)),
+        Ok(json!("opened warm")),
+        "a session that holds rows and left its loss record alone is judged by that record"
+    );
+    let neither = one(false, None, &fills(4)).unwrap_err();
+    assert!(neither.contains("left no loss record"), "{neither}");
+    assert!(
+        one(true, counted((4, 3)), &fills(3)).is_ok(),
+        "a ledger one row short of the loss record's acknowledged acts, with each owed act's row, is judged"
+    );
+    // An answer of two acknowledged acts, each of them owed, beside the loss record that `loss` is.
+    let answered = |loss: Option<Lost>, rows: u64| {
+        let mut answered = behind(true, loss);
+        let answer = answered.record.as_mut().unwrap();
+        (answer.taken, answer.acked, answer.owed) = (2, 2, 2);
+        rule(&[answered], &fills(rows), &[], None).0
+    };
+    assert_eq!(
+        answered(counted((4, 2)), 2),
+        Err(
+            "the ledger holds 2 rows of the session of start 1, whose record counts 4 acknowledged \
+             acts"
+                .to_owned()
+        ),
+        "the rows are held to the loss record's count and not to the earlier answer's 2"
+    );
+    assert_eq!(
+        answered(counted((2, 2)), 3),
+        Err(
+            "the ledger holds 3 rows of the session of start 1, more than the 2 acts that its loss \
+             record counts as acknowledged"
+                .to_owned()
+        ),
+        "rows above the loss record's acknowledged acts are placed nowhere, whatever an answer counts"
+    );
+    assert!(
+        answered(counted((2, 2)), 2).is_ok(),
+        "the same records over a row for each acknowledged act are judged"
+    );
+    assert!(
+        one(false, counted((3, 2)), &fills(2)).is_ok(),
+        "three acknowledged and two owed acts over two rows of the pattern: the rows cover the owed acts"
+    );
+    assert_eq!(
+        one(true, counted((4, 4)), &fills(3)),
+        Err(
+            "the ledger holds 3 rows of the session of start 1, whose loss counts 4 owed acts"
+                .to_owned()
+        ),
+        "a loss costs the ledger no row, so a session one row short of its owed acts is no result"
+    );
+    // A session with no row whose loss record counts one acknowledged act.
+    let rowless = rows_of(&[(Op::Fill, 0, 1, SESSION + 1)]);
+    assert_eq!(
+        one(false, counted((1, 1)), &rowless),
+        Err(
+            "the ledger holds 0 rows of the session of start 1, whose loss counts 1 owed acts"
+                .to_owned()
+        ),
+        "one acknowledged and one owed act with no row of the session is no result"
+    );
+    assert!(
+        one(false, counted((1, 0)), &rowless).is_ok(),
+        "the control: one acknowledged act that the loss does not owe, with no row, is judged"
+    );
+    // An older interrupted start whose loss states no count, behind a later one with no row and no arm.
+    let two = |older: Interrupted, missed: &[u64]| {
+        let later = Interrupted {
+            ordinal: 2,
+            session: Some(SESSION + 1),
+            armed: None,
+            loss: None,
+            record: None,
+        };
+        rule(&[older, later], &ledger, missed, None)
+    };
+    for missed in [&[][..], &[1]] {
+        let mut unknown = behind(true, Some(loss_record(None)));
+        unknown.record.as_mut().unwrap().owed = 3;
+        let (older, report) = two(unknown, missed);
+        let older = older.unwrap_err();
+        assert!(
+            older.contains(
+                "the session of start 1 holds ledger rows, its loss record states no count of owed acts"
+            ),
+            "an older loss with no count is no result and owes no 0 acts, with a missed fill of its \
+             session and with none: {older}"
+        );
+        assert_eq!(
+            (&report["result"], &report["owed"]),
+            (&Value::Null, &Value::Null),
+            "the latest interrupted start left no record: its unknown count reads null and no 0"
+        );
+    }
+    let (counted_as, report) = two(behind(true, counted((4, 4))), &[1]);
+    assert_eq!(
+        (counted_as, &report["missed_failing"]),
+        (Ok(json!("check:missed-fill")), &json!(1)),
+        "the control: the same missed fill of the older session fails where its loss states the count"
+    );
+    // A standing failure of rule 2 stands ahead of the loss's rules: here the loss record states no count.
+    let (standing, report) = rule(
+        &[behind(false, Some(loss_record(None)))],
+        &ledger,
+        &[],
+        Some("check:2"),
+    );
+    assert_eq!(
+        (standing, &report["result"]["reason_code"]),
+        (Ok(json!("check:2")), &json!("check:2")),
+        "no rule of the loss hides a failure that the standing check read: {report}"
+    );
+    // A loss record beside a start that was armed with another word stands in no record's place.
+    let mut worded = behind(true, counted((4, 1)));
+    worded.armed = Some(armed(Instant::PayloadWrite.word(), None));
+    let (_, report) = rule(&[worded], &ledger, &[], None);
+    assert_eq!(
+        report["owed"],
+        json!(4),
+        "the count of a start that was armed with another word is its owner's record's, whatever a \
+         loss record beside it states"
+    );
+}
+
+/// The refusals of the witness rule stand ahead of the return that passes a standing line through, here for a
+/// judged start behind a clean stop, and behind a standing failure of rule 1, whose `RESULT` is printed.
+#[test]
+fn a_start_armed_with_loss_that_stopped_cleanly_is_no_result_with_a_loss_record_and_without_one() {
+    let (armed, unarmed) = (loss(), Given::default());
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (filled, _), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &armed), |_| {
+        fill(exercise, &armed)
+    });
+    assert_eq!((filled, &first.stopped), (0, &Stopped::Clean), "{first:?}");
+    assert_eq!(
+        Lost::read(dir, base, 1),
+        Ok(None),
+        "premise: the armed start lost no device"
+    );
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| {
+        let unwitnessed = check_with(exercise, None, 2);
+        let failing = check_reading((exercise, &cycle.acts), Standing::Other, || ());
+        let failed = (failing, state::read(dir, &record_name("check", 2)).unwrap());
+        let name = record_name("loss", 1);
+        state::publish(dir, &name, line(&loss_record(Some(4))).as_bytes()).unwrap();
+        let witnessed = check_with(exercise, None, 2);
+        std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
+        let unarmed = check_with(exercise, None, 2);
+        let held = Given {
+            instant: Some(Instant::PayloadWrite),
+            ..Given::default()
+        };
+        let other = Armed::of((base, 1), &held).unwrap();
+        state::publish(dir, &record_name("armed", 1), line(&other).as_bytes()).unwrap();
+        let worded = check_with(exercise, None, 2);
+        (failed, [unwitnessed, witnessed, unarmed, worded])
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let (((exit, out), report), cut) = judged;
+    let report: Value = serde_json::from_str(report.expect("the check report").trim_end()).unwrap();
+    let unwitnessed = "start 1 was armed with loss and its owner left no loss record";
+    let printed = tagged(&out, "RESULT").expect("the RESULT of the standing failure");
+    assert_eq!(
+        (exit, &printed["reason_code"], report["refused"].as_str()),
+        (0, &json!("check:1"), Some(unwitnessed)),
+        "a standing failure of rule 1 stands ahead of the absent loss record: {report}"
+    );
+    assert_eq!(result_of(&report), &printed, "{report}");
+    let whys = [
+        unwitnessed,
+        "cell-loss.1 stands beside a clean end record of its start, which no loss leaves",
+        "cell-loss.1 stands beside no armed record of loss",
+        "cell-loss.1 stands beside no armed record of loss",
+    ];
+    for ((exit, result, report), why) in cut.into_iter().zip(whys) {
+        assert_eq!((exit, &result), (1, &Value::Null), "no RESULT line: {why}");
+        assert_eq!(
+            (result_of(&report), report["no_result"].as_str()),
+            (&Value::Null, Some(why))
+        );
+    }
+}
+
+#[test]
+fn a_restart_given_loss_behind_three_starts_is_held_to_its_own_predecessor_and_to_no_earlier_loss()
+{
+    let (armed, unarmed) = (loss(), Given::default());
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    // Start 1 is armed with loss, loses its device behind its fill and leaves a loss record with its count.
+    let lost = |lose: &AtomicBool| {
+        let (exit, _) = fill(exercise, &armed);
+        lose.store(true, Ordering::Release);
+        served_out(dir);
+        exit
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (first, filled_exit, _) = tenure_to(&cycle, rigs, (1, &armed), End::Loss, lost);
+    assert_eq!(filled_exit, 0, "{first:?}");
+    let record = Lost::read(dir, base, 1).unwrap();
+    let record = record.expect("the loss record of start 1");
+    assert!(
+        record.owed.is_some(),
+        "premise: the loss record of start 1 states its count, so a cycle judged behind it has a result: \
+         {record:?}"
+    );
+    // Start 2 is given no instant, opens warm and stops clean, with its clean end record.
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    // Start 3 leaves its start record and its tenure record and no open: its owner ended ahead of its open.
+    let start = start_record(base, 3, FIRST_BOOT, (3_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 3), start.as_bytes()).unwrap();
+    let tenure_3 = tenure_record(base, 3);
+    state::publish(dir, &record_name("tenure", 3), tenure_3.as_bytes()).unwrap();
+    // Start 4 is given loss. It stands behind start 2, and start 1's loss is an older interruption of the cycle.
+    let again = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &again);
+    let (fourth, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &armed), |_| {
+        let clean = check_with(exercise, None, 4);
+        std::fs::remove_file(dir.join(record_name("end", 2))).unwrap();
+        [clean, check_with(exercise, None, 4)]
+    });
+    assert_eq!(
+        (fourth.open, &fourth.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{fourth:?}"
+    );
+    let whys = [
+        "start 4 was given loss and stands behind no interrupted start",
+        "start 4 was given loss and start 2, which it stands behind, was not armed with it",
+    ];
+    for ((exit, result, report), why) in judged.into_iter().zip(whys) {
+        assert_eq!(
+            (exit, &result),
+            (1, &Value::Null),
+            "the loss of start 1 judges no restart behind start 2: {why}"
+        );
+        assert_eq!(
+            (result_of(&report), report["no_result"].as_str()),
+            (&Value::Null, Some(why))
+        );
+    }
+}
+
+/// A loss interrupts no fill, so a loss session that is short of its owed acts is no result at one row too, where
+/// the lacking key hits and where it misses. The fill's one call ends with no reply behind the owner's
+/// acknowledgment, so the ledger holds no row; the loss record's counts are then written by the case. A hold's
+/// record and an answer that names a range, beside the start that was armed with `loss`, refuse the check.
+#[test]
+fn a_check_holds_the_rows_of_a_session_armed_with_loss_to_its_owed_acts_where_it_holds_no_row() {
+    let armed = loss();
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let lacking = cycle.acts.steps().next().expect("the pattern's first act");
+    assert_eq!(
+        lacking.op,
+        Op::Fill,
+        "premise: the pattern begins with a fill"
+    );
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let lost = |lose: &AtomicBool| {
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Late {
+                call,
+                at: 1,
+                relayed: &|| true,
+            })
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exit = filling(
+            exercise,
+            own_euid(),
+            &armed,
+            connect,
+            timing,
+            &mut Vec::new(),
+        );
+        lose.store(true, Ordering::Release);
+        served_out(dir);
+        exit
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (first, filled_exit, _) = tenure_to(&cycle, rigs, (1, &armed), End::Loss, lost);
+    let record = Lost::read(dir, base, 1).unwrap();
+    let record = record.expect("the loss record of start 1");
+    assert_eq!(
+        (filled_exit, cycle.ledger().lines.len(), record.acked),
+        (1, 0, 1),
+        "premise: the fill ended on its first call, which the owner acknowledged, with no row: {first:?}"
+    );
+    assert!(record.owed.is_some(), "premise: {record:?}");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &armed), |_| {
+        let counted = |acts: u64| {
+            let mut changed = record.clone();
+            (changed.taken, changed.acked, changed.owed) = (acts, acts, Some(acts));
+            state::publish(dir, &record_name("loss", 1), line(&changed).as_bytes()).unwrap();
+        };
+        counted(0);
+        let unowed = check_with(exercise, None, 2);
+        counted(1);
+        let short = [None, Some(lacking.key)].map(|miss| check_with(exercise, miss, 2));
+        let planted = |answer: Record| {
+            let name = record_name("instant", 1);
+            state::publish(dir, &name, line(&answer).as_bytes()).unwrap();
+            check_with(exercise, None, 2)
+        };
+        let mut hold = held_record(Instant::PayloadWrite.word(), (1, 0), &[]);
+        hold.session = record.session;
+        let mut ranged = held_record("asked", (0, 0), &[[4096, 8192]]);
+        (ranged.ask, ranged.session) = (Some(1), record.session);
+        (unowed, short, [planted(hold), planted(ranged)])
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let (unowed, short, refused) = judged;
+    assert_eq!(
+        (unowed.0, &unowed.1["ok"], &unowed.2["owed"]),
+        (0, &json!(true), &json!(0)),
+        "the control: a loss that acknowledged no act, fewer than half of the keys, is judged with no row \
+         of its session: {unowed:?}"
+    );
+    let rows = "the ledger holds 0 rows of the session of start 1, whose loss counts 1 owed acts";
+    for ((exit, result, report), failing) in short.into_iter().zip([None, Some(1)]) {
+        assert_eq!(
+            (exit, &result, report["no_result"].as_str()),
+            (1, &Value::Null, Some(rows)),
+            "one acknowledged and one owed act with no row of the session is no result: {report}"
+        );
+        if let Some(failing) = failing {
+            assert_eq!(
+                report["missed_failing"],
+                json!(failing),
+                "the report counts the lacking key, which the standing check's read missed: {report}"
+            );
+        }
+    }
+    let whys = [
+        "cell-instant.1 states a hold at payload-write-outstanding, and start 1 was armed with loss",
+        "cell-instant.1 names a range, and start 1 holds no armed record of a held instant",
+    ];
+    for ((exit, result, report), why) in refused.into_iter().zip(whys) {
+        assert_eq!(
+            (exit, &result, report["no_result"].as_str()),
+            (1, &Value::Null, Some(why)),
+            "a record of a hold's kind beside a start that was armed with loss refuses the check"
         );
     }
 }
