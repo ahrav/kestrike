@@ -56,6 +56,7 @@
 //!   client's watermark records it in the client's host-local log.
 
 use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause;
@@ -672,7 +673,9 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
 /// refused ahead of the attach, for a facade already issued or a refused attach shape, drops the tenure's unused
 /// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
-/// same custody and the fault as the cause ([`Unbrought::cause`]). [`Exit::Held`]
+/// same custody and the fault as the cause ([`Unbrought::cause`]). An unwind of the driver's code inside the
+/// attach shape's check is no refusal: it leaves the start-up with its own payload, behind the drop of the
+/// tenure's unused authority inside an unwind boundary. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -756,7 +759,21 @@ where
         );
         return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
+    // The shape check reads the driver, whose code may unwind through it. The authority would then drop in this
+    // frame as that unwind passes it, with the serving clock it holds, where a drop that unwinds is a second
+    // panic and aborts the process. So the unwind is caught with its payload kept, what the tenure held beside
+    // its driver drops once inside an unwind boundary, and the same payload resumes: an unwind of the check is
+    // no refusal of the shape.
+    let admitted = match catch_unwind(AssertUnwindSafe(|| {
+        gate.admit(storage, arena, &disk, depth)
+    })) {
+        Ok(admitted) => admitted,
+        Err(payload) => {
+            let _ = contain(move || drop((authority, fencing, enrolled, named)));
+            resume_unwind(payload)
+        }
+    };
+    if let Err(refused) = admitted {
         let refused = fault(
             format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
