@@ -364,6 +364,22 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         recoveries.push(other);
     });
     assert_eq!(later, missing(hosts::WARM_AFTER_STALL));
+    // The impairment's blocker is the stalled shard's own: with each `VolumeImpaired` blocker attributed to a
+    // healthy neighbour, the impaired run and its two branches read the blocker's witness missing.
+    let configs = [
+        Config::impaired(1),
+        Config::impaired_brief(1),
+        Config::impaired_reread(1),
+    ];
+    for config in configs {
+        let neighbour = altered(&passing(&config), |r| {
+            for blocker in &mut r.recon.blockers {
+                assert_eq!(blocker.1, S3);
+                blocker.1 = S3 + 1;
+            }
+        });
+        assert_eq!(neighbour, missing(hosts::IMPAIRED), "{:?}", config.scenario);
+    }
     // With no stalled shard the situations that the guards hold to a stalled shard read missing:
     // `WARM_AFTER_STALL` and `STALE_NOMINATIONS` of the brief branch, `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and
     // `WARM_AFTER_STALL` of the reread branch, and `RESTART_AFTER_STALL` of the impaired and the shared stall.

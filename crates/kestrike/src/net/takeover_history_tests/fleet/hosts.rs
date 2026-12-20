@@ -2923,6 +2923,13 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // `all` holds over no row: a witness of a stalled shard's recovery asks a stalled row, so a run with no stalled
     // shard reaches none of them.
     let stalled = !stalled_rows.is_empty();
+    // The impairment's blocker stands on each stalled shard, the one the script stalls: a `VolumeImpaired` blocker
+    // of another shard reaches nothing.
+    let impaired = stalled
+        && (volumes.stalled.iter()).all(|&shard| {
+            let mut blockers = recon.blockers.iter();
+            blockers.any(|(_, of, blocker, _)| (*of, *blocker) == (shard, Blocker::VolumeImpaired))
+        });
     let warm = |row: usize| {
         let recoveries = &report.shards[row].recoveries;
         let swept = |r: &Recovered| {
@@ -3150,7 +3157,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::Crash(_) => vec![(!recon.crashed.is_empty(), CRASH_CELL)],
         Scenario::Impaired => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
-            (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
+            (impaired, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
                 stalled && stalled_rows.iter().all(|&row| succeeded(row)),
@@ -3159,7 +3166,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::ImpairedBrief => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
-            (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
+            (impaired, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
             (
                 stalled && stalled_rows.iter().all(|&row| warm(row)),
@@ -3184,7 +3191,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 .collect();
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
-                (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
+                (impaired, IMPAIRED),
                 (
                     stalled && taken.iter().all(|(moved, ..)| *moved),
                     CURRENT_TAKEOVER,
