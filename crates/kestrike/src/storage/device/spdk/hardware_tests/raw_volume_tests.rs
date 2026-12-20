@@ -9,8 +9,8 @@ use super::super::super::limits::NamespaceFacts;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
     Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
-    length, loaded, named, part, part_rows, placed, placed_below, queue, read_start, reserved, run,
-    sha256, timed, vacant, write_start,
+    length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
+    reserved, run, sha256, timed, vacant, write_start,
 };
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
@@ -86,13 +86,59 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
     }
 }
 
+/// The two patch sets as a header of this test build states them: the constants of the binding crate's
+/// library, the install's digest, or `null` where the install gave none, ahead of the commit's.
+fn patches() -> String {
+    let installed = match spdk_sys::INSTALL_PATCHES {
+        Some(digest) => format!("\"{digest}\""),
+        None => "null".to_owned(),
+    };
+    let committed = spdk_sys::COMMIT_PATCHES;
+    format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")
+}
+
 /// The samples header of a run of the fixture's tape header and commit on the scripted volume's 512-byte blocks,
 /// byte for byte, with the members a case varies: the transfer, the commands of the longest object and the two
-/// digests, the plan's ahead of the tape's, which ends the `facts`.
+/// digests, the plan's ahead of the tape's, which ends the `facts`. Ahead of the plan's digest stand the two
+/// patch sets, as [`patches`] gives them.
 fn header(transfer: u32, large: usize, plan_sha256: &str, tape_sha256: &str) -> String {
+    let patches = patches();
     format!(
-        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{patches},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
     )
+}
+
+/// The header states the install's patch set as its digest in quotes, and as `null` with no quotes where the
+/// install gave none, ahead of the commit's digest: the two members in the form the tool `measure-raw-pair`
+/// reads, so a file of an install that gave no patch set is refused for its `null` and for no other form.
+/// The writer hands those members the binding crate's two constants, the install's first: the code of its
+/// file defines the line once, calls it once with the two and names them nowhere else, so a header that
+/// stated the commit's digest as the install's, or `null` for every install, fails here on a build whose
+/// two digests are one.
+#[test]
+fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
+    let (linked, built) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        patch_sets(Some(&linked), &built),
+        format!(r#""install_patches":"{linked}","commit_patches":"{built}""#)
+    );
+    assert_eq!(
+        patch_sets(None, &built),
+        format!(r#""install_patches":null,"commit_patches":"{built}""#)
+    );
+    let named: Vec<&str> = include_str!("raw_volume.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter(|line| line.contains("patch_sets(") || line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "fn patch_sets(installed: Option<&str>, committed: &str) -> String {",
+            "patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),",
+        ]
+    );
 }
 
 /// The plan's eight lines read into its figures, and a plan with a line missing, misnamed, doubled or added, a
@@ -3331,7 +3377,8 @@ fn outer_uses(text: &str) -> Vec<String> {
 /// name the SHA-256 that digests the plan's and the tape's text, the parent's attach and teardown, the
 /// private-directory check, the seeded generator and the driver's own types: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
-/// the file names `libc` in place, for the effective user and the open flag that follows no link; the case reads
+/// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
+/// crate's two constants of a patch set, which the header states; the case reads
 /// the file's `use` items and its paths into the crate, and is no list of every name the file reaches.
 #[test]
 fn the_case_s_file_names_no_type_of_the_cache() {
@@ -3394,7 +3441,8 @@ fn commands(submits: &[(bool, u64, u32)]) -> String {
 /// beside its count of lines; the run's page commands stand in neither digest, and another case holds their
 /// count and their place. A change that moves one stamp of a row or of a reading, one member of the header
 /// or of a reading, or one read or write
-/// of the default run fails here.
+/// of the default run fails here. The text's digest is taken with the header's two patch sets cut out of it:
+/// they differ from build to build, and the cases of the header hold them.
 #[test]
 fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
     for (transfer, counts, text_sha256, commands_sha256) in [
@@ -3417,6 +3465,9 @@ fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
             counts,
             "transfer {transfer}"
         );
+        let stated = format!(",{}", patches());
+        assert_eq!(text.matches(&stated).count(), 1, "the two patch sets");
+        let text = text.replacen(&stated, "", 1);
         assert_eq!(sha256(&text), text_sha256, "the text at {transfer}");
         assert_eq!(
             sha256(&commands(&submits)),

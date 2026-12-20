@@ -61,6 +61,9 @@
 //! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
 //! of the 95 percent interval and the least and the greatest of a part's ten tenth rates stand on the printed
 //! lines alone, and the ten rates themselves are written nowhere.
+//!
+//! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
+//! commit and the digest of its patch set that both files met.
 
 use std::fmt::Write;
 
@@ -274,20 +277,25 @@ fn file(raw: &Raw, workload: &Workload) -> String {
 }
 
 /// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
-/// holds one JSON object with the members `kind`, `volume` and `wire`. The two files are a pair the reader
+/// holds one JSON object with the members `kind`, `volume`, `wire` and `reference`, the last an object of
+/// `commit` and `patches`, the commit and the patch-set digest of the run's reference as `reference` gives
+/// them. The two files are a pair the reader
 /// accepted against `workload`.
 ///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
 /// which no file accepted against `workload` does.
-pub fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+pub fn text(workload: &Workload, volume: &Raw, wire: &Raw, reference: (&str, &str)) -> String {
     placed(volume, wire);
+    let (commit, patches) = reference;
     format!(
-        "{{\"kind\":{},\"volume\":{},\"wire\":{}}}\n",
+        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
         quoted(workload.kind()),
         file(volume, workload),
-        file(wire, workload)
+        file(wire, workload),
+        quoted(commit),
+        quoted(patches)
     )
 }
 

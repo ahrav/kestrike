@@ -29,7 +29,23 @@ use crate::tools::measure_raw_pair::schedule::Schedule;
 /// 2,211 reads (472, 577, 690 and 472 by class) and 789 writes, so each p99 row counts 368 rows or more.
 pub(crate) const WORKLOAD: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":64,"keys":"uniform"},"rates":{"concurrency":4,"requests_per_second":500,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":6,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[3,5]}"#;
 pub(crate) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The patch set of the fixture headers: a file states one digest as its install's and as its commit's.
+pub(crate) const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+/// The two patch sets as a fixture header's `facts` hold them, ahead of the plan's digest.
+pub(crate) const PATCHED: &str = r#""install_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","commit_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08""#;
 pub(crate) const BEGIN_US: u64 = 1000;
+
+/// The refusal of a header of `which` whose `facts` are not its form's members in their order, where the
+/// header states the fixture's two patch sets.
+fn other_facts(which: Which) -> String {
+    let form = match which {
+        Which::Volume => "the volume's three, those of its arm",
+        Which::Wire => "the wire's datagram counts",
+    };
+    format!(
+        "holds other facts than {form}, install_patches, commit_patches and the digests of its plan and its tape; it states install_patches \"{PATCHES}\" and commit_patches \"{PATCHES}\""
+    )
+}
 
 pub(crate) fn workload() -> Workload {
     workload_for(1)
@@ -236,7 +252,7 @@ pub(crate) fn samples_at(
     };
     let planned = sha256::hex(plan_text(concurrency, saturation_s).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
         workload.sha256()
     );
     let slot_of = |above: bool, class: usize| if above { 4 } else { class };
@@ -644,6 +660,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
             &changed(&volume, 1, |line| Some(line.replacen(from, to, 1))),
         )
     };
+    let other = other_facts(Which::Volume);
     let reasons = [
         (
             header("\"raw\":\"volume\"", "\"raw\":\"wire\""),
@@ -705,20 +722,17 @@ fn a_file_of_another_workload_or_form_is_refused() {
             header("\"large_commands\":1", "\"large_commands\":2"),
             "states 2 commands for the longest object, and the derivation gives 1",
         ),
-        (
-            header(",\"large_commands\":1", ""),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
+        (header(",\"large_commands\":1", ""), other.as_str()),
         (
             header("\"large_commands\":1", "\"large_commands\":\"1\""),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(
                 "\"sector_bytes\":512,\"transfer_bytes\":262144",
                 "\"transfer_bytes\":262144,\"sector_bytes\":512",
             ),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(",\"facts\"", ",\"run\":1,\"facts\""),
@@ -748,8 +762,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
     let worded = changed(&wire, 1, |line| {
         Some(line.replace("[2,2,30,1]", "[2,2,\"30\",1]"))
     });
-    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-    assert_eq!(refusal(Which::Wire, &worded), (1, reason.to_owned()));
+    assert_eq!(refusal(Which::Wire, &worded), (1, other_facts(Which::Wire)));
     assert_eq!(
         refusal(Which::Wire, &volume).1,
         "is no header of the wire's samples"
@@ -1233,7 +1246,7 @@ fn sized_at(which: Which, concurrency: u64, body: u64, facts: &str) -> Result<()
         Which::Wire => "wire",
     };
     let header = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
         workload.sha256(),
         sha256::hex(plan.as_bytes()),
         tape_sha256(&workload, 3)
@@ -1931,7 +1944,8 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 }
 
 /// The reader opens the headers the two raw cases' own fixtures hold for the small workload and its seed 1,
-/// literal for literal: the volume's at a transfer that takes the large object whole and at half of it, and
+/// literal for literal but for the two patch sets, which a raw case's fixture takes from its build and this
+/// case from [`PATCHED`]: the volume's at a transfer that takes the large object whole and at half of it, and
 /// the wire's. It refuses each of them where the digest is that of the small plan with its objects at a
 /// payload's edge, 16,336, 8,145, 241,011 and 8,192 bytes, which give the same datagrams and commands: the
 /// header a case writes where it ran by that plan under the small workload's tape.
@@ -1964,11 +1978,11 @@ raw_flush false
     assert_eq!(Schedule::of(&small, 1).unwrap().tape_sha256(), written);
     let volume = |transfer: u64, large: u64| {
         format!(
-            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned},{taped}}}}}\n"
+            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{PATCHED},{planned},{taped}}}}}\n"
         )
     };
     let wire = format!(
-        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{planned},{taped}}}}}\n"
+        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{PATCHED},{planned},{taped}}}}}\n"
     );
     for (which, header) in [
         (Which::Volume, volume(262_144, 1)),
@@ -2002,7 +2016,9 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
 /// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair. The suffix
 /// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
-/// as the suffix of its samples file's second name.
+/// as the suffix of its samples file's second name. So are the two patch sets of a header: each case formats
+/// them by one line under the names and in the order of the fixture headers' [`PATCHED`], so a member renamed
+/// or moved in a case alone fails here.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -2121,8 +2137,19 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         .collect();
     let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
     let suffix = format!("\nconst PENDING: &str = \"{PENDING}\";\n");
+    // The two patch sets of a header: each case formats them by one line, under the names and in the order
+    // of the fixture headers.
+    let members =
+        r#"format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")"#;
+    let fixture = format!("\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\"");
+    assert_eq!(PATCHED, fixture, "the fixture headers' two members");
     for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
         let kept = code_text(source, Path::new(file)).expect("each comment closes");
+        assert_eq!(
+            kept.matches(members).count(),
+            1,
+            "{file} holds `{members}` once"
+        );
         assert_eq!(
             kept.matches(&plan).count(),
             1,
@@ -2325,16 +2352,8 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
     );
     let wider = sha256::hex(plan.replace("volume_gib 1", "volume_gib 2").as_bytes());
     let other = "was run by another plan than the workload's";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"plan_sha256\":\"{printed}\"");
         assert!(
@@ -2363,12 +2382,12 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let first = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             Some(line.replacen("\"facts\":{", &format!("\"facts\":{{{member},"), 1))
         });
-        assert_eq!(refusal(which, &first), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &first), (1, facts));
     }
 }
 
@@ -2414,16 +2433,8 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
     assert_ne!(stale, digest);
     let ran = "was run by another tape than the one of its workload and seed";
     let formless = "names no tape digest of 64 lowercase hexadecimal digits";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"tape_sha256\":\"{digest}\"");
         assert!(
@@ -2449,13 +2460,13 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let ahead = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             let planned = ",\"plan_sha256\"";
             Some(line.replacen(planned, &format!(",{member}{planned}"), 1))
         });
-        assert_eq!(refusal(which, &ahead), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &ahead), (1, facts));
     }
 }
 
@@ -2584,7 +2595,7 @@ fn the_reader_takes_a_volume_s_file_of_each_arm() {
     let held = read(Which::Volume, &armed(Some((7, 2)), false)).unwrap();
     assert_eq!(held.held_read(), Some(HeldRead { ok: 7, failed: 2 }));
     assert_eq!((held.parts(), held.reads_only()), (default.parts(), false));
-    let stated = r#""large_commands":1,"held_read_offset_bytes":1073741824,"plan_sha256":""#;
+    let stated = r#""large_commands":1,"held_read_offset_bytes":1073741824,"install_patches":""#;
     assert!(held.header().contains(stated), "{}", held.header());
     let reads: Vec<Sample> = default.open().samples().to_vec();
     let reads: Vec<Sample> = reads.into_iter().filter(|row| !row.above()).collect();
@@ -2592,11 +2603,11 @@ fn the_reader_takes_a_volume_s_file_of_each_arm() {
     for (counts, facts) in [
         (
             None,
-            r#""large_commands":1,"reads_only":true,"plan_sha256":""#,
+            r#""large_commands":1,"reads_only":true,"install_patches":""#,
         ),
         (
             Some((1, 0)),
-            r#""large_commands":1,"held_read_offset_bytes":1073741824,"reads_only":true,"plan_sha256":""#,
+            r#""large_commands":1,"held_read_offset_bytes":1073741824,"reads_only":true,"install_patches":""#,
         ),
     ] {
         let raw = read(Which::Volume, &armed(counts, true)).unwrap();
@@ -2654,7 +2665,8 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let failed = held.replacen(counted, "{\"held_read\":{\"ok\":0,\"error\":1}}\n", 1);
     let failed = read(Which::Volume, &failed).unwrap().held_read();
     assert_eq!(failed, Some(HeldRead { ok: 0, failed: 1 }));
-    let other = "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape";
+    let other = other_facts(Which::Volume);
+    let other = other.as_str();
     let both = armed(Some((7, 2)), true);
     let (at, only) = (
         "\"held_read_offset_bytes\":1073741824,",
@@ -2717,12 +2729,11 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let behind = "stands behind the last row of the open section's steady span";
     assert_eq!(refused(&long), (2214, behind.to_owned()));
     let wire = samples(Which::Wire, 3).replacen(
-        "\"plan_sha256\"",
-        "\"reads_only\":true,\"plan_sha256\"",
+        "\"install_patches\"",
+        "\"reads_only\":true,\"install_patches\"",
         1,
     );
-    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-    assert_eq!(refusal(Which::Wire, &wire), (1, reason.to_owned()));
+    assert_eq!(refusal(Which::Wire, &wire), (1, other_facts(Which::Wire)));
 }
 
 impl Raw {

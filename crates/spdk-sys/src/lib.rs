@@ -48,6 +48,10 @@
 //!
 //! `DPDK_DRIVERS` adds the ENA PMD to SPDK's default DPDK driver set, and the
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
+//! Install a manual build into a prefix that no controlled build wrote, or
+//! remove that build's `share/spdk-sys` ahead of the install: a manual
+//! install leaves a build record that stands there in place, and the build
+//! of this crate would read that record's patch set as the install's.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
@@ -141,7 +145,11 @@
 //! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
 //! does. The variable is refused for the build host's own target and for a
 //! record of another target, and the build names a library that does not
-//! exist, so a build that links the crate fails.
+//! exist, so a build that links the crate fails. It still takes the digest of
+//! the commit's patch set from `native/patches`, which has no absent form:
+//! like every build, it fails where that directory or a patch in it cannot
+//! be read, where a selected entry is no regular file, and where a selected
+//! name is no UTF-8 or holds a carriage return.
 //!
 //! # Generated bindings
 //!
@@ -200,6 +208,42 @@ pub use bindings::*;
 /// of the install's raw bytes where the replacement changes a byte. A
 /// bindings-only build names the record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
+
+/// The patch set of the install this build linked: the digest on the
+/// `Patches` line of the install's build record, `share/spdk-sys/build.txt`
+/// under its prefix, which `native/install.sh build` writes with the digest
+/// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
+/// the build found no usable record: no record under the install's prefix,
+/// as a manual build into a new prefix leaves it; a record of more than
+/// 1 MiB or without the one line of that form; a record whose `Archive: `
+/// lines are other than the ones the lane that started the build measured
+/// of the linked archives; an install whose printed
+/// prefix is empty or relative, or whose library directory is another than
+/// that prefix and `/lib`; a library directory or a linked archive that
+/// resolves, through links, outside the `lib` of the resolved prefix; and a
+/// bindings-only
+/// build, which reads no install. A record states the build that wrote it:
+/// a manual install over a prefix that a controlled build made keeps that
+/// build's record, and the constant then states its patch set. The build
+/// compared the digest with nothing.
+pub const INSTALL_PATCHES: Option<&str> = {
+    let stated = env!("SPDK_SYS_INSTALL_PATCHES");
+    if stated.is_empty() {
+        None
+    } else {
+        Some(stated)
+    }
+};
+
+/// The patch set this build read: the digest the build took of the
+/// `native/patches` of the checkout it ran in, by the rule that gives an
+/// install's `Patches` line, the one `native-install patches` prints for
+/// the crate's `native` directory, 64 lowercase hexadecimal digits. The
+/// build reads files and no commit: the digest is the patch set of the
+/// checkout's commit only where the checkout held that commit's patches and
+/// no other. An executable that linked an install whose build record states
+/// this patch set holds this value in [`INSTALL_PATCHES`] as well.
+pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]
 extern crate std;

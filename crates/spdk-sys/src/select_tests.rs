@@ -6,8 +6,9 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
-    normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, agreed, bindings_only, digest_words, flags_line, include_root,
+    install_patches, matching, normalized, opened, prefixes, record_directory, recorded,
+    recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -201,16 +202,22 @@ fn compiled_build_script() -> PathBuf {
     script
 }
 
-/// The lines `script` hands cargo under a bindings-only build of `record`,
-/// run as cargo runs it for an x86-64 target on an aarch64 host.
-fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
-    let run = Command::new(script)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+/// `script` run as cargo runs it for a bindings-only build of `record` in the crate directory
+/// `krate`, for an x86-64 target on an aarch64 host.
+fn bindings_only_run(script: &Path, record: &str, krate: &Path) -> std::process::Output {
+    Command::new(script)
+        .current_dir(krate)
         .env("SPDK_SYS_BINDINGS_ONLY", record)
         .env("TARGET", X86)
         .env("HOST", "aarch64-unknown-linux-gnu")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// The lines `script` hands cargo under a bindings-only build of `record`,
+/// run as cargo runs it for an x86-64 target on an aarch64 host.
+fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
+    let run = bindings_only_run(script, record, Path::new(env!("CARGO_MANIFEST_DIR")));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{record} is read:\n{stderr}");
     let stdout = String::from_utf8(run.stdout).unwrap();
@@ -220,12 +227,17 @@ fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
 /// A bindings-only build of an ASan record hands cargo the sanitizer's cfg
 /// and probe flag, as that record's own build does, and a build of a record
 /// with no sanitizer hands it neither. Each links the one library that does
-/// not exist and searches no install.
+/// not exist and searches no install, so it hands the library the commit's
+/// patch set and no install's.
 #[test]
 fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     const CFG: &str = "cargo::rustc-cfg=spdk_sys_asan";
     const PROBE: &str = "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS=--target=x86_64-unknown-linux-gnu";
     const LIBRARY: &str = "cargo::rustc-link-lib=static=spdk_sys_bindings_only";
+    let committed = std::format!(
+        "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES={}",
+        crate::COMMIT_PATCHES
+    );
     let script = build_script();
     let holds = |lines: &[String], line: &str| lines.iter().any(|held| held == line);
     for (record, sanitizer) in [
@@ -246,6 +258,11 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
             .filter(|line| line.starts_with("cargo::rustc-link-"))
             .collect();
         assert_eq!(linked, [LIBRARY], "{record}");
+        let patches = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        assert!(
+            holds(&lines, patches) && holds(&lines, &committed),
+            "{lines:?}"
+        );
     }
 }
 
@@ -616,6 +633,500 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
         [case, case],
         "the case named by the row of rules held twice and by the list of `digest-prefixes` cases"
     );
+}
+
+/// An install gives the digest of its patch set on the one `Patches` line of its build record,
+/// `build.txt` in `share/spdk-sys` under the prefix its metadata prints, and the build reads no
+/// other place: a record as the controlled build writes it gives the line's digest and none of
+/// the digests of its other lines, with its lines ended by line feeds or by carriage returns and
+/// line feeds, and under a prefix printed with its line feed, with two or with none. An install
+/// gives no digest where it holds no record; where the record holds no such line, the line
+/// twice, a line of another value beside the one of a digest, or the words behind other text of
+/// a line or behind a carriage return inside one; where the line's value is no 64 lowercase
+/// hexadecimal digits, a digest with a carriage return and more text behind it, one of 65
+/// digits and one with the letter `g` among them; where the record holds a byte that is no
+/// UTF-8 beside its line; where the record is longer than 1 MiB, the most the build takes of
+/// one, which a record of exactly that many bytes shows read; where the record is a FIFO, which
+/// is read by no byte: a writer waits
+/// there to hand a reader the record's text, which a reader that read the FIFO would give as the
+/// digest; where the printed prefix is no UTF-8, names
+/// another directory, is a relative path to the install or is empty, which would name the root;
+/// and where the library directory the archives link from is another than the prefix and `/lib`.
+/// A record gives its `Archive: ` lines in its order, each ended by one line feed, and none where
+/// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
+/// SHA-256 of those lines and where the lane states no measure, and is withheld for another
+/// measure, for a measure of no bytes and for a record with no such line under any measure.
+/// The opener reads the type again of the file it opened: it hands on no opened FIFO, which it
+/// does not wait on, and no opened directory, and it hands on an opened record.
+#[test]
+fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const INPUTS: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let tree = Tree::new("install-patches");
+    let prefix = tree.0.to_str().unwrap();
+    let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
+    let read = |printed: &[u8], libdir: &str| {
+        record_directory(printed, libdir).and_then(|directory| install_patches(&directory))
+    };
+    let given = |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
+    assert_eq!(
+        given(printed.as_bytes(), &libdir),
+        None,
+        "an install with no build record"
+    );
+    let record = tree.0.join("share/spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let written = |patches: &str| {
+        std::format!(
+            "Source: SPDK a DPDK b\n{patches}Build inputs: {INPUTS}\nCompilers: GCC: (GNU) 11\n\
+             Configure: {INPUTS}\nArchive: {INPUTS}  libspdk_nvme.a\n"
+        )
+    };
+    let line = std::format!("Patches: {APPLIED}\n");
+    let stated = |text: &str, printed: &[u8], libdir: &str| {
+        std::fs::write(&record, text).unwrap();
+        given(printed, libdir)
+    };
+    let applied = Some(APPLIED.to_string());
+    let texts = [written(&line), written(&line).replace('\n', "\r\n")];
+    // The record's `Archive: ` lines, each ended by one line feed, in the record's order.
+    let archive = std::format!("Archive: {INPUTS}  libspdk_nvme.a\n");
+    for text in &texts {
+        std::fs::write(&record, text).unwrap();
+        let archives = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        assert_eq!(archives.as_deref(), Some(archive.as_str()), "{text:?}");
+    }
+    let second = std::format!("Archive: {APPLIED}  librte_eal.a\n");
+    for (text, archives) in [
+        (
+            std::format!("{second}{}", texts[0]),
+            [second.as_str(), archive.as_str()].concat(),
+        ),
+        (std::format!("{line} Archive: x\n"), String::new()),
+    ] {
+        std::fs::write(&record, &text).unwrap();
+        let lines = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        assert_eq!(lines, Some(archives), "{text:?}");
+    }
+    // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
+    // record's `Archive: ` lines, and with no measure stated.
+    let handed = |archives, measured| agreed(APPLIED.to_string(), archives, measured);
+    for (archives, measured, agrees) in [
+        (Some(INPUTS), Some(INPUTS), true),
+        (Some(INPUTS), None, true),
+        (None, None, true),
+        (Some(INPUTS), Some(APPLIED), false),
+        (Some(INPUTS), Some(""), false),
+        (None, Some(INPUTS), false),
+        (None, Some(""), false),
+    ] {
+        let row = std::format!("{archives:?} under {measured:?}");
+        assert_eq!(
+            handed(archives, measured),
+            agrees.then(|| APPLIED.to_string()),
+            "{row}"
+        );
+    }
+    for text in &texts {
+        for printed in [
+            printed.clone(),
+            std::format!("{prefix}\n\n"),
+            prefix.to_string(),
+        ] {
+            let row = std::format!("{text:?} under {printed:?}");
+            assert_eq!(stated(text, printed.as_bytes(), &libdir), applied, "{row}");
+        }
+    }
+    let short = std::format!("Patches: {}\n", &APPLIED[1..]);
+    let none = [
+        written(""),
+        written(&std::format!("{line}{line}")),
+        written(&std::format!("{short}{line}")),
+        written(&std::format!("{line}{short}")),
+        written(&std::format!("Old {line}")),
+        written(&std::format!(" {line}")),
+        written(&std::format!("Compilers: x\r{line}")),
+        written(&std::format!("Patches: {APPLIED}\rmore\n")),
+        written(&std::format!("Patches: {}\n", APPLIED.to_uppercase())),
+        written(&short),
+        written(&std::format!("Patches: {APPLIED}0\n")),
+        written(&std::format!("Patches: {}g\n", &APPLIED[1..])),
+        written(&std::format!("Patches: {APPLIED} \n")),
+        written("Patches: unrecorded\n"),
+        written("Patches: \n"),
+        String::new(),
+    ];
+    for text in &none {
+        assert_eq!(stated(text, printed.as_bytes(), &libdir), None, "{text:?}");
+    }
+    let held = written(&line);
+    // The prefix as a path from the working directory, which names the install's own record.
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+    let relative = std::format!("{up}{}", &prefix[1..]);
+    assert!(
+        Path::new(&relative)
+            .join("share/spdk-sys/build.txt")
+            .is_file()
+    );
+    for (printed, libdir) in [
+        (
+            std::format!("{prefix}/share\n").into_bytes(),
+            libdir.clone(),
+        ),
+        (std::format!("{prefix} \n").into_bytes(), libdir.clone()),
+        ([prefix.as_bytes(), b"\xff\n"].concat(), libdir.clone()),
+        (
+            std::format!("{relative}\n").into_bytes(),
+            std::format!("{relative}/lib"),
+        ),
+        (printed.clone().into_bytes(), std::format!("{prefix}/lib64")),
+        (printed.clone().into_bytes(), std::format!("{prefix}/lib/")),
+        (printed.clone().into_bytes(), "/elsewhere/lib".to_string()),
+        (printed.clone().into_bytes(), prefix.to_string()),
+    ] {
+        let row = std::format!("{} with {libdir}", printed.escape_ascii());
+        assert_eq!(stated(&held, &printed, &libdir), None, "{row}");
+    }
+    assert_eq!(record_directory(b"\n", "/lib"), None, "no prefix");
+    // A record of the bound's bytes, 1 MiB, is read, and one of a byte more gives no digest: the line
+    // stands at the record's head, and a last line of other text fills it to its length.
+    const BOUND: usize = 1 << 20;
+    let filled = |bytes: usize| {
+        let rest = "#".repeat(bytes - held.len() - 1);
+        std::format!("{held}{rest}\n")
+    };
+    let whole = stated(&filled(BOUND), printed.as_bytes(), &libdir);
+    assert_eq!(whole, applied, "a record of the bound's bytes");
+    let longer = stated(&filled(BOUND + 1), printed.as_bytes(), &libdir);
+    assert_eq!(longer, None, "a record of a byte above the bound");
+    // A byte that is no UTF-8 behind the record's lines: the record is not read as text.
+    let bytes = [held.as_bytes(), b"\xff\n"].concat();
+    std::fs::write(&record, bytes).unwrap();
+    assert_eq!(given(printed.as_bytes(), &libdir), None, "no UTF-8");
+    // A FIFO in the record's place: an open of it for reading would wait for a writer, and the writer
+    // that waits here would hand it the record's text.
+    std::fs::remove_file(&record).unwrap();
+    let made = Command::new("mkfifo").arg(&record).status().unwrap();
+    assert!(made.success(), "mkfifo {}", record.display());
+    let writer = offered(&record, &held);
+    assert_eq!(given(printed.as_bytes(), &libdir), None, "a FIFO");
+    // The type is read again of the file the open gives: a FIFO, which the open does not wait on, and
+    // a directory, which opens for reading, are handed on to no reader, and a regular file is.
+    let kept = |path: &Path| opened(path).map(|file| file.is_some());
+    assert_eq!(kept(&record).ok(), Some(false), "an opened FIFO");
+    withdrawn(&record, writer);
+    assert_eq!(kept(&tree.0).ok(), Some(false), "an opened directory");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::write(&record, &held).unwrap();
+    assert_eq!(kept(&record).ok(), Some(true), "an opened record");
+}
+
+/// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its
+/// open returns once the FIFO is open for reading, so a reader that opens the FIFO reads `text`
+/// to its end and shows it in what it gives, where it would otherwise wait with no end. The
+/// write's outcome is dropped: it fails where the FIFO's reader is gone again, as one that opened
+/// the FIFO to read its type and no byte.
+fn offered(fifo: &Path, text: &str) -> std::thread::JoinHandle<()> {
+    let (fifo, text) = (fifo.to_path_buf(), text.to_string());
+    std::thread::spawn(move || drop(std::fs::write(fifo, text)))
+}
+
+/// Ends the writer that [`offered`] started for `fifo`, whether a reader opened the FIFO or none
+/// did: an open for reading and writing does not wait, and lets the writer's open return.
+fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
+    let opened = std::fs::File::options().read(true).write(true).open(fifo);
+    let opened = opened.unwrap_or_else(|error| std::panic!("{}: {error}", fifo.display()));
+    writer.join().expect("the writer ends");
+    drop(opened);
+}
+
+/// The build script hands the library the digest of the build record of the install the build
+/// links, and no other digest, and only where the record describes the archives the lane
+/// measured. Each build states `SPDK_SYS_ARCHIVES`, as the lane does: the SHA-256 of the
+/// `Archive: ` lines it measured, here by `sha256sum` over the lines a record holds. Over a copy
+/// of the host's install, the build script's lines, as Cargo keeps them beside its output
+/// directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value while the copy holds no record, also
+/// once `share` stands with no record directory in it and a changed variable reruns the script.
+/// The record's directory and a record, created then with no other input changed, rerun the
+/// script, and the lines hold the record's digest, which is no patch set of this tree. The lines
+/// hold no value again once the record's directory stands empty and a changed variable reruns
+/// the script. A record written into that directory then reruns the script with no other input
+/// changed, and the lines hold the record's digest. The library of that build holds the record's
+/// digest as `INSTALL_PATCHES`: the case of the constant passes inside it, where the install's
+/// digest and the commit's differ, and the nested run is held to that case's own passing line,
+/// since its status alone passes a filter that names no case. The record replaced by one of
+/// another digest reruns the script the same way, and so does a record written again in its
+/// place under a directory that its user may search and not list, where Cargo reads the
+/// directory's own time alone. The record removed leaves the lines with no value. They hold no
+/// value either for a record whose `Archive: ` lines are other than the measured ones, for one
+/// that holds no such line, and for the copy's `lib` made a link to a second directory whose
+/// lines the variable states, the record under the prefix stating the prefix's own; under that
+/// link they hold no value with the variable unset either, since the linked archives are not
+/// the prefix's own; nor do they where one linked archive of the copy's own `lib` is a link to
+/// a file outside the prefix, under a record whose lines the variable states. With the
+/// archives moved under another name than `lib` and the metadata's library directory renamed
+/// with them, the record under the unchanged prefix, which states the measured lines, gives no
+/// value: it is no record of the linked archives. A build script that handed the commit's digest
+/// in either place, read the record under the install's library directory or its include root,
+/// read it whatever library directory the archives link from or whatever archives the lane
+/// measured, kept no digest or named no rerun input for the record, for the record's own file or
+/// for an install whose `share` holds no record directory yet, and a library that read one of
+/// the two digests as the other, fail here.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const REPLACED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const CONSTANT: &str =
+        "select_tests::the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
+    assert_ne!(APPLIED, crate::COMMIT_PATCHES);
+    let warm = Warm::new("install-patches-built");
+    let handed = |digest: Option<&str>, stated: &str| {
+        let built = warm.cargo(&["build"], digest, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = std::fs::read_to_string(lines).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{digest:?}: {lines}"
+        );
+    };
+    // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
+    // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
+    let written = |patches: &str, archives: &str| {
+        std::format!("Source: SPDK a DPDK b\nPatches: {patches}\n{archives}")
+    };
+    let lines = |name: &str| {
+        std::format!("Archive: {REPLACED}  lib{name}_one.a\nArchive: {APPLIED}  lib{name}_two.a\n")
+    };
+    let measure = |archives: &str| {
+        let file = warm.tree.0.join("archive-lines");
+        std::fs::write(&file, archives).unwrap();
+        sha256(&file)
+    };
+    let (first, second) = (lines("first"), lines("second"));
+    let (measured, other) = (measure(&first), measure(&second));
+    let (measured, other) = (Some(measured.as_str()), Some(other.as_str()));
+    handed(Some("no-directory"), "");
+    // `share` stands with no record directory in it at the script's run: the directory and a record are
+    // then created with no other input changed.
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    let directory = record.parent().unwrap();
+    std::fs::create_dir(directory.parent().unwrap()).unwrap();
+    handed(measured, "");
+    std::fs::create_dir(directory).unwrap();
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    handed(measured, APPLIED);
+    std::fs::remove_file(&record).unwrap();
+    handed(other, "");
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
+    handed(other, APPLIED);
+    let constant = warm.cargo(&["test", CONSTANT, "--lib"], other, None);
+    // The status alone would pass a run whose filter names no case.
+    let passing = std::format!("test {CONSTANT} ... ok");
+    assert!(
+        constant.passed && constant.stdout.lines().any(|line| line == passing),
+        "{CONSTANT}:\n{}\n{}",
+        constant.stdout,
+        constant.stderr
+    );
+    std::fs::write(&record, written(REPLACED, &second)).unwrap();
+    handed(other, REPLACED);
+    // The build's user may search the record's directory and not list it: Cargo then reads the
+    // directory's own time alone, and the record, written again in its place, is its own rerun input.
+    set_mode(directory, 0o111);
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
+    handed(other, APPLIED);
+    set_mode(directory, 0o700);
+    std::fs::remove_file(&record).unwrap();
+    handed(other, "");
+    // A record whose `Archive: ` lines are not the ones the lane measured, and one that holds none:
+    // neither describes the linked archives.
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    handed(other, "");
+    std::fs::write(&record, written(APPLIED, "")).unwrap();
+    handed(other, "");
+    // The prefix's `lib` a link to a second directory, whose archives the lane measured: the record
+    // under the prefix states the lines of the prefix's own build.
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    let linked = warm.tree.0.join("second");
+    std::fs::rename(&warm.lib, &linked).unwrap();
+    std::os::unix::fs::symlink(&linked, &warm.lib).unwrap();
+    handed(other, "");
+    // The lane states no measure, and the record is bound by its place: the linked archives are not
+    // the prefix's own.
+    handed(None, "");
+    std::fs::remove_file(&warm.lib).unwrap();
+    std::fs::rename(&linked, &warm.lib).unwrap();
+    // One linked archive of the prefix's own `lib` a link to a file outside the prefix, under the
+    // variable of the lines the record states: that archive is not the prefix's own.
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let outside = warm.tree.0.join("libspdk_nvme.a");
+    std::fs::rename(&archive, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &archive).unwrap();
+    handed(measured, "");
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::rename(&outside, &archive).unwrap();
+    // The archives under another name than `lib`, the metadata's library directory renamed with them and
+    // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
+    // is no record of the linked archives.
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
+    let copy = warm.lib.parent().unwrap().to_str().unwrap();
+    std::fs::rename(&warm.lib, warm.lib.with_file_name("archives")).unwrap();
+    for entry in std::fs::read_dir(&warm.modules).unwrap() {
+        let file = entry.unwrap().path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("prefix}/lib\n", "prefix}/archives\n").replace(
+            &std::format!("{copy}/lib "),
+            &std::format!("{copy}/archives "),
+        );
+        std::fs::write(&file, text).unwrap();
+    }
+    handed(other, "");
+}
+
+/// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or
+/// `None` for the value of no bytes that an install without a digest gives. Its `COMMIT_PATCHES`
+/// is the commit's digest as the script handed it, so a library that read one of the two
+/// variables for the other fails in a build whose two digests differ.
+#[test]
+fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
+    let handed = env!("SPDK_SYS_INSTALL_PATCHES");
+    let digest = (!handed.is_empty()).then_some(handed);
+    assert_eq!(crate::INSTALL_PATCHES, digest);
+    assert_eq!(crate::COMMIT_PATCHES, env!("SPDK_SYS_COMMIT_PATCHES"));
+}
+
+/// The digest of the commit's patch set has two holders: the build script, which takes it of
+/// `native/patches` and hands it to the library as `COMMIT_PATCHES`, and the word `patches` of
+/// the tool `native-install`, by which `native/install.sh build` writes an install's `Patches`
+/// line. The word, started through the checkout's launcher for the crate's `native` directory
+/// as the script starts it, prints the library's digest and a line feed, so a change of one
+/// holder's rule that gives the tree's patches another digest fails here.
+#[test]
+fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (launcher, native) = (
+        manifest.join("../../scripts/tool.sh"),
+        manifest.join("native"),
+    );
+    let words = [
+        launcher.as_os_str(),
+        OsStr::new("native-install"),
+        OsStr::new("patches"),
+        native.as_os_str(),
+    ];
+    assert_eq!(
+        printed(manifest, &words, None),
+        std::format!("{}\n", crate::COMMIT_PATCHES)
+    );
+}
+
+/// The build takes the commit's patch set by the rule of the word `patches` of the tool
+/// `native-install` on every name. Over one scratch crate directory, the compiled build script,
+/// run as a bindings-only build, and the word, started through the checkout's launcher, each
+/// refuse a tree with no `native/patches`. Both give the SHA-256 of no byte for a directory that
+/// holds no patch. Both give one digest for patches made out of the byte
+/// order of their names beside a name behind a dot, names of other suffixes, one of them no
+/// UTF-8, a name with a backslash and a name with a line feed. Both refuse that tree once it
+/// holds a selected name that is no UTF-8 or holds a carriage return, and a FIFO or a directory
+/// under a selected name: a writer waits at the FIFO to hand a reader bytes, which a build or a
+/// word that read it would take for a patch. A refused build ends at status 1 with the path and
+/// the cause on standard error and hands cargo no digest. A build that dropped the sort or
+/// either filter, wrote a name unescaped, passed over a name the word refuses, read an entry
+/// that is no regular file, or refused a directory with no patch in it, fails here.
+#[test]
+fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
+    use std::os::unix::ffi::OsStrExt;
+    const LINE: &str = "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES=";
+    let tree = Tree::new("commit-patches-rule");
+    let native = tree.0.join("native");
+    let patches = native.join("patches");
+    std::fs::create_dir(&native).unwrap();
+    let script = build_script();
+    // The build's status, the digest it hands cargo and the end of its standard error.
+    let built = || {
+        let run = bindings_only_run(&script, NATIVE, &tree.0);
+        let lines = String::from_utf8(run.stdout).unwrap();
+        let digest = lines.lines().find_map(|line| line.strip_prefix(LINE));
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.code(), digest.map(String::from), stderr)
+    };
+    // The word's status and what it printed, started as `native/install.sh` starts it.
+    let word = || {
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+        let run = Command::new("bash")
+            .arg(launcher)
+            .args(["native-install", "patches"])
+            .arg(&native)
+            .env_remove("BASH_ENV")
+            .output()
+            .unwrap();
+        (run.status.code(), String::from_utf8(run.stdout).unwrap())
+    };
+    let refused = |entry: &Path, cause: &str| {
+        let (status, digest, stderr) = built();
+        assert_eq!((status, digest), (Some(1), None), "{stderr}");
+        let sentence = std::format!(": reading {}: {cause}\n", entry.display());
+        assert!(
+            stderr.ends_with(&sentence),
+            "{stderr:?} ends with {sentence:?}"
+        );
+        assert_eq!(word(), (Some(1), String::new()), "{}", entry.display());
+    };
+    refused(
+        Path::new("native/patches"),
+        "No such file or directory (os error 2)",
+    );
+    std::fs::create_dir(&patches).unwrap();
+    // No patch: one line for each entry is no line, and both give the SHA-256 of no byte.
+    const NO_BYTE: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let (status, digest, stderr) = built();
+    assert_eq!(
+        (status, digest.as_deref()),
+        (Some(0), Some(NO_BYTE)),
+        "{stderr}"
+    );
+    assert_eq!(word(), (Some(0), std::format!("{NO_BYTE}\n")));
+    let names: [&[u8]; 9] = [
+        b"m.patch",
+        b"a.patch",
+        b"z.patch",
+        b"b\\c.patch",
+        b"d\ne.patch",
+        b"B.patch",
+        b".hidden.patch",
+        b"notes.txt",
+        b"\xff.patch.orig",
+    ];
+    for name in names {
+        std::fs::write(patches.join(OsStr::from_bytes(name)), name).unwrap();
+    }
+    let (status, digest, stderr) = built();
+    assert_eq!(status, Some(0), "{stderr}");
+    let digest = digest.expect("a build hands cargo the digest");
+    assert_eq!(word(), (Some(0), std::format!("{digest}\n")));
+    let unnamed = "the name is no UTF-8 or holds a carriage return";
+    for name in [&b"\xff.patch"[..], b"c\rd.patch"] {
+        let entry = patches.join(OsStr::from_bytes(name));
+        std::fs::write(&entry, name).unwrap();
+        refused(
+            &Path::new("native/patches").join(OsStr::from_bytes(name)),
+            unnamed,
+        );
+        std::fs::remove_file(&entry).unwrap();
+    }
+    let fifo = patches.join("fifo.patch");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let irregular = "the entry is no regular file";
+    let writer = offered(&fifo, "read");
+    refused(Path::new("native/patches/fifo.patch"), irregular);
+    withdrawn(&fifo, writer);
+    std::fs::remove_file(&fifo).unwrap();
+    std::fs::create_dir(patches.join("held.patch")).unwrap();
+    refused(Path::new("native/patches/held.patch"), irregular);
 }
 
 /// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
@@ -1909,10 +2420,15 @@ fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath
 }
 
 /// Returns the standard output of `bash` started on `words` in `krate`. `cdpath` sets Bash's `CDPATH`, and
-/// `None` clears the inherited value.
+/// `None` clears the inherited value. The caller's `BASH_ENV` is cleared, as `native/install.sh` clears it
+/// ahead of the launcher, so a start file that prints adds nothing to the output.
 fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
     let mut command = Command::new("bash");
-    command.args(words).current_dir(krate).env_remove("CDPATH");
+    command
+        .args(words)
+        .current_dir(krate)
+        .env_remove("CDPATH")
+        .env_remove("BASH_ENV");
     if let Some(cdpath) = cdpath {
         command.env("CDPATH", cdpath);
     }
@@ -3353,6 +3869,7 @@ impl Script {
 #[cfg(not(spdk_sys_asan))]
 struct Ran {
     passed: bool,
+    stdout: String,
     stderr: String,
     script: Option<Script>,
 }
@@ -3528,8 +4045,14 @@ impl Warm {
     }
 
     /// `CARGO_BUILD_BUILD_DIR` overrides the caller's build directory so nested build scripts
-    /// write under the case's `target`.
-    fn cargo(&self, words: &[&str], digest: &str, searched: Option<&Path>) -> Ran {
+    /// write under the case's `target`. `digest` is the value of `SPDK_SYS_ARCHIVES`, and `None`
+    /// starts Cargo with the variable unset.
+    fn cargo<'d>(
+        &self,
+        words: &[&str],
+        digest: impl Into<Option<&'d str>>,
+        searched: Option<&Path>,
+    ) -> Ran {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let target = self.tree.0.join("target");
         let mut command = Command::new(cargo);
@@ -3542,8 +4065,11 @@ impl Warm {
             .env("CARGO_BUILD_BUILD_DIR", &target)
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
-            .env("SPDK_SYS_ARCHIVES", digest)
+            .env_remove("SPDK_SYS_ARCHIVES")
             .env_remove("SPDK_SYS_BINDINGS_ONLY");
+        if let Some(digest) = digest.into() {
+            command.env("SPDK_SYS_ARCHIVES", digest);
+        }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
             let runner = bytes
@@ -3595,6 +4121,7 @@ impl Warm {
         }
         Ran {
             passed: output.status.success(),
+            stdout: stdout.into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             script,
         }

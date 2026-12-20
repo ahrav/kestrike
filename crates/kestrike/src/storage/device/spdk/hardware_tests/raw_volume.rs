@@ -105,9 +105,16 @@
 //! `steady_s`. A key sets the device offset of its read and no row of the samples file carries the key, so the
 //! plan's digest binds the span and the sizes, and the tape's binds the keys: a reader that builds the tape of the
 //! workload and the header's seed again can tell whether the case read those keys. Between the commands of the
-//! longest object and the two digests, the `facts` of a run that holds a read state `held_read_offset_bytes`,
+//! longest object and the two patch sets, the `facts` of a run that holds a read state `held_read_offset_bytes`,
 //! the byte of the device the held block starts at, and the `facts` of a run that writes nothing state
-//! `reads_only` as `true`, in that order. The default run's `facts` hold neither member. The parts `open`,
+//! `reads_only` as `true`, in that order. The default run's `facts` hold neither member. Ahead of
+//! `plan_sha256` the `facts` of every run state two patch sets of the native install, each a constant of the
+//! binding crate's library that this executable was built with, read from no file at the run:
+//! `install_patches`, the digest on the `Patches` line of the build record of the install the executable
+//! linked, or `null` where that install gave none, and `commit_patches`, the digest of the patch set in the
+//! commit the executable was built from. The tool `measure-raw-pair` refuses a file that lacks either member,
+//! states `null` for the first or states two digests that differ: it prints no line of record from a writer
+//! that linked an install of another patch set than its commit's. The parts `open`,
 //! `read-1`, `read`, `write-1` and `write` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
@@ -1480,6 +1487,14 @@ fn part(
     out.flush()
 }
 
+/// The two patch sets of the native install as the header's `facts` state them ahead of `plan_sha256`:
+/// `install_patches`, the digest `installed` or `null` for an install that gave none, and `commit_patches`,
+/// the digest `committed`.
+fn patch_sets(installed: Option<&str>, committed: &str) -> String {
+    let installed = installed.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")
+}
+
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
 /// rows behind the part. `out` is flushed behind the header and behind each part, ahead of the next part's begin.
 /// The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or `Err`, with no
@@ -1522,12 +1537,13 @@ unsafe fn run<D: Disk>(
     out: &mut impl Write,
 ) -> Result<(), String> {
     let header = format!(
-        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{}{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
+        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{}{},{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
         tape.members,
         shape.sector,
         shape.transfer,
         shape.large_commands,
         arm.facts(shape.span),
+        patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),
         plan.sha256,
         tape.sha256
     );
