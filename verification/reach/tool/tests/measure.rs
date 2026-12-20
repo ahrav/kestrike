@@ -3646,6 +3646,39 @@ fn a_startup_file_s_attributes_on_stop_report_and_answer_leave_the_script_s_trap
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The `DEBUG` trap closes the status descriptor ahead of the first status read of the
+/// `REACH_START`th start, so that read fails.
+const SHUT: &str = "reach_moves=0\n\
+    trap 'if [[ $BASH_COMMAND == \"exec {stop}>&\\\"\"* ]]; then reach_moves=$((reach_moves + 1)); fi\n\
+    if [[ $reach_moves == \"$REACH_START\" && ! -e $REACH_FIXTURE/shut && \
+    $BASH_COMMAND == \"IFS= builtin read -r -u\"*\" status\" ]]; then\n  \
+    : > \"$REACH_FIXTURE/shut\"\n  exec {report}<&-\nfi' DEBUG";
+
+#[test]
+fn a_status_read_that_fails_leaves_no_answer_of_an_earlier_start() {
+    let mut wrong = Vec::new();
+    for (at, (word, _, next)) in HOLDS.into_iter().enumerate() {
+        let mut host = Host::new(&format!("shut-{word}"));
+        let mut command = host.measure_behind(SHUT);
+        command.env("REACH_START", (at + 1).to_string());
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let mut fail = |what: String| wrong.push(format!("{word}: {what}: {stderr}"));
+        if !host.root.join("shut").exists() {
+            fail("premise: the status descriptor stayed open".to_owned());
+        }
+        if code != Some(125) {
+            fail(format!("exit {code:?}, not 125"));
+        }
+        if !stderr.contains("measure.sh: reach-measure hold gave no status") {
+            fail("the line of a missing status is absent".to_owned());
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {

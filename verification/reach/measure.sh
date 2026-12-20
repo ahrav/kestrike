@@ -182,6 +182,8 @@ coproc holder {
 # with 125.
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 # With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
 # whose read ends are closed, or to a file at its size limit, returns an
@@ -308,6 +310,8 @@ coproc holder {
 }
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
@@ -328,6 +332,8 @@ coproc holder {
 }
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
 while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
