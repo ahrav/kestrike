@@ -476,6 +476,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | EarlierFormat { .. }
         | StandbyAcrossFlip
         | SupervisedKill
+        | ImpairedReread
         | ColdFallback { .. } => {
             return Expected::NotJudged;
         }
