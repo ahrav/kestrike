@@ -213,7 +213,9 @@ fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
 }
 
 /// A listing of named cases holds those cases alone, in the runner's order whatever the order of
-/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// the names, each with the fields the whole listing gives it: the frozen listing records such a case
+/// with a null `trace` where it is a directed reach twin and a null `after` where it is a reach case of
+/// the session family. The list of fields holds the same case with
 /// empty inputs and a null module. A name that no case holds ends the listing with the unknown
 /// names, sorted and each once.
 #[test]

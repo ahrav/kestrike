@@ -46,21 +46,16 @@ fn session_case(name: &str) -> Case {
         .unwrap()
 }
 
-/// The witnesses of the model in its order, as the recorded least traces name them.
-fn witnesses() -> Vec<String> {
-    let recorded = include_str!("session_least_recorded.json");
-    let recorded = crate::json::parse_unique(recorded).unwrap();
-    let witness = |row: &Value| text(&array(row)[0]).to_owned();
-    array(get(&recorded, "traces"))
-        .iter()
-        .map(witness)
-        .collect()
+/// The witnesses the family holds a least trace for, in the table's order.
+fn witnesses() -> Vec<&'static str> {
+    let name = |(witness, _): &(&'static str, u64)| *witness;
+    session_cases::LEAST.iter().map(name).collect()
 }
 
 /// A made model text that declares each of [`witnesses`] once, each line ended by `end`. The family
 /// lists its cases for a model that declares these witnesses and no other.
 fn witnessed(end: &str) -> String {
-    let line = |witness: String| format!("  val {witness} = true{end}");
+    let line = |witness: &str| format!("  val {witness} = true{end}");
     witnesses().into_iter().map(line).collect()
 }
 
@@ -468,11 +463,9 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let declared: String = declared
         .map(|(witness, end)| format!("  val {witness} = 1{end}"))
         .collect();
-    let again = &names[0];
     let raw = format!(
-        "{declared}  val witness = 2\r   val witnessExtra = 3\n  val {again} = 4\n  action step = any {{\n    a,\n  }}\n"
+        "{declared}  val witness = 2\r   val witnessExtra = 3\n  val witness\u{870} = 4\n  action step = any {{\n    a,\n  }}\n"
     );
-    let listed: Vec<&str> = names.iter().chain([again]).map(String::as_str).collect();
     fs::write(&path, raw).unwrap();
     let family = session_dispatch();
     let loaded = family.load_cases(&dir.0).unwrap();
@@ -483,7 +476,7 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
             .map(Case::fields)
             .filter_map(|f| f.name.strip_prefix("reach-"))
             .collect::<Vec<_>>(),
-        listed
+        names
     );
     let sim = generated
         .iter()
@@ -496,7 +489,7 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     fs::write(path, "new\rtext\r\n").unwrap();
     assert_eq!(DISPATCH.inputs(sim, &dir.0).unwrap()[0].1, "new\ntext\n");
     let mut named = vec![OsString::from("--witnesses")];
-    named.extend(listed.iter().map(OsString::from));
+    named.extend(names.iter().map(OsString::from));
     assert!(
         loaded
             .command(sim, OsStr::new("quint"), Path::new("/evidence"), None)

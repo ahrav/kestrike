@@ -1,8 +1,9 @@
 {
   "recorded": {
     "command": "bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR",
-    "search": "TLC's breadth-first search with one worker, whose first violation holds the fewest states",
+    "search": "TLC's breadth-first search with one worker, whose first violation holds the fewest states up to a fingerprint collision of the run",
     "tools": {"quint": "0.33.0", "apalache": "0.62.1"},
+    "constants": {"CLIENTS": "Set(\"c1\", \"c2\")", "BOOTS": "2", "REKEYS": "1", "FAULTS": "2", "CAP_TO_OWNER": "2", "CAP_TO_CLIENT": "1", "COPIES": "2", "REPEATS": "2"},
     "blobs": {"quint/session.qnt": "1f9be188ed7f3906c001d8d31a7858a497e6644c"}
   },
   "traces": [

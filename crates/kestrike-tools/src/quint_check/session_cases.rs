@@ -1,6 +1,7 @@
-//! Reachability cases follow the witness declarations in source order, including repeated declarations.
-//! Each one holds the least trace of its witness as a floor, and [`cases`] holds the names of [`LEAST`] and
-//! the model's witnesses to each other.
+//! Reachability cases follow the witness declarations in source order. A witness declaration is a line
+//! `  val witness<word> =` of the model, as [`forms::witnesses`] reads it, and no other spelling. Each
+//! case holds the least trace of its witness as a floor, and [`cases`] holds the names of [`LEAST`] and
+//! the model's witness declarations to each other, one declaration a name.
 
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 use crate::json::Integer;
@@ -15,8 +16,9 @@ const SAFETY_SECONDS: u64 = 5400;
 /// The states of a shortest trace to each reach witness under the family's constants, the initial state
 /// among them. Each count is the trace of the first violation of `not(<witness>)` that the pinned checker
 /// reports in a breadth-first search with one worker, which takes states in the order of their distance
-/// from the initial state. A search with more workers can report a longer trace first, so a reach case
-/// holds its count as a floor and no exact length.
+/// from the initial state. The checker keeps the states it has seen by fingerprint, so a count is a
+/// shortest trace up to a fingerprint collision of its run. A search with more workers can report a
+/// longer trace first, so a reach case holds its count as a floor and no exact length.
 #[rustfmt::skip]
 pub(super) const LEAST: &[(&str, u64)] = &[
     ("witnessHello", 3), ("witnessStaleHello", 5), ("witnessChallenge", 4), ("witnessChallengeMismatch", 5),
@@ -43,16 +45,17 @@ pub(super) fn witness_model(model: Option<&str>) -> Result<&str, Refusal> {
     model.ok_or_else(|| Refusal("session.qnt: witness model is required".into()))
 }
 
-/// `cases` returns the family's cases for the witnesses of `model`. A reach case's `after` is its
-/// witness's count in [`LEAST`] less one, so the judge refuses a violation's trace of fewer states than
-/// that count and passes a longer one.
+/// `cases` returns the family's cases for the witness declarations of `model`. A reach case's `after` is
+/// its witness's count in [`LEAST`] less one, so the judge refuses a violation's trace of fewer states
+/// than that count and passes a longer one.
 ///
 /// # Errors
 ///
-/// `cases` returns the refusal of [`witness_model`] for no model, then `session.qnt: the reach witness
-/// <name> has no least trace` for the model's first witness that [`LEAST`] does not name, then
-/// `session.qnt: the least trace of <name> names no witness of the model` for the first name of
-/// [`LEAST`] that the model does not declare.
+/// `cases` returns the refusal of [`witness_model`] for no model. It returns `session.qnt: the reach
+/// witness <name> has no least trace` for a declared witness that [`LEAST`] does not name, `duplicate
+/// case reach-<name>` for a witness the model declares a second time, the runner's sentence for two
+/// cases of one name, and `session.qnt: the least trace of <name> names no witness of the model` for a
+/// name of [`LEAST`] that the model does not declare.
 pub(super) fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut typecheck = CaseFields::new("typecheck");
     typecheck.command = Command::Typecheck;
@@ -68,6 +71,9 @@ pub(super) fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
             let reason = format!("session.qnt: the reach witness {name} has no least trace");
             return Err(Refusal(reason));
         };
+        if declared[at] {
+            return Err(Refusal(format!("duplicate case reach-{name}")));
+        }
         declared[at] = true;
         let mut reach = CaseFields::new(format!("reach-{name}"));
         reach.invariant = Some("unreached".into());

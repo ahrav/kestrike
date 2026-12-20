@@ -1,42 +1,41 @@
 //! The family's reach cases against the least traces recorded from one-worker runs of the pinned checker,
-//! and the refusal of a model whose witnesses and the table's names differ.
+//! and the refusals of a model whose witness declarations and the table's names differ.
 
 use std::fs;
 use std::path::Path;
 
 use super::cases;
 use crate::json::{self, Integer, Value};
-use crate::quint_check::case_tests::{array, count, object, text, violation};
+use crate::quint_check::case_tests::{count, object, text, violation};
+use crate::quint_check::recorded_tests::least_traces;
+use crate::quint_check::session::CONSTANTS;
 use crate::quint_check::{Case, DISPATCH, Refused, SessionModel, judge};
-
-/// Each witness with the states of its shortest trace, as the recorded runs gave them.
-fn recorded() -> Vec<(String, usize)> {
-    let document = json::parse_unique(include_str!("session_least_recorded.json")).unwrap();
-    let traces = array(object(&document).get("traces").unwrap());
-    let row = |row: &Value| {
-        let [witness, states] = array(row) else {
-            panic!("a row holds a witness and its states: {row:?}")
-        };
-        let states = count(states).unwrap().to_string().parse().unwrap();
-        (text(witness).to_owned(), states)
-    };
-    traces.iter().map(row).collect()
-}
+use crate::red_green::tree::blob_id;
 
 fn model() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint/session.qnt");
     fs::read_to_string(path).unwrap()
 }
 
+/// `model` with `line` as the last line of its module, ahead of the closing brace.
+fn with_line(model: &str, line: &str) -> String {
+    let end = model.rfind('}').expect("the module closes");
+    format!("{}{line}\n{}", &model[..end], &model[end..])
+}
+
+fn reach<'c>(listed: &'c [Case], witness: &str) -> &'c Case {
+    let name = format!("reach-{witness}");
+    let named = |case: &&Case| case.fields().name == name;
+    listed
+        .iter()
+        .find(named)
+        .expect("the family lists the case")
+}
+
 /// The judgment of `witness`'s reach case on a violation's log of `states` states labelled 1 to `states`:
 /// the trace it credits, or the sentence of its mismatch.
 fn judged(listed: &[Case], witness: &str, states: usize) -> Result<usize, String> {
-    let name = format!("reach-{witness}");
-    let named = |case: &&Case| case.fields().name == name;
-    let case = listed
-        .iter()
-        .find(named)
-        .expect("the family lists the case");
+    let case = reach(listed, witness);
     let status = Value::Integer(Integer::from(1u64));
     let session = SessionModel::no_session();
     match judge(&DISPATCH, case, &violation(states), &status, &session) {
@@ -45,8 +44,30 @@ fn judged(listed: &[Case], witness: &str, states: usize) -> Result<usize, String
             Ok(trace.to_string().parse().unwrap())
         }
         Err(Refused::Mismatch(sentence)) => Err(sentence),
-        Err(other) => panic!("{name}: {other:?}"),
+        Err(other) => panic!("{witness}: {other:?}"),
     }
+}
+
+/// Rejects a record whose counts were taken on another model text or under other constants than the
+/// checkout's: an edit of either owes the one-worker runs again, in the change that makes it.
+#[test]
+fn the_recorded_traces_are_those_of_the_checkout_s_model_and_constants() {
+    let record = json::parse_unique(include_str!("session_least_recorded.json")).unwrap();
+    let head = object(object(&record).get("recorded").unwrap());
+    let owed = "derive each least trace again with `quint-check --workers 1 --case reach-<witness>` \
+                and record the counts";
+    let blobs = object(head.get("blobs").unwrap());
+    assert_eq!(
+        text(blobs.get("quint/session.qnt").unwrap()),
+        blob_id::<sha1::Sha1>(model().as_bytes()),
+        "quint/session.qnt changed: {owed}"
+    );
+    let constants = object(head.get("constants").unwrap());
+    let constants: Vec<_> = constants
+        .iter()
+        .map(|(name, value)| (name.to_str().unwrap(), text(value)))
+        .collect();
+    assert_eq!(constants, CONSTANTS, "the constants changed: {owed}");
 }
 
 /// Rejects a reach case that declares no floor, which passes a log of two ordered states that reaches no
@@ -55,7 +76,9 @@ fn judged(listed: &[Case], witness: &str, states: usize) -> Result<usize, String
 fn a_reach_case_refuses_each_trace_shorter_than_its_witness_s_least_trace() {
     let listed = cases(Some(&model())).unwrap();
     let mut two_states = Vec::new();
-    for (witness, least) in recorded() {
+    for (witness, least) in least_traces() {
+        let after = reach(&listed, &witness).fields().after.clone();
+        assert_eq!(after, Some(Integer::from(least - 1)), "{witness}");
         for states in 2..least {
             let labels: Vec<_> = (1..=states).map(|at| format!("'{at}'")).collect();
             let sentence = format!(
@@ -78,7 +101,7 @@ fn a_reach_case_refuses_each_trace_shorter_than_its_witness_s_least_trace() {
 #[test]
 fn a_reach_case_passes_its_witness_s_least_trace_and_a_longer_one() {
     let listed = cases(Some(&model())).unwrap();
-    let recorded = recorded();
+    let recorded = least_traces();
     assert_eq!(recorded.len(), 29);
     for (witness, least) in recorded {
         for states in [least, least + 1] {
@@ -91,7 +114,7 @@ fn a_reach_case_passes_its_witness_s_least_trace_and_a_longer_one() {
 /// would hold no floor.
 #[test]
 fn a_model_witness_with_no_least_trace_is_refused_by_name() {
-    let model = format!("{}  val witnessUncounted = true\n", model());
+    let model = with_line(&model(), "  val witnessUncounted = true");
     let refused = cases(Some(&model)).unwrap_err();
     assert_eq!(
         refused.to_string(),
@@ -99,16 +122,25 @@ fn a_model_witness_with_no_least_trace_is_refused_by_name() {
     );
 }
 
-/// Rejects a table that keeps the count of a witness the model no longer declares.
+/// Rejects a family that lists a second reach case for a witness the model declares again: the runner
+/// ends on two cases of one name, and a listing holds a row and a copy of the model for each.
+#[test]
+fn a_witness_declared_twice_is_refused_as_a_duplicate_case() {
+    let model = with_line(&model(), "  val witnessRekey = last.act == \"rekey\"");
+    let refused = cases(Some(&model)).unwrap_err();
+    assert_eq!(refused.to_string(), "duplicate case reach-witnessRekey");
+}
+
+/// Rejects a table that keeps the count of a witness the model no longer declares. Each model declares
+/// the witness's predicate under another name, so the text stays a module.
 #[test]
 fn a_least_trace_whose_witness_the_model_lacks_is_refused_by_name() {
     let model = model();
-    for (witness, _) in recorded() {
+    for (witness, _) in least_traces() {
         let declaration = format!("  val {witness} = ");
-        let kept = |line: &&str| !line.starts_with(&declaration);
-        let without: Vec<&str> = model.lines().filter(kept).collect();
-        assert_eq!(without.len() + 1, model.lines().count(), "{witness}");
-        let refused = cases(Some(&without.join("\n"))).unwrap_err();
+        let without = model.replacen(&declaration, &format!("  val un{witness} = "), 1);
+        assert_ne!(without, model, "{witness}");
+        let refused = cases(Some(&without)).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!("session.qnt: the least trace of {witness} names no witness of the model")

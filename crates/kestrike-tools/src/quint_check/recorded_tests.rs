@@ -200,9 +200,29 @@ pub(super) fn untraced_text(listed: &Value) -> Option<String> {
     Some(json::text(&Value::Object(frozen)))
 }
 
-/// For a listed reach case of the session family that declares an `after`, `unfloored_text` returns the
-/// JSON text the frozen digest row covers, with the `after` set to null: the frozen listing holds each
-/// of those cases with no floor under its trace.
+/// Each witness of the session model with the states of its shortest trace, as the record of the
+/// one-worker runs of the pinned checker holds them.
+pub(super) fn least_traces() -> Vec<(String, usize)> {
+    let record = json::parse_unique(include_str!("session_least_recorded.json")).unwrap();
+    let trace = |row: &Value| {
+        let [witness, states] = array(row) else {
+            panic!("a row holds a witness and its states: {row:?}")
+        };
+        let Value::Integer(states) = states else {
+            panic!("a count of states: {row:?}")
+        };
+        (
+            text(witness).to_owned(),
+            states.to_string().parse().unwrap(),
+        )
+    };
+    let traces = array(object(&record).get("traces").unwrap());
+    traces.iter().map(trace).collect()
+}
+
+/// For a listed reach case of the session family whose `after` is the recorded states of its witness's
+/// shortest trace less one, `unfloored_text` returns the JSON text the frozen digest row covers, with
+/// the `after` set to null: the frozen listing holds each of those cases with no floor under its trace.
 pub(super) fn unfloored_text(listed: &Value) -> Option<String> {
     let Value::Object(members) = listed else {
         return None;
@@ -212,14 +232,55 @@ pub(super) fn unfloored_text(listed: &Value) -> Option<String> {
         _ => None,
     };
     let witness = stated("name")?.strip_prefix("reach-")?;
+    let (_, least) = least_traces()
+        .into_iter()
+        .find(|(name, _)| name == witness)?;
+    let floor = Value::Integer(Integer::from(least - 1));
     let extra = format!("  val unreached = not({witness})\n");
-    let floored = matches!(members.get("after"), Some(Value::Integer(_)));
-    if stated("family") != Some("session") || stated("extra") != Some(extra.as_str()) || !floored {
+    if stated("family") != Some("session")
+        || stated("extra") != Some(extra.as_str())
+        || members.get("after") != Some(&floor)
+    {
         return None;
     }
     let mut frozen = members.clone();
     frozen.insert("after", Value::Null);
     Some(json::text(&Value::Object(frozen)))
+}
+
+/// Rejects a comparison that passes a session reach row at another floor than its witness's recorded
+/// one, a row of two states at `after` 0 among them, or a row of another family, name or witness.
+#[test]
+fn the_unfloored_text_of_a_session_reach_case_at_its_recorded_floor_holds_a_null_after_alone() {
+    let row = |family: &str, name: &str, witness: &str, after: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "{name}", "command": "tlc", "settings": {{}}, "invariant": "unreached", "temporal": null, "extra": "  val unreached = not({witness})\n", "expected": "violation", "lasso": false, "family": "{family}", "recipe": [], "mutations": [], "step": null, "trace": null, "depth": null, "after": {after}, "deadline": null, "inputs": {{}}, "module": null}}"#
+        ))
+        .unwrap()
+    };
+    let restart = |after: &str| row("session", "reach-witnessRestart", "witnessRestart", after);
+    assert_eq!(
+        unfloored_text(&restart("11")),
+        Some(json::text(&restart("null")))
+    );
+    for after in ["null", "10", "12"] {
+        assert_eq!(unfloored_text(&restart(after)), None, "{after}");
+    }
+    let reboot = |after: &str| row("session", "reach-witnessReboot", "witnessReboot", after);
+    assert_eq!(
+        unfloored_text(&reboot("1")),
+        Some(json::text(&reboot("null")))
+    );
+    assert_eq!(unfloored_text(&reboot("0")), None);
+    for other in [
+        row("mint", "reach-witnessRestart", "witnessRestart", "11"),
+        row("session", "witnessRestart", "witnessRestart", "11"),
+        row("session", "reach-witnessRestart", "witnessRekey", "11"),
+        row("session", "reach-witnessOther", "witnessOther", "11"),
+    ] {
+        assert_eq!(unfloored_text(&other), None, "{other:?}");
+    }
+    assert_eq!(unfloored_text(&Value::Null), None);
 }
 
 #[test]
