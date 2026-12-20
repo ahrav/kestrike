@@ -11,6 +11,7 @@
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - ONE START IN A PROCESS: a second start whose configuration passes returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
+//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it turns within the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so every reply is read up to that much late, beside the kernel's timer slack. And the value itself bounds how late an idle runtime services its device.
@@ -52,7 +53,7 @@ pub enum Stage {
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
-    /// The client's memory over the lent arena and receive view: its release board, its source slots and its shard routes.
+    /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
     /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The client's batch and its session caps' ranges are refused ahead of every stage, by the configuration's checks.
     Driver,
@@ -65,7 +66,7 @@ pub enum Failure {
     Spawn(std::io::ErrorKind),
     /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's.
     Dataplane(bringup::StartError<Infallible>),
-    /// The start's budget does not hold the release board or the shard routes.
+    /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
     Budget(EngineBudgetExceeded),
     /// The arena's `ReadResponse` pool gives no usable source slots: its buffers are shorter than one fragment, or are not free.
     Sources(SourcesError),
@@ -664,7 +665,7 @@ pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
     (arena.config().pool(PoolKind::ReadResponse).count).min(1 << 16)
 }
 
-/// The runtime's body over a lent transport: builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, calling `between` with each turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
+/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, calling `between` with each turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
 ///
@@ -687,6 +688,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // The configuration's checks leave exactly one client.
     let client = config.clients[0];
     let memory = |cause| (Stage::Memory, cause);
+    // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
+    let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
+        .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     let slots = source_slots(parts.arena);
     let sources = (sources(parts.arena, slots, budget))
         .map_err(|refused| memory(Failure::Sources(refused)))?;
@@ -717,7 +721,6 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         nonce,
     )
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
-    let mut polling = Polling::new(config.entries, config.idle_sleep_us);
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
         polling.await_ready(&mut driver, shell, &mut between)?;
@@ -844,15 +847,48 @@ pub(crate) struct Polling {
 }
 
 impl Polling {
-    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them.
-    pub(crate) fn new(entries: u32, idle_sleep_us: u64) -> Self {
+    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
-        Self {
+        let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
+        let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
+        let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
+        driven.checked_add(work)?.checked_add(reports)
+    }
+
+    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the three allocations, which ask the allocator for exactly those bytes.
+    ///
+    /// # Errors
+    ///
+    /// The budget's refusal, with `budget` unchanged and nothing allocated: for bytes past what the budget has left, and, as a request of `usize::MAX`, for a count that cannot be formed.
+    pub(crate) fn new(
+        entries: u32,
+        idle_sleep_us: u64,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, EngineBudgetExceeded> {
+        let Some(bytes) = Self::bytes(entries) else {
+            return Err(EngineBudgetExceeded {
+                limit: budget.limit(),
+                used: budget.used(),
+                requested: usize::MAX,
+            });
+        };
+        budget.charge(bytes)?;
+        let entries = entries as usize;
+        Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
-        }
+        })
+    }
+
+    /// The bytes this side's three allocations hold, by their own lengths and capacities.
+    #[cfg(test)]
+    pub(crate) fn allocated(&self) -> usize {
+        self.driven.len() * size_of::<Option<Driven>>()
+            + self.work.capacity() * size_of::<Work>()
+            + self.reports.capacity() * size_of::<Report>()
     }
 
     /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then records the driver's counters with the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.

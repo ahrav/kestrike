@@ -16,14 +16,16 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Rig, Runtime, Stage, StageRefusal, StartError, Wire, serve,
-    source_slots, spawn,
+    Failure, PLANT, Parts, Plant, Polling, Rig, Runtime, Stage, StageRefusal, StartError, Wire,
+    serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::{ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN, Status};
-use crate::storage::{EngineBudget, PoolKind, PoolSpec};
+use crate::net::{
+    ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN, SourcesError, Status,
+};
+use crate::storage::{EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -614,6 +616,102 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its three allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
+#[test]
+fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
+    for entries in [1, 6, 64] {
+        let bytes = Polling::bytes(entries).expect("a count that forms");
+        let mut exact = EngineBudget::new(bytes);
+        let polling = Polling::new(entries, 0, &mut exact);
+        let polling = polling.expect("a budget of exactly the bytes passes");
+        assert_eq!(polling.allocated(), bytes, "{entries} entries");
+        assert_eq!((exact.used(), exact.limit()), (bytes, bytes));
+        let mut short = EngineBudget::new(bytes - 1);
+        let refused = Polling::new(entries, 0, &mut short).map(drop);
+        let exceeded = EngineBudgetExceeded {
+            limit: bytes - 1,
+            used: 0,
+            requested: bytes,
+        };
+        assert_eq!(refused, Err(exceeded), "{entries} entries");
+        assert_eq!(short.used(), 0, "a refused debit charges nothing");
+    }
+}
+
+/// The runtime's body debits the polling side's storage first of its charges. Over a link, a budget one byte short of that storage refuses the body at its memory stage with the budget's own refusal, uncharged and with nothing lent; a budget of exactly those bytes passes that debit, and the body then refuses at its next charge, the source slots'.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_stage() {
+    let valid = link_config().validate();
+    let (table, charged) = valid.expect("the link's configuration").table();
+    let shell = Shell::new(table);
+    let pools = charged.config.dataplane.pools.clone();
+    let sizes = (
+        charged.config.dataplane.reserve,
+        charged.config.clients[0].batch,
+    );
+    let bytes = Polling::bytes(charged.config.entries).expect("a count that forms");
+    linked(SEED, &pools, sizes, |link| {
+        let Linked {
+            mut end,
+            arena,
+            view,
+            releases,
+            ..
+        } = link;
+        let fixed = |nonce: &mut [u8; 16]| {
+            *nonce = [0xC0; 16];
+            Ok(())
+        };
+        let parts = || Parts {
+            view,
+            releases,
+            arena,
+        };
+        let unlent = || panic!("a refused body lends nothing");
+        let mut short = EngineBudget::new(bytes - 1);
+        let refused = serve(
+            &charged,
+            &shell,
+            &mut end,
+            parts(),
+            &mut short,
+            fixed,
+            unlent,
+            |_| {},
+        );
+        let exceeded = EngineBudgetExceeded {
+            limit: bytes - 1,
+            used: 0,
+            requested: bytes,
+        };
+        assert_eq!(refused, Err((Stage::Memory, Failure::Budget(exceeded))));
+        assert_eq!(short.used(), 0, "a refused debit charges nothing");
+        let mut exact = EngineBudget::new(bytes);
+        let refused = serve(
+            &charged,
+            &shell,
+            &mut end,
+            parts(),
+            &mut exact,
+            fixed,
+            unlent,
+            |_| {},
+        );
+        assert!(
+            matches!(
+                refused,
+                Err((Stage::Memory, Failure::Sources(SourcesError::Budget(_))))
+            ),
+            "the next charge refuses: {refused:?}"
+        );
+        assert_eq!(exact.used(), bytes, "the polling side's debit stands alone");
+    });
 }
 
 /// A stop with requests pending ends each `Stopped` behind the port's proven stop and the whole release; a completion read before the stop, one left unread and a loan held across it stay valid, and the loan's put is refused.
