@@ -4087,16 +4087,18 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
                 seen.push((covered, code, refusal, kept));
                 expected.push((covered, REFUSED, Some(text), b"a shard record".to_vec()));
             }
-            if seen.iter().any(|(_, code, ..)| *code == NO_MOUNT) {
-                not_run("this host refuses a mount in a user and mount namespace");
-                return;
-            }
+            let (unmounted, ran): (Vec<_>, Vec<_>) =
+                (seen.into_iter().zip(expected)).partition(|((_, code, ..), _)| *code == NO_MOUNT);
+            let (seen, expected): (Vec<_>, Vec<_>) = ran.into_iter().unzip();
             assert_eq!(
                 seen, expected,
-                "(what a mount covers ahead of the run: nothing, the record with a file, the store with an empty \
-                 directory, the store with a directory then removed; the copy's exit code; the refusal; the \
-                 record's bytes)"
+                "each row whose mount the host made: (what a mount covers ahead of the run: nothing, the record \
+                 with a file, the store with an empty directory, the store with a directory then removed; the \
+                 copy's exit code; the refusal; the record's bytes)"
             );
+            if !unmounted.is_empty() {
+                not_run("this host refuses a mount in a user and mount namespace");
+            }
         },
     );
 }
@@ -4194,14 +4196,17 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
                 };
                 expected.push((when, REFUSED, Some(text), b"an earlier receipt".to_vec()));
             }
-            if seen.iter().any(|(_, code, ..)| *code == NO_MOUNT) {
-                not_run("this host refuses a mount in a user and mount namespace");
-                return;
-            }
+            let (unmounted, ran): (Vec<_>, Vec<_>) =
+                (seen.into_iter().zip(expected)).partition(|((_, code, ..), _)| *code == NO_MOUNT);
+            let (seen, expected): (Vec<_>, Vec<_>) = ran.into_iter().unzip();
             assert_eq!(
                 seen, expected,
-                "(when the store is bound over itself, the copy's exit code, the refusal, the receipt's bytes)"
+                "each row whose mount the host made: (when the store is bound over itself, the copy's exit code, \
+                 the refusal, the receipt's bytes)"
             );
+            if !unmounted.is_empty() {
+                not_run("this host refuses a mount in a user and mount namespace");
+            }
         },
     );
 }
