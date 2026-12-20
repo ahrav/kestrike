@@ -24,6 +24,9 @@ mod cfg;
 #[cfg(test)]
 mod cfg_tests;
 mod declarations;
+mod expected;
+#[cfg(test)]
+mod expected_tests;
 mod generated;
 #[cfg(test)]
 mod item_tests;
@@ -40,6 +43,7 @@ mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use declarations::inner_attributes;
+pub use expected::ExpectedPanic;
 pub(crate) use generated::{attributed, spliced};
 pub(crate) use items::{body_opens_inner, listed_name, live_text};
 pub use reader::{Reader, control_text, declares_test};

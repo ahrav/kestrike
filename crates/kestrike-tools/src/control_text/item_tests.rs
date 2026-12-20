@@ -13,6 +13,7 @@ use super::declarations::inline_spans;
 use super::items::{direct_items, fn_spans, header_end, headers};
 use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
 use super::{Reader, control_text, declares_test, module_scopes};
+use crate::ownership::PathError;
 
 fn doc() -> Value {
     json::parse_unique(include_str!("item_recorded.json")).unwrap()
@@ -168,6 +169,50 @@ fn a_test_id_selects_the_recorded_item_or_walk_fault() {
     for tree in trees {
         check_tree(tree, array(field(&shared, "trees")));
     }
+}
+
+/// One reader of a recorded tree gives, for each recorded id in the rows' order, the answer of
+/// the free function: the item's text, the empty text of an id with no unique definition, or
+/// the fault's path and kind. The trees hold several packages and roots, so an item's scope is
+/// often not the first the id reaches.
+#[test]
+fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
+    let d = doc();
+    let shared = recorded();
+    let (mut texts, mut empty) = (0, 0);
+    for tree in array(field(&d, "trees")) {
+        let top = Scratch::new("reader-item-text");
+        let fixture = object(tree).get("shared").map_or(tree, |key| {
+            let trees = array(field(&shared, "trees")).iter();
+            trees.into_iter().find(|t| field(t, "tree") == key).unwrap()
+        });
+        plant(&top.0, fixture);
+        let mut reader = Reader::new(&top.0);
+        for row in array(field(tree, "rows")) {
+            let [id, package, ..] = array(row) else {
+                panic!("bad control row")
+            };
+            let (id, package) = (string(id), string(package).as_ref());
+            let answer = |read: Result<String, PathError>| {
+                read.map_err(|fault| (fault.path().to_owned(), fault.error().kind()))
+            };
+            let free = answer(control_text(&top.0, id, package));
+            let read = answer(reader.control_text(id, package));
+            // An id whose last segment is empty names no function in the reader: the free
+            // lookup alone keeps the matcher's answer for the empty id.
+            if id.is_empty() {
+                assert_eq!(read, Ok(String::new()), "{row:?}");
+            } else {
+                assert_eq!(read, free, "{row:?}");
+            }
+            match free.as_deref() {
+                Ok("") => empty += 1,
+                Ok(_) => texts += 1,
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(texts >= 50 && empty >= 50, "{texts} texts, {empty} empty");
 }
 
 #[test]
@@ -361,5 +406,5 @@ fn the_end_of_an_attribute_run_is_the_line_behind_the_last_span_of_attributes() 
             runs += usize::from(!spans.is_empty());
         }
     }
-    assert!(runs >= 12, "{runs} runs");
+    assert!(runs >= 11, "{runs} runs");
 }

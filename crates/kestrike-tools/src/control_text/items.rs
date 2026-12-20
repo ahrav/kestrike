@@ -41,9 +41,8 @@ fn balancing(bytes: &[u8], open: usize) -> Option<usize> {
 
 /// The run of outer attributes at the head of `mask`, a masked code from one line start on: the
 /// span of each, from its line's start to its closing bracket. An attribute opens with `#[`
-/// behind spaces and tabs and ends its line: either the line it opens on ends with `]`, or its
-/// brackets balance on a later line and a line feed follows the closing one. The run ends ahead
-/// of the first line that opens no such attribute, and of an attribute that never closes.
+/// behind spaces and tabs and ends the line it opens on with `]`. The run ends ahead of the
+/// first line that opens no such attribute, and of an attribute that runs over several lines.
 pub(super) fn attributes(mask: &str) -> Vec<Range<usize>> {
     let mut run = Vec::new();
     let mut at = 0;
@@ -65,7 +64,7 @@ pub(super) fn run_end(mask: &str) -> usize {
 }
 
 /// `closed` returns the byte offset of `]` for an attribute that opens on the line starting
-/// at `at` in `mask`.
+/// at `at` in `mask` and ends that line.
 fn closed(mask: &str, at: usize) -> Option<usize> {
     let bytes = mask.as_bytes();
     let open = indented(bytes, at);
@@ -73,10 +72,7 @@ fn closed(mask: &str, at: usize) -> Option<usize> {
         return None;
     }
     let line = mask[open..].find('\n')?;
-    if bytes[open + line - 1] == b']' {
-        return Some(open + line - 1);
-    }
-    balancing(bytes, open).filter(|close| bytes.get(close + 1) == Some(&b'\n'))
+    (bytes[open + line - 1] == b']').then_some(open + line - 1)
 }
 
 static NAMED: LazyLock<Regex> =
@@ -111,6 +107,18 @@ fn opens(tail: &str) -> bool {
         || rest.starts_with(b"pub")
         || rest.starts_with(b"async")
         || rest.starts_with(b"fn")
+}
+
+/// The length of the run of one-line attributes that `item`, the masked code of an item, starts
+/// with: the lines the pattern of [`prefix`] takes ahead of the line of the `fn` header.
+pub(super) fn attribute_run(item: &str) -> usize {
+    item.split_inclusive('\n')
+        .take_while(|line| {
+            let line = line.trim_start_matches([' ', '\t']);
+            line.starts_with("#[") && line.ends_with("]\n")
+        })
+        .map(str::len)
+        .sum()
 }
 
 pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
@@ -177,11 +185,12 @@ pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>
 pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
     let code = rust_text::code(source);
     let modules = inline_spans(&code);
-    let spans = coded_spans(source, &code, &modules, name);
-    spans.into_iter().map(|span| &source[span]).collect()
+    let spans = coded_spans(source, &code, &modules, name).into_iter();
+    spans.map(|span| &source[span]).collect()
 }
 
-/// `coded_spans` returns byte ranges into `source`.
+/// The span in `source` of each `fn` item named `name` that stands outside every span of
+/// `modules`, the closed inline modules of `code`, the masked code of `source`.
 pub(super) fn coded_spans(
     source: &str,
     code: &str,
@@ -283,6 +292,42 @@ fn feed(bytes: &[u8], mut at: usize) -> Option<usize> {
         at += 1;
     }
     (bytes.get(at) == Some(&b'\n')).then_some(at)
+}
+
+/// The offset in `mask`, the masked code of an item from the first line of the run of
+/// attributes a reader from one root owns, of the line that opens the run of one-line
+/// attributes directly ahead of the header, as [`attributes`] reads a run. An attribute over
+/// several lines, an attribute with a token or blanks behind its closing bracket and a blank
+/// line each stand ahead of that line.
+pub(super) fn one_line_start(mask: &str) -> usize {
+    let bytes = mask.as_bytes();
+    let (mut at, mut start) = (0, 0);
+    loop {
+        let open = indented(bytes, at);
+        if bytes[open..].starts_with(b"#[") {
+            let Some(line) = mask[open..].find('\n') else {
+                return start;
+            };
+            if bytes[open + line - 1] == b']' {
+                at = open + line + 1;
+                continue;
+            }
+            let behind = balancing(bytes, open).and_then(|close| {
+                let rest = mask[close..].find('\n')?;
+                Some(close + rest + 1)
+            });
+            let Some(behind) = behind else {
+                return start;
+            };
+            at = behind;
+            start = behind;
+        } else if let Some(blank) = feed(bytes, at) {
+            at = blank + 1;
+            start = at;
+        } else {
+            return start;
+        }
+    }
 }
 
 /// What stands at a line start that opens an item of a placed scope.

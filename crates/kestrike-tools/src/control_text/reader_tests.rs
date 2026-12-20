@@ -464,7 +464,9 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
     for id in ["fixed", "inner", "$case", "round", "_"] {
         assert!(reader.declares_test(id, k).unwrap(), "{id}");
     }
-    assert!(reader.declares_test("guides::refuses", k).unwrap());
+    // The lookup over a package's roots reads a run of one-line attributes: the several-line
+    // attribute below `#[test]` ends that run, and the function behind it is no test there.
+    assert!(!reader.declares_test("guides::refuses", k).unwrap());
 }
 
 /// A `cfg` or `cfg_attr` on a root's include of a sibling file gates the whole expansion, Rust
@@ -1272,4 +1274,51 @@ fn the_empty_id_names_no_test_and_only_the_free_lookup_gives_it_a_text() {
     assert_eq!(control_text(&top.0, "holds", k).unwrap(), item);
     assert!(!declares_test(&top.0, "", k).unwrap());
     assert_eq!(control_text(&top.0, "", k).unwrap(), item);
+}
+
+/// The text and the expected panic text of one id come from one selection: the reader keeps the
+/// places it selects on an id's first read, and the other answer reads those. In each order of
+/// the two reads the kept selection is replaced behind the first by one with no place, and the
+/// second read gives that selection's answer, where a second lookup by the function's name
+/// would find the `fn` and its text again.
+#[test]
+fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::rc::Rc;
+
+    use super::Reader;
+    use crate::control_text::ExpectedPanic;
+    use crate::paths::tests::Scratch;
+
+    let top = Scratch::new("reader-selection");
+    let source = top.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let item = "#[test]\n#[should_panic(expected = \"a text\")]\nfn named() {}";
+    fs::write(source.join("lib.rs"), format!("{item}\n")).unwrap();
+    let any = OsStr::new("*");
+    let key = ("named".to_owned(), any.to_owned());
+    let emptied = |reader: &mut Reader| {
+        let kept = reader
+            .definitions
+            .get_mut(&key)
+            .expect("the first read kept a selection");
+        kept.1 = Rc::from([]);
+    };
+
+    let mut reader = Reader::new(&top.0);
+    assert_eq!(reader.control_text("named", any).unwrap(), item);
+    emptied(&mut reader);
+    assert_eq!(
+        reader.expected_panic("named", any).unwrap(),
+        ExpectedPanic::NoText
+    );
+
+    let mut reader = Reader::new(&top.0);
+    assert_eq!(
+        reader.expected_panic("named", any).unwrap(),
+        ExpectedPanic::Text("a text".to_owned())
+    );
+    emptied(&mut reader);
+    assert_eq!(reader.control_text("named", any).unwrap(), "");
 }

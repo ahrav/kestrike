@@ -23,7 +23,7 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::{Reader, Start, live_text};
+use crate::control_text::{ExpectedPanic, Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::selection_of;
 use crate::text::text;
@@ -229,8 +229,8 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases, each control's text and each place's manifest once, since the checkout's sources stay
-/// unchanged for the call.
+/// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
+/// selects for each control's test, since the checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -239,7 +239,8 @@ pub(super) struct Catalog<'a> {
     qualified: &'a [Text],
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
-    texts: HashMap<Item, String>,
+    /// The text and the expected panic text [`Self::item`] gives for an item, read once.
+    texts: HashMap<Item, (String, ExpectedPanic)>,
     tests: HashMap<Item, bool>,
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
@@ -458,14 +459,27 @@ impl<'a> Catalog<'a> {
         ))
     }
 
-    /// `item_text` returns the attributes, signature and body of the one `fn` that `test`'s
+    /// `item` returns the function's own text in the item of the one `fn` that `test`'s
     /// module path reaches in `krate` from the one root `origin` names: its library root, its
     /// binary root, the root of one integration target, or the file of a target directly in
-    /// `src`. An unmatched name
-    /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
+    /// `src`, with what the function's attributes say of the panic the test expects, as
+    /// [`Reader::own_text_in`] and [`Reader::expected_panic_in`] give them from one selection.
+    /// The item is the function's run of one-line attributes, its header and the text through
+    /// the close of the first `{` behind the header. That block is the body where the function
+    /// has one and its signature holds no block; a block of the signature, as the length of an
+    /// array, is the function's own. Behind a declaration with no body and no block in its
+    /// signature the block is a later item's, and the text ends where the declaration ends, so
+    /// it holds no part of that item. A control's violation is judged against that text where
+    /// its test names no expected panic text, and [`unmet`] states the judgment of a test that
+    /// names one. An unmatched name
+    /// yields an empty string and no expected text, and so does a name that holds a lone
+    /// surrogate and an item whose first line opens with the end of a comment or of a literal
+    /// that opens above it. Each answer is
     /// read once. The text is read for each build of `builds`, and it is
     /// the one text every build that holds the function gives: two builds that give two texts
-    /// yield an empty string. For a lane that runs libtest, a build holds the function where
+    /// yield an empty string and no expected text, and two builds that give one text and two
+    /// answers on its expected panic text yield the unreadable answer. For a lane that runs
+    /// libtest, a build holds the function where
     /// it holds it as a test: a plain function of the name in a build that holds no such test
     /// is no text of the test, and does not stand against the text of the build that does.
     /// A harness of the `kani` lane is no libtest function, and its text is the function's.
@@ -477,21 +491,21 @@ impl<'a> Catalog<'a> {
     /// The fault of a source read, of any build that is asked: a text that one build gives
     /// stands for the lane only where every build answers, so the fault of another build is
     /// returned ahead of that text.
-    fn item_text(
+    fn item(
         &mut self,
         test: &Text,
         krate: &Text,
         origin: Origin,
         builds: Builds,
-    ) -> Result<Text, Fault> {
+    ) -> Result<(Text, ExpectedPanic), Fault> {
         let Some(key) = item_key(test, krate, origin, builds) else {
-            return Ok(Text::default());
+            return Ok((Text::default(), ExpectedPanic::NoText));
         };
-        if let Some(text) = self.texts.get(&key) {
-            return Ok(Text::from(text.clone()));
+        if let Some((text, expected)) = self.texts.get(&key) {
+            return Ok((Text::from(text.clone()), expected.clone()));
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
-        let mut texts = Vec::new();
+        let mut read = Vec::new();
         for build in builds.each() {
             let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
             let name = build.name();
@@ -501,20 +515,27 @@ impl<'a> Catalog<'a> {
             {
                 continue;
             }
-            let text = reader.control_text_in(&key.0, krate, start, name, gate)?;
+            let text = reader.own_text_in(&key.0, krate, start, name, gate)?;
             if !text.is_empty() {
-                texts.push(text);
+                let expected = reader.expected_panic_in(&key.0, krate, start, name, gate)?;
+                read.push((text, expected));
             }
         }
-        let text = match texts.pop() {
-            None => String::new(),
-            Some(text) if texts.iter().all(|other| *other == text) => {
-                live_text(&text).unwrap_or_default()
+        let found = match read.pop() {
+            None => (String::new(), ExpectedPanic::NoText),
+            Some((text, expected)) if read.iter().all(|(other, _)| *other == text) => {
+                let agreed = read.iter().all(|(_, other)| *other == expected);
+                let expected = if agreed {
+                    expected
+                } else {
+                    ExpectedPanic::Unreadable
+                };
+                (live_text(&text).unwrap_or_default(), expected)
             }
-            Some(_) => String::new(),
+            Some(_) => (String::new(), ExpectedPanic::NoText),
         };
-        self.texts.insert(key, text.clone());
-        Ok(Text::from(text))
+        self.texts.insert(key, found.clone());
+        Ok((Text::from(found.0), found.1))
     }
 
     /// The builds a record of `job` is read for, where `runner` is the architecture of the
@@ -684,7 +705,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// `declares_test` returns whether `test` names a `#[test]` function where
-    /// [`Self::item_text`] reads its text for `krate`, `origin` and `builds`. That is
+    /// [`Self::item`] reads its text for `krate`, `origin` and `builds`. That is
     /// whether one build of `builds` compiles the function with every module on its
     /// way: the builds are asked in their order until one holds the test, each from the root
     /// through the function, so the attributes of a
@@ -891,6 +912,55 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
     match module {
         Some(module) if !module.is_empty() => text!(*job, " ", *module),
         _ => job.clone(),
+    }
+}
+
+/// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
+/// where the violation is admitted. `stands` says whether the text of the control's test holds
+/// the violation, or for a tag comparison the flags of its site, and `expected` is the
+/// reader's answer on the test's expected panic text, which is no text also for a control
+/// whose test no `fn` was read for.
+/// With no expected text the violation is admitted where it stands. With one, it is admitted
+/// where the expected text holds it, whole or as a part, also where the function's text as
+/// written lacks it: a test whose written `should_panic` the build keeps passes on a panic
+/// whose message holds the expected text, so a
+/// violation outside that text names no message the test is held to; the read is of the source
+/// as written and expands no macro. An unreadable
+/// `should_panic` refuses the control whatever its violation. A violation the expected text
+/// holds does not show that the panic is the check the record means.
+fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> Option<Text> {
+    let absent = || {
+        text!(
+            written.repr(),
+            " is absent from the attributes and body of ",
+            *test
+        )
+    };
+    match expected {
+        ExpectedPanic::NoText => (!stands).then(absent),
+        ExpectedPanic::Text(expected) => {
+            let expected = Text::from(expected);
+            if expected.contains(written) {
+                None
+            } else if stands {
+                Some(text!(
+                    written.repr(),
+                    " is absent from the expected panic text ",
+                    expected.repr(),
+                    " of ",
+                    *test
+                ))
+            } else {
+                Some(absent())
+            }
+        }
+        ExpectedPanic::Unreadable => Some(text!(
+            "the expected panic text of ",
+            *test,
+            " is unreadable: should_panic stands in another form than one #[should_panic] or ",
+            "one #[should_panic(expected = \"<text>\")], or differs between the places of the ",
+            "function"
+        )),
     }
 }
 
@@ -1123,7 +1193,7 @@ impl Catalog<'_> {
         Ok(self.package.clone().flatten())
     }
 
-    /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
+    /// `resolved_item` returns the text a control of `test` is judged against where `resolved`
     /// places the test, read for `builds`. For a `tlc` job that is the runner case's declared
     /// outcome, wherever the
     /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it; a
@@ -1143,19 +1213,25 @@ impl Catalog<'_> {
     /// share, for which no one function stands, for a test that nothing places and for a test
     /// whose target or lane has no root to read, each of which [`Self::unresolved`] refuses.
     ///
+    /// With the text it returns what the attributes of the function the text is read from say
+    /// of the panic the test expects, the answer of [`Self::item`]. A runner case's outcome and
+    /// each empty text that no function is read for have no expected text. A `quint` control is
+    /// judged by its case's outcome alone and does not reach this read.
+    ///
     /// # Errors
     ///
     /// The faults of [`Self::unresolved`], the fault of a runner's listing and the fault of
     /// the read of the `kani` checker's declaration.
-    pub(super) fn resolved_text(
+    fn resolved_item(
         &mut self,
         test: &Text,
         job: &str,
         resolved: Resolved<'_>,
         builds: Builds,
-    ) -> Result<Option<Text>, Fault> {
+    ) -> Result<Option<(Text, ExpectedPanic)>, Fault> {
+        let unread = |text: Text| Some((text, ExpectedPanic::NoText));
         if let Some(outcome) = self.runner_text(test, job)? {
-            return Ok(Some(outcome));
+            return Ok(unread(outcome));
         }
         let (place, lane) = match resolved {
             Resolved::Unplaced => return Ok(None),
@@ -1166,20 +1242,18 @@ impl Catalog<'_> {
                     None
                 };
                 let Some(package) = package else {
-                    return Ok(Some(Text::default()));
+                    return Ok(unread(Text::default()));
                 };
                 if self.scoped(&package)?.is_err() {
-                    return Ok(Some(Text::default()));
+                    return Ok(unread(Text::default()));
                 }
-                return self
-                    .item_text(test, &package, Origin::Library, builds)
-                    .map(Some);
+                return self.item(test, &package, Origin::Library, builds).map(Some);
             }
             Resolved::Library(None) => return Ok(None),
             Resolved::Library(Some(krate)) => {
                 return Ok(match self.scoped(krate)? {
-                    Ok(false) => Some(self.item_text(test, krate, Origin::Library, builds)?),
-                    Ok(true) => Some(Text::default()),
+                    Ok(false) => Some(self.item(test, krate, Origin::Library, builds)?),
+                    Ok(true) => unread(Text::default()),
                     Err(_) => None,
                 });
             }
@@ -1190,10 +1264,23 @@ impl Catalog<'_> {
             Resolved::Lane(place) => (place, true),
         };
         Ok(match self.origin(place, lane)? {
-            Read::From(origin) => Some(self.item_text(test, place.krate, origin, builds)?),
-            Read::Nothing | Read::Cases(_) => Some(Text::default()),
+            Read::From(origin) => Some(self.item(test, place.krate, origin, builds)?),
+            Read::Nothing | Read::Cases(_) => unread(Text::default()),
             Read::Refused(_) => None,
         })
+    }
+
+    /// The text of [`Self::resolved_item`] alone, which the catalog's cases compare.
+    #[cfg(test)]
+    pub(super) fn resolved_text(
+        &mut self,
+        test: &Text,
+        job: &str,
+        resolved: Resolved<'_>,
+        builds: Builds,
+    ) -> Result<Option<Text>, Fault> {
+        let item = self.resolved_item(test, job, resolved, builds)?;
+        Ok(item.map(|(text, _)| text))
     }
 
     /// Whether `resolved` places a test in a target that runs its own harness, whose cited
@@ -1313,8 +1400,10 @@ impl Catalog<'_> {
                 (*written != outcome)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                let stands = if TAG_COMPARE.contains(&word) {
-                    holds(&self.flags(&test, word)?, written)?
+                // A tag comparison control states the flags of a site, which names no `fn`.
+                let (stands, expected) = if TAG_COMPARE.contains(&word) {
+                    let stands = holds(&self.flags(&test, word)?, written)?;
+                    (stands, ExpectedPanic::NoText)
                 } else {
                     let resolved = required.resolved(&test, job, module);
                     // A case of a target that runs its own harness runs the function its
@@ -1329,18 +1418,13 @@ impl Catalog<'_> {
                     }
                     // A citation that two targets share, or whose target has no root to read, is
                     // refused above and has no text.
-                    let Some(text) = self.resolved_text(&test, word, resolved, builds)? else {
+                    let item = self.resolved_item(&test, word, resolved, builds)?;
+                    let Some((text, expected)) = item else {
                         continue;
                     };
-                    text.contains(written)
+                    (text.contains(written), expected)
                 };
-                (!stands).then(|| {
-                    text!(
-                        written.repr(),
-                        " is absent from the attributes and body of ",
-                        test
-                    )
-                })
+                unmet(written, &test, stands, expected)
             };
             if let Some(reason) = reason {
                 refusals.push(refusal("missing-violation", named(), reason));

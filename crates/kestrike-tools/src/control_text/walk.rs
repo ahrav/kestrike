@@ -77,6 +77,9 @@ pub struct Scope {
     pub crate_name: OsString,
     pub root: &'static str,
     pub text: String,
+    /// Whether `text` is a file's from its first byte, as a crate's root and a module file are:
+    /// false for the body of an inline module alone, which starts behind the module's brace.
+    pub opens_file: bool,
 }
 
 fn packages(top: &Path, crate_name: &OsStr) -> Result<Vec<PathBuf>, PathError> {
@@ -228,7 +231,7 @@ pub(super) fn scopes_with(
         let source = package.join("src");
         for (root, body) in crate_roots(&package)? {
             let first = Input::Body(body, source.clone(), source.join(root));
-            for text in walk(first, &names, declared)? {
+            for (text, opens_file) in marked(first, &names, declared, &mut |_| {})? {
                 scopes.push(Scope {
                     crate_name: package
                         .file_name()
@@ -236,6 +239,7 @@ pub(super) fn scopes_with(
                         .into(),
                     root,
                     text,
+                    opens_file,
                 });
             }
         }
@@ -332,10 +336,11 @@ pub(super) fn scopes_from(
         &mut |_| {},
         Some(gate),
     )?;
-    let scope = |text| Scope {
+    let scope = |(text, opens_file)| Scope {
         crate_name: crate_name.to_owned(),
         root,
         text,
+        opens_file,
     };
     Ok(texts.into_iter().map(scope).collect())
 }
@@ -482,6 +487,9 @@ impl Declared {
     }
 }
 
+/// The scope texts the module path `names` reaches from `first` over a package's roots, with
+/// no step observed: the walk's own cases.
+#[cfg(test)]
 pub(super) fn walk(
     first: Input,
     names: &[&str],
@@ -503,7 +511,7 @@ pub(super) fn listing_walk(
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
-    walked(first, names, declared, Walk::Listing, &mut |_| {}, None)
+    walked(first, names, declared, Walk::Listing, &mut |_| {}, None).map(texts)
 }
 
 /// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
@@ -534,19 +542,38 @@ pub(crate) fn gated_listing_walk(
         &mut |_| {},
         Some(gate),
     )
+    .map(texts)
+}
+
+/// The texts of a walk without the marks of [`Scope::opens_file`].
+fn texts(found: Vec<(String, bool)>) -> Vec<String> {
+    found.into_iter().map(|(text, _)| text).collect()
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
+#[cfg(test)]
 pub(super) fn walk_with(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
+    let found = marked(first, names, declared, step)?;
+    Ok(found.into_iter().map(|(text, _)| text).collect())
+}
+
+/// `marked` gives each text of [`walk_with`] with the mark of [`Scope::opens_file`].
+fn marked(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Vec<(String, bool)>, PathError> {
     walked(first, names, declared, Walk::Roots, step, None)
 }
 
-/// `walked` follows `names` from `first`. With a `gate`, the walk reads for one build: it hands
+/// `walked` follows `names` from `first` and gives each text it reaches with the mark of
+/// [`Scope::opens_file`]. With a `gate`, the walk reads for one build: it hands
 /// the gate the run of attributes each declaration's header owns and follows the declaration
 /// only where the gate answers that the build compiles it, ahead of opening the declaration's
 /// file, so one build selects each edge of the route. A placed walk hands the gate the inner
@@ -561,23 +588,24 @@ fn walked(
     walk: Walk,
     step: &mut dyn FnMut(&Path),
     mut gate: Option<&mut Gate<'_>>,
-) -> Result<Vec<String>, PathError> {
+) -> Result<Vec<(String, bool)>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
-    let mut pending = vec![(first, names, false)];
+    // Behind that it holds the mark of its text: whether the text opens a file.
+    let mut pending = vec![(first, names, false, true)];
     let mut siblings = None;
     // Each state is charged where it is enqueued, the start among them, ahead of the copy of an
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
-    while let Some((input, names, own)) = pending.pop() {
+    while let Some((input, names, own, opens_file)) = pending.pop() {
         let mut inserted = Vec::new();
         let mut rooted = own;
         let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
-                found.push(String::new());
+                found.push((String::new(), opens_file));
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
@@ -651,7 +679,7 @@ fn walked(
             body = spliced;
         }
         let Some((&name, rest)) = names.split_first() else {
-            found.push(body);
+            found.push((body, opens_file));
             continue;
         };
         // Rust names a module's default file and directory by its identifier without `r#`.
@@ -695,7 +723,12 @@ fn walked(
             };
             // An inline module of the root's own text is the root's own text below it; one
             // inside a sibling's text is the sibling's, and its includes stay as written.
-            pending.push((child, rest, rooted && inline && sibling.is_none()));
+            pending.push((
+                child,
+                rest,
+                rooted && inline && sibling.is_none(),
+                !matches!(decl, Child::Inline(..)),
+            ));
         }
     }
     Ok(found)

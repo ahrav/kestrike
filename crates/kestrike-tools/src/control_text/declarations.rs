@@ -63,9 +63,13 @@ static DISABLED: LazyLock<Regex> = LazyLock::new(|| {
         r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\({SPACE}*{never}{SPACE}*\){SPACE}*\]"
     ))
 });
-static PATH: LazyLock<Regex> = LazyLock::new(|| {
+/// A `#[path]` attribute whose value is one string literal, with the path between its quotes
+/// as the one group. The walk follows a module's path where this matches in the code of its
+/// attributes, and gives an empty scope for a module none of whose attributes matches while one
+/// holds the word.
+pub(super) static PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
 /// One direct attribute of a header's run in masked code, whose bracket nests brackets one
@@ -638,7 +642,7 @@ pub(super) fn declarations<'a>(
         } else {
             PATH.captures_iter(&source[attrs.range()])
                 .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
-                .and_then(|p| p.get(2))
+                .and_then(|p| p.get(1))
                 .map(|m| m.as_str())
         };
         if path.is_none()
