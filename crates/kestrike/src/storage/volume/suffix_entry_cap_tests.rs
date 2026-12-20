@@ -86,14 +86,14 @@
 //!   of the suffix entries it leaves superseded, and the load's install starts the sum it hands the suffix log at
 //!   them. The tenure removes the superseding fill, attempts a fill of 16 units and refuses it `History`, and the
 //!   next load counts the entry again, 49 units, ends `Open` and serves every judged key. The same holds where the
-//!   superseding fill leaves by an invalidation, an eviction or a replacement, where it took the entry's key, and
+//!   superseding fill is invalidated, evicted or replaced, or where it took the entry's key. The charge holds
 //!   where the entry holds more units than the fill and the refused fill comes a tenure ahead of the removal, for a
 //!   row of the checkpoint and for an insert of an earlier suffix. An entry superseded by a fill in its slot alone
 //!   is charged as well: one history holds that charge with the superseding fill standing. Two histories are the
 //!   negative control. A refill, whose record names its incumbent, is charged nothing, and the fill to the capacity
 //!   itself behind it is acknowledged and served. Where no record named the earlier entry and the superseding fill
 //!   stands, the tenure refuses a fill that brings its members alone to the capacity, which is the cost of the
-//!   charge; a sibling with the bound's term dropped shows that the next load holds that fill.
+//!   charge; a sibling with the unit check skipped shows that the next load holds that fill.
 //!
 //! Beside each of the first two roads, a history with one checkpointed fill fewer ends at the capacity itself: the
 //! fill is acknowledged, and the next load counts 64 units, ends `Open` and serves the fill of 16 units with every
@@ -4415,8 +4415,8 @@ fn superseded_history(before: u8, third: Warm) -> Capacity {
 }
 
 /// Judges the charge a warm load took for the entries it dropped as superseded: the load's conversion omitted no
-/// entry, and its install handed the tenure's suffix log `units` units all the same, the units of the dropped
-/// entries. The omission count says nothing of the charge: it reads 0 here beside a positive charge.
+/// entry, and its warm state held `units` units all the same, the units of the dropped
+/// entries. The omission count reads 0 here beside a positive charge.
 fn judge_superseded_charge(tenure: &Tenure, units: u64, which: &str) {
     assert_eq!(
         (tenure.report.omitted, tenure.charge),
@@ -4815,7 +4815,8 @@ fn a_refill_that_names_its_incumbent_is_charged_nothing_and_a_fill_to_the_unit_c
 }
 
 /// The history of the second form of the negative control: [`superseded_history`] on a checkpoint of 48 fills,
-/// whose third tenure attempts the wide fill with the superseding fill standing. No record names key 1's entry.
+/// whose third tenure attempts the wide fill with the superseding fill standing. No record of the second
+/// tenure's suffix names key 1's entry.
 fn standing_superseder() -> Capacity {
     let third = Warm {
         reserve: Some(4),
@@ -4825,7 +4826,8 @@ fn standing_superseder() -> Capacity {
 }
 
 /// The negative control of the superseded units, second form, which is the stated cost of the charge: where no
-/// record named the earlier entry and the fill that superseded it stands, the tenure refuses a fill that a later
+/// record of the second tenure's suffix named the earlier entry and the fill that superseded it stands,
+/// the tenure refuses a fill that a later
 /// load would have held. The charge is the whole units of the superseded entry, taken before the tenure's first
 /// recorded fill and not netted against the superseding member's units, so it refuses here a fill that brings
 /// the members alone to the capacity.
@@ -4862,7 +4864,7 @@ fn a_successor_whose_superseding_fill_stands_refuses_a_fill_that_brings_its_memb
     );
 }
 
-/// What the second form of the negative control costs, shown with the bound's term dropped at the comparison
+/// What the second form of the negative control costs, shown with the unit check skipped
 /// (`publication::UNCHARGED`): the fill that the charge refuses while the superseding fill stands is one the
 /// next load holds. The third tenure of the same history is handed the superseded entry's unit all the same and
 /// acknowledges the wide fill. The fourth tenure's load supersedes key 1's entry again, counts 47 + 1 + 16
@@ -4918,12 +4920,13 @@ enum Hidden {
 /// key: its conversion omits that entry, and the tenure acknowledges the fill of key 49, of one unit, at
 /// 47 + 1 + 16 units, the capacity itself; the fill takes a unit that the wide entry names. The third tenure's
 /// load finds the wide entry superseded by that fill, restores 48 members of one unit each, and its install
-/// hands its log the entry's 16 units. It attempts the fill of key 50 with a body of two units, which would
+/// hands its log the entry's 16 units. It attempts the fill of key 50 with a record of two units, which would
 /// leave 48 + 2 units beside the charged 16, 66 against the capacity of 64, and refuses it `History` ahead of
 /// its acknowledgement. The fourth tenure loads the same way, is handed the same 16 units, and removes key 49 by
 /// a recorded removal. The fifth tenure's load excludes key 49's insert by that removal and counts the wide
 /// entry again, 47 + 16 units against 64: it ends `Open`, its conversion omits the wide entry, and the tenure
-/// serves every judged key. Had the third tenure acknowledged its fill, that load would count 47 + 2 + 16 units.
+/// serves every judged key. Had the third tenure acknowledged its fill, that load would count 47 + 2 + 16 units
+/// if replay kept the new insert alongside the wide entry and the 47 others.
 fn later_removal(hidden: Hidden) {
     let first = First {
         wide: hidden == Hidden::Row,
@@ -5154,7 +5157,7 @@ fn a_successor_that_found_an_omitted_entry_superseded_by_a_fill_of_its_key_refus
 /// third tenure's load supersedes key 20's entry by that insert in its slot: its conversion omits nothing, it
 /// installs 48 entries of 63 units, and its install hands its log the entry's one unit. A fill of one unit would
 /// leave 63 + 1 units beside the charged one, 65 against the capacity of 64, and the tenure refuses it `History`
-/// ahead of its acknowledgement. The wide fill stands throughout, so a later load would have held the refused
+/// ahead of its acknowledgement. The wide fill stands throughout; the final unit rule admits the members and the
 /// fill at 47 + 16 + 1 units: the history shows that an entry superseded by slot is charged, by a refusal of the
 /// kind the second form of the negative control states as the charge's cost. The fourth tenure loads warm and
 /// serves every judged key.

@@ -4225,7 +4225,7 @@ fn in_one_window(range: DeviceRange) -> bool {
 /// entries, the same report of the suffix's entries, and the counts of checkpoint entries the suffix superseded and of
 /// checkpoint entries both paths withhold for a session the reader does not admit. The units of the superseded entries
 /// are held to a count of their own: for each identity the batch replay names superseded, the units of its extents,
-/// read from the checkpoint's rows for the slot's sum and from the records that insert the entry for the suffix's, so
+/// read from the batch's base entries for the slot's sum and from the records that insert the entry for the suffix's, so
 /// an entry that a record excluded or that either path withheld adds none; a case reaches a superseded checkpoint
 /// entry of more than one unit, which tells that sum from a count of entries. The cases reach such entries,
 /// exclusion and supersession of checkpoint entries, withheld pairs, damage and tails, every rule the final set can

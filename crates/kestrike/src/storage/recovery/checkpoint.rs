@@ -1280,7 +1280,7 @@ fn bit(bits: &[u64], at: usize) -> bool {
 /// Drops from `chunk` each entry it still holds of a session the reader of `context` does not admit and, under a
 /// `patch`, each one the patch excludes or supersedes, and returns what the drops take. The units of the entries the
 /// patch supersedes are summed apart from the other drops': an excluded entry and a withheld one add none to that
-/// sum. A chunk that drops no entry keeps an empty mask.
+/// sum. A chunk that drops no entry keeps its mask.
 fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone {
     let patch = patch.filter(|patch| !patch.is_empty());
     let (mut gone, mut dropped) = (Gone::default(), std::mem::take(&mut chunk.dropped));
