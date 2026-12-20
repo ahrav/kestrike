@@ -456,7 +456,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_106_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119()
 {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -466,14 +466,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_1
             71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
             100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
             49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90
+            88, 89, 106, 90, 107, 108
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 90);
+    assert_eq!(identities.len(), 92);
 }
 
 #[test]
@@ -2339,7 +2339,12 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(
         (cell, fleet.topology.members[member], cell.pair),
-        fleet.round,
+        (
+            fleet.round,
+            fleet.run_or_start(member, 0),
+            None,
+            fleet.wire(member, 0),
+        ),
         &grounds,
         &mut client,
         (&mut local, &mut plane, &mut refusals),
@@ -3671,7 +3676,10 @@ fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
 
 /// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
 /// member list or a member that is not a string panics.
-pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+pub(in crate::net::takeover_history_tests) fn inventory_members(
+    lane: &str,
+    id: &str,
+) -> Vec<String> {
     let row = inventory_row(lane, id);
     let members = row["members"].as_array();
     (members.expect("the row's members").iter())
@@ -4444,8 +4452,12 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
         let waiter = 1;
         let placement = fleet.cells[at].placement;
         assert!(placement.owner != waiter && placement.standby != waiter);
-        let status =
-            crate::host::link::Status::idle(shard, lost, hosts::run(waiter, at), Phase::Standby);
+        let status = crate::host::link::Status::idle(
+            shard,
+            lost,
+            fleet.run_or_start(waiter, at),
+            Phase::Standby,
+        );
         let host = fleet.topology.members[waiter].host;
         fleet.cells[at].published.borrow_mut().push((host, status));
         fleet.run_hosts(live, slots)?;
@@ -4780,6 +4792,61 @@ fn the_host_loop_drops_an_incarnation_queued_for_a_cell_ahead_of_its_due_first_a
     assert_eq!(counts(true), (reruns, dropped + 1));
 }
 
+/// A replacement's first activation ends the wait a standby held on the volume it displaces. With s3's
+/// activation due on H0, H3, the displaced volume's first owner, stands as a standby that published its wait on
+/// that volume (`Cell::waiting`). The activation moves the cell to the replacement and retires the cell's
+/// supervisors: the wait ends with the statuses it published, so the turn of H3's agent behind the
+/// activation builds no `Standby` status of the displaced volume, and takes no start for one from the core the
+/// replacement's first process would start from. The run then serves s3 cold over the replacement.
+#[test]
+fn a_first_fresh_activation_ends_the_wait_a_standby_published_on_the_displaced_volume() {
+    use crate::failover::report::Phase;
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        // The host loop fires the round's episodes ahead of the due activation.
+        fleet.episodes(live, slots)?;
+        assert_eq!(fleet.fresh_due(), Some(at));
+        let other = fleet.cells[at].placement.owner;
+        assert_eq!(fleet.hosts[other].up, hosts::Up::Running);
+        let record = fleet.record_now(at);
+        let displaced = fleet.cells[at].placement.volume;
+        assert_ne!(record.active, displaced, "the record names the replacement");
+        assert_ne!(fleet.member_of(record.owner), Some(other));
+        let target = crate::failover::retire::Target::of(&record);
+        fleet.cells[at].waiting = Some((other, target, displaced));
+        let host = fleet.topology.members[other].host;
+        let own = |fleet: &Fleet<'_>| -> Vec<supervised::Supervised> {
+            let log = fleet.cells[at].supervised.borrow();
+            let own = log.iter().filter(|entry| entry.host() == host);
+            own.copied().collect()
+        };
+        let before = own(fleet);
+        fleet.activate_fresh(live, slots, at)?;
+        let waiting = fleet.cells[at].waiting;
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(live, other, now);
+        let standby = (statuses.iter())
+            .filter(|status| status.volume == displaced && status.phase == Phase::Standby)
+            .count();
+        read = Some((waiting, standby, before, own(fleet)));
+        fleet.run_hosts(live, slots)
+    });
+    let (waiting, standby, before, after) = read.expect("the script ran");
+    assert_eq!(
+        waiting, None,
+        "the activation ended the displaced volume's wait"
+    );
+    assert_eq!(standby, 0, "no Standby status of the displaced volume");
+    assert_eq!(
+        after, before,
+        "H3's supervisor for the cell starts no child for the displaced volume's wait"
+    );
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.volumes.cold, [at as u32 + 1]);
+}
+
 /// A replacement's first activation ends the return of a host for its cell. A host that stopped while it held the
 /// cell on the displaced volume keeps the cell among the shards it held at its stop (`Fleet::held_at_stop`), and
 /// its return queues the cell's restart (`Fleet::returns`). The replacement enrolls no process of that host, so the
@@ -4978,7 +5045,8 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         };
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
-        let of = (&topology, config.shape.reconcilers);
+        let roster = super::roster::Roster::of(&config);
+        let of = (&topology, &roster);
         let (_, rounds) =
             super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
         let drew = |kind: Kind| rounds.iter().any(|(of, _)| *of == kind);

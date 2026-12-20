@@ -331,7 +331,7 @@ impl LossState {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
@@ -339,34 +339,34 @@ enum Assumption {
     Label,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 thread_local! {
     static ASSUMED: std::cell::Cell<Option<(DeviceKind, Assumption)>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
     !assumed(DeviceKind::Ebs)
         && !assumed(DeviceKind::Nvme)
@@ -374,7 +374,7 @@ const _: () = assert!(
         && !unjudged(DeviceKind::Ebs)
         && !unjudged(DeviceKind::Nvme)
         && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests select a kind whose supplies are assumed"
+    "only the crate's tests and the measure build select a kind whose supplies are assumed"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
@@ -385,20 +385,20 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
 }
 
 /// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
     Assumed::selecting(kind, Assumption::Label)
 }
 
 /// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Assumed(
     Option<(DeviceKind, Assumption)>,
     std::marker::PhantomData<*const ()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Assumed {
     fn selecting(kind: DeviceKind, assumption: Assumption) -> Self {
         Self(
@@ -408,7 +408,7 @@ impl Assumed {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Drop for Assumed {
     fn drop(&mut self) {
         ASSUMED.set(self.0);
@@ -416,7 +416,7 @@ impl Drop for Assumed {
 }
 
 /// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const _: () = {
     trait AmbiguousIfSend<A> {
         fn item() {}
@@ -747,7 +747,10 @@ impl fmt::Display for AcceptanceReport<'_> {
         writeln!(
             f,
             "address={} kind={} serial={} nsid={}",
-            identity.address, record.kind, identity.serial, identity.nsid
+            identity.address,
+            record.kind,
+            Word(&identity.serial),
+            identity.nsid
         )?;
         writeln!(
             f,
@@ -805,17 +808,14 @@ pub(crate) struct Named<'r>(&'r NvmeBinding);
 impl<'r> Named<'r> {
     /// # Errors
     ///
-    /// `Named::of` returns `Format("nvme.volume")` unless `volume` starts with `vol-`, satisfies [`is_volume_id`],
-    /// and fits within [`MAX_VOLUME_LEN`] bytes.
     /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
     pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
         let volume = device.volume.as_str();
-        let stated = identity_row(device.kind, device.pci)
-            .is_some_and(|row| row.serial == SerialRule::Stated);
-        let named = if stated {
-            is_volume(volume)
-        } else {
-            volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+        let named = match identity_row(device.kind, device.pci).map(|row| row.serial) {
+            Some(SerialRule::VolumeId) => {
+                volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+            }
+            Some(SerialRule::Stated) | None => is_volume(volume),
         };
         if !named {
             return Err(MappingsError::Format("nvme.volume"));
@@ -860,7 +860,6 @@ pub(crate) struct OpenReport<'r> {
 }
 
 impl<'r> OpenReport<'r> {
-    /// `attached` is the result of `SpdkDisk::inspect` for `device` under `provenance`.
     /// An inspection connects with a zero host identifier, which the record's line `host_id=unset` states.
     pub(crate) fn of(
         device: Named<'r>,

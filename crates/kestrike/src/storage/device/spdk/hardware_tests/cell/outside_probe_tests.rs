@@ -1606,7 +1606,7 @@ fn outside_probe_stops_and_opens_behind_reads_the_device_never_answers() {
                 Outcome::Miss => 1,
                 Outcome::Acked => 2,
                 Outcome::Refused => 3,
-                Outcome::Error => 4,
+                Outcome::Error | Outcome::Mismatched => 4,
             }] += 1;
         }
     }

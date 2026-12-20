@@ -29,7 +29,7 @@ use super::tools::{
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
@@ -37,9 +37,10 @@ const NODE_POLL_US: u64 = 50_000;
 pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-const UNSTOPPED: &str = "cell-unstopped";
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
+#[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
 const UNPUBLISHED: &str = "the samples file was not published";
 
@@ -80,6 +81,7 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
+#[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
@@ -186,6 +188,7 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -928,6 +931,7 @@ fn linked_claim(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
     admitted_by(state, line, step, || claimed(state, line))
 }
@@ -1512,6 +1516,18 @@ pub(crate) fn tenures<T>(
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
+    let early = no_iommu_allowed();
+    tenures_by(of, early, |of, bound| {
+        driven(of, io, bound, custody, run, last)
+    })
+}
+
+/// `tenures_by` uses the same [`held_state`](binding::held_state) path to begin and to end the custody mark, even after `drive` takes ownership of the lock.
+pub(crate) fn tenures_by<T>(
+    of: &Tenures<'_>,
+    early: bool,
+    drive: impl FnOnce(&Tenures<'_>, (OwnerLock, Environment)) -> Driven<T>,
+) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
@@ -1527,13 +1543,15 @@ pub(crate) fn tenures<T>(
         state: &held,
         ..*of
     };
-    let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = driven(of, io, (lock, env), custody, run, last);
+    let driven = drive(of, (lock, env));
     closed(of.state, of.boot, early, driven)
 }
+
+/// `None` indicates that the drive transferred the owner lock to another holder.
+pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn tenure_dir(
     lock: &OwnerLock,
@@ -1555,7 +1573,7 @@ pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), Untenured>),
+    (held, ended): Driven<T>,
 ) -> Result<(T, Stopped), Untenured> {
     let ended = custody_ended(state, boot, early, ended);
     drop(held);
@@ -1570,7 +1588,7 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
+) -> Driven<T> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
     let held = binding::held_state(&lock);
@@ -1721,6 +1739,7 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
     same_node_within(sys, rdev, serial, expected, NO_END)
 }
@@ -2454,6 +2473,7 @@ fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
 }
 
 /// `pinned` returns the pinned tools of `inputs`, or either refusal of [`tools_of`] as its text.
+#[cfg(test)]
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
     tools_of(inputs).and_then(|image| image)
 }
@@ -2485,6 +2505,7 @@ pub(crate) struct Checked {
 
 impl Checked {
     /// `targets_sha256` returns the sealed copy's digest where `inputs.targets` names a file and `None` otherwise.
+    #[cfg(test)]
     pub(crate) fn targets_sha256(&self) -> Option<&str> {
         self.targets.as_ref().map(Pinned::sha256)
     }
@@ -2507,7 +2528,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
@@ -3032,6 +3053,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }
@@ -3049,4 +3074,5 @@ pub(crate) fn built_at_the_shipped_tick() {
     );
 }
 
+#[cfg(test)]
 mod recovery_tests;

@@ -1,0 +1,232 @@
+//! What a samples file of either form gives the figures and the record: one [`Request`] a row,
+//! in the file's order, with the phases the file opens; and five helpers, the least and the
+//! most count of requests in flight that a file's stamps leave open, the ends of two turns
+//! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use crate::measure::samples::Outcome;
+use crate::measure::tape::quoted;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Load,
+    Steady,
+    Saturation,
+}
+
+impl Stage {
+    /// The phases in the order a driver's file holds them.
+    pub(super) const ALL: [Stage; 3] = [Stage::Load, Stage::Steady, Stage::Saturation];
+
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Stage::Load => "load",
+            Stage::Steady => "steady",
+            Stage::Saturation => "saturation",
+        }
+    }
+}
+
+/// One request as the figures and the record read it. `start_us <= end_us`, both on the file's
+/// sample clock.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Request {
+    pub(super) stage: Stage,
+    pub(super) fill: bool,
+    /// Whether the request's key lies outside the workload file's population, so the tape
+    /// plans its GET as a miss with its fill. No request of the hit gate's form is: each of its
+    /// GETs is of a record the cell holds.
+    pub(super) absent: bool,
+    pub(super) outcome: Outcome,
+    /// The index of the owner endpoint that answered, where one did. A row of the hit gate's
+    /// form holds the label of the run's one routed owner, answered or not.
+    pub(super) owner: Option<u64>,
+    /// The body size of the object's class.
+    pub(super) bytes: u64,
+    /// The end less the intended send.
+    pub(super) latency_us: u64,
+    /// The first attempt less the intended send.
+    pub(super) lag_us: u64,
+    /// Where the request starts to count as in flight: a driver's row's `start_us`, and a hit
+    /// gate's line's `admitted_us`.
+    pub(super) start_us: u64,
+    pub(super) end_us: u64,
+}
+
+impl Request {
+    /// Whether the request ended as a hit or as an acknowledged fill. A latency line stands on
+    /// those among them that its row expects by the tape's role.
+    pub(super) fn counts(&self) -> bool {
+        matches!(self.outcome, Outcome::Hit | Outcome::Acked)
+    }
+}
+
+/// Which form of a samples file a run was read from, with what only that form states.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// A measuring driver's file, form 2, with the name of the run that its header states as
+    /// `run`. The record names it, and no figure reads it.
+    Driven { name: String },
+    /// The file of the open-loop hit gate's client cell, with the request slots its header
+    /// states. Such a run opens no phase, and each of its requests is a steady GET.
+    Gate { slots: u64 },
+}
+
+/// One samples file that passed its form's checks. Each span ends at or behind its begin. In
+/// a driver's run each request stands in a stage whose span the file opens and ends between
+/// that span's begin and its end; the hit gate's run opens no span and holds each request as
+/// a steady GET.
+#[derive(Debug)]
+pub(super) struct Run {
+    pub(super) form: Form,
+    pub(super) seed: u64,
+    /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
+    /// starts: a driver's `zero_unix_us`, read as that clock reads 0, and for the hit gate's
+    /// form its header's `started_unix_ms` times 1,000, a reading of whole milliseconds that
+    /// the cell takes just behind the start of its sample clock. The product of any header's
+    /// number fits the type.
+    pub(super) zero_unix_us: u128,
+    /// The members each line carries, in the order the run names them. A driver's file states
+    /// them in its header, and its record names them as well; the hit gate's run takes them
+    /// from the `--member` words, which its record leaves out.
+    pub(super) members: Vec<(String, u64)>,
+    /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
+    /// of the hit gate's.
+    pub(super) spans: Vec<(Stage, u64, u64)>,
+    pub(super) requests: Vec<Request>,
+}
+
+/// What the order of a file's rows says of two requests that start at one stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Order {
+    /// The rows stand in the order in which their loop admitted them, so of two requests
+    /// that start at one stamp the one on the earlier row was admitted first. The cell admits
+    /// its GETs in request order, and a driver's closed loop its rows in the tape's order.
+    Admission,
+    /// The rows stand in the tape's order and the loop may have admitted a later row first.
+    /// A driver's steady loop keeps a call that the client answers `busy` waiting while it
+    /// admits the calls behind it, so the rows' order says nothing of two starts at one stamp.
+    Tape,
+}
+
+/// An edge of a request in the sweep of the count in flight. At one stamp the ends are applied
+/// first, then the requests of no length that the rows' order places among no starts, then
+/// the starts in the order of their rows, which is the variants' order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    /// A request that spans time ends.
+    End,
+    /// A request starts and ends at this stamp, on rows in [`Order::Tape`].
+    Alone,
+    /// The request of the row `row` starts; where `instant` holds it ends at the same stamp.
+    Start { row: usize, instant: bool },
+}
+
+/// The largest count of requests in flight at one instant among `spans`, each a request's
+/// `start_us` and `end_us` with the start at or ahead of the end, in the order of the file's
+/// rows, as far as the stamps and `order`, what that order says, force it: no run that wrote
+/// these rows held fewer requests at once, so the count is never above the run's own.
+/// A request that spans time is in flight from its start to the instant before its end, so a
+/// request that starts where another ends takes that one's place. A request that starts and
+/// ends at one stamp holds one slot at that stamp beside the requests that span it. Under
+/// [`Order::Admission`] it holds that slot beside each request that starts at that stamp on an
+/// earlier row as well: the loop admitted the earlier row's request first, so that request
+/// was in flight as the later one started. It holds no slot beside a request that starts at
+/// its stamp on a later row, and under [`Order::Tape`] beside none that starts at its stamp:
+/// the stamps leave open that it ended ahead of that start. Several requests of no length at
+/// one stamp may have run one behind another, so together they count as one.
+pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>, order: Order) -> u64 {
+    let mut edges: Vec<(u64, Edge)> = Vec::with_capacity(spans.size_hint().0.saturating_mul(2));
+    for (row, (start, end)) in spans.enumerate() {
+        let instant = start == end;
+        let edge = match order {
+            Order::Tape if instant => Edge::Alone,
+            _ => Edge::Start { row, instant },
+        };
+        edges.push((start, edge));
+        if !instant {
+            edges.push((end, Edge::End));
+        }
+    }
+    edges.sort_unstable();
+    let (mut now, mut most) = (0i64, 0i64);
+    for (_, edge) in edges {
+        match edge {
+            Edge::End => now -= 1,
+            Edge::Alone | Edge::Start { instant: true, .. } => most = most.max(now + 1),
+            Edge::Start { .. } => {
+                now += 1;
+                most = most.max(now);
+            }
+        }
+    }
+    most.unsigned_abs()
+}
+
+/// The most requests of `spans`, each a request's `start_us` and `end_us` with the start at or
+/// ahead of the end, that the stamps
+/// admit in flight at one instant, whatever the order of the rows. A request counts from its
+/// start through its end, and at one stamp the starts are applied ahead of the ends, so two
+/// requests that start at one stamp, a request that starts at another's end and a request of
+/// no length at another's start all count as held together. A request is in flight between
+/// the two readings its stamps are, so two requests whose stamps do not meet were never in
+/// flight together: no run that wrote these rows held more requests at once, and where this
+/// count is [`in_flight`]'s the run's own count is that one.
+pub(super) fn in_flight_most(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let mut edges: Vec<(u64, bool)> = Vec::with_capacity(spans.size_hint().0.saturating_mul(2));
+    for (start, end) in spans {
+        edges.extend([(start, false), (end, true)]);
+    }
+    edges.sort_unstable();
+    let (mut now, mut most) = (0u64, 0u64);
+    for (_, ends) in edges {
+        if ends {
+            now -= 1;
+        } else {
+            now += 1;
+            most = most.max(now);
+        }
+    }
+    most
+}
+
+/// Whether two of `ends` that differ stand in `due`, the instants from a GET's intended send
+/// to the instant before its first attempt. `ends` holds the `end_us` of rows that stand
+/// ahead of that GET in its file, each decided by a turn of a loop that runs one turn a pass.
+///
+/// Such a loop first tries, in each pass, every GET whose intended send has come, then runs
+/// its turn and stamps every request the turn decides with one reading of its clock, taken
+/// behind the turn. So two ends that differ are the ends of two turns, and the pass ahead of
+/// the later turn stands at or behind the earlier end and at or ahead of the later one: it
+/// first tries each GET that was due at the earlier end. A GET first tried behind both ends
+/// was due at a pass that did not try it, and no run of the loop holds it.
+///
+/// The ends below `due.start` are dropped first, so `ends` holds no end that stands ahead of
+/// the intended send of the GET asked last. A reader asks GET by GET in the file's order. In
+/// a file its form takes, the intended sends do not fall in that order, so a dropped end
+/// stands in no later GET's `due`; a file whose intended sends fall is refused by its
+/// schedule, whatever this function answers for it.
+pub(super) fn turned(ends: &mut BTreeSet<u64>, due: &Range<u64>) -> bool {
+    while ends.first().is_some_and(|end| *end < due.start) {
+        ends.pop_first();
+    }
+    ends.range(..due.end).nth(1).is_some()
+}
+
+/// The JSON object of `members`, each a name and its value's JSON text, in the order given.
+pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> String {
+    let members: Vec<String> = members
+        .into_iter()
+        .map(|(name, value)| format!("{}: {value}", quoted(&name)))
+        .collect();
+    format!("{{{}}}", members.join(", "))
+}
+
+/// The JSON object of `members`, each a name and its whole number, in the order given, as a
+/// line and a driver's record carry them.
+pub(super) fn numbered(members: &[(String, u64)]) -> String {
+    let members = members.iter();
+    object(members.map(|(name, number)| (name.clone(), number.to_string())))
+}

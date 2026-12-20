@@ -45,7 +45,10 @@
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
 //!   owner refuse a file naming any other. The owner refuses a file from another
-//!   instance or boot and re-identifies the device before any payload I/O.
+//!   instance or boot and re-identifies the device before any payload I/O. Its
+//!   admission, its restart authority, its fresh records and its storage
+//!   connect hold the file to the host's instance and boot as the binder
+//!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
 //!   for it, inside its subnet and on its device. Its permanent MAC names
@@ -59,7 +62,23 @@
 //!   interface index names, once `ena` holds
 //!   the device again, and assigns each address a forever lifetime; lease
 //!   renewal and network-manager ownership after release belong to the
-//!   deployment. The second check reads the MTU, link state, addresses and
+//!   deployment. Between the addresses and the routes, release reads the
+//!   host's IPv4 routes. A recorded route whose destination, type of
+//!   service and metric a main-table route that is not the ENI's holds, as
+//!   the prefix route of a second interface in the ENI's subnet does, is
+//!   left alone where the ENI's own listing already holds it and appended
+//!   behind the other route where it does not; every other recorded route
+//!   is replaced. Release tells the ENI's routes in the host's listing by
+//!   the name its link line gives in the same read, and writes over no
+//!   route it read as another device's; a route gained behind the read, one
+//!   the kernel's listing left out while the route table changed, and the
+//!   route of a device that took the ENI's vacated name inside the read are
+//!   not seen as such, and a route's command can still fail on one or write
+//!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
+//!   read that fails, or that the reader cannot read, fails the `network`
+//!   step
+//!   ahead of every route command with the record kept. A failed bind's
+//!   rollback restores the same way. The second check reads the MTU, link state, addresses and
 //!   routes again under the ENI's device lock and refuses a change before
 //!   any ENI driver write. The lock serializes cooperating binders alone, so
 //!   the deployment marks the dedicated ENI unmanaged and keeps DHCP, SLAAC
@@ -121,10 +140,34 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
+//!   or entries at the covered path. One bind among them shows the kernel's
+//!   own entries where it is the one mount below `/proc` on the way to an
+//!   entry: the runtime's read-only bind of `/proc/sys` on itself, whose
+//!   record names the `sys` directory of the `proc` instance mounted whole
+//!   at `/proc` by its root, its parent and its device, shows the
+//!   directory path lookup reaches without it, and `Host::shown` passes
+//!   the paths below it as the kernel's own. The record's place, type,
+//!   root, parent and device make the layout, not its access mode: the
+//!   same bind ahead of its read-only remount passes as well. A path that
+//!   names a `..` or that is not absolute is refused under the bind. Every
+//!   other
+//!   bind of a subtree covers, the runtime's read-only binds of other
+//!   directories on themselves included. The admission is derived: its
+//!   evidence is the kernel's path lookup, the runtimes' sources and runs
+//!   of their two mount calls on one kernel family (6.12, aarch64). A
+//!   mount table read inside a container is outside that evidence, and the
+//!   table's other records there, the container's root, the runtime's
+//!   other binds and masks and the mount at `/sys` among them, are judged
+//!   as every record is. A path under a base that the table lists no mount
+//!   at or below is evidence only where the base is the root of a mount,
+//!   the table names that mount by its ID as the whole file system of the
+//!   base's kind, and `Host::shown` passes the path from that mount's
+//!   place.
+//!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
@@ -216,10 +259,12 @@ mod expected_identity_tests;
 mod fake_disk;
 #[cfg(test)]
 mod fault_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod fuse_base_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;
@@ -236,6 +281,8 @@ mod identity;
 mod identity_tests;
 #[cfg(test)]
 mod identity_thread_view_tests;
+#[cfg(test)]
+mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
@@ -244,11 +291,14 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
 #[cfg(test)]
 mod lock_directory_tests;
+#[cfg(test)]
+mod lock_file_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
@@ -272,6 +322,8 @@ mod other_format_tests;
 #[cfg(test)]
 mod outside_host_count_tests;
 #[cfg(test)]
+mod reading_label_tests;
+#[cfg(test)]
 mod reading_order_tests;
 #[cfg(test)]
 mod record_removal_tests;
@@ -282,6 +334,8 @@ mod release_record_states_tests;
 mod release_replay_tests;
 #[cfg(test)]
 mod release_retry_record_tests;
+#[cfg(test)]
+mod release_same_key_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -342,7 +396,7 @@ pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
-pub(crate) use binder::{VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use held_directory::UNREPORTED;
@@ -358,11 +412,11 @@ pub(crate) use identity::{
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
-pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
+pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};

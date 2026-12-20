@@ -1,9 +1,10 @@
 //! `admit` judges the obligation catalog, the atomic-site census, the intake register, the control
-//! ratchet and, with a base, the catalog's contract against that base, and prints one report. The
-//! catalog's admission and the census also stand ahead of every credit.
+//! ratchet, with a base the catalog's contract against that base, and the ledgers the pointer rule
+//! reads, and prints one report. The catalog's admission and the census also stand ahead of every
+//! credit.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -111,7 +112,7 @@ fn bounded(file: &Path, bound: u64) -> Result<String, String> {
 /// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
 /// the lanes of `fuzz`, in the catalog's order. A `records` object or text becomes an empty
 /// list: the rule fails each of its keys or code points.
-fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
+pub(super) fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
     let mut admitted = catalog.clone();
     if let Value::Object(top) = &mut admitted {
         match top.get_mut("records") {
@@ -261,26 +262,38 @@ impl Lookups for Sources<'_> {
     }
 }
 
-/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
-/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+/// `quint_gates` is the `blocked` mapping of the Quint declaration `declared`, as the lane
+/// validates it.
 ///
 /// # Errors
 ///
-/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`crate::judge_quint::blocked_cases`]: a `Crash` fault for a `blocked` mapping that names an
-/// undeclared case or an empty gate, and, where `blocked` holds a name, a `KeyError` fault for a
-/// declaration without `tests` and a `TypeError` fault for `tests` that list no names. It returns
-/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
-pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    let declared = read_json(&path(top, QUINT))?;
-    let blocked = crate::judge_quint::blocked_cases(members(&declared)?).map_err(|error| {
+/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]: a `Crash` fault for
+/// a `blocked` mapping that names an undeclared case or an empty gate, and, where `blocked`
+/// holds a name, a `KeyError` fault for a declaration without `tests` and a `TypeError` fault
+/// for `tests` that list no names; and an `AttributeError` fault for a declaration that is no
+/// object.
+pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
+    crate::judge_quint::blocked_cases(members(declared)?).map_err(|error| {
         let class = match &error {
             JudgeError::Refusal(_) => "Crash",
             JudgeError::Key(_) => "KeyError",
             _ => "TypeError",
         };
         Fault::new(class, error.to_string())
-    })?;
+    })
+}
+
+/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
+/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+///
+/// # Errors
+///
+/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
+/// [`quint_gates`]. It returns
+/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+    let declared = read_json(&path(top, QUINT))?;
+    let blocked = quint_gates(&declared)?;
     let mut result = Object::new();
     for record in super::values::items(member(catalog, "records")?, "records")? {
         if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
@@ -376,6 +389,7 @@ pub(super) fn crashed(command: &str, fault: &Fault, mut notices: String) -> Outp
 fn judged(
     top: &Path,
     base: Option<&OsStr>,
+    ledgers: &[OsString],
     environ: &Environ,
     notices: &mut String,
 ) -> Result<Output, Fault> {
@@ -402,6 +416,16 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
+    let base = match compared.extra.get("contract_base") {
+        Some(Value::String(base)) => base.to_str(),
+        _ => None,
+    };
+    let (inventory, quint) = (&checkout.inventory, &checkout.quint);
+    let pointed = super::pointer::judgment(top, environ, catalog, inventory, quint, ledgers, base)?;
+    for notice in &pointed.notices {
+        notices.push_str(notice);
+        notices.push('\n');
+    }
     let joined = saved_join_only(top, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
@@ -413,6 +437,7 @@ fn judged(
     refusals.extend(intake);
     refusals.extend(ratchet);
     refusals.extend(compared.refusals);
+    refusals.extend(pointed.refusals);
     let mut extra = Object::new();
     let records = members(catalog)?
         .get("records")
@@ -428,17 +453,27 @@ fn judged(
     for (key, value) in opened.into_members().chain(compared.extra.into_members()) {
         extra.insert(key, value);
     }
+    if !pointed.read.is_empty() {
+        extra.insert("ledgers", Value::Array(pointed.read));
+    }
     let mut output = Output::emit("admit", refusals, extra);
     output.stderr.insert_str(0, notices);
     Ok(output)
 }
 
-/// `admit` is the command `admit [--base REF]`: the report of [`Checkout::admission`], the intake
-/// register, the control ratchet and the contract against `base`, with exit 0 where none of them
-/// refuses and 1 where one does, or the crash report with exit 2 for a fault.
-pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Output {
+/// `admit` is the command `admit [--base REF] [--ledger PATH]...`: the report of
+/// [`Checkout::admission`], the intake register, the control ratchet, the contract against `base`
+/// and the pointer rule over `ledgers` or the listed ledgers, with exit 0 where none of them
+/// refuses and 1 where one does, or the crash report with exit 2 for a fault. The report holds
+/// the member `ledgers`, the paths read, where the pointer rule read a ledger.
+pub(super) fn admit(
+    top: &Path,
+    base: Option<&OsStr>,
+    ledgers: &[OsString],
+    environ: &Environ,
+) -> Output {
     let mut notices = String::new();
-    judged(top, base, environ, &mut notices)
+    judged(top, base, ledgers, environ, &mut notices)
         .unwrap_or_else(|fault| crashed("admit", &fault, notices))
 }
 

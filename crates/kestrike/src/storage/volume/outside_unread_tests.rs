@@ -71,6 +71,7 @@ fn written() -> Scene {
         slot_units: SLOT_UNITS,
         entries: (SLOT_UNITS - 1) * crate::failover::records::UNIT_ENTRIES as u32,
     };
+    storage.set_attached_layout(layout).unwrap();
     let mut possible = PossiblyNamed::new((shard(), session), layout, None);
     let checkpoint = Checkpoint {
         shard: shard(),

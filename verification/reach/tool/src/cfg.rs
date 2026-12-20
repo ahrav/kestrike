@@ -1,6 +1,7 @@
 //! The tool's build model for `cfg`, `cfg_attr` and test attributes: a
-//! non-test build of the crate, which treats every option of [`FALSE`] as
-//! false and every other option as unknown.
+//! non-test build of the crate, which treats every option of [`FALSE`] and
+//! the predicate `feature = "measure"` as false and every other option as
+//! unknown.
 //!
 //! Invariant: `gated` returns true only when the attributes exclude the item
 //! from every such build. An unknown predicate leaves the item eligible for
@@ -10,7 +11,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Attribute, Meta, Path};
 
 /// The configuration options the build model treats as false.
-pub const FALSE: [&str; 7] = [
+pub const FALSE: [&str; 8] = [
     "test",
     "kani",
     "loom",
@@ -18,6 +19,7 @@ pub const FALSE: [&str; 7] = [
     "protocol_contract",
     "verus_keep_ghost",
     "miri",
+    "kestrike_lab",
 ];
 
 /// True when one of `attributes` excludes its item: a `cfg` whose predicate
@@ -102,6 +104,17 @@ fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
             name if FALSE.contains(&name) => Some(false),
             _ => None,
         },
+        [
+            TokenTree::Ident(name),
+            TokenTree::Punct(equals),
+            TokenTree::Literal(literal),
+        ] if name == "feature"
+            && equals.as_char() == '='
+            && syn::parse_str::<syn::LitStr>(&literal.to_string())
+                .is_ok_and(|value| value.value() == "measure") =>
+        {
+            Some(false)
+        }
         [TokenTree::Ident(name), TokenTree::Group(group)]
             if group.delimiter() == Delimiter::Parenthesis =>
         {

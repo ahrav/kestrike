@@ -488,7 +488,7 @@ impl Run<'_> {
             return;
         }
         let pool = self.storage.pool();
-        if let Ok(mut capture) = pool.capture_membership_lock() {
+        if let Ok(mut capture) = super::binding::membership(self.storage) {
             let head = capture.suffix.head();
             capture.suffix.seal_cut();
             self.window.pressure_seals += capture.suffix.head() - head;
@@ -1359,7 +1359,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             uncertified: journal.uncertified,
         };
         let opened = storage.with_suffix_attached(|log, attached| {
-            let (shard, session) = attached.expect("an attached tenure");
+            let (write, pair) = attached.expect("an attached tenure");
+            log.seals(write);
+            let (shard, session) = pair.expect("an attached pair");
             let own = Suffix {
                 session,
                 start: 0,

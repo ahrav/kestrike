@@ -22,8 +22,10 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
-use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::test_platform::TestPlatform;
+#[cfg(test)]
+use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
     ServingAuthority, Storage, Volume,
@@ -253,6 +255,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
+#[cfg(test)]
 pub(crate) fn taken_authorities(
     lock: &mut OwnerLock,
     count: usize,
@@ -454,7 +457,7 @@ pub(crate) fn held_dir_with(
 
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    lock: &'b mut OwnerLock,
+    pub(crate) lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -495,6 +498,7 @@ impl<'b> Sessions<'b> {
     }
 
     /// Takes every session of the last draw under the lock, in draw order, and returns their authorities.
+    #[cfg(test)]
     pub(crate) fn take(&mut self) -> VecDeque<Result<ServingAuthority, Refused>> {
         let drawn = std::mem::take(&mut self.drawn);
         drawn
@@ -520,7 +524,7 @@ pub(crate) struct Bound<'a, 'b> {
 }
 
 impl Bound<'_, '_> {
-    fn stopped(&self) -> Result<(), Cut> {
+    pub(crate) fn stopped(&self) -> Result<(), Cut> {
         match self.unstopped {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
@@ -557,15 +561,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
         let Spdk {
-            registration,
             authorities,
-            unstopped,
             io,
             started,
             ..
         } = rig;
-        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
@@ -587,7 +589,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    unbound(env)?;
+    finish_by((env, arena), unbound)
+}
+
+pub(crate) fn finish_by(
+    (env, arena): Teardown,
+    ended: impl FnOnce(Environment) -> Result<(), String>,
+) -> Result<(), String> {
+    ended(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {
@@ -601,7 +610,19 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
+pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
+
+/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
+pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
+    if idle {
+        return Some(pair);
+    }
+    std::mem::forget(pair);
+    None
+}
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
+/// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) host: Host,
@@ -636,12 +657,17 @@ pub(super) enum Medium {
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
+    pub(crate) fn idle(&self) -> bool {
+        self.registration.is_none() && !self.unstopped
+    }
+
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
     }
 
+    /// `start_under` passes the pair returned by `admitted` to `start_by`. `admitted` requires `binding::authority_pair(authority)` to equal `Some(self.pair)`; otherwise `admitted` returns `Err(Refused::new("pair"))`.
     pub(super) fn admitted(&self, authority: &ServingAuthority) -> Result<Pair, Refused> {
         let pair = self.pair;
         if super::binding::authority_pair(authority) != Some(pair) {
@@ -681,6 +707,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
     /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    #[cfg(test)]
     pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by(
             (self.pair, Medium::Gate),
@@ -710,6 +737,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Gate), register, bind)
     }
 
+    /// If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
     pub(super) fn start_by(
         &mut self,
         (pair, medium): (Pair, Medium),
@@ -801,6 +829,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
 
     const PATIENCE: Patience = Patience::Wall(PATIENCE);
 
+    #[cfg(test)]
     fn attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -825,10 +854,12 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         self.failed.clone()
     }
 
+    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
         self.close(volume);
     }
 
+    #[cfg(test)]
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         super::owner::shut(self, volume).expect("the driver stops");
     }
@@ -879,20 +910,25 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
+        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(ENGINE_BUDGET);
+        let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            self.depth,
-            TICK,
+            table_depth,
+            tick,
             &mut budget,
         ) {
             Ok(volume) => Ok(volume),

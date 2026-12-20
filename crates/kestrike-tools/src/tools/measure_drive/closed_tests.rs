@@ -1,0 +1,177 @@
+//! The end of the closed loop, on the driver compiled a second time with a planted steady phase:
+//! one closed loop of fills under a selector of the case's choosing. `closed.rs` and `driver.rs`
+//! are loaded by `#[path]` as they stand, beside the siblings they name. The loop ends at the
+//! first answer of none it gets with no request in flight and no fill kept, so a selector that
+//! would take its none back is not asked again and no turn stands behind that none. While a fill
+//! is kept the loop does not end and does not ask for the fill's place, whatever the selector
+//! would answer for it.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use super::{Admission, Client, Decided, StandIn};
+use super::{client, content, samples, span_tests, tape};
+
+/// What the planted selector answers at each of its asks.
+#[derive(Clone, Copy)]
+enum Plant {
+    /// None at the first ask and the phase's first request at the second: a selector that takes
+    /// its none back.
+    TakesBack,
+    /// The phase's first request at the first ask and none at every later one.
+    Once,
+}
+
+thread_local! {
+    /// The selector of the case that runs on this thread.
+    static PLANT: Cell<Plant> = const { Cell::new(Plant::Once) };
+    /// The offers and turns the case's client has taken.
+    static CALLS: Cell<usize> = const { Cell::new(0) };
+    /// The asks the planted loop made of its selector, and the offers and turns the client took
+    /// inside that loop.
+    static SEEN: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+mod steady {
+    use std::cell::Cell;
+    use std::io::Write;
+
+    use super::client::Client;
+    use super::driver::{Run, Stop};
+    use super::samples::{Phase, Row};
+    use super::tape::Request;
+    use super::{CALLS, PLANT, Plant, SEEN};
+
+    impl<C: Client, W: Write> Run<'_, C, W> {
+        /// The planted phase: one closed loop of fills with one request in flight at the most,
+        /// under the selector of the case.
+        pub(super) fn steady(
+            &mut self,
+            requests: &[Request],
+            _begin_us: u64,
+            rows: &mut Vec<Option<Row>>,
+        ) -> Result<(), Stop> {
+            let (plant, before) = (PLANT.get(), CALLS.get());
+            let asked = Cell::new(0_usize);
+            let next = |_at: usize, _now_us: u64| {
+                asked.set(asked.get() + 1);
+                let gives = match plant {
+                    Plant::TakesBack => asked.get() == 2,
+                    Plant::Once => asked.get() == 1,
+                };
+                gives.then(|| &requests[0])
+            };
+            let ended = self.closed(Phase::Load, 1, next, rows);
+            SEEN.set(Some((asked.get(), CALLS.get() - before)));
+            ended
+        }
+    }
+}
+
+#[allow(clippy::duplicate_mod)]
+#[path = "closed.rs"]
+mod closed;
+#[allow(clippy::duplicate_mod)]
+#[path = "driver.rs"]
+mod driver;
+
+/// The fills of the load of the cases' workload, each admitted at its first offer.
+const LOADED: usize = 12;
+
+/// The stand-in behind a count of the driver's offers and turns. Where `busy` is set it answers
+/// the first PUT behind the load `busy`, and it records the key and the bytes of each PUT behind
+/// the load.
+#[derive(Default)]
+struct Counting {
+    inner: StandIn,
+    busy: bool,
+    puts: usize,
+    offered: Vec<(u64, Vec<u8>)>,
+}
+
+fn called() {
+    CALLS.set(CALLS.get() + 1);
+}
+
+impl Client for Counting {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        called();
+        self.inner.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        called();
+        self.puts += 1;
+        if self.puts > LOADED {
+            self.offered.push((key, [metadata, body].concat()));
+        }
+        if self.busy && self.puts == LOADED + 1 {
+            return Admission::Busy;
+        }
+        self.inner.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        called();
+        self.inner.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.inner.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.inner.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.inner.unix_us()
+    }
+}
+
+#[test]
+fn the_closed_loop_ends_at_its_first_none_with_nothing_in_flight_and_asks_no_second_time() {
+    PLANT.set(Plant::TakesBack);
+    let tape = span_tests::tape();
+    let mut client = Counting::default();
+    let ended = driver::drive(&mut client, &tape, &mut Vec::new());
+    assert!(ended.is_ok(), "{ended:?}");
+    // One selection, and neither an offer nor a turn of the client behind its none: a second
+    // ask would have been given the request, and the loop would have taken a turn for it.
+    assert_eq!(SEEN.get(), Some((1, 0)), "the asks and the client's calls");
+    assert!(client.offered.is_empty(), "{:?}", client.offered);
+}
+
+#[test]
+fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for_its_place() {
+    PLANT.set(Plant::Once);
+    let tape = span_tests::tape();
+    let first = tape.steady()[0].key;
+    let mut client = Counting {
+        busy: true,
+        ..Counting::default()
+    };
+    let mut out = Vec::new();
+    let ended = driver::drive(&mut client, &tape, &mut out);
+    assert!(ended.is_ok(), "{ended:?}");
+    // The fill is offered a second time, as it stood, and the client admits it.
+    let [(busy, bytes), (admitted, again)] = client.offered.as_slice() else {
+        panic!("{} PUTs behind the load", client.offered.len());
+    };
+    assert_eq!((*busy, *admitted), (first, first), "the key of both offers");
+    let mut expected = Vec::new();
+    content::fill(&mut expected, first, bytes.len());
+    assert_eq!((bytes, again), (&expected, &expected), "the content");
+    // The selector is asked for the fill's place once and for the place behind it once. The
+    // client takes the offer it answers `busy`, a turn, the offer it admits and the turn that
+    // decides it.
+    assert_eq!(SEEN.get(), Some((2, 4)), "the asks and the client's calls");
+    // The planted phase holds the fill's row, acknowledged.
+    let text = String::from_utf8(out).expect("the samples file is UTF-8");
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.starts_with("{\"phase\":\"steady\""));
+    let row = lines.nth(1).expect("the planted phase holds a row");
+    let named = format!(",\"fill\",{first},");
+    assert!(row.contains(&named) && row.contains("\"acked\""), "{row}");
+}

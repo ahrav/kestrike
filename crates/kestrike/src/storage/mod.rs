@@ -750,6 +750,8 @@ pub(crate) use extent::{SPAN_FIT, SPAN_FUND, SPAN_LOG};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod capture_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod capture_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod check_bound_policy_tests;
@@ -1083,7 +1085,11 @@ mod terminal_era_pin_tests;
 mod terminal_invalidate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_replace_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
 pub(crate) mod test_platform;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod timed_out_terminal_tests;
@@ -1095,7 +1101,11 @@ mod volume;
 pub(crate) use volume::activation;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod litmus_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
 pub(crate) mod volume_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod waiting_flag_progress_tests;
@@ -1340,6 +1350,8 @@ pub(crate) use shards::ShardImage;
 pub use shards::ShardReport;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Coded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1366,16 +1378,17 @@ pub(crate) use volume::{JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{
-    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_on,
-    test_volume_with,
-};
+pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::fault_plant;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
 pub(crate) use volume::gate_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::gated;
@@ -1383,7 +1396,11 @@ pub(crate) use volume::gated;
 pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::reclaim_plant;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
 pub(crate) use volume::warm_cycle;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::warm_sim;
@@ -1396,3 +1413,9 @@ pub use volume::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
     ServingAuthority, ServingClock,
 };
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+pub(crate) use volume::{test_volume_on, test_volume_with};

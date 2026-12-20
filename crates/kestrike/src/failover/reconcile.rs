@@ -92,9 +92,10 @@
 //!   the shard record names the volume spare, and both retirement steps make it where the volume record names the
 //!   step's shard (RETIRE-UNDER-NAMED-SHARD), which also clears a spare a racing write left naming it.
 //! - ACTIVATION-FENCE: [`Reconciler::flip`] and [`Reconciler::flip_for`] raise the spare's volume version before
-//!   they activate the spare, by the write that names the shard on its record, and
+//!   they activate the spare, by an exact-version write that stores the record as they read it, and
 //!   both retirement steps read the volume record before the shard record, so a retired-state write conditioned on a
 //!   read from before the flip fails, and one conditioned on a later read follows a shard read that shows the flip.
+//!   The write changes no field, so a flip that fails behind it leaves the spare's record at the value it read.
 //! - SUPERSESSION-FENCE: a receipt of an earlier replacement that records a volume short of retired is superseded
 //!   only while the shard record names that volume. To supersede a receipt whose recorded volume its shard read names,
 //!   [`Reconciler::replacement`] reads the shard record, then the receipt, writes the unchanged shard record back over
@@ -125,17 +126,22 @@
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
 //!   that lacks one and is otherwise the record it creates. Both hold under a receipt that reads issued. Under a
 //!   receipt that records its created volume the create returns that volume's record as stored and names nothing,
-//!   so a record whose create finished without a shard holds none until a flip names it. Where `Provider::admits`
-//!   refuses that record's layout, `Reconciler::create_replacement` returns the refusal in place of the record.
-//!   [`Reconciler::flip`] and [`Reconciler::flip_for`] name
-//!   the shard of the shard record they read on the two volumes that read names: the spare they activate, in the
-//!   write that raises its version (ACTIVATION-FENCE), and the active volume they displace, in the write that
-//!   leaves it active (ONE-TENURE-PER-VOLUME). [`Reconciler::provision`] takes no shard and leaves the record's
+//!   so a record whose create finished without a shard holds none, and no later step names one on it. Where
+//!   `Layout::check_listed` refuses that record's layout against the capacity and layout tag that
+//!   `Provider::read_volume` gives for its volume, `Reconciler::create_replacement` returns
+//!   [`ReconcileError::Layout`] in place of the record, and [`ReconcileError::Unlisted`] where that read fails.
+//!   [`Reconciler::flip`] and [`Reconciler::flip_for`] name the shard of the shard record they read on one volume
+//!   that read names, the active volume they displace, in the write that leaves it active
+//!   (ONE-TENURE-PER-VOLUME). They refuse [`ReconcileError::ForeignVolume`], before any write, for a spare whose
+//!   record names another shard or none and for a displaced volume whose record names another shard
+//!   (NAME-UNDER-NAMED-SHARD), so the spare they activate names that shard before the flip, and their write of its
+//!   record stores it as they read it (ACTIVATION-FENCE).
+//!   [`Reconciler::provision`] takes no shard and leaves the record's
 //!   unset, so a shard's first volume takes its shard from the flip that displaces it. `provision` takes only the
 //!   record it creates: over a record that a create under a receipt named it refuses [`ReconcileError::Conflict`]
 //!   on every repeat, and that create's retry takes the record as its own. A record keeps the shard it
-//!   names (SUCCESSOR-RULES of [`records`](crate::failover::records)), and a flip names its shard only on a record
-//!   that names that shard or none (NAME-UNDER-NAMED-SHARD).
+//!   names (SUCCESSOR-RULES of [`records`](crate::failover::records)), and a flip names its shard only on the
+//!   record of the volume it displaces, which names that shard or none (NAME-UNDER-NAMED-SHARD).
 //!   Every step judges its volume against the record of the shard its caller names.
 //! - RETIRE-UNDER-NAMED-SHARD: a retirement step writes for a volume that its shard read names in no role only
 //!   where the volume record names the shard the step was given. [`Reconciler::retire`] holds every write it makes
@@ -144,10 +150,10 @@
 //!   volume read it already made, after the `Named` check of its shard read and before any write, and refuses
 //!   [`ReconcileError::ForeignVolume`] for a record that names another shard and for a record that names none. A
 //!   record names none for a shard's first volume until a flip displaces it, and for a replacement whose receipt
-//!   read `Created` before any write named it until the flip that activates it (SHARD-FROM-RECORDS); such a
-//!   volume retires through none of these writes, and no receipt stands in for the name. A flip names its shard on
-//!   the spare it activates, so the record of a volume that a flip made active names the shard that names it
-//!   active, and a step given another shard writes no retired state for it. The removal of a spare the shard
+//!   read `Created` before any write named it, which no later step names (SHARD-FROM-RECORDS); such a
+//!   volume retires through none of these writes, and no receipt stands in for the name. A flip activates only a
+//!   spare whose record names its shard, so the record of a volume that a flip made active names the shard that
+//!   names it active, and a step given another shard writes no retired state for it. The removal of a spare the shard
 //!   record names (the second case of `retire_spare`) returns [`ReconcileError::ForeignVolume`] before any write
 //!   unless the volume record names the step's shard (ACTIVE-NOT-RETIRED).
 //! - ACTIVE-NOT-RETIRED: the reconciler writes a volume's retired state only while every shard record names
@@ -164,8 +170,8 @@
 //!   Otherwise the removal's shard write, which precedes the retired-state write, and the flip's shard write
 //!   condition on one shard version. At most one of the two exact-version shard writes can commit.
 //!   For each other shard, the step's evidence is the shard name on the volume record.
-//!   A flip writes its shard's name on the spare it activates and refuses a spare whose record names another
-//!   shard (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
+//!   A flip activates only a spare whose record names its shard, and names its shard on no spare
+//!   (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
 //!   If a flip activated a volume whose record names the step's shard, the flip belonged to that shard.
 //!   A shard's first volume can have its shard unset while the shard record names the volume active
 //!   (SHARD-FROM-RECORDS).
@@ -175,19 +181,16 @@
 //!   The spare slot of the step's shard is weaker evidence than the name on the volume record.
 //!   [`Reconciler::add_spare`] writes the slot for a volume record that names the shard.
 //!   A writer of the shard record that skips the volume read can write the slot over another shard's first volume.
-//!   The invariant rests on three premises about the other writers.
+//!   The invariant rests on two premises about the other writers.
 //!   The caller of [`Reconciler::create_shard`] supplies a newly provisioned active volume
 //!   (ONE-TENURE-PER-VOLUME).
 //!   The caller of [`Reconciler::supersede`] keeps the successor volume exclusive to its shard.
 //!   The absence read of `supersede` establishes that the successor volume ID is free at the time of the read.
-//!   [`Reconciler::add_spare`] wrote every spare slot.
-//!   A flip names its shard on a spare whose record has its shard unset, in its first write, and that write
-//!   stands when a later request of the same flip fails.
-//!   For a slot from another writer that names another shard's first volume, `retire_spare` returns
-//!   `ForeignVolume` while the volume record's shard is unset. The flip's first write satisfies the shard-name
-//!   check.
-//!   If the flip fails after naming the volume and the slot still names it as a spare, `retire_spare` can
-//!   remove and retire the volume under the slot's shard.
+//!   A spare slot needs no premise about its writer. Where a slot that a writer other than
+//!   [`Reconciler::add_spare`] wrote names another shard's first volume, the volume record's shard is unset:
+//!   `retire_spare` returns `ForeignVolume` for it, and a flip of the slot's shard returns `ForeignVolume` before
+//!   any write and names no shard on it (NAME-UNDER-NAMED-SHARD). So no step of the slot's shard gives that record
+//!   the name that the removal's check reads, whether the flip is refused, fails or is repeated.
 //! - RETIRE-AFTER-ISSUED-CREATE: a retirement step writes the retired state of a volume that its shard read names
 //!   in no role, and whose record reads short of active, only after a read of the shard's replacement receipt
 //!   that does not read issued. A create under a receipt stores its volume record before the receipt records the
@@ -226,13 +229,17 @@
 //!   call of this step names a volume spare that another shard's create made, or that another shard's flip
 //!   activated or displaced, and none names another shard's first volume.
 //!   [`Reconciler::flip`] and [`Reconciler::flip_for`] read the record of the spare they activate and the record
-//!   of the active volume they displace before their first write, and refuse `ForeignVolume` when either names
-//!   another shard. A record that names none passes, and the flip names its shard on it (SHARD-FROM-RECORDS): a
-//!   spare that the shard record already names, and the shard's first volume. Where two shard records name one
-//!   such spare, the flip whose exact-version write first names its shard on the volume record goes on, and the
-//!   other flip refuses once it reads that name: at its own read of the record, or at its retry after its write
-//!   lost the version condition. A volume whose record names a shard is therefore named spare, activated and
-//!   displaced by these steps under that shard alone.
+//!   of the active volume they displace before their first write. They refuse `ForeignVolume` when the spare's
+//!   record names another shard or none, as `add_spare` refuses the volume it would name, and when the displaced
+//!   volume's record names another shard. A flip therefore names its shard only on a spare whose record already
+//!   names it: its write of the spare's record stores the value it read, so a flip that fails behind that write, by
+//!   a hold, a moved shard record or a lost reply, leaves no name that the spare's record lacked. A spare that a
+//!   shard record names and whose record names no shard is activated by no flip. The displaced volume's record may
+//!   name none, as the shard's first volume does, and the flip names its shard on it (SHARD-FROM-RECORDS); that
+//!   volume is the one the flip's own shard read names active. Where two shard records name one spare, the flip of
+//!   the shard that the spare's record names goes on, and the other shard's flip refuses at its read of the
+//!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
+//!   under that shard alone.
 //!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME).
 //! - FLIP-ONCE-PER-TENURE: [`Reconciler::flip`] flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
@@ -248,6 +255,17 @@
 //! [`Reconciler`] makes no check of which principal its client runs under. The deployment gives the long-running
 //! reconciler principal no write on any coverage page, so its client's page creates are denied, and runs
 //! [`Reconciler::create_shard`] under the shard-provisioning principal, which creates the empty pages.
+//!
+//! STANDBY-GATE: crate tests construct a [`StandbyGate`] or an [`OperatorRelease`], and a build under the lab cfg
+//! constructs a `StandbyGate` through `StandbyGate::lab`, from a qualification, which names the instance and the
+//! volume of an assignment that verified under the key its caller passed (`host::gate`); that the key is the
+//! host's own and the names are the running host's is the caller's to show. The operator's release has no lab
+//! constructor. A default build compiles no constructor
+//! of either type, and naming the lab constructor there fails to compile:
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::failover::reconcile::StandbyGate::lab;
+//! ```
 //!
 //! [`check`]: crate::failover::attachments::check
 
@@ -274,6 +292,8 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     own_entry_closed, standby_ended,
 };
+#[cfg(kestrike_lab)]
+use crate::host::gate::LabQualification;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
@@ -458,8 +478,9 @@ pub struct Binding<'a> {
 /// [`Reconciler::create_replacement`], [`Reconciler::create_attempt`], [`Reconciler::latch`],
 /// [`Reconciler::abandon`], [`Reconciler::flip`] and [`Reconciler::flip_to`], and the owner's planned transfer
 /// (`Client::transfer`), which the gate's holder issues after its withdrawal. An [`OperatorRelease`] authorizes the
-/// operator steps [`Reconciler::release_hold`] and [`Reconciler::flip_for`]. Only crate tests can authorize a
-/// `Reconciler` flip because `StandbyGate` and `OperatorRelease` have test-only constructors.
+/// operator steps [`Reconciler::release_hold`] and [`Reconciler::flip_for`]. Only crate tests and a build under
+/// the lab cfg can authorize a `Reconciler` flip: `StandbyGate` has a test-only constructor and a lab-only one,
+/// and `OperatorRelease` a test-only constructor alone.
 /// [`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the
 /// replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss
 /// decision. [`Reconciler::flip_for`] serves a host's retirement request under an operator's release: the request
@@ -482,6 +503,16 @@ impl StandbyGate {
     /// [`StandbyGate`]. Removing the attribute lets the constructor call compile, which fails the doctest.
     #[cfg(test)]
     pub fn qualified() -> Self {
+        Self(())
+    }
+
+    /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
+    /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:
+    /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no
+    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
+    /// predicate.
+    #[cfg(kestrike_lab)]
+    pub fn lab(_qualification: &LabQualification) -> Self {
         Self(())
     }
 }
@@ -649,11 +680,10 @@ pub enum ReconcileError {
     /// `Layout::check_floor` rejects the layout `provision` was asked to record or the layout of an issued
     /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
-    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
-    /// volume record that step 2 or step 4 of [`Reconciler::create_replacement`] yields, whose volume the receipt
-    /// then records. The layout checks refuse the same layout again. [`Provider::admits`] answers by the provider's
-    /// present create spec, so after a configuration change its answer for a recorded volume can differ from the
-    /// zone loop's reading of the volume's listing row, in either direction.
+    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue. The layout checks refuse
+    /// the same layout again.
+    /// [`Layout::check_listed`] rejects the volume record's layout at step 6 of [`Reconciler::create_replacement`].
+    /// That check reads the capacity and layout tag [`Provider::read_volume`] returns for the recorded volume.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -673,9 +703,15 @@ pub enum ReconcileError {
     SingleReach,
     /// A step needs the volume record to name the shard it was given, and the record does not. A retirement step
     /// and [`Reconciler::add_spare`] refuse a record that names another shard or none (RETIRE-UNDER-NAMED-SHARD,
-    /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare or a displaced volume whose record names another shard.
+    /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare whose record names another shard or none, and a displaced
+    /// volume whose record names another shard.
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
+    /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
+    /// capacity or tagged layout.
+    /// If [`Provider::read_volume`] fails, [`Reconciler::create_replacement`] returns `Unlisted` and the receipt
+    /// retains the recorded volume.
+    Unlisted,
 }
 
 impl From<StoreError> for ReconcileError {
@@ -755,8 +791,9 @@ pub enum Supersession {
 /// names (SHARD-FROM-RECORDS), and the other steps read it: for a volume the shard's record names in no role the
 /// retirement steps and the spare naming write only where the volume record names that shard
 /// (RETIRE-UNDER-NAMED-SHARD), and the retirement steps, for one short of active, only once that shard's receipt
-/// does not read issued (RETIRE-AFTER-ISSUED-CREATE); the flip writes only where neither volume record it reads
-/// names another shard (NAME-UNDER-NAMED-SHARD).
+/// does not read issued (RETIRE-AFTER-ISSUED-CREATE); the flip writes only where the record of the spare it
+/// activates names that shard and the record of the volume it displaces names that shard or none
+/// (NAME-UNDER-NAMED-SHARD).
 pub struct Reconciler<S, L> {
     client: Client<S, L>,
     /// `Census::decode_like` uses this census, retained from an earlier read or write, as its decoding memo.
@@ -1636,13 +1673,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 5. The step reads the shard record again. An issued receipt whose generation the shard record holds, before
     ///    step 3 or by this read, returns `Stale` after step 4, with its volume recorded for the caller to retire.
     ///    The second read covers a flip that commits while the provider call is in flight.
-    /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the record's layout, the
-    ///    receipt's layout that step 4 recorded, to [`Provider::admits`]. On refusal, `create_replacement` returns
-    ///    [`ReconcileError::Layout`], and the receipt keeps the volume it records, which the caller reads there.
-    ///    The answer follows the provider's configuration at the call: a volume whose listing row holds its layout
-    ///    (LAYOUT-LISTED) reads refused while that configuration refuses the layout, and a volume settled under a
-    ///    configuration that refused its layout passes step 6 if [`Provider::admits`] admits that layout on a
-    ///    later call.
+    /// 6. Check the layout of the volume record from step 2 or step 4 against the volume's capacity and tagged
+    ///    layout, which [`Provider::read_volume`] supplies.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
     /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
@@ -1655,8 +1687,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// issue write for an open receipt's layout that [`Layout::check_created`] refuses; an issued receipt keeps its
     /// token under the floor check alone, since its create may have reached the provider. If
     /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
-    /// the issue write. If [`Provider::admits`] refuses the layout at step 6, `create_replacement` returns
+    /// the issue write. If step 6's check refuses the layout, `create_replacement` returns
     /// [`ReconcileError::Layout`] with the volume recorded in the receipt;
+    /// [`ReconcileError::Unlisted`] if step 6's [`Provider::read_volume`] fails, with the volume recorded in the receipt;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
@@ -1679,7 +1712,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
         let record = self.create_at(gate, shard, others, None, provider, &mut false)?;
-        (provider.admits(&record.value().layout)).map_err(ReconcileError::Layout)?;
+        let volume = record.value();
+        let listed = (provider.read_volume(volume.volume)).map_err(|_| ReconcileError::Unlisted)?;
+        (volume.layout.check_listed(listed.units, listed.layout))
+            .map_err(ReconcileError::Layout)?;
         Ok(record)
     }
 
@@ -1990,16 +2026,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Flips the shard from the tenure `target` to its spare after actual loss of the active volume. The caller must
     /// hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold. A
     /// host's retirement request goes to [`Self::flip_for`]. The caller has checked the spare's attachment listing
-    /// (LISTED-SPARE). The spare's volume record must show it unused. The step reads that record and then the
-    /// record of the active volume it displaces, and refuses when either names another shard than this one
-    /// (NAME-UNDER-NAMED-SHARD); a record that names no shard passes. Then an
-    /// exact-version write of the spare's record, naming the shard and otherwise unchanged, raises its version before the
-    /// flip, so a retired-state write
-    /// conditioned on an earlier read of it fails and no retirement lands on the volume the flip activates. The
-    /// displaced active volume's record moves to active before the flip from any earlier state, so it never reads
-    /// unused again, and names the shard in the same write; a record that already reads active and names the shard
-    /// takes no write. Both volumes are the ones the step's shard read names (SHARD-FROM-RECORDS). A receipt that
-    /// records the displaced volume is written back unchanged before the flip (SUPERSESSION-FENCE).
+    /// (LISTED-SPARE). The spare's volume record must show it unused and must name this shard, as the create under
+    /// the shard's replacement receipt leaves it. The step reads that record and then the record of the active
+    /// volume it displaces, which must name this shard or none, and refuses otherwise (NAME-UNDER-NAMED-SHARD).
+    ///
+    /// The flip names its shard only on a spare whose record already names it. Its write of the spare's record is
+    /// an exact-version write of the value it read, which raises the record's version before the flip, so a
+    /// retired-state write conditioned on an earlier read of it fails and no retirement lands on the volume the
+    /// flip activates (ACTIVATION-FENCE). The write changes no field: a flip that fails behind it, at the hold
+    /// check, at a lost version condition or behind a lost reply, leaves the spare's record at the value it read,
+    /// and every flip refuses a spare whose record names no shard, so that record takes its name from no flip.
+    ///
+    /// The displaced active volume's record moves to active before the flip from any earlier state, so it never
+    /// reads unused again, and names the shard in the same write; a record that already reads active and names the
+    /// shard takes no write. Both volumes are the ones the step's shard read names (SHARD-FROM-RECORDS). A receipt
+    /// that records the displaced volume is written back unchanged before the flip (SUPERSESSION-FENCE).
     ///
     /// # Errors
     ///
@@ -2008,7 +2049,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `target`'s generation; [`ReconcileError::Conflict`] when the spare's record does not show it unused: provisioned
     /// and fresh, with no lineage, modification record, recorded pair or fence, and a whole history of exactly the
     /// spare host's attach event; [`ReconcileError::ForeignVolume`], before any write, when the spare's record
-    /// names another shard, after the spare's read, or the displaced volume's record does, after both reads;
+    /// names another shard or none, after the spare's read, or the displaced volume's record names another shard,
+    /// after both reads;
     /// [`ReconcileError::Held`] while the shard's replacement receipt holds the spare as
     /// the volume its create returned, after the spare's and the displaced volume's record writes.
     pub fn flip(
@@ -2217,15 +2259,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !unused(spare.value(), after.owner) {
             return Err(ReconcileError::Conflict);
         }
-        nameable(spare.value(), after.shard)?;
+        belongs(spare.value(), after.shard)?;
         let active = self
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
         let shard = Some(after.shard);
-        let mut activated = spare.value().clone();
-        activated.shard = shard;
-        self.client.replace(&spare, activated)?;
+        // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
+        self.client.replace(&spare, spare.value().clone())?;
         if active.value().state < VolumeState::Active || active.value().shard != shard {
             let mut displaced = active.value().clone();
             displaced.state = displaced.state.max(VolumeState::Active);
@@ -2934,7 +2975,8 @@ fn serving<S: Store, L: WatermarkLog>(
     Ok(fence >> 32 == generation && Session::is_activated(fence))
 }
 
-/// RETIRE-UNDER-NAMED-SHARD: `held` names `shard`.
+/// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and
+/// of a flip for the spare it activates (NAME-UNDER-NAMED-SHARD).
 ///
 /// # Errors
 ///
@@ -2946,8 +2988,8 @@ pub(super) fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), Reconcile
     }
 }
 
-/// NAME-UNDER-NAMED-SHARD for a flip of `shard`: `held` names `shard` or no shard, so the flip may name `shard` on
-/// it.
+/// NAME-UNDER-NAMED-SHARD for the active volume that a flip of `shard` displaces: `held` names `shard` or no
+/// shard, so the flip may name `shard` on it.
 ///
 /// # Errors
 ///

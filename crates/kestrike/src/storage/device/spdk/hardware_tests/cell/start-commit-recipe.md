@@ -25,8 +25,8 @@ both files beside the kind's directory, and every later run holds the two files 
 kind's receipt" states.
 
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
-binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
-`cell/binding.rs` names. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
+`cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
 controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
 bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
@@ -42,6 +42,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
+| `kinds_subcommand` | the dispatch of the binary's `kinds-*` subcommands to the other kinds' commands | a stub that prints the subcommand list and exits 2; the start tree builds no binary, so no start-form run calls it |
+| `planned_record`, `session_at` | the shard record literal the cell plans with, and the session its bump activates over the simulated store | the start commit's `store_tests::record` and `recovery::session_at` |
 | `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
@@ -49,7 +51,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, and the tenure's store recovery (`recover_held_store`) resolves each of its names under it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
@@ -57,7 +59,9 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `head_form!` | expands its tokens | expands to nothing |
 | `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
-| `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
+| `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
+| `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
+| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -68,18 +72,36 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
-single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
-module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
+`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
+single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
+module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
+and two items of the binding cases (`cell/binding_tests.rs`). The first is the five block-device methods of the
+case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
+the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
+`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver's forward of the
-single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
-binding file, as the next paragraph states.
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs` and two in `cell/binding_tests.rs`, and none in any other
+`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+`forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
+and the loss word, whose bodies stand in the binding file and whose cases stand in
+`cell/binding/forward_tests.rs`, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
-driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
-single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
-list, since the `Disk` trait of the start commit ends at the reservation methods.
+driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
+answer unchanged: `single_reach`, the single-reach statement; `drained`, the drain word of the
+latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the driver's loss flag. Their cases
+stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;` of `cell/binding.rs` names. In
+`cell/binding_start.rs` the macro expands to an empty item list, since the `Disk` trait of the start commit holds
+none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
+text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
+behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
+`CommandTable::lost`, while its admission is open, which the volume makes at a read's admission and the cell's
+settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
+where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
+has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
+submits, read admissions and settles are among those calls. A run on the head form therefore makes those reads
+of the inner driver, and the table of the start commit makes none of them.
 
 The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
 around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
@@ -105,7 +127,8 @@ checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is t
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
-In the binding file's own calls, a baseline on the start form and a run on the head form differ by the verdict's
+In the binding file's own calls, apart from the capped driver's forwards that the paragraph on
+`forward_single_reach!` lists, a baseline on the start form and a run on the head form differ by the verdict's
 read at those two places and by the detach's form at the driver's teardown, and neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
 teardown of a clean stop, of a stop behind a run's last span and of a zeroing ends ahead of the next span's
@@ -271,6 +294,17 @@ the named file for the plain key, for a quoted key with its first letter written
 `\U00000069` or `\x69`, and for the plain key behind a byte order mark, in one run each. The commit's file
 holds none of the three in the start commit and in this one. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
 operator's to keep empty.
+
+A host that runs a publishing block holds at least 32 GiB of memory for the block's builds. The first block's
+measure build, its `cargo test -v --locked -p kestrike --lib --release --no-run` under
+`KESTRIKE_MEASURE_INSTALL_RUN=shipped` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` in the start tree, completed
+twice on an aarch64 host of 32 vCPUs (Neoverse V2) and 256 GiB, in 31 minutes and 47 seconds and in 31 minutes
+and 26 seconds, and `/usr/bin/time -v` read the peak resident size of its largest process as 27,759,384 KiB and
+27,760,652 KiB, about 26.5 GiB. A later block's measure build, under its manifest's one unit, read
+17,638,220 KiB in one run of 18 minutes on the same host; it built the tree that first held the entry of
+2026-12-15 on a publishing block's memory in `docs/DECISIONS.md`. The entry of 2026-12-05 on the release profile in
+`docs/DECISIONS.md` records an earlier one-unit build of the library test target that passed 23 GiB and did not
+finish inside 24 GiB.
 
 ## Commands
 
@@ -456,7 +490,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-8e93ede982c233a3a443f93123b1c7d4f2e027e7df3c4e123ca6f872e9db1ea6  $tree/$volume/warm_cycle_tests.rs
+0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
@@ -568,7 +602,7 @@ clean "$root"
 git worktree add --detach "$tree" "$start"
 git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
-9e7c47f3c18a7c8cf5a3dc08251a5d4fe31dc1c7d61e1f9f35095ec2970b3fa9  $tree/$cell/warmed.patch
+ae10efc8b20c43095a038631b847a98eedeadfd9485ec8b0d6042cf7cdfc612d  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
 EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
@@ -1488,7 +1522,7 @@ as no pair.
 - The functions `warmed`, `install_run`, `install_tick` and `read_arrays` and the default method
   `Rig::read_failure` reach the start checkout as the file
   `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`, in two hunks: four added lines for the
-  default `Rig::read_failure` that the cell's rigs override, and 70 for the four functions. The test build's
+  default `Rig::read_failure` that the cell's rigs override, and 71 for the four functions. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,
@@ -1659,10 +1693,16 @@ as no pair.
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
   is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
-  version and, for a package from a path or a Git revision, its source in parentheses; a package from
-  crates.io printed none. No run was made with a package from another registry: a row that carries a source
-  in parentheses is refused by that source unless the reviewed set names it, and where Cargo prints no
-  source for a package of another registry, the check reads that package as one of crates.io. The block compares
+  version and, for a package from a path or a Git revision, its source in parentheses, and for a package of a
+  registry other than crates.io the registry's name in parentheses; a package from crates.io printed none. One run was made with a package from another registry, over a scratch copy of this
+  tree whose `kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that
+  `CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source
+  `registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as
+  ``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with exit 1
+  and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),loom v0.7.2``.
+  A row that carries a source in parentheses is refused by that source unless the reviewed set names it; a
+  registry for which Cargo prints no source stands outside the runs made for this text, and the check reads its
+  package as one of crates.io. The block compares
   those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
   `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The

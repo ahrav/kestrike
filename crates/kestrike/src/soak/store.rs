@@ -43,7 +43,7 @@ use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::device::{Exclusion, attaches_kind, exclusion};
+use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
     Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -527,33 +527,34 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
     opened(lock, nvme).map_err(Unopened::text)
 }
 
-fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
-    if !attaches_kind(nvme.kind, nvme.pci) {
-        return Err(format!(
+fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
+    let broken = unattached(nvme);
+    if broken == Some(Unattached::Kind) {
+        return Err(refusal(Unattached::Kind, nvme));
+    }
+    let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+    broken.map_or(Ok(volume), |rule| Err(refusal(rule, nvme)))
+}
+
+fn refusal(rule: Unattached, nvme: &NvmeBinding) -> String {
+    match rule {
+        Unattached::Kind => format!(
             "the mappings record kind {}, which the driver does not attach",
             nvme.kind
-        ));
-    }
-    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
-    if crate::storage::device::recorded_identity(nvme).is_err() {
-        return Err(format!(
+        ),
+        Unattached::Identity => format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
             nvme.kind, nvme.serial, nvme.volume
-        ));
-    }
-    if crate::storage::device::recorded_namespace(nvme).is_err() {
-        return Err(format!(
+        ),
+        Unattached::Namespace => format!(
             "the mappings record namespace ID {:#x}, which names no single namespace",
             nvme.nsid
-        ));
-    }
-    if !crate::storage::device::recorded_geometry(nvme) {
-        return Err(format!(
+        ),
+        Unattached::Geometry => format!(
             "the mappings record sector size {} and capacity {}, which no attach accepts",
             nvme.sector_size, nvme.capacity
-        ));
+        ),
     }
-    Ok(())
 }
 
 /// `session` returns the session from [`open`].
@@ -623,14 +624,12 @@ impl Unopened {
 }
 
 fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
-    attachable(nvme).map_err(Unopened::other)?;
-    let volume = VolumeId::new(&nvme.volume)
-        .ok_or_else(|| Unopened::other("soak store: the mappings' volume ID"))?;
+    let volume = attachable(nvme).map_err(Unopened::other)?;
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
 }
@@ -667,7 +666,7 @@ fn open_typed(
         }
     }
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
@@ -796,24 +795,24 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
     tenancy(lock, crate::storage::gate_fixture::own()).authority
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
@@ -823,7 +822,7 @@ pub(crate) enum Draw {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
@@ -842,9 +841,7 @@ impl Draw {
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
-                attachable(&nvme)?;
-                let volume =
-                    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+                let volume = attachable(&nvme)?;
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach(&nvme))?, own)
             }
@@ -868,7 +865,7 @@ impl Draw {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()

@@ -15,11 +15,11 @@ use super::super::super::measure_tests::{
     clock, inputs, of_this_thread, on_two_low_cpus, provenance, variables,
 };
 use super::super::super::owner::{Refused, cpus_of};
-use super::super::super::owner_tests::{Scratch, scripted};
+use super::super::super::owner_tests::{Scratch, put, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
-    held, mappings_path, moved, serial_admitted, spawn_quiet,
+    Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{KIND, Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SerialRule, SysfsKernel};
@@ -715,7 +715,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     use super::super::super::phases_tests::{TAPE, plan};
     use super::super::super::sim::Sim;
     use super::super::super::tape::Tape;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     let _quiet = spawn_quiet();
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (code, expected) in [
@@ -1177,7 +1177,16 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     assert_eq!(local.read_names(), reads);
     assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
-    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
+    let words = super::super::super::units::cased_words(
+        "unit",
+        60,
+        launch,
+        "/x",
+        (
+            local.case(),
+            super::super::super::subcommands::Started::Case,
+        ),
+    );
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -3243,7 +3252,8 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 if the write returns before the service manager ends it.",
         "Where that end has passed or is unread at the owner's check ahead of its release, the owner makes no device step, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and exits 1.",
         "Where the end passes during a release that returns its record, the record is gone and the owner attempts to publish status 1 and exits 1 with the block node unread.",
-        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",
+        "An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",
+        "An owner whose open is refused or whose announcement fails parts as an owner behind its stop does, under a parting that ends seven sixteenths of the limit behind its start, and makes no device step where the unit's stop is already requested.",
     ];
     for sentence in parting {
         assert!(exercised.contains(sentence), "{sentence}: {exercised}");
@@ -3275,11 +3285,11 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     use super::super::super::measure::{clock_us, release};
     let _quiet = spawn_quiet();
     let unbound = || panic!("a release binds nothing");
-    let asked = |steps: Vec<String>| {
+    let asked = |steps: Vec<String>, release: &str| {
         let [step] = steps.as_slice() else {
             panic!("one release: {steps:?}");
         };
-        let left = step.strip_prefix(&format!("release {BDF} with "));
+        let left = step.strip_prefix(&format!("{release} {BDF} with "));
         let left = left.and_then(|left| left.strip_suffix(" ms left"));
         left.and_then(|ms| ms.parse::<u64>().ok()).expect(step)
     };
@@ -3304,10 +3314,10 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     };
     let whole = Some(&handed.recorded);
     let timed: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock, 2_000_000);
-    let settled = settled_on(&told, LOCAL_SERIAL, whole, timed, (read, unread));
+    let (settled, _) = settled_on(&told, LOCAL_SERIAL, whole, timed, (read, unread));
     assert_eq!(settled, (LOCAL_SERIAL.to_owned(), Ok(())));
     assert_eq!(
-        asked(told.steps.take()),
+        asked(told.steps.take(), "release_under"),
         1_800,
         "the settle's limit less one reading and the node's reserve"
     );
@@ -3328,7 +3338,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         released.is_err(),
         "this tree holds no block node: {released:?}"
     );
-    let left = asked(told.steps.take());
+    let left = asked(told.steps.take(), "release");
     assert!(
         (1..=LIMIT_US / 1_000 - 100).contains(&left),
         "the command's limit less the node's reserve and the time since: {left} ms"
@@ -3841,7 +3851,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
         let steps = told.steps.take();
         assert_eq!(
             steps,
-            [format!("release_under with {left} left")],
+            [format!("release_under {BDF} with {left} left")],
             "{asked}"
         );
         let back = handed.device();
@@ -3927,7 +3937,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         );
         let steps = told.steps.take();
         let asked_for: Vec<String> = (left.iter())
-            .map(|left| format!("release_under with {left} left"))
+            .map(|left| format!("release_under {BDF} with {left} left"))
             .collect();
         assert_eq!(steps, asked_for, "{row}");
         assert_eq!((read.get(), parted), (reads, clean), "{row}");
@@ -4497,6 +4507,83 @@ fn a_local_release_stays_in_the_handoff_it_created_when_a_link_takes_the_name() 
     drop(handed.cell.lock());
 }
 
+/// After the state-path check, a local kind's release reads the stop mark, hands off and removes its record in the directory its owner lock holds. A replacement directory at the state path keeps its stop mark and its handoff entry.
+#[test]
+fn a_local_release_behind_a_re_pointed_state_path_stays_in_the_locked_directory() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let scratch = state.parent().unwrap().to_owned();
+    let (aside, planted) = (scratch.join("aside"), scratch.join("planted"));
+    std::fs::create_dir_all(planted.join(HANDOFF)).unwrap();
+    let clearable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(planted.join(HANDOFF), clearable).unwrap();
+    std::fs::write(planted.join(HANDOFF).join("mappings"), "kept").unwrap();
+    std::fs::write(planted.join("cell-unstopped"), &handed.boot).unwrap();
+    let (path, moved_to) = (state.clone(), aside.clone());
+    HANDING.set(Some(Box::new(move |reached| {
+        if reached == Handing::Checked && !moved_to.exists() {
+            std::fs::rename(&path, &moved_to).unwrap();
+            std::fs::rename(&planted, &path).unwrap();
+        }
+    })));
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    HANDING.set(None);
+    assert_eq!(released.as_ref(), Ok(&handed.recorded));
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
+    let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
+    let locked = names(&["bind.lock"]);
+    assert_eq!(listing(&aside), locked, "the locked directory");
+    let kept = names(&[HANDOFF, "cell-unstopped"]);
+    assert_eq!(listing(&state), kept, "the directory at the path");
+    let mark = std::fs::read(state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, handed.boot.as_bytes(), "the mark planted at the path");
+    assert_eq!(listing(&state.join(HANDOFF)), names(&["mappings"]));
+    let copy = std::fs::read(state.join(HANDOFF).join("mappings")).unwrap();
+    assert_eq!(copy, b"kept", "the copy planted at the path");
+    assert_eq!(handed.device().2, "\n", "the saved override");
+    let free = freed(|| OwnerLock::acquire(&aside).map_err(|_| "the owner lock".to_owned()));
+    drop(free.unwrap());
+}
+
+#[test]
+fn a_local_release_re_pointed_at_a_failed_unlink_keeps_its_record_by_the_copy_in_the_locked_directory()
+ {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let (aside, record) = (state.with_file_name("aside"), handed.cell.record());
+    let (path, moved_to, admitted) = (state.clone(), aside.clone(), record.clone());
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink && !moved_to.exists() {
+            std::fs::rename(&path, &moved_to).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let admitted = admitted.as_deref().expect("the admitted record");
+            put(&mappings_path(&path), admitted).unwrap();
+        }
+    };
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    let release = || freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
+    let refused = released.unwrap_err();
+    let unlinked = "release: mappings failed: Input/output error (os error 5); device now ";
+    assert!(refused.starts_with(unlinked), "{refused}");
+    assert!(
+        reached.contains(&(failed.0, Some(failed.1))),
+        "the failed unlink: {reached:?}"
+    );
+    assert!(aside.is_dir(), "the re-point at the unlink");
+    let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
+    let kept = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), kept, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let at_the_path = names(&["mappings"]);
+    assert_eq!(listing(&state), at_the_path, "the directory at the path");
+    let planted = std::fs::read(mappings_path(&state)).ok();
+    assert_eq!(planted, record, "the record planted at the path");
+    assert_eq!(handed.device().2, "\n", "the saved override");
+}
+
 /// The read ahead of the owner's serve and of stop's first unit stop needs the host's instance: with that identity unread it refuses a record it would otherwise admit and leaves the record's bytes in place.
 #[test]
 fn the_unlocked_read_refuses_a_record_where_the_host_s_identity_is_unread() {
@@ -4678,7 +4765,8 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         assert!(body(&format!("\nfn {case}() {{")).contains(&call), "{case}");
         assert_eq!(kinds.matches(&call).count(), 1, "{case}");
     }
-    assert!(body("\nfn measure() {").contains(&format!("measure_{read}")));
+    assert!(body("\nfn measure() {").contains("    measured();"));
+    assert!(body("\nfn measured() -> ! {").contains(&format!("measure_{read}")));
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
@@ -4982,8 +5070,11 @@ impl Owner for Unbinding<'_> {
         left: super::super::super::measure::Left<'_>,
         ahead: super::super::super::measure::Ahead<'_>,
     ) -> Result<Recorded, String> {
-        let left_ms = left.remaining().as_millis();
-        (self.steps.borrow_mut()).push(format!("release_under with {left_ms} ms left"));
+        let (at, left_ms) = (
+            whole.map_or("by serial", Recorded::bdf),
+            left.remaining().as_millis(),
+        );
+        (self.steps.borrow_mut()).push(format!("release_under {at} with {left_ms} ms left"));
         self.kind.release_within(lock, serial, whole, left, ahead)
     }
 
@@ -5056,7 +5147,7 @@ fn unrecorded_start(
         told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
         let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
-        released_by(settled, &mut Vec::new())
+        released_by(settled, &mut Vec::new()).0
     };
     let release = |made: Option<&Recorded>| {
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
@@ -5167,8 +5258,9 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let (ended, told) = child.finish_observed(limit);
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
-            let handed =
-                |given: &str| format!("[\"handed {given}\", \"release {at} with 0 ms left\"]");
+            let handed = |given: &str| {
+                format!("[\"handed {given}\", \"release_under {at} with 0 ms left\"]")
+            };
             let restored = if kind == "local" {
                 "true Some(\"nvme\") Some(\"(null)\\n\")"
             } else {
@@ -5889,7 +5981,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     let run = body("\nfn run(");
     let command = run.find("command(&|name| std::env::var_os(name))").unwrap();
     assert!(run.find(hold).unwrap() < command, "{run}");
-    let measure = body("\nfn measure() {");
+    let measure = body("\nfn measured() -> ! {");
     let command = measure.find("measure_command(").unwrap();
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);
@@ -6271,7 +6363,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use super::super::super::owner_tests::shape;
     use super::super::super::sim::Sim;
     use crate::storage::device::identify_fixture::HDD_CD02;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     assert_eq!(HDD_CD02.vwc, 1, "the captured disk's write cache bit");
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());
@@ -6288,4 +6380,14 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     assert!(!rig.attached(), "the driver is stopped");
     let kept = (rig.media.borrow()[..prefix].iter()).all(|&byte| byte == 0xA5);
     assert!(kept, "no write reached the prefix");
+}
+
+#[test]
+fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
+    use super::super::super::subcommands::{Started, Subcommand, lane};
+    assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
+    assert_eq!(
+        lane(super::OWNER_CASE, Started::Binary),
+        ["kinds-owner".to_owned()]
+    );
 }

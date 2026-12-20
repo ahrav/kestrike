@@ -194,31 +194,6 @@ pub fn execution(observable: &[u8]) -> Execution {
 }
 
 /// The restart passes the host-local `record` it validated at its local-record step.
-///
-/// [`Restart::run`] requires its source to implement [`HoldSource`]:
-///
-/// ```compile_fail,E0277
-/// use kestrike::failover::record::LocalRecord;
-/// use kestrike::failover::restart::{Local, LocalSource};
-/// use kestrike::failover::single_reach::{Device, Restart};
-/// use kestrike::storage::store::{Client, Store, WatermarkLog};
-///
-/// struct Unheld;
-///
-/// impl LocalSource for Unheld {
-///     fn local(&self) -> Result<LocalRecord, Local> {
-///         Err(Local::Absent)
-///     }
-/// }
-///
-/// fn run<S: Store, L: WatermarkLog>(
-///     restart: &Restart<'_>,
-///     client: &mut Client<S, L>,
-///     device: &mut impl Device,
-/// ) {
-///     let _ = restart.run(client, &Unheld, device);
-/// }
-/// ```
 pub trait HoldSource: LocalSource {
     /// `held` returns `true` while an entry stands under the hold's name for `record`'s binding and key incarnation,
     /// whatever the entry's bytes, and `false` when that name is absent.
@@ -269,6 +244,35 @@ pub struct Restart<'a> {
 }
 
 impl Restart<'_> {
+    /// ```
+    /// use kestrike::failover::restart::LocalSource;
+    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
+    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
+    ///
+    /// fn run<S: Store, L: WatermarkLog>(
+    ///     restart: &Restart<'_>,
+    ///     client: &mut Client<S, L>,
+    ///     local: &(impl LocalSource + HoldSource),
+    ///     device: &mut impl Device,
+    /// ) {
+    ///     let _ = restart.run(client, local, device);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kestrike::failover::restart::LocalSource;
+    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
+    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
+    ///
+    /// fn run<S: Store, L: WatermarkLog>(
+    ///     restart: &Restart<'_>,
+    ///     client: &mut Client<S, L>,
+    ///     local: &impl LocalSource,
+    ///     device: &mut impl Device,
+    /// ) {
+    ///     let _ = restart.run(client, local, device);
+    /// }
+    /// ```
     pub fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -333,7 +337,9 @@ impl Restart<'_> {
 
 fn unconfirmed(record: &ShardRecord) -> bool {
     #[cfg(test)]
-    if tests::planted(tests::Plant::IgnoresHold) {
+    if tests::planted(tests::Plant::IgnoresHold)
+        || tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck)
+    {
         return false;
     }
     record.checkpoint.is_some()
@@ -341,7 +347,7 @@ fn unconfirmed(record: &ShardRecord) -> bool {
 
 fn committed_names(committed: &ShardRecord) -> bool {
     #[cfg(test)]
-    if tests::planted(tests::Plant::SkipsCommittedCheck) {
+    if tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck) {
         return false;
     }
     !names_nothing(committed)
@@ -633,6 +639,7 @@ impl Fresh {
             recorded: volume.recorded_pairs(),
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
+            layout: volume.layout,
         };
         Ok((Acquired::new(activated), confirmed))
     }

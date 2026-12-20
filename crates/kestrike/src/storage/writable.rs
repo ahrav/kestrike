@@ -4,13 +4,13 @@
 //! It returns `Superseded` when the decision was made for other lengths or under a record format other than this storage's. An object of several extents is claimed through a builder: its whole charge is promised and every extent placed before the shard hold. [`FillAttempt::promise_storage`] starts that claim as a [`PlacingFill`], whose [`place`](PlacingFill::place) calls each place the extents one call's budget funds and whose [`reserve_storage`](PlacingFill::reserve_storage) runs the shard hold once every extent is placed, so a caller bounds each call's work and the placement spans calls; `FillAttempt::reserve_storage` drives the same owner to completion within its one budget.
 //! Drained and geometry refusals precede the cutoff read, so `TornDown` and `Layout` are possible after close, as they are for the decision itself; the `MultipleExtents` refusal of a volume without a sequence arena follows it.
 //! The extent claim follows [`Storage::reserve`], or for an object of several extents [`Storage::promise`] and its placements, outside the shard hold and shares the caller's budget.
-//! Each placement of an object of several extents reads the volume's readiness word under the pool gate before it writes, as the claim and the promise do, so a placement after the volume's close or a withdrawal, which move that word, places nothing; a waiting placement's proven no-run `PayloadFull` precedes that read and claims nothing, so the placement refuses `Closed` at its first retry that reaches the gate.
-//! `Storage::close` stores the admission cutoff and leaves the readiness word, so a placement after it can still take units, those of a slot that service returned under the close included, and the shard hold's cutoff read refuses its writable owner `Closed`.
-//! The shard gate is then taken within the caller's tries; under it the cutoff is read once more, the readiness word too for a placement completed in an earlier call, and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
+//! Each placement of an object of several extents reads the volume's readiness word under the pool gate before it writes, as the claim and the promise do, so a placement after the volume's close or a withdrawal, which move that word, places nothing; a waiting placement's proven no-run `PayloadFull` precedes that read and claims nothing, so after either event the placement meets the word's refusal at its first retry that takes the gate: `Closed` while the readiness reads `Withheld` or `Closed`, and otherwise `Withdrawn` after a withdrawal of the serving authority.
+//! The shard gate is then taken within the caller's tries; under it the cutoff is read once more, in the hold's one read of it, and the readiness word too for a placement completed in an earlier call, and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
 //! Before the shard gate the key's fingerprint is routed again; a route to a shard other than the record's returns `Superseded`.
 //! After the record check, under the same hold, the `place_claim` module claims the key's index place, one pending pair and one additional key against `V + P_index <= N`, and two `Shared` lease credits, the publisher's and the terminal read right's, and the record's place word names the place; a refused claim takes none of them.
 //! The same hold marks the record's row upload-granted with the allocation and both lengths, so a follower may join the fill from then on.
 //! No gate is held while another is taken.
+//! `Storage::close` stores the admission cutoff and leaves the readiness word, the one admission state a placement reads, so a placement after it can still take units, those of a slot that service returned under the close included. The placed object gets its writable owner only from the shard hold's revalidation: at the hold's cutoff read it refuses `Closed`, ahead of the place claim and of every device write, and a refusal of it ahead of that read (`Superseded`, `TornDown`, `BudgetExhausted` or `Contended`) leaves the fill with no writable owner and no device write as well.
 //!
 //! A refusal after the extent was claimed disposes of the extent first: the unwritten extent cancels, which returns it at once when the pool gate is free and otherwise records the abandonment for service, and only afterwards does the record depart, so a disposal panic there keeps the record occupied exactly as it does for an abort.
 //! A newer attempt on the same key holds another record under another serial, so neither the disposal nor the departure can reach it.
@@ -840,12 +840,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
     ///
-    /// A buffer the volume refused earlier is submitted first. Copying stops at a segment whose buffer cannot be acquired or whose submit is refused, and at an extent boundary whose next locator waits for a busy pool gate; a staged submit stays for the next call, so a call with an empty input retries it. Fewer bytes than `input` holds are taken only at such a stop.
+    /// A buffer the volume refused earlier is submitted first. Copying stops at a segment whose buffer cannot be acquired or whose submit is refused, at an extent boundary whose next locator waits for a busy pool gate, and ahead of each further segment once the volume reads its device's loss; a staged submit stays for the next call, so a call with an empty input retries it. Fewer bytes than `input` holds are taken only at such a stop.
     /// A call that takes the last payload byte returns `Ok` with every byte it took even when a submit it made was refused: once [`received`](Self::received) covers the payload, [`progress`](Self::progress) with `submitted_units` below `len_units` means a segment is still staged, and `receive(volume, &[], budget)` retries it, the header's segment last.
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -972,6 +972,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         let mut taken = 0;
         while taken < input.len() {
+            if volume.is_lost() {
+                if taken == 0 {
+                    return Err(ReceiveError::Lost);
+                }
+                break;
+            }
             // An extent whose payload arrived and whose header segment was accepted passes the stream to the next.
             if self.received == self.extent.offset + self.extent.layout.payload_len()
                 && let Err(refusal) = self.advance(volume)

@@ -2,10 +2,10 @@
 //! They compare model copy digests only when both the blob id and the SHA-256 of `quint/endbind.qnt` match
 //! the recording.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{array, object, text};
@@ -88,8 +88,18 @@ fn held(expected: &[Value]) -> Vec<CaseFields> {
         .filter(|f| f.name != "endbind-replay")
         .collect()
 }
-fn declared(actual: &[Case]) -> Vec<CaseFields> {
-    actual.iter().map(|c| c.fields().clone()).collect()
+fn follows(actual: &[Case], frozen: &[CaseFields]) -> Result<(), String> {
+    if actual.len() != frozen.len() {
+        return Err(format!(
+            "{} cases for {} frozen rows",
+            actual.len(),
+            frozen.len()
+        ));
+    }
+    for (declared, frozen) in actual.iter().map(Case::fields).zip(frozen) {
+        recorded_tests::departs(declared, frozen)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -99,19 +109,27 @@ fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
     assert_eq!(actual.len(), 60);
-    assert_eq!(declared(&actual), held(&expected));
+    follows(&actual, &held(&expected)).unwrap();
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
-    assert_ne!(declared(&with_replay), held(&expected));
+    assert_eq!(
+        follows(&with_replay, &held(&expected)),
+        Err("61 cases for 60 frozen rows".into())
+    );
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
         panic!("a case row")
     };
     row.insert("extra", Value::String("changed".into()));
-    assert_ne!(declared(&actual), held(&changed));
+    let named = format!(
+        "{}: the declaration differs from its frozen row",
+        text(get(&expected[20], "name"))
+    );
+    let refused = follows(&actual, &held(&changed)).unwrap_err();
+    assert!(refused.starts_with(&named), "{refused}");
 }
 
-fn compare(model: &[u8], mut notices: impl Write) {
+fn compare(model: &[u8], say: &dyn Fn(&str)) {
     let dir = Scratch::new("endbind-rows");
     let ids: BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
         .unwrap()
@@ -147,7 +165,7 @@ fn compare(model: &[u8], mut notices: impl Write) {
         } else {
             digests(&actual[1..], &expected[1..]);
             assert_eq!(actual[0].0, pair(&expected[0]).0);
-            writeln!(notices, "{name}: skipped endbind.qnt digest").unwrap();
+            say(&format!("{name}: skipped endbind.qnt digest"));
         }
     }
 }
@@ -155,23 +173,17 @@ fn compare(model: &[u8], mut notices: impl Write) {
 #[test]
 fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_model_alone() {
     let model = fs::read(source().join(MODEL)).unwrap();
-    compare(&model, std::io::stderr());
+    compare(&model, &recorded_tests::noticed);
     let mut changed = model;
     changed.push(b'\n');
-    let mut notices = Vec::new();
-    compare(&changed, &mut notices);
+    let notices = RefCell::new(Vec::new());
+    compare(&changed, &|line| notices.borrow_mut().push(line.to_owned()));
     let expected: Vec<_> = cases()
         .unwrap()
         .iter()
         .map(|c| format!("{}: skipped endbind.qnt digest", c.fields().name))
         .collect();
-    assert_eq!(
-        String::from_utf8(notices)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(notices.into_inner(), expected);
     let well_formed = Value::Array(vec![
         Value::String("case.qnt".into()),
         Value::String("0".repeat(64).as_str().into()),

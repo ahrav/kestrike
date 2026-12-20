@@ -245,8 +245,8 @@ fn an_asan_envelope_off_its_rules_leaves_the_receipt_unqualified() {
 fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs() {
     let top = top("lineage");
     let installs = top.0.join(INSTALLS);
-    // A lone carriage return ends a line, so `Archive: ` opens one.
-    let recorded = "Target: t\rArchive: a.tar\n";
+    // A lone carriage return ends a line, so `Source: ` opens one.
+    let recorded = "Target: t\rSource: SPDK a DPDK b\nPatches: p\n";
     fs::write(installs.join("built"), recorded).unwrap();
     let digest = python::hexdigest(recorded.as_bytes());
     fs::write(top.0.join("outside"), "Target: t\n").unwrap();
@@ -268,6 +268,67 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     );
     let whole = format!(r#""{}""#, installs.join("built").display());
     assert_eq!(gaps(&top.0, &whole, &format!(r#""{digest}""#)), none);
+    for measurement in ["Build inputs", "Compilers", "Configure", "Archive"] {
+        let recorded = format!("Target: t\nSource: SPDK a DPDK b\n{measurement}: m\n");
+        fs::write(installs.join("measured"), &recorded).unwrap();
+        let gap = format!(
+            "the committed {INSTALLS}/measured holds a line that starts with {measurement}, which \
+             measures one build; a record's lineage holds Source and Patches alone"
+        );
+        let digest = python::hexdigest(recorded.as_bytes());
+        for lineage in [r#""unrecorded""#.to_owned(), format!(r#""{digest}""#)] {
+            assert_eq!(
+                gaps(&top.0, &quoted("measured"), &lineage),
+                std::slice::from_ref(&gap),
+                "{measurement} {lineage}"
+            );
+        }
+    }
+    for (lines, held) in [
+        ("Patches: p\n", "0 lines that start with Source"),
+        ("Source: SPDK a DPDK b\n", "0 lines that start with Patches"),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\nPatches: p\n",
+            "2 lines that start with Patches",
+        ),
+        (
+            "Source: SPDK a DPDK b\rSource: SPDK a DPDK b\nPatches: p\n",
+            "2 lines that start with Source",
+        ),
+        (
+            "Source: \nPatches: p\n",
+            "a Source line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: unrecorded\n",
+            "a Patches line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: stale\n",
+            "a Patches line that names no value",
+        ),
+    ] {
+        let partial = format!("Target: t\n{lines}");
+        fs::write(installs.join("partial"), &partial).unwrap();
+        let gap = format!(
+            "the committed {INSTALLS}/partial holds {held}; a record's lineage holds Source and \
+             Patches once each"
+        );
+        let identity = format!(r#""{}""#, python::hexdigest(partial.as_bytes()));
+        for lineage in [r#""unrecorded""#.to_owned(), identity] {
+            assert_eq!(
+                gaps(&top.0, &quoted("partial"), &lineage),
+                std::slice::from_ref(&gap),
+                "{lines:?} {lineage}"
+            );
+        }
+    }
+    fs::write(
+        installs.join("noted"),
+        "Target: t\nNote: Source: SPDK a DPDK b\n",
+    )
+    .unwrap();
+    assert_eq!(gaps(&top.0, &quoted("noted"), r#""unrecorded""#), none);
     assert_eq!(
         gaps(&top.0, &quoted("built"), r#""unrecorded""#),
         [format!(
@@ -355,6 +416,47 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     assert_eq!(
         gaps(&moved.0, &quoted("native"), r#""unrecorded""#),
         stray(&quoted("native"))
+    );
+}
+
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+/// The `Sourcf: ` padding holds record size constant while the `Source: ` count varies.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let top = top("lineage-repeated");
+    let installs = top.0.join(INSTALLS);
+    let twice = format!(
+        "Target: t\n{}{}",
+        "Source: x\n".repeat(2),
+        "Sourcf: x\n".repeat(LINES - 2)
+    );
+    fs::write(installs.join("twice"), twice).unwrap();
+    let repeated = format!("Target: t\n{}", "Source: x\n".repeat(LINES));
+    fs::write(installs.join("often"), repeated).unwrap();
+    let asked = |name: &str, lines: usize| {
+        let envelope =
+            format!(r#"{{"install": "{INSTALLS}/{name}", "native": {{"lineage": "unrecorded"}}}}"#);
+        let Value::Object(envelope) = parsed(&envelope) else {
+            panic!("the envelope is an object");
+        };
+        let (gaps, bytes) = crate::heap::asked(|| lineage_gaps(&envelope, &top.0));
+        let gaps: Vec<String> = gaps
+            .expect("the record is read")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let gap = format!(
+            "the committed {INSTALLS}/{name} holds {lines} lines that start with Source; a record's \
+             lineage holds Source and Patches once each"
+        );
+        assert_eq!(gaps, [gap]);
+        bytes
+    };
+    let (twice, often) = (asked("twice", 2), asked("often", LINES));
+    assert!(
+        often < twice + LINES,
+        "the count of {LINES} lines requested {often} bytes and the count of two {twice}"
     );
 }
 
@@ -603,8 +705,8 @@ fn a_failed_status_read_of_a_record_that_opens_is_the_fault_of_that_read() {
 #[test]
 fn a_relative_top_is_resolved_from_the_one_read_of_the_working_directory() {
     let scratch = Scratch::new("lineage-one-read");
-    let archived = "Target: b\nArchive: b.tar\n";
-    for (side, bytes) in [("first", "Target: a\n"), ("second", archived)] {
+    let lineage = "Target: b\nSource: s\nPatches: p\n";
+    for (side, bytes) in [("first", "Target: a\n"), ("second", lineage)] {
         let installs = scratch.0.join(side).join("repo").join(INSTALLS);
         fs::create_dir_all(&installs).unwrap();
         fs::write(installs.join("built"), bytes).unwrap();
@@ -619,7 +721,7 @@ fn a_relative_top_is_resolved_from_the_one_read_of_the_working_directory() {
     }
     let direct = Path::new(INSTALLS).join("built");
     let behind = scratch.0.join("second/repo").join(&direct);
-    let digest = python::hexdigest(archived.as_bytes());
+    let digest = python::hexdigest(lineage.as_bytes());
     let found = in_directory(&scratch.0.join("first"), || {
         let calls = Calls {
             here: second,

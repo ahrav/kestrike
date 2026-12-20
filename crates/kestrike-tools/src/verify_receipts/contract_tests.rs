@@ -77,7 +77,7 @@ fn write(top: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
+pub(super) fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
     match result {
         Ok(_) => panic!("the call returns a crash"),
         Err(crash) => crash.to_string(),
@@ -88,7 +88,7 @@ fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
 /// the space-joined arguments after `-C <top>` to `log` and executes the first `case` arm in
 /// `answers` that matches that text. If execution reaches `esac`, the stand-in restores `PATH`
 /// from [`environ`] and delegates to `git`.
-fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+pub(super) fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     let mut environ = environ();
     let path = get(&environ, "PATH").cloned().unwrap_or_default();
     script(
@@ -106,7 +106,7 @@ fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     environ
 }
 
-fn blob_id(top: &Path, commit: &str, name: &str) -> String {
+pub(super) fn blob_id(top: &Path, commit: &str, name: &str) -> String {
     let id = git(top, &["rev-parse", &format!("{commit}:{name}")]).stdout;
     String::from_utf8(id).unwrap().trim().to_owned()
 }
@@ -687,8 +687,15 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read by its stored objects, whatever the caller's replacement references say: a
+/// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
+/// base's catalog and register are read as the repository stores them, and the history that
+/// `HEAD` shares with a base is the stored one, whatever the caller's environment holds under
+/// the variable that turns replacement off. Read through the entry, the base would hold the
+/// stand-in's invariant and row, and a commit behind the base would share no history with
+/// `HEAD`.
 #[test]
-fn the_base_is_read_with_the_caller_s_replace_refs() {
+fn the_base_is_read_as_the_repository_stores_it_whatever_replace_ref_it_holds() {
     let scratch = repository(
         "contract-replace",
         &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
@@ -704,27 +711,26 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     let stand_in = commit(top, "stand-in");
     git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
-    let assert_base = |environ: &Environ, invariant: &str, rows: &[&str]| {
-        let read = base_contract(top, OsStr::new(&base), environ).unwrap();
-        assert_eq!(read.commit, Text::from(base.as_str()));
+    let replaced = git(top, &["show", "--no-patch", "--format=%s", &base]).stdout;
+    let read_through = replaced.trim_ascii() == b"stand-in";
+    assert!(read_through, "the repository reads the entry");
+    for value in [None, Some("1"), Some("0")] {
+        let mut environ = environ();
+        if let Some(value) = value {
+            set(&mut environ, "GIT_NO_REPLACE_OBJECTS", value.into());
+        }
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{value:?}");
         assert_eq!(
             read.invariants.get(&Text::from("a")),
-            Some(&Value::String(invariant.into()))
+            Some(&Value::String("one".into())),
+            "{value:?}"
         );
-        let rows: HashSet<Text> = rows.iter().map(|row| Text::from(*row)).collect();
-        assert_eq!(read.rows, rows);
-    };
-    let mut unreplaced = environ();
-    set(&mut unreplaced, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    assert_base(&environ(), "replacement", &["row"]);
-    assert_base(&unreplaced, "one", &[]);
-    // The stand-in is a root commit, so with replace refs the ancestry of `HEAD` ends at `base`.
-    assert_eq!(
-        crash(base_contract(top, OsStr::new(&root), &environ())),
-        format!("Crash: --base '{root}' shares no history with HEAD")
-    );
-    let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
-    assert_eq!(read.commit, Text::from(root.as_str()));
+        assert_eq!(read.rows, HashSet::new(), "{value:?}");
+        // Through the entry the ancestry of `HEAD` would end at the stand-in, a root commit.
+        let read = base_contract(top, OsStr::new(&root), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(root.as_str()), "{value:?}");
+    }
 }
 
 /// `base_contract` rejects symlinks at `INVENTORY` or `CATALOG` even when their target text is

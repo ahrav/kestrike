@@ -18,6 +18,13 @@ use std::process::{Command, Output};
 )]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -405,7 +412,7 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
 
-fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+fn acceptance_command(selector: &str, mappings: Option<&Path>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     command
         .env_clear()
@@ -413,7 +420,99 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
     if let Some(mappings) = mappings {
         command.env("KESTRIKE_MAPPINGS", mappings);
     }
-    command.output().unwrap()
+    command
+}
+
+fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+    acceptance_command(selector, mappings).output().unwrap()
+}
+
+/// Between the fork and the exec, the child sets `SIGXFSZ` to its default action, unblocks it and lowers its soft
+/// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
+/// writes there raises the signal. `capped` returns the child's status and the file's length.
+fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
+    use std::os::unix::process::CommandExt;
+    fn cap() -> std::io::Result<()> {
+        let done = |done: bool| {
+            if done {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        // SAFETY: `SIG_DFL` installs no handler. `signal` is a zeroed set that `sigemptyset` and `sigaddset`
+        // fill before `sigprocmask` reads it, and a null old mask is valid. `limit` is writable storage for one
+        // `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0)?;
+            limit.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0)?;
+            done(libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0)?;
+            limit.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_CORE, &limit) == 0)
+        }
+    }
+    let path = dir.join(name);
+    let errors = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    // SAFETY: `cap` runs in the forked child ahead of the exec. It makes system calls on its own stack, takes no
+    // lock and allocates nothing.
+    unsafe { command.pre_exec(cap) };
+    let output = command.stderr(errors).output().unwrap();
+    (output.status, fs::metadata(&path).unwrap().len())
+}
+
+#[test]
+fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_exit_status() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("capped-standard-error");
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "echo line >&2"]).env_clear();
+    let (premise, taken) = capped(&mut shell, &dir, "premise");
+    assert_eq!(
+        (premise.signal(), taken),
+        (Some(libc::SIGXFSZ), 0),
+        "the premise: under the cap, a write to a regular file ends a process that keeps the default action: {premise}"
+    );
+    let absent = dir.join("absent/mappings");
+    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    usage.env_clear();
+    let rows = [
+        ("acceptance-selector", acceptance_command("2", None)),
+        ("acceptance-usage", acceptance_command("1", None)),
+        ("acceptance-error", acceptance_command("1", Some(&absent))),
+        ("soak-usage", usage),
+        (
+            "soak-mappings",
+            soak_command(Path::new("notes"), Path::new("receipt"), "1"),
+        ),
+        (
+            "soak-error",
+            soak_command(&absent, &dir.join("receipt"), "1"),
+        ),
+    ];
+    for (row, mut command) in rows {
+        command.current_dir("/");
+        let written = command.output().unwrap();
+        let line = String::from_utf8_lossy(&written.stderr);
+        assert_eq!(written.status.code(), Some(2), "{row}: {line}");
+        assert!(
+            line.starts_with("kestrike-soak: ") && line.ends_with('\n'),
+            "{row}: the run reaches its line: {line:?}"
+        );
+        let (status, taken) = capped(&mut command, &dir, row);
+        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert_eq!(taken, 0, "{row}: the capped file took no byte");
+    }
 }
 
 #[test]
@@ -422,14 +521,159 @@ fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writ
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
-        .env_clear()
-        .env("KESTRIKE_DEVICE_ACCEPTANCE", "2")
-        .stderr(full)
-        .output()
-        .unwrap();
+    let output = acceptance_command("2", None).stderr(full).output().unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+const FILL: u8 = b'.';
+
+/// `stalled` returns a pipe filled to its capacity with [`FILL`], so a write to the pipe waits until its read end
+/// is read.
+fn stalled() -> (std::io::PipeReader, std::io::PipeWriter) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
+    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
+    writer.write_all(&vec![FILL; capacity]).unwrap();
+    let mut full = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `full` is one initialized `pollfd`, which `poll` reads and writes.
+    let ready = unsafe { libc::poll(&raw mut full, 1, 0) };
+    assert_eq!(ready, 0, "the premise: the pipe is at its capacity");
+    (reader, writer)
+}
+
+/// Both commands exercise the usage-line exit path.
+fn usage_rows() -> [(&'static str, Command); 2] {
+    let mut soak = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    soak.env_clear();
+    [
+        ("acceptance", acceptance_command("2", None)),
+        ("soak", soak),
+    ]
+}
+
+#[test]
+fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_line_s_bound() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let bound = kestrike::soak::SMOKE.patience;
+    let margin = Duration::from_secs(5);
+    let mut held: Vec<_> = usage_rows()
+        .into_iter()
+        .map(|(row, mut command)| {
+            let (reader, writer) = stalled();
+            let started = Instant::now();
+            let child = command
+                .current_dir("/")
+                .stdout(std::process::Stdio::null())
+                .stderr(writer)
+                .spawn()
+                .unwrap();
+            (row, reader, child, started)
+        })
+        .collect();
+    let mut ended = vec![None; held.len()];
+    let mut running = vec![Duration::ZERO; held.len()];
+    while ended.iter().any(Option::is_none) {
+        std::thread::sleep(Duration::from_millis(50));
+        let mut overdue = false;
+        for (index, (_, _, child, started)) in held.iter_mut().enumerate() {
+            if ended[index].is_none() {
+                ended[index] = child.try_wait().unwrap();
+                if ended[index].is_none() {
+                    running[index] = started.elapsed();
+                    overdue |= running[index] > bound + Duration::from_secs(15);
+                }
+            }
+        }
+        if overdue {
+            let mut inside = Vec::new();
+            for (index, (row, _, child, _)) in held.iter_mut().enumerate() {
+                if ended[index].is_none() {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    inside.push(format!("{row} {:?} behind its start", running[index]));
+                }
+            }
+            panic!("still inside its final line: {inside:?}");
+        }
+    }
+    for (index, (row, mut reader, _, _)) in held.into_iter().enumerate() {
+        let status = ended[index].expect("each run ended");
+        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert!(
+            running[index] + margin >= bound,
+            "{row}: the premise: the run was last seen inside its line {:?} behind its start",
+            running[index]
+        );
+        let mut left = Vec::new();
+        reader.read_to_end(&mut left).unwrap();
+        assert!(
+            left.iter().all(|&byte| byte == FILL),
+            "{row}: the pipe holds its fill alone: {:?}",
+            String::from_utf8_lossy(&left).trim_start_matches(char::from(FILL))
+        );
+    }
+}
+
+fn ignores_sigxfsz(status: &str) -> bool {
+    let status = fs::read_to_string(status).unwrap_or_default();
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .is_some_and(|set| {
+            u64::from_str_radix(set.trim(), 16).unwrap() & (1 << (libc::SIGXFSZ - 1)) != 0
+        })
+}
+
+#[test]
+fn each_run_ignores_sigxfsz_ahead_of_its_final_line() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    fn default_sigxfsz() -> std::io::Result<()> {
+        // SAFETY: `SIG_DFL` selects the operating system's default action for `SIGXFSZ`.
+        if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) } == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    for (row, mut command) in usage_rows() {
+        let (reader, writer) = stalled();
+        // SAFETY: `default_sigxfsz` runs in the forked child ahead of the exec and makes one `signal` call on its
+        // own stack.
+        unsafe { command.pre_exec(default_sigxfsz) };
+        let mut child = command
+            .current_dir("/")
+            .stdout(std::process::Stdio::null())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let status = format!("/proc/{}/status", child.id());
+        let looking = Instant::now();
+        while !ignores_sigxfsz(&status) && looking.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ignored = ignores_sigxfsz(&status);
+        let running = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(reader);
+        assert!(
+            running,
+            "{row}: the premise: the run waits inside its final line"
+        );
+        assert!(
+            ignored,
+            "{row}: the run ignores SIGXFSZ inside its final line"
+        );
+    }
 }
 
 #[test]
@@ -515,68 +759,6 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
         .collect();
     names.sort();
     names
-}
-
-/// A write that would grow a regular file triggers `SIGXFSZ`, whose default action terminates the child.
-fn limited(command: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: Between `fork` and `exec`, the closure calls `signal` and, on success, `setrlimit`, which change the
-    // child's disposition of `SIGXFSZ` and its file size limit.
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    }
-}
-
-#[test]
-fn the_acceptance_mode_exits_2_where_a_write_of_its_error_line_meets_the_file_size_limit() {
-    use std::os::unix::process::ExitStatusExt;
-    let dir = scratch("acceptance-file-limit");
-    let said = |name: &str| fs::File::create(dir.join(name)).unwrap();
-    let mut shell = Command::new("/bin/sh");
-    shell
-        .args(["-c", "echo line >&2"])
-        .env_clear()
-        .stderr(said("shell"));
-    let premise = limited(&mut shell).output().unwrap();
-    assert_eq!(
-        premise.status.signal(),
-        Some(libc::SIGXFSZ),
-        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
-    );
-    let absent = dir.join("absent/mappings");
-    for (case, selector, mappings) in [
-        ("selector", "2", None),
-        ("usage", "1", None),
-        ("owner-lock", "1", Some(&absent)),
-    ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-        command
-            .env_clear()
-            .env("KESTRIKE_DEVICE_ACCEPTANCE", selector)
-            .stderr(said(case));
-        if let Some(mappings) = mappings {
-            command.env("KESTRIKE_MAPPINGS", mappings);
-        }
-        let output = limited(&mut command).output().unwrap();
-        assert_eq!(output.status.code(), Some(2), "{case}: {output:?}");
-        assert!(output.stdout.is_empty(), "{case}: {output:?}");
-        assert_eq!(
-            fs::read(dir.join(case)).unwrap(),
-            b"",
-            "{case}: the limit refused the error line"
-        );
-    }
 }
 
 #[test]
@@ -670,14 +852,7 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
         fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
         let mut command = match mode {
             "soak" => soak_command(Path::new("mappings"), &dir.join("receipt"), "1"),
-            _ => {
-                let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-                command
-                    .env_clear()
-                    .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
-                    .env("KESTRIKE_MAPPINGS", "mappings");
-                command
-            }
+            _ => acceptance_command("1", Some(Path::new("mappings"))),
         };
         let output = command.current_dir(&*dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -826,7 +1001,10 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// Cargo builds the crate's three binaries without `cfg(test)`, so none
+    /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
+    const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+
+    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
     /// compiles the chaos points' catalog, decisions or armed state, or the
     /// simulated worlds whose scenario lookup every control run passes, and
     /// none holds the bytes of the catalog's mark or the worlds' control mark.
@@ -846,6 +1024,7 @@ mod chaos {
         );
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
+            env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];
@@ -855,8 +1034,21 @@ mod chaos {
             .collect();
         let sources =
             bin_sources(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin"))).unwrap();
+        let measure = sources
+            .iter()
+            .filter(|name| *name == "kestrike-measure")
+            .count();
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|name| name != "kestrike-measure")
+            .collect();
         let manifest =
             fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        assert!(
+            measure == 1 && manifest.matches(MEASURE_TABLE).count() == 1,
+            "the manifest declares the measure binary's source once, in its one table"
+        );
+        let manifest = manifest.replacen(MEASURE_TABLE, "", 1);
         assert!(
             !declares_bin(&manifest)
                 && !Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).exists(),

@@ -1,4 +1,31 @@
 #!/usr/bin/env bash
+# A startup file that BASH_ENV names runs ahead of this script and can define functions and aliases
+# that shadow the builtins the lane's cleanup runs. A child Bash can inherit exported functions.
+# Assigning POSIXLY_CORRECT turns on posix mode, where the special builtins `unset`, `exit` and `set` run
+# ahead of functions with the same names. A leading backslash suppresses alias expansion of a word.
+# The lane clears the shadowing functions and every alias there, so each later call of those names runs
+# the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
+# the script keeps its effects.
+[[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
+\unset -f unset exit set shopt unalias printf && \unalias -a || {
+  \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
+  \exit 2
+}
+# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
+# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
+# `unset -n` clears a name reference itself and `unset -v` the variable. The lane exits with status 2
+# if either `unset` fails, as it does for a readonly name, or either name keeps a name reference or a
+# value, including the empty string.
+unset -n BASH_ENV ENV && unset -v BASH_ENV ENV &&
+  [[ ! -R BASH_ENV && ! -R ENV && -z ${BASH_ENV+set}${ENV+set} ]] || {
+  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2 || :
+  exit 2
+}
+unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &&
+  [[ ! -R KESTRIKE_MEASURE_INSTALL_RUN && -z ${KESTRIKE_MEASURE_INSTALL_RUN+set} ]] || {
+  printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2 || :
+  exit 2
+}
 # The lane disables POSIX mode because Bash can lose the timeout on `read -t` in POSIX mode.
 set +o posix
 if shopt -qo posix; then
@@ -19,13 +46,6 @@ unset GLOBIGNORE || {
   exit 2
 }
 set -Eeuo pipefail
-# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
-# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
-# If `BASH_ENV` or `ENV` is readonly, `unset` fails and the lane exits with status 2.
-unset BASH_ENV ENV || {
-  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
-  exit 2
-}
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative
@@ -138,6 +158,11 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+  lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -449,6 +474,8 @@ native_pc() {
 
 pins() {
   local header spdk dpdk
+  [[ :$SPDK_PKG_CONFIG_PATH: != *:[!/]* ]] \
+    || fail "SPDK_PKG_CONFIG_PATH is \`$SPDK_PKG_CONFIG_PATH\`; each of its entries must be an absolute path"
   target_dir
   # SPDK installs its headers under the bundled DPDK's prefix, and only
   # libdpdk's metadata names the include directory.
@@ -542,7 +569,7 @@ step() {
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
-  local configure_sha configure_keys measured lineage installs targets=() forms i
+  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -563,7 +590,7 @@ native_identity() {
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
   for record in "${installs[@]}"; do
-    targets+=("$(grep -m1 '^Target: ' "$record" || true)")
+    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
   done
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
@@ -572,6 +599,8 @@ native_identity() {
     [ "${forms[i + 1]:-}" != "${forms[0]}" ] || records+=("${installs[i]}")
   done
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
+  nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
+  [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
   output=$(sed -n 's/^Output: //p' "${records[0]}")
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
@@ -580,15 +609,25 @@ native_identity() {
   compilers=$(sed -n 's/^Compilers: //p' <<<"$measured")
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
-  # A record carrying the controlled build's lineage must name the pinned commits and what this install
-  # measures; the record's digest is the identity receipts and envelopes bind.
-  lineage=$(grep -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "${records[0]}" | LC_ALL=C sort || true)
+  linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
+  grep -qaE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
+  case $status in
+    0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=$(grep -aoE $'(^|\r)(Source|Patches): [^\r]*' "${records[0]}") || found=$?
+  case $found in
+    0|1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=${lineage//$'\r'/}
   if [ -n "$lineage" ]; then
-    ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
-      || fail "${records[0]} records no digest of its build inputs"
-    printf '%s\n' "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" "$measured" | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
+    lineage=$(LC_ALL=C sort <<<"$lineage")
+    { echo "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"; sed -n '/^Patches: /p' <<<"$measured"; } \
+      | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
     [ "$lineage" = "$(cat "$EVIDENCE/native-lineage.txt")" ] \
-      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source, patch set, compiler, configuration or archive needs a new controlled build record"
+      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source or patch set needs a new controlled build record"
     NATIVE_LINEAGE=$(sha256sum < "${records[0]}" | cut -c1-64)
   else
     NATIVE_LINEAGE=unrecorded
@@ -597,6 +636,8 @@ native_identity() {
   NATIVE_RECORD=${records[0]} NATIVE_OUTPUT=crates/spdk-sys/src/generated/outputs/$output
   NATIVE_SANITIZER=$sanitizer NATIVE_COMPILERS=$compilers NATIVE_LIBDIR=$libdir
   NATIVE_CONFIGURE=$configure_sha NATIVE_ARCHIVES=$archives
+  # crates/spdk-sys/build.rs reruns on a change of this value.
+  export SPDK_SYS_ARCHIVES=$linked
   PINS+=("- install record ${records[0]} lineage $NATIVE_LINEAGE")
   {
     echo "- selected install $includedir; record ${records[0]} with generated crates/spdk-sys/src/generated/outputs/$output for \`$line\`"
@@ -849,18 +890,28 @@ compiler_bound() {
 }
 
 # Writes `cargo tree`'s packages of a selection of `test --workspace`, each with the features the selection
-# gives it, to `<name>-features.txt` in the evidence: the whole selection under the name `workspace`, and under
+# gives it, to `<name>-features.txt` and `<name>-target-features.txt` in the evidence: the whole selection under
+# the name `workspace`, and under
 # a build step's name the selection less the members that step excludes. Cargo gives a package the features
 # that the members of a selection enable. Where an excluded member alone enables a feature of a package that a
 # step's target reaches, the step builds that target under one hash and the suite needs it under another, so
 # a later step compiles the target again beside its own compilers, two of the lane's largest in one build
 # runner's memory. For a build step, `same_features` fails the lane ahead of every compile where a line of the
-# step's listing is absent from `workspace-features.txt`, with each such package and its features, and where
+# step's listing is absent from the `workspace` listing of the same edges, with each such package and its
+# features, and where
 # the step's listing names no package. A package's line holds its name, `v` and its version, each note in
 # parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
 # and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
 # empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
-# the lock on the package cache.
+# the lock on the package cache. The `PACKAGE` pattern in `crates/kestrike-tools/src/tools/lane_read/listed.rs`
+# defines which lines count as packages.
+# A line identifies a package by its name, version and notes, so a step's line passes if any copy of that package in
+# the `workspace` listing of the same edges has the line's features.
+# `<name>-features.txt` lists package features across all dependency edges;
+# `<name>-target-features.txt` lists them across normal and dev edges, with build and procedural-macro
+# dependencies left out (`-e no-build,no-proc-macro`). Each of the six listings, two for each of the three
+# selections, has a deadline of 5 s.
+# The tool `lane-read other-features` makes the comparison and prints each step line the `workspace` listing lacks.
 same_features() {
   local name=$1 kind differ
   local -a edges
@@ -879,7 +930,8 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0
+  local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
+  local lab_case
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -890,24 +942,19 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
-  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
-  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
-  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
-  # The step's line in the lane's output matches `step`'s timing format.
+  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   began=$SECONDS
-  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
-  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
+  step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
@@ -946,14 +993,19 @@ workspace() {
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
   # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
   # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. On such a host
+  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
+  # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
+  # at most a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
-  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 134 minutes holds twice the suite's
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
+  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -978,7 +1030,7 @@ workspace() {
     "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
@@ -1008,7 +1060,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 140m --cfg ordinary
+  judge 134m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1027,6 +1079,122 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
+  # constructors of the host gate and the standby gate compile. Each command of the step and of the lane case
+  # behind it that builds takes the cfg from the step's one flags variable, in its own RUSTFLAGS with
+  # CARGO_ENCODED_RUSTFLAGS unset or, for one refused build of the lane case, in its own CARGO_ENCODED_RUSTFLAGS;
+  # each names the one package with `-p` and builds into a target
+  # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
+  # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
+  # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
+  # lane, and no artifact a later
+  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and a command
+  # that compiles the kernel crate then fails at that crate's lab guard unless the environment carries the guard's
+  # marker as well. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
+  # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
+  # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
+  # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
+  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
+  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
+  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # target and build directory in the lane's output.
+  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
+  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
+  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # is stated to hold is rebalanced inside the lane's sum.
+  # The step's commands also carry the lab guard's marker, the one variable `lab_marker` assigns, in their `env`
+  # prefix. The kernel crate's lab guard fails a build that received the lab cfg unless the build's environment
+  # names the cfg's setter in that variable, and this step is the tree's one setter of both. The marker stands in
+  # no flags variable, so a command that only inherits the step's flags carries none. The line ahead of the step
+  # states the marker beside the flags. Each command's Cargo runs with CARGO_TERM_COLOR=never and
+  # CARGO_TERM_PROGRESS_WHEN=never, so the tool `lane-probe` reads an error line as the compiler states it, at a
+  # line's start, whatever the lane's own environment says of color and of progress.
+  # The lane case of the guard stands behind the step's two commands, in the step's directory. `lab-owner` builds
+  # the owner binary under the step's environment, as a setter's lab build makes it: without the package's
+  # dev-dependencies, which give `lab-test`'s build other features of units the kernel library depends on, so
+  # `lab-owner` compiles that library again. It and the four commands behind it each run through `step` under
+  # `noclobber`, behind a removal of the log's name, so the open of a log follows no link left at that name and
+  # truncates no file there; the step's two commands keep the open that every step of the lane has.
+  # Each of the four commands behind `lab-owner` is the command of the tool `lane-probe`, which its step starts
+  # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
+  # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
+  # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
+  # the line the lane gives, whole and by its bytes. The tool reads that line from the command's pipe, so its
+  # verdict rests on no file of the evidence. A probe that fails is a step that fails, with the tool's line last
+  # in the step's log, and a probe that its deadline stopped leaves 124 in exit.txt, as every stopped step does.
+  # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
+  # and the lab line, which names the cfg, as the first line of the program's standard error: the prefix is empty,
+  # which takes the first line. Cargo starts it: `run --quiet` under the step's environment finds the build
+  # `lab-owner` made, links the binary at
+  # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
+  # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
+  # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this checkout's build,
+  # wherever a target triple of the lane's environment puts it, and no file that an earlier run or a lane of
+  # another checkout left at a name the lane assembles. Lanes of other checkouts build into the same directory: a
+  # build that puts its binary at that name between Cargo's link of this one and Cargo's start of the program is
+  # the window that remains.
+  # Three builds of the owner binary's package follow, each of which the guard must refuse: with the marker unset
+  # and the step's flags in RUSTFLAGS, with the marker unset and the same flags in CARGO_ENCODED_RUSTFLAGS, whose
+  # separator is the unit separator, and with the marker set to the empty string. The lane requires of each
+  # Cargo's status for a build that failed, 101, and the build's own error line as the first error it states: the
+  # line `env!` gives for an unset marker, and for the empty one the line of the assertion, which the compiler
+  # states under E0080. The prefix is `error`, so the first line that states an error is compared: the compiler
+  # also quotes the guard's source, which holds the message, under any error it reports at the item, and no
+  # quoted line opens with `error`. A build that passed shows no refusal: it compiled the lab items, with no
+  # setter named in
+  # the command's environment, whatever a Cargo configuration of the host gave the compiler in the marker's
+  # place. A build whose first
+  # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
+  # to build again, in this run and for the `lab-owner` of the next run in the directory.
+  # The lane expects the lab line and the guard's message as the sources hold them. It takes the cfg's name from
+  # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
+  # since the source rule and a case of the tools crate admit this script one occurrence of each name; that case
+  # holds the two texts to the owner binary's lab line and to the message in the gate's file.
+  # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
+  # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
+  # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
+  # three times it, as a build step's does, and each of the other four is one minute, the least whole minute that
+  # holds twice its command's run. Those four were read with each command started under its deadline alone; the
+  # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
+  # These figures are an aarch64 host's as the step's are, and the `took` lines of
+  # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
+  lab_flags="--cfg kestrike_lab -D warnings"
+  [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
+  lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
+  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
+    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
+  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
+  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  for lab_case in "${LAB_CASES[@]}"; do
+    grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
+      || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
+  rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
+  set -o noclobber
+  step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  set +o noclobber
+  lab_cfg=${lab_flags#--cfg }
+  lab_cfg=${lab_cfg%% *}
+  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
+  lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
+  lab_encoded=${lab_flags// /$'\037'}
+  set -o noclobber
+  rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
+  step lab-line deadline 1m bash scripts/tool.sh lane-probe 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
+  step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
+  step lab-refused-encoded deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
+  step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  set +o noclobber
   unheld_kept
 }
 
@@ -1453,6 +1621,8 @@ guest_inputs() {
 # guest.json joins the receipt.
 qemu() {
   local code=0 record install executable overlay initrd envelope size
+  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
@@ -1508,7 +1678,7 @@ qemu() {
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
-  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
+  [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1872,8 +2042,8 @@ kani() {
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
   [ "$listed" -eq 0 ] \
-    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
-  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
+    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --lib list --format json
+  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani --lib list wrote no kani-list.json"
   [ "$listed" -eq 0 ] || mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
@@ -1917,7 +2087,7 @@ kani() {
       break
     fi
     read -ra names <<< "${batches[index]}"
-    argv=(cargo kani -p kestrike --exact)
+    argv=(cargo kani -p kestrike --lib --exact)
     for name in "${names[@]}"; do
       argv+=(--harness "$name")
     done
@@ -1981,7 +2151,7 @@ kani_compare() {
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   for arm in without with; do
-    argv=(cargo kani -p kestrike --exact)
+    argv=(cargo kani -p kestrike --lib --exact)
     for name in "$@"; do
       argv+=(--harness "$name")
     done
@@ -2568,8 +2738,8 @@ fuzz() {
   # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
   # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
   # compile. The step names the crates whose documentation holds such blocks. From an empty target directory on an
-  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 86, 88 and 87 s,
-  # 79, 80 and 80 s of them the build, and 7 s on a built directory; the deadline holds four times the longest of
+  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 87, 85 and 86 s,
+  # 78, 76 and 77 s of them the build, and 8 s on a built directory; the deadline holds four times the longest of
   # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
   # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
   # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
@@ -2577,7 +2747,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its exit.
   rm -f -- "$EVIDENCE/exit.txt"
-  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler
+  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \
@@ -2904,7 +3074,7 @@ fis() {
     --artifacts "$EVIDENCE" --observer "$EVIDENCE/fis/observer" > "$EVIDENCE/fis.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### FIS: qualification episodes" "$(cat "$EVIDENCE/fis.txt")"
-  [ "$code" -ne 127 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
+  [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
   [ "$code" -eq 0 ] || fail "a FIS episode was not credited; see fis.txt"
 }
 

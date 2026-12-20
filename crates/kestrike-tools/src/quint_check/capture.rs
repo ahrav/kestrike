@@ -1,17 +1,21 @@
 //! Capture cases check reach cases for two witnesses, three directed runs, each with a twin whose
-//! witness holds at any turn, and eight mutants across five invariants.
+//! witness holds at any turn, and eight mutants across five invariants. The replay case comes last
+//! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
 
 use super::dispatch::Module;
-use super::{Case, Family, Refusal, Traces, forms};
+use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Trace, Traces, forms};
 use crate::fixtures::case::grouped;
-use crate::json::Integer;
+use crate::json::{Integer, Object, Value};
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]
 mod tests;
 
 const FAMILY_NAME: &str = "capture";
+const MODEL: &str = "capture.qnt";
 const BOUND: &str = "10";
+const FIXTURES: &str = "crates/kestrike/src/storage/capture_replay_fixtures";
+const REPLAY_TEST: &str = "storage::capture_replay_tests::generated_capture_traces_replay";
 
 const WITNESSES: [&str; 2] = ["witnessLoaded", "witnessAbandoned"];
 
@@ -26,17 +30,32 @@ const VISITED: &[&str] = &[
     "bind(0,0)", "publish(0)", "start", "scan", "remove(0)", "release(0)", "scan", "scan", "complete", "crash", "load",
 ];
 
+#[rustfmt::skip]
+const BOUND_EXCLUDED: &[&str] = &[
+    "bind(0,0)", "start", "publish(0)", "scan", "scan", "scan", "complete", "crash", "load",
+];
+
+#[rustfmt::skip]
+const OVERFLOW: &[&str] = &[
+    "bind(0,0)", "publish(0)", "bind(1,1)", "publish(1)", "bind(2,2)", "publish(2)", "start", "remove(0)",
+    "remove(1)", "remove(2)",
+];
+
 /// Each run's name, its recipe and the outcome that holds at the recipe's last turn.
 #[rustfmt::skip]
 const RUNS: [(&str, &[&str], &str); 3] = [
     ("cxT1", REUSE, "witnessLoaded"),
-    ("capture-bind-start-publish-scan",
-        &["bind(0,0)", "start", "publish(0)", "scan", "scan", "scan", "complete", "crash", "load"],
-        "witnessBoundExcluded"),
-    ("capture-overflow", &[
-        "bind(0,0)", "publish(0)", "bind(1,1)", "publish(1)", "bind(2,2)", "publish(2)", "start", "remove(0)",
-        "remove(1)", "remove(2)",
-    ], "witnessAbandoned"),
+    ("capture-bind-start-publish-scan", BOUND_EXCLUDED, "witnessBoundExcluded"),
+    ("capture-overflow", OVERFLOW, "witnessAbandoned"),
+];
+
+/// Each committed replay trace's name with its recipe: the recipes of the three runs and the schedule of
+/// the cursor mutant, each as the unchanged model takes it.
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 4] = [
+    ("reuse", REUSE),
+    ("boundExcluded", BOUND_EXCLUDED),
+    ("overflow", OVERFLOW),
+    ("visited", VISITED),
 ];
 
 /// Each mutant's invariant is its name up to the first `-`.
@@ -129,6 +148,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let [run, reached] = forms::directed(FAMILY_NAME, name, recipe, outcome)?;
         let mut twin = reached.fields().clone();
         twin.name = format!("{name}-reachable");
+        twin.trace = None;
         twin.extra = format!("  val runWitness = not({outcome})\n");
         cases.push(run);
         cases.push(Case::try_from(twin)?);
@@ -144,7 +164,28 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let mutant = forms::mutant(FAMILY_NAME, full, invariant, &[recipe], mutation, trace)?;
         cases.push(mutant);
     }
+    let replay = CaseFields {
+        command: Command::Replay,
+        family: FAMILY_NAME.into(),
+        ..CaseFields::new("capture-replay")
+    };
+    cases.push(Case::try_from(replay)?);
     Ok(cases)
+}
+
+/// Each committed trace binds by its recipe, its count of steps and the model's digest.
+fn declaration() -> Result<Declaration, Refusal> {
+    let traces = REPLAY_TRACES
+        .iter()
+        .map(|&(name, recipe)| {
+            let actions = recipe.iter().map(|&action| Value::String(action.into()));
+            let mut metadata = Object::new();
+            metadata.insert("recipe", Value::Array(actions.collect()));
+            metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+            Trace::new(name, MODEL, metadata)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(FIXTURES, FAMILY_NAME, traces)
 }
 
 pub(super) const FAMILY: Family = Family {
@@ -155,7 +196,11 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
     argv: |case, quint, directory, port, _| {
-        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+        if case.fields().command == Command::Replay {
+            Ok(forms::replay_argv(REPLAY_TEST))
+        } else {
+            forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+        }
     },
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| declaration()),
 };

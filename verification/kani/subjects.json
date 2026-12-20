@@ -112,6 +112,12 @@
    "crates/kestrike/src/failover/zone_loop/directory.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs"
   ],
+  "crates/kestrike/src/host/supervise_kani.rs": [
+   "crates/kestrike/src/host/agent.rs",
+   "crates/kestrike/src/host/link.rs",
+   "crates/kestrike/src/host/supervise.rs",
+   "crates/kestrike/src/host/supervise_rules.rs"
+  ],
   "crates/kestrike/src/index/bucket_kani.rs": [
    "crates/kestrike/src/index/bucket.rs",
    "crates/kestrike/src/lib.rs"
@@ -128,6 +134,7 @@
    "crates/kestrike/src/net/requests.rs",
    "crates/kestrike/src/storage/mod.rs"
   ],
+  "crates/kestrike/src/net/driver/policy.rs": [],
   "crates/kestrike/src/net/fetch/releases_kani.rs": [
    "crates/kestrike/src/net/fetch.rs",
    "crates/kestrike/src/net/fetch/wire_generation_kani.rs",

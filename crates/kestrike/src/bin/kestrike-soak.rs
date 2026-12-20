@@ -15,6 +15,7 @@
 //! environment finish or arena release error of a run that recorded no
 //! failure. A stop that stays unproven keeps the process parked with its
 //! mappings and outstanding commands held.
+//! `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes if the depth check passes. After a proven controller stop, `kestrike-soak` reports the refusal as `kestrike-soak: attach shape: {refusal:?} of {SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop parks the process.
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
@@ -23,6 +24,9 @@
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
+//!
+//! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
+//! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!
 //! ```text
 //! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
@@ -33,18 +37,22 @@
 //! 2 for a usage or composition error, and 3 when the write or the flush of
 //! its standard output returns an error or the write outlasts its bound.
 //! The mode ignores `SIGXFSZ`, so a nonempty file write starting at or beyond
-//! the process's file size limit returns `EFBIG`.
+//! the process's file size limit returns `EFBIG`. The mode prints the record or
+//! the refusal ahead of the stop and the teardown, so the process can still
+//! run and hold the device behind a printed verdict. The attach and the
+//! stop each run under a deadline of 30 seconds, and the teardown (the
+//! unregistration, the detach and the environment finish) under a third.
+//! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
 
 use std::env::VarError;
-use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use kestrike::bind::OwnerLock;
 use kestrike::soak::{
-    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
-    limits_as_errors, names_mappings, open_receipt, soak_bound,
+    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain, device_acceptance,
+    exit_status, names_mappings, open_receipt, selected, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -61,19 +69,10 @@ fn allow_no_iommu() -> bool {
     allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU"))
 }
 
-fn complain(line: impl std::fmt::Display) {
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
-}
-
 fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
-    if limits_as_errors().is_err() {
-        return ExitCode::from(2);
-    }
-    let Some(mappings) = (selector == "1")
-        .then(|| std::env::var_os("KESTRIKE_MAPPINGS"))
-        .flatten()
-        .filter(|mappings| names_mappings(Path::new(mappings)))
-    else {
+    let mappings = std::env::var_os("KESTRIKE_MAPPINGS")
+        .filter(|mappings| selector == "1" && names_mappings(Path::new(mappings)));
+    let Some(mappings) = mappings else {
         complain(ACCEPTANCE_USAGE);
         return ExitCode::from(2);
     };
@@ -85,9 +84,13 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE") {
-        None => soak(),
-        Some(selector) => acceptance(&selector),
+    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+    match selected(selector.as_deref(), soak, acceptance) {
+        Ok(status) => status,
+        Err(error) => {
+            complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -116,9 +119,11 @@ fn soak() -> ExitCode {
     match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some((failure, reach))) => {
-            complain(format_args!("kestrike-soak: {failure:?}"));
-            if let Some(remedy) = failure.remedy(reach) {
-                complain(format_args!("kestrike-soak: {remedy}"));
+            match failure.remedy(reach) {
+                Some(remedy) => complain(format_args!(
+                    "kestrike-soak: {failure:?}\nkestrike-soak: {remedy}"
+                )),
+                None => complain(format_args!("kestrike-soak: {failure:?}")),
             }
             ExitCode::from(1)
         }

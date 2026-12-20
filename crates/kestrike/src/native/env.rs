@@ -5,14 +5,16 @@
 //! subsystem, and checks that the calling thread runs as the configured
 //! core. The native log of initialization, which carries each device
 //! driver's probe report, is captured and kept, then written to standard
-//! error. [`Environment::finish`] refuses while a registration made through
+//! error, or handed to a caller that keeps it in place of that write. [`Environment::finish`] refuses while a registration made through
 //! the environment is live, then finalizes the timers and the environment
 //! under the caller's watchdog. A refusal returns the live environment; a
 //! watchdog expiry after the timer finalizer returns a [`Contained`] value
 //! whose one operation is drop. The first `initialize` past configuration
 //! checks latches the process, so every later `initialize` that passes
 //! configuration checks returns `AlreadyInitialized`, whatever the earlier
-//! outcome.
+//! outcome. A [`Reservation`] sets the same latch ahead of the
+//! initialization it admits, and clears it again where it is dropped
+//! unspent.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -55,7 +57,10 @@ pub struct EnvConfig<'a> {
 /// A refused or failed initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvError {
-    /// The process already initialized an environment, live, failed or finished.
+    /// The process already initialized an environment, live, failed or
+    /// finished, or a start that has yet to initialize holds the latch by
+    /// its reservation. Such a start may give the latch back, so the
+    /// refusal is final only once an initialization spent the latch.
     AlreadyInitialized,
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
@@ -144,16 +149,62 @@ pub(crate) enum Finalizer {
 }
 
 /// The process's initialization latch. Only [`Native`] lends it, so only
-/// [`Environment::initialize`] writes it, once its configuration checks
-/// pass, and it stays set for the life of the process, so after any finish
-/// outcome a later `initialize` with a valid configuration returns
-/// `AlreadyInitialized`.
+/// [`Environment::initialize`] and a [`Reservation`] write it. An
+/// initialization sets it once its configuration checks pass, and it then
+/// stays set for the life of the process, so after any finish outcome a
+/// later `initialize` with a valid configuration returns
+/// `AlreadyInitialized`. A reservation sets it ahead of those checks and
+/// clears it only where no initialization spent the reservation.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+/// `LATCHING` keeps a reservation from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
 static LATCHING: Mutex<()> = Mutex::new(());
 
-#[cfg(test)]
+/// The one start a latch admits, held ahead of its initialization. While
+/// the value lives the latch is set, so no other reservation and no
+/// `initialize` passes it. [`Environment::initialize_reserved`] spends the
+/// value once its configuration checks pass, and the latch then stays set
+/// for the life of the process. Dropped unspent, the value clears the
+/// latch: no native step ran under it, so the process's one environment is
+/// unspent.
+#[derive(Debug)]
+pub(crate) struct Reservation<'l> {
+    latch: &'l AtomicBool,
+}
+
+impl<'l> Reservation<'l> {
+    /// Sets `latch` and returns its reservation; `None` where the latch is already set.
+    fn take(latch: &'l AtomicBool) -> Option<Self> {
+        let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        (!latch.swap(true, Ordering::AcqRel)).then(|| Self { latch })
+    }
+
+    /// Leaves the latch set for the life of the process.
+    fn spend(self) {
+        std::mem::forget(self);
+    }
+
+    /// A reservation of a test's own latch.
+    #[cfg(test)]
+    pub(crate) fn of(latch: &'l AtomicBool) -> Option<Self> {
+        Self::take(latch)
+    }
+
+    /// Spends the reservation as an initialization past its configuration
+    /// checks does, for a test's scripted environment stage.
+    #[cfg(test)]
+    pub(crate) fn spent(self) {
+        self.spend();
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.latch.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
 fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
     let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
     if latch.load(Ordering::Acquire) {
@@ -171,8 +222,9 @@ fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
 /// fills the options' defaults itself through `spdk_env_opts_init`, which
 /// writes only the structure it receives.
 trait EnvSteps {
-    /// The latch these steps initialize under. The coordinator sets it
-    /// before the first step, and a latch already set refuses the attempt.
+    /// The latch these steps initialize under. The coordinator reserves it
+    /// before the first step, unless the caller hands it a reservation, and
+    /// a latch already set refuses the attempt.
     fn latch(&self) -> &AtomicBool;
     /// Runs the pre-init hooks in order and returns the first failure.
     fn pre_init(&mut self) -> Result<(), i32>;
@@ -182,9 +234,13 @@ trait EnvSteps {
     /// # Safety
     ///
     /// Every string and array `opts` points to is valid and outlives the
-    /// call, and the swap that set [`latch`](Self::latch) admitted this
-    /// init.
+    /// call, and the reservation that set [`latch`](Self::latch) admitted
+    /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
+    /// Writes `log`, the native log an init returned, to the process's
+    /// error stream. The write waits on that stream's reader without
+    /// bound.
+    fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
     /// # Safety
@@ -222,12 +278,14 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe {
+        capture(|| unsafe {
             sys::spdk_sys_log_disable_syslog();
             sys::spdk_env_init(opts)
-        });
-        echo(&probe_log);
-        (rc, probe_log)
+        })
+    }
+
+    fn replay(&mut self, log: &str) {
+        echo(log);
     }
 
     unsafe fn init_timers(&mut self) -> i32 {
@@ -270,12 +328,12 @@ unsafe extern "C" {
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+/// In test and measure builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
 fn held_stream() -> *mut sys::FILE {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     // SAFETY: the call reads the shim's own state under the shim's lock.
     return unsafe { sys::spdk_sys_log_stream() };
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "measure")))]
     std::ptr::null_mut()
 }
 
@@ -393,6 +451,7 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
 }
 
 /// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
+/// `echo` drops a write's error: a failed write leaves the echo incomplete, and each caller keeps the captured log and acts on the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
@@ -434,12 +493,19 @@ pub struct Environment {
 }
 
 impl Environment {
-    #[cfg(test)]
+    /// Reserves the process's one start ahead of its initialization:
+    /// `None` where the process's latch is set, by an earlier
+    /// initialization or by a reservation that lives.
+    pub(crate) fn reserve() -> Option<Reservation<'static>> {
+        Reservation::take(&INITIALIZED)
+    }
+
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
         ahead_of(&INITIALIZED, install)
     }
@@ -456,20 +522,51 @@ impl Environment {
     /// - `Core` returns after the timers and then the environment are
     ///   finalized.
     pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native)
+        Self::initialize_with(config, &mut Native, None, None)
+    }
+
+    /// [`initialize`](Self::initialize) under the reservation in
+    /// `reservation`, which the caller took from
+    /// [`reserve`](Self::reserve) ahead of what it acquired before this
+    /// call. The call takes the reservation out of its slot and spends it
+    /// once the configuration checks pass. `kept`, where the caller gives
+    /// one, gets the init's native log in place of its write to standard
+    /// error, whatever the init returned, so a caller that holds locks and
+    /// mapped memory waits on no reader of that stream here.
+    ///
+    /// # Errors
+    ///
+    /// As for [`initialize`](Self::initialize), without
+    /// `AlreadyInitialized` where the slot holds a reservation: the
+    /// reservation admits this call. `Config` leaves the reservation in its
+    /// slot, so the latch stays set until the caller drops it.
+    pub(crate) fn initialize_reserved(
+        config: &EnvConfig<'_>,
+        reservation: &mut Option<Reservation<'static>>,
+        kept: Option<&mut String>,
+    ) -> Result<Self, EnvError> {
+        Self::initialize_with(config, &mut Native, Some(reservation), kept)
     }
 
     /// [`initialize`](Self::initialize) with the native steps supplied,
     /// including the latch they lend. It validates `config` first, so a
     /// refused configuration leaves `steps.latch()` clear and calls no step.
-    /// It then sets that latch, and a latch already set refuses with
-    /// `AlreadyInitialized` before any step.
+    /// It then takes the reservation out of `reserved`, the caller's slot
+    /// for its reservation of that latch, and spends it, or reserves the
+    /// latch itself where the caller holds none, and a latch already set
+    /// refuses with `AlreadyInitialized` before any step. A refused
+    /// configuration leaves the caller's reservation in its slot.
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
-    /// core finalizes the timers and then the environment.
+    /// core finalizes the timers and then the environment. Behind the
+    /// environment init, whatever it returned, its native log is replayed
+    /// on the error stream, or appended to `kept` where the caller gives
+    /// one, with no replay.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
+        reserved: Option<&mut Option<Reservation<'_>>>,
+        kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
         let dir = config
             .hugepage_dir
@@ -481,12 +578,18 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        {
-            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
-            if steps.latch().swap(true, Ordering::AcqRel) {
-                return Err(EnvError::AlreadyInitialized);
+        let reservation = match reserved.and_then(Option::take) {
+            Some(reservation) => {
+                // The unsafe init below rests on the reservation being of the latch these steps initialize under.
+                assert!(
+                    std::ptr::eq(reservation.latch, steps.latch()),
+                    "the reservation is of the steps' latch"
+                );
+                reservation
             }
-        }
+            None => Reservation::take(steps.latch()).ok_or(EnvError::AlreadyInitialized)?,
+        };
+        reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
@@ -518,9 +621,13 @@ impl Environment {
             allowed.as_mut_ptr()
         };
         // SAFETY: `dir`, `core_mask`, `allowed` and the two constants
-        // `opts` points to live to the end of this function, and the swap
-        // above set the steps' latch.
+        // `opts` points to live to the end of this function, and the
+        // reservation spent above set the steps' latch.
         let (rc, probe_log) = unsafe { steps.init(&opts) };
+        match kept {
+            Some(kept) => kept.push_str(&probe_log),
+            None => steps.replay(&probe_log),
+        }
         if rc != 0 {
             return Err(EnvError::Init(rc));
         }
@@ -626,19 +733,21 @@ impl Environment {
         if live > 0 {
             return Err(Unfinished::Registered(self, live));
         }
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Expired(self));
         }
         finalize(Finalizer::Timers);
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
         }
         finalize(Finalizer::Environment);
         // `Ok` lets the caller go on to its later teardown steps, which an
-        // expiry skips, so a finish whose watchdog had expired by the time
-        // the environment finalizer returned ends contained.
+        // expiry skips, so a finish whose deadline had passed by the time
+        // the environment finalizer returned ends contained: the disarm
+        // reads the watchdog's clock, and a deadline it finds passed is
+        // expired whether or not the worker has run.
         match watchdog.disarm() {
             Disarm::Ended => Ok(()),
             Disarm::Expired => Err(Unfinished::Contained(Contained {
@@ -768,6 +877,70 @@ mod tests {
         assert!(
             matches!(outcome, Err(Unfinished::Contained(_))),
             "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_deadline_crossed_ahead_of_a_finalizer_stops_the_finish_before_that_finalizer() {
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        deadline.cross();
+        assert!(!watchdog.expired(), "the worker published no expiry");
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            panic!("{finalizer:?} ran at the deadline")
+        });
+        assert!(
+            matches!(outcome, Err(Unfinished::Expired(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
+
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        let mut calls = Vec::new();
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            deadline.cross();
+            assert!(!watchdog.expired(), "the worker published no expiry");
+        });
+        assert_eq!(calls, [Finalizer::Timers]);
+        assert!(
+            matches!(outcome, Err(Unfinished::Contained(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
+    }
+
+    /// The clock reaches the deadline inside the environment finalizer while
+    /// the worker stays in its wait, so no expiry is published when the
+    /// finalizer returns. The finish's final checkpoint reads the clock under
+    /// the watchdog's lock: the finish ends contained, and the worker asks
+    /// the supervisor to contain once.
+    #[test]
+    fn a_finalizer_that_crosses_the_deadline_ahead_of_the_disarm_ends_contained() {
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        let mut calls = Vec::new();
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            if finalizer == Finalizer::Environment {
+                deadline.cross();
+                assert!(!watchdog.expired(), "the worker published no expiry");
+            }
+        });
+        assert_eq!(calls, [Finalizer::Timers, Finalizer::Environment]);
+        assert!(
+            matches!(outcome, Err(Unfinished::Contained(_))),
+            "a deadline crossed ahead of the last check leaves only Contained: {outcome:?}"
+        );
+        assert!(watchdog.expired(), "the checkpoint published the expiry");
+        drop(watchdog);
+        assert_eq!(
+            supervisor.requests(),
+            1,
+            "the worker contained the latched expiry"
         );
     }
 }

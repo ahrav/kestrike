@@ -12,6 +12,9 @@ use crate::failover::planned::{Binding, Kind, PlannedRequest, RequestKey, Sequen
 use crate::failover::records::ShardRecord;
 use crate::failover::report::ExitOperation;
 
+#[path = "duties_transfer_target_tests.rs"]
+mod target_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
@@ -27,6 +30,12 @@ thread_local! {
     static CRASH_AT: Cell<Option<crate::failover::planned::State>> = const { Cell::new(None) };
     static BOUND: std::cell::RefCell<Vec<Binding>> = const { std::cell::RefCell::new(Vec::new()) };
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    /// The seed, the cycle and the object of a control's flip: before that tenure [`handoff_cycles`] puts the object
+    /// of its expected set back to the warm volume's.
+    static FLIP_AT: Cell<Option<(u64, usize, u8)>> = const { Cell::new(None) };
+    /// The seed and the cycle of a control's planted record: at that tenure's withdrawal boundary
+    /// [`handoff_cycles`] rewrites the shard record so that its last suffix certifies one LSN more.
+    static CERTIFY_PAST: Cell<Option<(u64, usize)>> = const { Cell::new(None) };
     static ENROLLMENT_UNREAD: Cell<bool> = const { Cell::new(false) };
     static BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// A test's one-shot step at the withdrawal boundary, run after the emission sample.
@@ -385,6 +394,9 @@ impl crate::storage::store::Store for Answering {
 /// What one requested tenure did and left.
 struct Requested {
     exit: Exit,
+    /// The proof of the owner's shutdown: `AllReturned` once every command its volume accepted returned, and `None`
+    /// when the teardown kept the owner.
+    returned: Option<crate::storage::Quiesced>,
     /// The record the store holds after the tenure.
     record: ShardRecord,
     volume: (
@@ -754,6 +766,7 @@ fn requested_with(
             let commands = crate::host::fencer_tests::commands(&stage.registry).len();
             Requested {
                 exit: served.exit,
+                returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
                 record: record_of(&stage.store),
                 volume: (stage.store.clone(), stage.media.clone()),
                 registry: stage.registry.clone(),
@@ -982,6 +995,7 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
                 run: crate::host::link::tests::run(7),
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
+                ended: None,
             });
             *slot = Some(duties);
         },
@@ -1325,9 +1339,10 @@ fn control_an_owner_that_emits_after_its_transfer_fails_the_no_emission_check() 
     );
 }
 
-/// Control: a drain that reopens admission after its certify and transfers 40 turns later acknowledges mutations after
-/// the seal, past the end the certify named: seed 1's cycle fails its cut check, which compares the durable end at
-/// the withdrawal with the end the certified record names, `over a record certifying`.
+/// Control: under the driver's switch that reopens admission at the machine's withdrawal step and transfers 40 turns
+/// later, the tenure acknowledges mutations after the seal, past the end the certify named: seed 1's cycle fails its
+/// cut check, which compares the settled durable end it reads on the turn the transfer exits with the end the
+/// certified record names, `over a record certifying`.
 #[test]
 fn control_a_mutation_acknowledged_after_the_seal_fails_the_cut_check() {
     let failure = with_plant(Plant::MutationsAfterSeal, || handed_over(1))
@@ -1438,8 +1453,11 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
 /// restart activates through its lineage arm, or a same-host restart. Before each tenure the reconciler's
 /// designation names the other host standby when the record names none. Every tenure first serves exactly the
 /// objects the earlier tenures acknowledged and answers missing for every other key; a transfer leaves the record
-/// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. Returns one
-/// line per seed and a summary line, or the first mismatch with its seed and cycle.
+/// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. A control's
+/// [`FLIP_AT`] puts one object of that expectation back to the warm volume's before the tenure it names: a warm
+/// object is kept with its warm bytes, and any other is dropped. A control's [`CERTIFY_PAST`] rewrites the shard
+/// record at the withdrawal boundary of the tenure it names. Returns one line per seed and a summary line, or the
+/// first mismatch with its seed and cycle.
 pub(crate) fn handoff_cycles(
     seeds: std::ops::RangeInclusive<u64>,
     cycles: usize,
@@ -1477,13 +1495,31 @@ pub(crate) fn handoff_cycles(
                 [Trigger::Transfer, Trigger::Requested][draw]
             });
             super::roll_tests::reset();
-            let (next, _, _) = run_cycle_as(
+            if let Some((planted_seed, planted_cycle, n)) = FLIP_AT.with(Cell::get)
+                && (planted_seed, planted_cycle) == (seed, at)
+            {
+                match warm_objects().remove(&n) {
+                    Some(warm) => held.insert(n, warm),
+                    None => held.remove(&n),
+                };
+            }
+            let certifies_past = CERTIFY_PAST.with(Cell::get) == Some((seed, at));
+            if certifies_past {
+                let store = volume.0.clone();
+                AT_BOUNDARY.with(|cell| {
+                    *cell.borrow_mut() = Some(Box::new(move || certify_past(&store)));
+                });
+            }
+            let cycled = run_cycle_as(
                 (owner, registry.clone()),
                 volume,
                 (&mut held, &mut choices, &mut reached),
                 trigger,
-            )
-            .map_err(failed)?;
+            );
+            if certifies_past {
+                AT_BOUNDARY.with(|cell| cell.borrow_mut().take());
+            }
+            let (next, _, _) = cycled.map_err(failed)?;
             let started = super::roll_tests::started_kind();
             let after = record_of(&next.0);
             let kept = |record: &ShardRecord| (record.generation, record.active);
@@ -1528,6 +1564,22 @@ pub(crate) fn handoff_cycles(
     Ok(lines)
 }
 
+/// Rewrites the stored shard record so that its last suffix certifies one LSN more than it did, with its end raised
+/// to hold that LSN.
+fn certify_past(store: &crate::storage::store::sim::Shared) {
+    crate::failover::takeover::tests::rewrite(store, |record| {
+        let mut chain = record.ancestry.as_slice().to_vec();
+        let last = chain.last_mut().expect("the record holds a suffix");
+        last.certified += 1;
+        last.end = last.end.max(last.certified);
+        let ancestry = crate::failover::records::Ancestry::new(&chain);
+        ShardRecord {
+            ancestry: ancestry.expect("the chain keeps its length"),
+            ..record
+        }
+    });
+}
+
 #[test]
 fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts() {
     let lines = crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
@@ -1542,6 +1594,91 @@ const PINNED: [&str; 3] = [
      restarts 1; fills 16; removals 15; checks 48; identity ae9e101ecf37e181",
     "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 32; removals 32; checks 96",
 ];
+
+/// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
+/// objects 1 and 3, filled object 1 again and filled object 8. The plant puts one object of the expectation back to
+/// the warm volume's, and the cycle function returns that seed and cycle with the comparison's mismatch for the
+/// object, in its three forms: the refill of object 1 served against its warm bytes held, object 3 missing against
+/// its warm bytes held, and the fill of object 8 served against none held.
+#[test]
+fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed_and_cycle() {
+    let cases = [
+        (
+            1,
+            "seed 2 cycle 2: object 1: served Some([1, 0, 0, 0, 165, ",
+            "held Some([1, 0, 0, 0, 1, ",
+        ),
+        (
+            3,
+            "seed 2 cycle 2: object 3: served None, ",
+            "held Some([3, 0, 0, 0, 3, ",
+        ),
+        (
+            8,
+            "seed 2 cycle 2: object 8: served Some([8, 0, 0, 0, 165, ",
+            "held None",
+        ),
+    ];
+    for (object, opens, holds) in cases {
+        let planted = with_cell(&FLIP_AT, Some((2, 2, object)), || {
+            crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
+        });
+        let Err(failure) = planted else {
+            panic!("object {object}: the cycles passed under the flipped expectation");
+        };
+        assert!(
+            failure.starts_with(opens) && failure.contains(holds),
+            "object {object}: {failure}"
+        );
+    }
+}
+
+/// Control for the cycles' cut check: under the driver's switch that reopens admission at the machine's withdrawal
+/// step, the cycle function returns its first transfer, cycle 0 of seed 1, with the cut check's mismatch: the settled
+/// durable end the cycle reads on the turn the transfer exits lies past the end the record certifies.
+#[test]
+fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_transfer() {
+    let failure = with_plant(Plant::MutationsAfterSeal, || {
+        crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
+    })
+    .expect_err("a mutation after the seal moved the durable end past the certified one");
+    assert_eq!(
+        failure,
+        "seed 1 cycle 0: the roll withdrew at durable end 36 over a record certifying 29"
+    );
+}
+
+/// Control for the cycles' cut check at a requested restart. Seed 4 of the cycle function draws a requested restart
+/// as its first exit. Under the machine's switch that withdraws where it would certify, the tenure ends as a restart
+/// does and the cycle function returns cycle 0 of that seed with the cut check's mismatch: the settled durable end
+/// the cycle reads on the turn the restart withdraws lies past the end the record certifies. That text names no exit
+/// kind, so the control also reads what the failed tenure started: one machine, for a requested restart. Without the
+/// switch the same call passes. With no switch and the record rewritten at that tenure's withdrawal boundary to
+/// certify one LSN more, the same call returns the mismatch in the other direction: the record certifies past the
+/// durable end.
+#[test]
+fn control_a_withdrawal_before_the_certify_fails_the_cycles_cut_check_at_a_requested_restart() {
+    use crate::failover::planned::ExitKind;
+    use crate::failover::planned::machine::tests::{Plant as Machine, with_plant as with_machine};
+    let cycles = || crate::host::serve::tests::inline(|| handoff_cycles(4..=4, 1));
+    cycles().unwrap_or_else(|failure| panic!("{failure}"));
+    let failure = with_machine(Machine::TransferBeforeCertify, cycles)
+        .expect_err("a withdrawal before the certify left the durable end past the certified one");
+    assert_eq!(super::roll_tests::started_kind(), Some(ExitKind::Restart));
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(
+        failure,
+        "seed 4 cycle 0: the roll withdrew at durable end 29 over a record certifying 28"
+    );
+    let failure = with_cell(&CERTIFY_PAST, Some((4, 0)), cycles)
+        .expect_err("the planted record certifies past the durable end");
+    assert_eq!(super::roll_tests::started_kind(), Some(ExitKind::Restart));
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(
+        failure,
+        "seed 4 cycle 0: the roll withdrew at durable end 29 over a record certifying 30"
+    );
+}
 
 /// A crash of the owner at each step boundary of its transfer. After fills stop and after the Publish, the record
 /// still names the owner at its tenure with its standby named, and the owner's own restart serves every warm object
@@ -4169,6 +4306,7 @@ fn linked_duties_take_each_request_the_inbox_delivered_and_a_forged_one_hides_no
                 run: crate::host::link::tests::run(7),
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
+                ended: None,
             });
             *slot = Some(duties);
         },
@@ -4542,12 +4680,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
                     }
                     if !withdrawn && owner.authority_report().state != State::Serving {
                         withdrawn = true;
-                        let position =
-                            storage.with_suffix(|log| (log.idle(), log.head(), log.durable()));
-                        durable = match position {
-                            Ok((true, head, end)) if head == end => Some(end),
-                            _ => None,
-                        };
+                        durable = super::step_tests::settled_end(storage);
                     }
                     exit
                 },

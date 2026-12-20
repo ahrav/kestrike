@@ -29,7 +29,8 @@ pub(crate) struct Place {
 
 #[cfg(test)]
 thread_local! {
-    /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
+    /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
+    /// calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
     /// A simulated attempt returns `EINTR` before the `openat` system call.
@@ -151,6 +152,13 @@ impl HeldDirectory {
 
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.0.metadata()
+    }
+
+    /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
+    /// answers `false`.
+    pub(crate) fn is_local(&self) -> bool {
+        use std::os::fd::AsFd;
+        super::binder::file_system_type(self.0.as_fd()).is_ok_and(super::local_fs::local)
     }
 
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under

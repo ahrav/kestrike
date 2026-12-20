@@ -33,7 +33,7 @@ fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
     let Some(Value::Object(stored_rows)) = super::at(&SAMPLES, &["rows"]) else {
         panic!("the sample file holds its rows");
     };
-    assert_eq!(stored_rows.len(), 44);
+    assert_eq!(stored_rows.len(), 45);
     for id in DERIVED {
         assert!(stored(id).is_none(), "{id}");
     }
@@ -89,7 +89,7 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     );
     assert_eq!(
         tail[2],
-        "fleet: 123 scenario digests of root 1 reported alike by two fresh processes"
+        "fleet: 124 scenario digests of root 1 reported alike by two fresh processes"
     );
     let judged =
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
@@ -165,7 +165,7 @@ fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory
         Some("64".to_owned())
     );
     let kernels = crate::selector::check::names(sweep, &["tests"]);
-    assert_eq!(kernels.len(), 4, "{kernels:?}");
+    assert_eq!(kernels.len(), 6, "{kernels:?}");
     assert!(
         kernels
             .iter()

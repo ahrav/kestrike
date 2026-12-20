@@ -20,17 +20,33 @@ const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const CD01: (u16, u16) = (0x1d0f, 0xcd01);
 const CD02: (u16, u16) = (0x1d0f, 0xcd02);
 
-const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = {
-    let rows = crate::bind::IDENTITIES;
-    [
-        (rows[0].kind, rows[0].identity.pci),
-        (rows[1].kind, rows[1].identity.pci),
-        (rows[2].kind, rows[2].identity.pci),
-        (rows[3].kind, rows[3].identity.pci),
-    ]
-};
+type Key = (DeviceKind, (u16, u16));
 
-const _: () = assert!(crate::bind::IDENTITIES.len() == IDENTITIES.len());
+fn identities() -> [Key; crate::bind::IDENTITIES.len()] {
+    crate::bind::IDENTITIES.map(|row| (row.kind, row.identity.pci))
+}
+
+/// Sorting lets callers compare identity rows independently of table order.
+fn by_key<T>(mut rows: Vec<T>, key: impl Fn(&T) -> Key) -> Vec<T> {
+    rows.sort_by_key(|row| {
+        let (kind, pci) = key(row);
+        (kind.name(), pci)
+    });
+    rows
+}
+
+fn attached_sealed(facts: &AttachFacts, assumed: bool) -> Vec<(Key, DeviceAcceptance)> {
+    let mut rows = Vec::new();
+    for (kind, pci) in identities() {
+        let _assumed = assumed.then(|| super::acceptance::assume_supplies(kind));
+        let record = record_at(kind, pci, facts, true);
+        let sealed = record.block_write() == BlockWrite::Sealed;
+        if sealed && attaches_kind(kind, pci) && !record.unsupplied() {
+            rows.push(((kind, pci), record));
+        }
+    }
+    by_key(rows, |(key, _)| *key)
+}
 
 fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
     match (kind, pci) {
@@ -179,7 +195,6 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         ),
         "{forged}"
     );
-    let words: Vec<&str> = forged.split(' ').collect();
     assert_eq!(
         (
             forged.matches("instance=").count(),
@@ -189,11 +204,15 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         (1, 1, 0),
         "a blank or `=` of an ID adds no field to the line: {forged}"
     );
+    let serial = Fields {
+        serial: "s nsid=9 kind=x",
+        ..EBS
+    };
+    let record = form(DeviceKind::Ebs, serial).report(MAPPED).to_string();
+    let line = record.lines().next().unwrap();
     assert!(
-        words[0].starts_with("instance=")
-            && words[1].starts_with("boot=")
-            && words[2].starts_with("address="),
-        "{forged}"
+        line.ends_with(r" kind=ebs serial=s\u{20}nsid\u{3d}9\u{20}kind\u{3d}x nsid=1"),
+        "a blank or `=` of the controller's serial adds no field to the line: {line}"
     );
 }
 
@@ -207,7 +226,7 @@ fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {
             loss,
         ]
     };
-    for (kind, pci) in IDENTITIES {
+    for (kind, pci) in identities() {
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         let single = kind != DeviceKind::Ebs;
         let built = if single { local(None) } else { FULL };
@@ -273,18 +292,19 @@ fn the_exclusion_selector_answers_each_recorded_identity_by_its_ownership_mechan
 
 #[test]
 fn a_kind_attaches_exactly_when_its_record_is_supplied() {
-    for (kind, pci) in IDENTITIES {
+    let rows = identities();
+    for (kind, pci) in rows {
         let record = record_at(kind, pci, &facts(EBS), true);
         assert_eq!(attaches_kind(kind, pci), !record.unsupplied(), "{kind}");
     }
     assert_eq!(
-        IDENTITIES.map(|(kind, pci)| attaches_kind(kind, pci)),
-        IDENTITIES.map(|(kind, _)| kind == DeviceKind::Ebs),
+        rows.map(|(kind, pci)| ((kind, pci), attaches_kind(kind, pci))),
+        rows.map(|(kind, pci)| ((kind, pci), kind == DeviceKind::Ebs)),
         "outside the assumed supplies no single-reach row attaches"
     );
     let single = |(kind, _): &&(DeviceKind, (u16, u16))| *kind != DeviceKind::Ebs;
-    assert_eq!(IDENTITIES.iter().filter(single).count(), 3);
-    for (kind, pci) in IDENTITIES.iter().filter(single) {
+    assert_eq!(rows.iter().filter(single).count(), 3);
+    for (kind, pci) in rows.iter().filter(single) {
         let _assumed = super::acceptance::assume_supplies(*kind);
         let record = record_at(*kind, *pci, &facts(EBS), true);
         assert_eq!(attaches_kind(*kind, *pci), !record.unsupplied(), "{kind}");
@@ -317,7 +337,7 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
 
 #[test]
 fn each_mechanism_of_the_table_stands_in_the_slot_of_its_own_supply() {
-    for (kind, pci) in IDENTITIES {
+    for (kind, pci) in identities() {
         for supply in SUPPLIES {
             assert!(
                 mechanism(kind, pci, supply).is_none_or(|mechanism| mechanism.supply() == supply),
@@ -991,6 +1011,22 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
     }
 }
 
+fn unit_sources(lbads: u8, blocks: u16) -> [(&'static str, Fields); 2] {
+    let standard = Fields {
+        lbads,
+        awun: blocks,
+        awupf: blocks,
+        ..NVME_CD01
+    };
+    let vendor = Fields {
+        lbads,
+        nsfeat: 0x10,
+        vendor: Some((blocks, blocks, 0)),
+        ..HDD_8061
+    };
+    [("standard", standard), ("vendor", vendor)]
+}
+
 /// Every case enters through the Identify pages: the decode, the profile's
 /// derivation and the S2 verdict run as at attach. `lbads` 8 is a 256-byte
 /// logical block, which the decode refuses; `lbads` 13 is an 8,192-byte block,
@@ -1001,19 +1037,7 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
     let mut atomic_at_boundary = false;
     for lbads in 8..=13u8 {
         for blocks in 0..=15u16 {
-            let standard = Fields {
-                lbads,
-                awun: blocks,
-                awupf: blocks,
-                ..NVME_CD01
-            };
-            let vendor = Fields {
-                lbads,
-                nsfeat: 0x10,
-                vendor: Some((blocks, blocks, 0)),
-                ..HDD_8061
-            };
-            for (source, fields) in [("standard", standard), ("vendor", vendor)] {
+            for (source, fields) in unit_sources(lbads, blocks) {
                 let facts = facts(fields);
                 for kind in KINDS {
                     let record = record(kind, &facts, true);
@@ -1067,19 +1091,7 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
         (11, 1, 4096, ACCEPTED_S2),
     ];
     for (lbads, blocks, bytes, local) in literal {
-        let standard = Fields {
-            lbads,
-            awun: blocks,
-            awupf: blocks,
-            ..NVME_CD01
-        };
-        let vendor = Fields {
-            lbads,
-            nsfeat: 0x10,
-            vendor: Some((blocks, blocks, 0)),
-            ..HDD_8061
-        };
-        let sources = [("standard", standard), ("vendor", vendor)];
+        let sources = unit_sources(lbads, blocks);
         let three_blocks = blocks == 2;
         for (source, fields) in sources {
             if three_blocks && source == "standard" {
@@ -1486,25 +1498,22 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     use crate::failover::rollout::{Family, FormatSet};
     let below = facts(NVME_CD01);
     let sealed_rows = |assumed: bool| {
-        let mut rows = Vec::new();
-        for (kind, pci) in IDENTITIES {
-            let _assumed = assumed.then(|| super::acceptance::assume_supplies(kind));
-            let record = record_at(kind, pci, &below, true);
-            let sealed = record.block_write() == BlockWrite::Sealed;
-            if sealed && attaches_kind(kind, pci) && !record.unsupplied() {
-                rows.push(kind);
-            }
-        }
-        rows
+        let rows = attached_sealed(&below, assumed);
+        rows.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
     };
     assert_eq!(
         sealed_rows(false),
         [],
         "a row that attaches under the sealed verdict outside the test build originates a sealed root, which the recovery block's write range does not declare"
     );
+    let single_reach = vec![
+        (DeviceKind::Nvme, CD01),
+        (DeviceKind::Hdd, EBS_PCI),
+        (DeviceKind::Hdd, CD02),
+    ];
     assert_eq!(
         sealed_rows(true),
-        [DeviceKind::Nvme, DeviceKind::Hdd, DeviceKind::Hdd],
+        by_key(single_reach, |key| *key),
         "premise: under the test build's assumed supplies each single-reach row attaches under the sealed verdict"
     );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
@@ -1517,21 +1526,20 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
 #[test]
 fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
     let mut attached = Vec::new();
-    for (kind, pci) in IDENTITIES {
-        let _assumed = super::acceptance::assume_supplies(kind);
-        for shared in [false, true] {
-            let record = record_at(kind, pci, &sharing(NVME_CD01, shared), true);
-            let sealed = record.block_write() == BlockWrite::Sealed;
-            if sealed && attaches_kind(kind, pci) && !record.unsupplied() {
-                assert_eq!(record.ownership().verdict(), SINGLE_REACH, "{record}");
-                attached.push((kind, shared));
-            }
+    for shared in [false, true] {
+        for (key, record) in attached_sealed(&sharing(NVME_CD01, shared), true) {
+            assert_eq!(record.ownership().verdict(), SINGLE_REACH, "{record}");
+            attached.push((key, shared));
         }
     }
-    let (nvme, hdd) = ((DeviceKind::Nvme, false), (DeviceKind::Hdd, false));
+    let clear = vec![
+        ((DeviceKind::Nvme, CD01), false),
+        ((DeviceKind::Hdd, EBS_PCI), false),
+        ((DeviceKind::Hdd, CD02), false),
+    ];
     assert_eq!(
-        attached,
-        [nvme, hdd, hdd],
+        by_key(attached, |(key, _)| *key),
+        by_key(clear, |(key, _)| *key),
         "the three single-reach rows with the sharing bit clear attach sealed, and no row with it set"
     );
 }
@@ -1551,7 +1559,7 @@ fn sharing(fields: Fields, shared: bool) -> AttachFacts {
 #[test]
 fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied() {
     let shared_namespace = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
-    for (kind, pci) in IDENTITIES {
+    for (kind, pci) in identities() {
         let fields = fields_of(kind, pci);
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         let _assumed = (kind != DeviceKind::Ebs).then(|| super::acceptance::assume_supplies(kind));
@@ -1595,7 +1603,7 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
 }
 
 fn single_reach_rows() -> impl Iterator<Item = (DeviceKind, (u16, u16))> {
-    (IDENTITIES.into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
+    (identities().into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
 }
 
 /// `assume_label` gives S4 of a single-reach row its label at open and leaves every other verdict to its mechanism. On a device without a volatile write cache S1 to S3 read the verdicts they read with no selection, the record is supplied and the kind attaches. The selection covers its own kind on its own thread until the guard drops, and `ebs` keeps its table under it.
@@ -1629,7 +1637,7 @@ fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
             assert_eq!(labelled.ownership().verdict(), SINGLE_REACH, "{at}");
             assert!(labelled.accepted() && !labelled.unsupplied(), "{at}");
             assert!(attaches_kind(kind, pci), "{at}");
-            for (other, other_pci) in IDENTITIES {
+            for (other, other_pci) in identities() {
                 let labels = mechanism(other, other_pci, Supply::Loss);
                 let own = other == kind;
                 assert_eq!(labels == Some(Mechanism::LabelAtOpen), own, "{at}: {other}");
@@ -2090,28 +2098,41 @@ fn a_volume_with_upper_case_digits_is_named_only_on_a_row_whose_serial_is_the_vo
         (DeviceKind::Hdd, EBS_PCI, Ok(())),
         (DeviceKind::Nvme, CD01, Err(r#"Format("nvme.volume")"#)),
         (DeviceKind::Hdd, CD02, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Nvme, EBS_PCI, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Ebs, CD01, Err(r#"Format("nvme.volume")"#)),
     ] {
-        let named = |volume: &str| {
+        let printed = |volume: &str| {
             let mut changed = device.clone();
             (changed.kind, changed.pci) = (kind, pci);
             volume.clone_into(&mut changed.volume);
-            Named::of(&changed)
-                .map(|named| named.entry().volume.clone())
-                .map_err(|error| format!("{error:?}"))
+            let named = Named::of(&changed).map_err(|error| format!("{error:?}"))?;
+            let line = OpenReport::of(named, MAPPED, Err(&SpdkAttachError::Connect))
+                .map_err(|unreported| format!("{unreported:?}"))?
+                .to_string();
+            let word = line
+                .split(' ')
+                .find_map(|word| word.strip_prefix("volume="));
+            word.map(str::to_owned).ok_or(line)
         };
         for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdeF0"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 upper_case
                     .map(|()| volume.to_owned())
                     .map_err(str::to_owned),
                 "{kind:?} {pci:x?} {volume}"
             );
         }
-        assert_eq!(named(VOLUME), Ok(VOLUME.to_owned()), "{kind:?} {pci:x?}");
+        for volume in ["vol-0", "vol-01234567", VOLUME] {
+            assert_eq!(
+                printed(volume),
+                Ok(volume.to_owned()),
+                "{kind:?} {pci:x?} {volume}"
+            );
+        }
         for volume in ["vol0123456789abcdef0", "vol-0123456789abcdef01", "vol-"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 Err(r#"Format("nvme.volume")"#.to_owned()),
                 "{kind:?} {pci:x?} {volume}"
             );
@@ -2170,8 +2191,9 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
         .collect();
     assert_eq!(
         attaches,
-        ["inspect"],
-        "the mode's one attach is the inspection, which connects with no host identifier"
+        ["inspect_within"],
+        "the mode's one attach is the inspection inside the attach phase's deadline, which connects with no host \
+         identifier"
     );
     let report = tokens(source("crates/kestrike/src/storage/device/acceptance.rs"));
     let crate_only = |name: [&str; 2]| {

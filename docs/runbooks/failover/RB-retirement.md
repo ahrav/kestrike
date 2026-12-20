@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -571,7 +571,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   In every other case, and inside the bound until those reads exist, remove nothing, leave the request pending
   and escalate to `{escalation_owner}` with step 2's labels and the owner entry. On this tree no production
   binary issues the removal for any tenure: an owner's poll issues it only from an owner process whose duties
-  hold a `StandbyGate`, and that gate and `HostGate` have test-only constructors
+  hold a `StandbyGate`, and that gate and `HostGate` are constructed in test builds and, under the lab cfg
+  `kestrike_lab`, in a lab build, which no shipped binary is
   ([RB-activation](RB-activation.md)). A foreign attachment is detached with the command the activation change
   names; a host-local fault is repaired by the host's own procedure, which never removes, renames or edits an
   `authority-refused-*` file.
@@ -740,16 +741,17 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   on the receipt as well, which `Client::flip` is not.
 - **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
   active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
-  round, when the record of the spare or of the volume it displaces names another shard than the request's
+  round, when the record of the spare names another shard than the request's or none, or the record of the
+  volume it displaces names another shard
   (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
   refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: the shard record holds a
   higher generation than the request's; reread the shard and volume records and verify the displacement before
   the retire.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
-  stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare or of the
-  active volume names another shard, the shard record is not flipped and no repeat changes that; stop and
-  escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
+  stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare names
+  another shard or none, or the record of the active volume names another shard, the shard record is not flipped
+  and no repeat changes that; stop and escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
   reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
   names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again

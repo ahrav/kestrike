@@ -1231,7 +1231,9 @@ mod serving {
                 uncertified: 64,
             };
             let opened = storage.with_suffix_attached(|log, attached| {
-                let (shard, session) = attached.expect("an attached tenure");
+                let (write, pair) = attached.expect("an attached tenure");
+                log.seals(write);
+                let (shard, session) = pair.expect("an attached pair");
                 let own = Suffix {
                     session,
                     start: 0,

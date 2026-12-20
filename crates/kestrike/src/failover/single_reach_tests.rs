@@ -18,27 +18,21 @@ pub(crate) enum Plant {
     RetainsMarker,
     SkipsHold,
     IgnoresHold,
-    SkipsCommittedCheck,
+    IgnoresHoldAndCommittedCheck,
 }
 
 thread_local! {
-    static PLANTED: Cell<[Option<Plant>; 2]> = const { Cell::new([None; 2]) };
+    static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
 }
 
 pub(crate) fn planted(plant: Plant) -> bool {
-    PLANTED.with(Cell::get).contains(&Some(plant))
+    PLANTED.with(Cell::get) == Some(plant)
 }
 
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
-    with_plants([Some(plant), None], f)
-}
-
-/// `with_plants` replaces the calling thread's plants with `plants` before calling `f` and clears them when `f`
-/// returns normally.
-fn with_plants<T>(plants: [Option<Plant>; 2], f: impl FnOnce() -> T) -> T {
-    PLANTED.with(|cell| cell.set(plants));
+    PLANTED.with(|cell| cell.set(Some(plant)));
     let out = f();
-    PLANTED.with(|cell| cell.set([None; 2]));
+    PLANTED.with(|cell| cell.set(None));
     out
 }
 
@@ -160,12 +154,12 @@ impl Device for Script {
     }
 }
 
-/// `Locals` models the host-local record and a hold whose identity is the binding and key incarnation of the record
-/// the hold was written for. `held`, `hold` and both release methods validate the supplied record against the stored
-/// record. On a binding or key-incarnation mismatch, `held` returns `Local::Binding`, and `hold` and both release
-/// methods return `AdmissionError::Binding`. When validation finds no stored record, `held` returns `Local::Absent`,
-/// and `hold` and both release methods return `AdmissionError::Record`. A release removes a hold of the supplied
-/// record's identity and keeps any other.
+/// `Locals` models the host-local record and a hold that keeps the whole record it was written with. `hold`, `held`
+/// and both release methods compare the supplied record with the stored record over all of `LocalRecord`, and `held`
+/// and both release methods compare it with the hold's record too while the hold stands. On either mismatch, `held`
+/// returns `Local::Binding` and both release methods return `AdmissionError::Binding`; `hold` returns
+/// `AdmissionError::Binding` on a stored-record mismatch. With no stored record, `held` returns `Local::Absent`, and
+/// `hold` and both release methods return `AdmissionError::Record`.
 #[derive(Default)]
 pub(crate) struct Locals {
     pub(crate) record: Option<LocalRecord>,
@@ -178,10 +172,6 @@ pub(crate) struct Locals {
     pub(crate) fail_hold: bool,
     pub(crate) fail_release: bool,
     pub(crate) fail_held: bool,
-}
-
-fn one_hold(a: &LocalRecord, b: &LocalRecord) -> bool {
-    a.binding() == b.binding() && a.pair().key.incarnation() == b.pair().key.incarnation()
 }
 
 impl Locals {
@@ -203,21 +193,28 @@ impl Locals {
 
     fn stored(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         let stored = self.record.as_ref().ok_or(AdmissionError::Record)?;
-        match one_hold(stored, record) {
+        match stored == record {
             true => Ok(()),
             false => Err(AdmissionError::Binding),
         }
     }
 
-    fn release(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+    /// `judged` succeeds only when `record` equals the stored record and, for a standing hold, the hold's record, and
+    /// returns whether the hold stands.
+    fn judged(&self, record: &LocalRecord) -> Result<bool, AdmissionError> {
         self.stored(record)?;
+        match self.standing.borrow().as_ref() {
+            Some(held) if held != record => Err(AdmissionError::Binding),
+            standing => Ok(standing.is_some()),
+        }
+    }
+
+    fn release(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.judged(record)?;
         if self.fail_release {
             return Err(AdmissionError::DurableWrite);
         }
-        let mut standing = self.standing.borrow_mut();
-        if standing.as_ref().is_some_and(|held| one_hold(held, record)) {
-            *standing = None;
-        }
+        *self.standing.borrow_mut() = None;
         Ok(())
     }
 }
@@ -230,15 +227,14 @@ impl LocalSource for Locals {
 
 impl HoldSource for Locals {
     fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
-        self.stored(record).map_err(|error| match error {
+        let stands = self.judged(record).map_err(|error| match error {
             AdmissionError::Binding => Local::Binding,
             _ => Local::Absent,
         })?;
         if self.fail_held {
             return Err(Local::Unreadable);
         }
-        let standing = self.standing.borrow();
-        Ok(standing.as_ref().is_some_and(|held| one_hold(held, record)))
+        Ok(stands)
     }
 
     fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
@@ -476,6 +472,11 @@ fn fresh_bumps_before_its_connect() {
         volume.value().enrolled(fresh_fixture::holder().host),
         Some(fresh_fixture::own()),
         "the pair is enrolled"
+    );
+    assert_eq!(
+        activated.layout(),
+        volume.value().layout,
+        "the capability carries the enrolled volume record's layout to the attach"
     );
 }
 
@@ -820,24 +821,25 @@ fn single_reach_check_unconfirmed_on_a_raced_name_under_the_hold() {
 #[test]
 fn a_restart_under_the_hold_whose_bump_committed_a_named_record_refuses_unconfirmed_and_mints_nothing()
  {
-    committed_name_under_the_hold([Some(Plant::IgnoresHold), None]);
+    committed_name_under_the_hold(Plant::IgnoresHold);
 }
 
 #[test]
-#[should_panic(expected = "no mint")]
+#[should_panic(expected = "a bump of a named record under the hold returns no tenure")]
 fn negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold() {
-    committed_name_under_the_hold([Some(Plant::IgnoresHold), Some(Plant::SkipsCommittedCheck)]);
+    committed_name_under_the_hold(Plant::IgnoresHoldAndCommittedCheck);
 }
 
 /// `IgnoresHold` lets a restart under the hold bump a record that names a checkpoint, so the run reaches the check of
-/// its committed record.
-fn committed_name_under_the_hold(plants: [Option<Plant>; 2]) {
+/// its committed record. `IgnoresHoldAndCommittedCheck` lets the bump proceed when `record.checkpoint` is `Some` and
+/// makes `committed_names` return `false`.
+fn committed_name_under_the_hold(plant: Plant) {
     use crate::host::{Exit, Refusal as HostRefusal, Role};
     let store = restart_store(naming(1, 2));
     let fenced = fences(&store);
     let local = Locals::holding(restart_fixture::sample().0.unwrap(), true);
     let mut script = restart_script();
-    let run = with_plants(plants, || {
+    let run = with_plant(plant, || {
         restart_for(restart_holder(), instance())
             .run(&mut client(&store), &local, &mut script)
             .map(drop)
@@ -848,13 +850,8 @@ fn committed_name_under_the_hold(plants: [Option<Plant>; 2]) {
         "the restart connects and its ready wait passes: {calls:?}"
     );
     assert_eq!(shard_now(&store).attempts, 2, "the bump committed");
-    assert!(!calls.contains(&"mint"), "no mint: {calls:?}");
-    assert_eq!(
-        calls,
-        ["start", "ready"],
-        "the run ends behind its ready wait"
-    );
     let refused = run.expect_err("a bump of a named record under the hold returns no tenure");
+    assert_eq!(calls, ["start", "ready"], "no mint behind the ready wait");
     assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
     assert_eq!(
         refused.recovery,
@@ -1074,6 +1071,42 @@ fn single_reach_check_release_on_a_failed_release() {
         "a restart that read the hold as absent runs no release"
     );
     assert_eq!(shard_now(&store).attempts, 4);
+}
+
+/// `Locals` compares the whole `LocalRecord`, host ID and key epoch included, with its stored record and with the
+/// record its hold was written with.
+#[test]
+fn the_host_local_double_refuses_a_read_or_release_of_another_record_than_its_hold_s() {
+    use crate::failover::identity::{Epoch, Key as Reservation};
+    let written = restart_fixture::sample().0.unwrap();
+    let (binding, pair) = (written.binding().clone(), written.pair());
+    let host = LocalRecord::fresh(binding.clone(), pair.key, || Some([0x77; 16])).unwrap();
+    let epoch = Epoch::new(pair.key.epoch().get() + 1).unwrap();
+    let key = Reservation::new(epoch, pair.key.incarnation());
+    let epoch = LocalRecord::fresh(binding, key, || Some(pair.exhid.bytes())).unwrap();
+    for other in [host, epoch] {
+        assert_ne!(other, written);
+        let mut unheld = Locals::holding(written.clone(), false);
+        assert_eq!(unheld.held(&other), Err(Local::Binding));
+        assert_eq!(unheld.release_held(&other), Err(AdmissionError::Binding));
+        assert_eq!(unheld.release_hold(&other), Err(AdmissionError::Binding));
+        assert_eq!(unheld.hold(&other), Err(AdmissionError::Binding));
+        assert!(!unheld.stands(), "no hold is written for another record");
+
+        let mut local = Locals::holding(written.clone(), true);
+        local.record = Some(other.clone());
+        assert_eq!(local.held(&other), Err(Local::Binding));
+        assert_eq!(local.release_held(&other), Err(AdmissionError::Binding));
+        assert_eq!(local.release_hold(&other), Err(AdmissionError::Binding));
+        assert_eq!(local.held(&written), Err(Local::Binding));
+        assert_eq!(local.release_held(&written), Err(AdmissionError::Binding));
+        assert_eq!(local.release_hold(&written), Err(AdmissionError::Binding));
+        assert_eq!(
+            local.standing.borrow().as_ref(),
+            Some(&written),
+            "the hold keeps the record it was written with"
+        );
+    }
 }
 
 /// The release's rule reads a record that names nothing: a checkpoint, ancestry or both keep the hold. The codec

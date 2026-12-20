@@ -168,7 +168,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -617,7 +617,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1068,6 +1068,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/soak/acceptance.rs",
+     "symbol": "pub fn device_acceptance",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/device/acceptance.rs",
      "symbol": "pub(crate) struct OpenReport",
      "sha256": null
@@ -1277,7 +1287,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1489,7 +1499,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1947,7 +1957,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2713,7 +2723,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2925,7 +2935,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -3137,7 +3147,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {

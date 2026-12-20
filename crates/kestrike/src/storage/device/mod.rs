@@ -75,10 +75,12 @@ mod identify;
 mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
+#[cfg(test)]
+pub(crate) mod loss_pairing;
 #[cfg(test)]
 mod nic_held_return_tests;
 #[cfg(test)]
@@ -147,6 +149,8 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -154,8 +158,8 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
-#[cfg(test)]
-pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
 pub use arena::{
@@ -206,11 +210,14 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
+#[cfg(all(feature = "measure", not(test)))]
+#[doc(hidden)]
+pub use spdk::measure;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
-    scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
+    scripted_silent, scripted_silent_over, scripted_table, withdraw_with,
 };
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
@@ -218,7 +225,7 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-pub(crate) use spdk::{attaches_binding, recorded_geometry, recorded_identity, recorded_namespace};
+pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
