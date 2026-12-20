@@ -402,8 +402,8 @@ those modules' unit tests with the unit tests of
 `crates/kestrike-tools/tests/ignored_sigchld.rs`:
 
 ```sh
-CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- plants:: process::
-CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --test tools -- plant_runner:: ignored_sigchld::
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off cargo test -p kestrike-tools --lib -- plants:: process::
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off cargo test -p kestrike-tools --test tools -- plant_runner:: ignored_sigchld::
 ```
 
 These two runs are the base selection. Add the tests of every other module
@@ -412,7 +412,7 @@ whose callers the change reaches, as `AGENTS.md` directs. A change of
 `scripts/rust-lane.sh` reaches the selection rule's cases, which run on Linux:
 
 ```sh
-CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --test tools -- plants_due::
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off cargo test -p kestrike-tools --test tools -- plants_due::
 ```
 
 The lane `plants` of `scripts/rust-lane.sh` makes that run and judges its

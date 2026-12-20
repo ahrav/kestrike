@@ -24,10 +24,16 @@ block device.
   multi-file changes, run `cargo check --workspace` after each file edit.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off`:
+  the two profile values `scripts/rust-lane.sh` gives the `workspace` lane and
+  `lto` off, which the lane leaves at Cargo's default; debug
   assertions and overflow checks stay on. The library and simulation tests
-  then run several times faster, and a change of the values rebuilds the
+  then run several times faster than under the plain dev profile. With `lto`
+  off the compiler runs no thin LTO across a test target's codegen units, a
+  pass whose time does not shrink with the edit, so the rebuild behind an
+  edit is shorter and the tests take more CPU time (`docs/DECISIONS.md`,
+  under "Tests", the entry of 2026-12-20). Write `off`: Cargo reads `false`
+  as its default, which runs that pass. A change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
   them for the shell: the hardware lane, the tool `reproduce-test`,
   the tool `scan-barriers` and `campaign sim archive` read or record the
@@ -74,7 +80,7 @@ block device.
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off cargo test -p kestrike-tools --lib -- selector::`.
   While editing qualified inventory rows,
   get quick sample-line feedback with
   `bash scripts/tool.sh select-tests samples`, which refuses a row with no
