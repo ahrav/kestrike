@@ -837,10 +837,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// there; a place that [`placed`] refuses is left as it stood. The tool's argument reader
 /// stands ahead of this function: words that it refuses, an option of another command, an
 /// unknown option and an ambiguous prefix among them, reach no step here, so no place is
-/// known and no file is touched, and a receipt of an earlier run stays where it stood. A run
-/// that makes a scratch copy installs the signal handlers ahead of it, a mutant run and a run
-/// of exact tests ahead of
-/// its plan, which may read the commit in a copy. Under `--mutant` a live
+/// known and no file is touched, and a receipt of an earlier run stays where it stood. Every
+/// run installs the signal handlers behind its reading of the project file and ahead of the
+/// arm's plan, which may read the commit in a copy: so ahead of each scratch copy, and ahead
+/// of the closing comparison of a run that makes none. Ahead of the handlers a signal ends
+/// the command as it ends any process. Under `--mutant` a live
 /// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is; the
 /// credited live verdict's detail is held to [`keyed`] ahead of the mutant's run, whose own
 /// detail takes its place. A
@@ -1025,10 +1026,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     };
     let (project, covered) = frozen(&run)?;
     let mutated = values.flag("--mutant");
-    if stored.is_none() || mutated || asked.record().is_none() {
-        let unheld = |error| refusal(format!("no signal handler stands: {error}"));
-        process::install_handlers().map_err(unheld)?;
-    }
+    // Every run holds the handlers from here. A run on a stored lane run that judges a record
+    // makes no scratch copy, and its closing comparison still takes the time in which a signal
+    // can arrive.
+    let unheld = |error| refusal(format!("no signal handler stands: {error}"));
+    process::install_handlers().map_err(unheld)?;
     let mut stopped = None;
     if mutated {
         let path = run.mutant.path;

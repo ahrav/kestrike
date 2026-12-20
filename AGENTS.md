@@ -189,14 +189,15 @@ block device.
   `RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
   that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. A clean-tree run, a mutant run
-  and a run of exact tests record a signal that reaches the command: such a
-  run that a signal interrupts is an incomplete one, but for a signal that
+  an incomplete run and 2 for a tool failure. Every run records a signal
+  that reaches the command behind the admission and its reading of the
+  project file: a run that a signal interrupts there is an incomplete one,
+  but for a signal that
   ends a Git child of a scratch copy, which is exit 2; where its closing
   comparison of the checkout then
   fails, as under a signal that also ends that comparison's Git, it is exit
-  3 still and writes no receipt. A run on a stored lane run that judges a
-  record with no mutant records no signal, and a signal ends it as it ends
+  3 still and writes no receipt. Ahead of that point a signal ends the
+  command as it ends
   any process. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
