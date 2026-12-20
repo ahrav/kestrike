@@ -23,13 +23,15 @@ use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_drive::Plan;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
 const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
-                           [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
+                           [--plan FILE] [--targets FILE] [--record FILE]
+                           [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -133,6 +135,16 @@ read of the file and ahead of every refusal of its content; a file that the read
 refuses, one above 8 GiB among them, is refused for that, with no digest. A file refused for
 its digest prints no line and creates no record, as every refused input does. The flag is
 optional, and a samples file reads without it as well.
+--plan gives, beside a driver's file, the plan file that the run's driver was started with. The
+command builds the plan again from the workload file's bytes and the samples header's run, the
+seven lines that measure-drive plan prints for them, and holds FILE to it line by line. A file
+whose line differs is refused by its path, with the first such line named and both texts of it;
+so is a file that lacks a line, whose last line ends with no line feed or that holds bytes
+behind the seventh line, and a header's run for which the workload file yields no plan. A file
+refused for its plan prints no line and creates no record. The flag is optional, and beside the
+hit gate's file, whose cell runs no plan, it is refused. The command holds the plan file it is
+given: that the driver ran with that file is shown by the header's run and workload digest and
+by the rows the schedule holds, and not by the plan's bytes.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, with the mode
@@ -147,7 +159,10 @@ nothing of the caller's form; an entry at
 FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
-header's run and members. The command writes the record whole into a file that has no name in
+header's run and members and, where --plan was given and the plan held, the SHA-256 of the plan
+file's bytes as plan_sha256: a record of a driver's file without that member is of a call that
+was given no plan, and states that none was held. The command writes the record whole into a
+file that has no name in
 FILE's directory, syncs it and then links it at FILE by a call that replaces nothing. Where the
 write or its sync fails no entry is made, and where an entry stands at FILE when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
@@ -174,6 +189,8 @@ struct Asked {
     samples: PathBuf,
     /// The SHA-256 that the run stated of its samples file, where the words give one.
     samples_sha256: Option<String>,
+    /// The plan file that the run's driver was started with, where the words give one.
+    plan: Option<PathBuf>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
     members: Vec<(String, u64)>,
@@ -283,16 +300,18 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         "--workload",
         "--samples",
         "--samples-sha256",
+        "--plan",
         "--targets",
         "--record",
     ];
-    let [workload, samples, digest, targets, record] = input::flags(&others, names)?;
+    let [workload, samples, digest, plan, targets, record] = input::flags(&others, names)?;
     let digest = digest
         .map(|word| stated(word).ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits"));
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
         samples_sha256: digest.transpose()?,
+        plan: plan.map(PathBuf::from),
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -344,7 +363,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     };
     let holds = |key: &str| header.iter().find(|(name, _)| name == key);
     let gated = ["workload", "records", "rate"];
-    let run = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
+    let (run, plan) = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
         if !asked.members.is_empty() {
             let beside = "--member stands beside a driver's file, whose header names its members";
             return Err(refused(beside.to_owned()));
@@ -352,11 +371,19 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
-        driven.run(workload.population_objects())
+        // The plan is held behind the schedule, which holds the header to the workload file.
+        let plan = asked.plan.as_deref();
+        let plan = plan.map(|path| planned(path, &workload, &driven.name));
+        let plan = plan.transpose()?;
+        (driven.run(workload.population_objects()), plan)
     } else if gated.iter().all(|key| holds(key).is_some()) {
+        if asked.plan.is_some() {
+            let beside = "--plan stands beside the hit gate's file, whose cell runs no plan";
+            return Err(refused(beside.to_owned()));
+        }
         let mut run = gate::read(bytes, &workload).map_err(refused)?;
         run.members.clone_from(&asked.members);
-        run
+        (run, None)
     } else {
         return Err(refused("line 1 is no header of a samples form".to_owned()));
     };
@@ -368,7 +395,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run, &taken);
+        let text = record::text(&workload, &run, &taken, plan.as_deref());
         created(path, |file| {
             file.write_all(text.as_bytes())?;
             file.sync_all()
@@ -384,6 +411,61 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         err: prefixed(verdict.notes(), ""),
     };
     Ok((ended, prefixed(&arrivals::observed(&run), "observed: ")))
+}
+
+/// Holds the plan file at `path` to the plan that the bytes of `workload` yield for `run`, the
+/// name a driver's header states, and returns the SHA-256 of the file's bytes. The plan is
+/// built again from the workload reader's values and its digest of the file it read, the
+/// values `measure-drive plan` hands the plan's constructor, and its one text is compared
+/// with the file line by line. The command holds the file it is given: that the driver ran
+/// with that file is shown by the header's run and digest and by the rows the schedule
+/// holds.
+///
+/// # Errors
+///
+/// The path with the cause: a file unread; a run for which the workload file yields no plan;
+/// the first line that differs, by its name, with both texts of it, or as absent or as ended
+/// with no line feed; or bytes behind the seventh line.
+fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String> {
+    let named = |reason: String| format!("{path:?}: {reason}");
+    let handed = input::file(path, FILE_MAX_BYTES).map_err(named)?;
+    let yielded = Plan::new(
+        run,
+        workload.object_bytes(),
+        workload.metadata_bytes(),
+        workload.concurrency(),
+        workload.steady_s(),
+        workload.saturation_s(),
+        workload.sha256(),
+    );
+    let unplanned =
+        |reason| format!("the workload file yields no plan for the run {run:?}: {reason}");
+    let yielded = yielded.map_err(|reason| named(unplanned(reason)))?.text();
+    let shown = |line: &[u8]| {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        String::from_utf8_lossy(line).into_owned()
+    };
+    let mut lines = handed.split_inclusive(|&byte| byte == b'\n');
+    for line in yielded.split_inclusive('\n') {
+        let (name, line) = (line.split(' ').next().unwrap_or_default(), line.as_bytes());
+        let differs = match lines.next() {
+            Some(found) if found == line => continue,
+            Some(found) if shown(found) == shown(line) => "ends with no line feed".to_owned(),
+            Some(found) => format!("is {:?}", shown(found)),
+            None => "is absent".to_owned(),
+        };
+        return Err(named(format!(
+            "the plan's line {name} {differs}, and the workload file yields {:?} for the run \
+             {run:?}",
+            shown(line)
+        )));
+    }
+    match lines.next() {
+        None => Ok(sha256::hex(&handed)),
+        Some(_) => Err(named(
+            "the plan holds bytes behind its seventh line".to_owned(),
+        )),
+    }
 }
 
 /// Publishes the record at `path`, which holds no entry: `write` is handed a file that has no

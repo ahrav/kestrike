@@ -1556,6 +1556,142 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     assert_eq!(other(), "another");
 }
 
+/// The plan that `measure-drive plan` prints for [`WORKLOAD`] and the run `fixture`, the name
+/// the fixture's header states: the workload file's sizes, concurrency and spans, written out
+/// here by hand, and the SHA-256 of its bytes.
+fn plan() -> String {
+    let digest = sha256(WORKLOAD);
+    format!(
+        "run fixture\nobject_bytes 8192 15743 241011 8076\nmetadata_bytes 48 48 48 0\n\
+         concurrency 4\nsteady_s 8\nsaturation_s 1\nworkload_sha256 {digest}\n"
+    )
+}
+
+/// The plan as made is held: with `--plan` the command gives the fixture's lines and notes,
+/// and its record is the record it writes without the word with one member more, the
+/// SHA-256 of the plan file's bytes as `plan_sha256`, behind `samples_sha256`. The record
+/// written without the word holds no such member, which states that no plan was held.
+///
+/// The case rejects a record that names a plan's digest where none was given, and one that
+/// stays silent where a plan was held.
+#[test]
+fn a_plan_as_made_is_held_and_the_record_names_its_digest() {
+    let desk = Desk::new();
+    let driver = driver();
+    let plan = desk.put("plan.txt", &plan());
+    let (plain, silent) = recorded(&desk, &driver, "silent.json");
+    let record = desk.path("held.json");
+    let paths = [&plan, &record].map(|path| path.to_str().expect("UTF-8"));
+    let ended = desk.lines(&driver, &["--plan", paths[0], "--record", paths[1]]);
+    assert_eq!(ended, plain, "the plan moves no line and no note");
+    let held = fs::read_to_string(&record).expect("the record stands");
+    let held = json::parse_unique(&held).expect("the record is JSON with no key twice");
+    let (Value::Object(held), Value::Object(silent)) = (held, silent) else {
+        panic!("a record is no object");
+    };
+    assert_eq!(silent.get("plan_sha256"), None, "no plan was held");
+    let mut expected = json::Object::new();
+    for (key, value) in silent.iter() {
+        expected.insert(key.clone(), value.clone());
+        if *key == "samples_sha256" {
+            let digest = format!("\"{}\"", sha256(self::plan()));
+            expected.insert("plan_sha256", json::parse(&digest).expect("a JSON text"));
+        }
+    }
+    assert_eq!(held, expected, "the record under --plan");
+}
+
+/// A plan that differs from the plan the workload file's bytes yield for the header's run is
+/// refused by its path, at exit 1 with no line, and the refusal names the first line that
+/// differs with both texts of it: each of the seven lines edited alone, the digest's line
+/// among them, so a plan edited behind its making is refused under its true digest; of two
+/// edited lines the first; a plan short of its last line; one whose last line ends with no
+/// line feed; and one with a line behind the seventh. A refused plan creates no record. A
+/// header's run for which the workload file yields no plan is refused with the reason, and
+/// `--plan` beside the hit gate's file is refused, since its cell runs no plan.
+///
+/// The case rejects a command that holds a plan to its digest line alone, and one that names
+/// the last line that differs.
+#[test]
+fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_line() {
+    let desk = Desk::new();
+    let driver = driver();
+    let made = plan();
+    let digest = sha256(WORKLOAD);
+    let turned = if digest.ends_with('0') { "1" } else { "0" };
+    let other = format!("{}{turned}", &digest[..63]);
+    let differs = |name: &str, found: &str, yielded: &str| {
+        format!(
+            "the plan's line {name} {found}, and the workload file yields {yielded:?} for the \
+             run \"fixture\""
+        )
+    };
+    let edited = |name: &str, from: &str, to: &str| {
+        let (from, to) = (format!("{name} {from}\n"), format!("{name} {to}"));
+        assert_eq!(made.matches(&from).count(), 1, "{from} stands once");
+        let refusal = differs(name, &format!("is {to:?}"), from.trim_end());
+        (made.replace(&from, &format!("{to}\n")), refusal)
+    };
+    let sizes = "8192 15743 241011 8076";
+    let both = edited("concurrency", "4", "5");
+    let both = (
+        both.0.replace("saturation_s 1\n", "saturation_s 2\n"),
+        both.1,
+    );
+    let last = format!("workload_sha256 {digest}");
+    let short = made
+        .strip_suffix(&format!("{last}\n"))
+        .expect("the last line");
+    let unended = made.strip_suffix('\n').expect("a line feed");
+    for (text, refusal) in [
+        edited("run", "fixture", "other"),
+        edited("object_bytes", sizes, "8192 15743 241011 8077"),
+        edited("metadata_bytes", "48 48 48 0", "48 48 48 1"),
+        edited("concurrency", "4", "5"),
+        edited("steady_s", "8", "9"),
+        edited("saturation_s", "1", "2"),
+        edited("workload_sha256", &digest, &other),
+        both,
+        (
+            short.to_owned(),
+            differs("workload_sha256", "is absent", &last),
+        ),
+        (
+            unended.to_owned(),
+            differs("workload_sha256", "ends with no line feed", &last),
+        ),
+        (
+            format!("{made}concurrency 4\n"),
+            "the plan holds bytes behind its seventh line".to_owned(),
+        ),
+    ] {
+        let plan = desk.put("plan.txt", &text);
+        let record = desk.path("record.json");
+        let paths = [&plan, &record].map(|path| path.to_str().expect("UTF-8"));
+        let ended = desk.lines(&driver, &["--plan", paths[0], "--record", paths[1]]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        let named = format!("measure-pair: {plan:?}: {refusal}");
+        assert_eq!(ended.err, [named], "{text}");
+        let entry = fs::symlink_metadata(&record).expect_err("a refused plan creates no record");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    }
+
+    let plan = desk.put("plan.txt", &made);
+    let plan = ["--plan", plan.to_str().expect("UTF-8")];
+    let mut spaced = driver.clone();
+    spaced[0] = driver[0].replace("\"run\":\"fixture\"", "\"run\":\"a run\"");
+    assert_ne!(spaced[0], driver[0]);
+    let ended = desk.lines(&spaced, &plan);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let unplanned = "the workload file yields no plan for the run \"a run\": run is not 1 to 64 \
+                     bytes of lower-case letters, digits and hyphens";
+    assert!(ended.err[0].ends_with(unplanned), "{:?}", ended.err);
+    let ended = desk.lines(&gate(), &plan);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let beside = "--plan stands beside the hit gate's file, whose cell runs no plan";
+    assert!(ended.err[0].ends_with(beside), "{:?}", ended.err);
+}
+
 /// A command line outside the usage exits 2 with the usage, which names `--samples-sha256`
 /// with its value among the command's words, and prints no line. A value of
 /// `--samples-sha256` is outside it unless it is 64 lowercase hexadecimal digits: an empty
@@ -1611,6 +1747,11 @@ fn a_command_line_outside_the_usage_exits_2() {
             "\"--samples-sha256\" repeats",
         ),
         (&["lines", "--samples-sha256", ""], "--workload is missing"),
+        (&["lines", "--plan"], "\"--plan\" takes a value"),
+        (
+            &["lines", "--plan", "p", "--plan", "p"],
+            "\"--plan\" repeats",
+        ),
         (
             &["lines", "--workload", "w", "--samples-sha256", ""],
             "--samples is missing",
@@ -1634,6 +1775,8 @@ fn a_command_line_outside_the_usage_exits_2() {
             "{words:?}"
         );
         let named = ended.err[0].contains("[--samples-sha256 DIGEST]");
+        assert!(named, "{words:?}: {:?}", ended.err);
+        let named = ended.err[0].contains("[--plan FILE]");
         assert!(named, "{words:?}: {:?}", ended.err);
     }
     let mut args: Vec<OsString> = stated("").into_iter().map(OsString::from).collect();

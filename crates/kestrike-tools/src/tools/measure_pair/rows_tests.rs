@@ -463,7 +463,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let notes = [noted(uncounted(&serial)), noted(under("1.0"))];
     assert_eq!(verdict.notes(), notes);
     assert!(!verdict.text().contains(hits.0), "{}", verdict.text());
-    let record = record::text(&workload(), &early, "");
+    let record = record::text(&workload(), &early, "", None);
     let record = json::parse(&record).expect("the record is JSON");
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
 

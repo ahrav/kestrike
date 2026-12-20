@@ -8,7 +8,12 @@
 //! SHA-256 of the samples file's bytes as the command read them, in either form, written alike
 //! with `--samples-sha256` and without it: under that flag the command refuses a file whose
 //! bytes have another SHA-256 ahead of the record and creates none, so the member names the
-//! bytes read and does not say that a stated digest was held to them; for a driver's file `run`,
+//! bytes read and does not say that a stated digest was held to them; for a driver's file
+//! `plan_sha256`, where the command was given the run's plan with `--plan` and the plan held:
+//! the SHA-256 of the plan file's bytes, which the command held line by line to the plan that
+//! the workload file's bytes yield for the header's `run`. A record of a driver's file without
+//! the member is of a call that was given no plan: its absence states that no plan was held,
+//! and a reader takes it for no pass; for a driver's file `run`,
 //! the header's name of the run, and `members`, the header's members, each as the header states
 //! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
 //! the run and the members a reader joins a record to the one file its counts were taken from
@@ -114,8 +119,15 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
     )
 }
 
-/// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`.
-pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> String {
+/// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`,
+/// with `plan_sha256`, the SHA-256 of the plan file the command held for a driver's run, where
+/// it was given one.
+pub(super) fn text(
+    workload: &Workload,
+    run: &Run,
+    samples_sha256: &str,
+    plan_sha256: Option<&str>,
+) -> String {
     let staged = |stage: Stage| {
         run.requests
             .iter()
@@ -219,6 +231,8 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         ("samples_sha256".to_owned(), quoted(samples_sha256)),
     ];
     if let Form::Driven { name, .. } = &run.form {
+        let held = plan_sha256.map(|digest| ("plan_sha256".to_owned(), quoted(digest)));
+        members.extend(held);
         members.push(("run".to_owned(), quoted(name)));
         members.push(("members".to_owned(), numbered(&run.members)));
     }

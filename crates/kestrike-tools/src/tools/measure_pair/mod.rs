@@ -1,6 +1,7 @@
-//! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--targets FILE]
-//! [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the host pair into the
-//! `MEASURE` lines of its device kind, on standard output, with its notes on standard error.
+//! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--plan FILE]
+//! [--targets FILE] [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the
+//! host pair into the `MEASURE` lines of its device kind, on standard output, with its notes
+//! on standard error.
 //!
 //! The file's first line names its form. An object whose `form` is 2 is a measuring driver's
 //! file, which `driven` reads and `schedule` holds to the tape of the workload file and the
@@ -40,6 +41,10 @@
 //! whose bytes have another SHA-256 is refused directly behind the read of the file, ahead of
 //! every refusal of its content, and creates no record. The digest is `measure::sha256`'s, the
 //! measuring programs' own, which gives the workload file's digest as well.
+//! With `--plan FILE` beside a driver's file the command builds the driver's plan again from the
+//! workload file's bytes and the header's `run` and refuses a plan file that differs from it,
+//! with the first line that differs named; the record then names the plan file's SHA-256 as
+//! `plan_sha256`, and a record without that member held no plan.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
 //! SHA-256 of the samples file's bytes among them. The command's function that creates the
