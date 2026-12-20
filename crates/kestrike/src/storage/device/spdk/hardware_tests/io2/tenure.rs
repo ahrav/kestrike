@@ -226,7 +226,7 @@ pub(crate) struct CutSpan {
     pub(crate) phase: &'static str,
     /// The rows the span sampled up to the timed loop's return: none for a span that was cut ahead of that loop.
     pub(crate) rows: Counted,
-    /// The span's hits that the cell delivered from the draining state, read behind the timed loop's return, whatever ended the loop: a count above 0 cuts a span that ran to its end, and a span that another cause cut states the count as well. Each such hit is a row of `rows.hits` too.
+    /// The span's hits that the cell delivered from the draining state, read behind the timed loop's return, whatever ended the loop: a count above 0 cuts a span that ran to its end, and a span that another cause cut states the count as well. The count is the cell's: it holds each such hit that the cell delivered up to the loop's return, the unsampled rest of a cut batch among them. It is at most `rows.hits` for a span that ran to its end, and a span that was cut inside a batch of ended gets can state more such hits than the hits it sampled.
     pub(crate) drained_hits: u64,
 }
 
@@ -316,7 +316,7 @@ pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     left: Captured,
 }
 
-/// What a span's timed loop left, from `ran`, the loop's result, `sampled`, the rows it sampled, and `drained`, the read of the span's hits that the cell delivered from the draining state: the span as the tenure's open span states it ([`CutSpan`]), and the span's end with its rows, or its cut. `drained` is read once, whatever `ran` holds, so a span that another cause cut states the count as a span whose loop ran to its end does. A count above 0 cuts a span whose loop ran to its end, and a loop that returned a cut keeps that cut, the first cause.
+/// What a span's timed loop left, from `ran`, the loop's result, `sampled`, the rows it sampled, and `drained`, the read of the span's hits that the cell delivered from the draining state: the span as the tenure's open span states it ([`CutSpan`]), and the span's end with its rows, or its cut. `drained` is read once, whatever `ran` holds, so a span that another cause cut states the count as a span whose loop ran to its end does. The count is the cell's, of the hits it delivered up to the loop's return: a loop that one row of a batch cut left that batch's later rows unsampled, so the count can stand above the hits of `sampled`, and it is at most those hits where the loop ran to its end. A count above 0 cuts a span whose loop ran to its end, and a loop that returned a cut keeps that cut, the first cause.
 pub(super) fn looped(
     phase: &'static str,
     ran: Result<u64, Cut>,
@@ -441,7 +441,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
 
     /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of the rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
     ///
-    /// Behind the loop's return, `timed` states in the open capture span ([`Captured::cut_span`]) the rows the span sampled and the count of its hits that reported from the draining state, whatever the loop returned ([`looped`]): a span that another cause cut states that count as a span that ran to its end does. A span whose reader the storage refuses runs no loop and keeps the open span's count of no row.
+    /// Behind the loop's return, `timed` states in the open capture span ([`Captured::cut_span`]) the rows the span sampled and the count of its hits that reported from the draining state, whatever the loop returned ([`looped`]): a span that another cause cut states that count as a span that ran to its end does. The count is read from the cell and holds each such hit that the cell delivered up to the loop's return, the unsampled rest of a batch that a cut ended among them: it is at most the span's sampled hits where the loop ran to its end. A span whose reader the storage refuses runs no loop and keeps the open span's count of no row.
     fn timed<'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,

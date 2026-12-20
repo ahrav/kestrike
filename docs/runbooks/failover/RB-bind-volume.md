@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
-| Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
+| Entry conditions | `{bind_state_dir}` stands on a file system that takes `O_TMPFILE`, with procfs mounted at `/proc`: the tool stages each record of the directory in a file with no name and links it at the record's staging name once it is synced, and where the file system refuses `O_TMPFILE` the bind refuses with a text that names it. Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>": <cause>` for each other entry it finds at a staging name; such an entry refuses the write of its record until an operator removes it. A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`) is removed as a staging file where it is empty or whole, and that removal prints no line. Move such a file to a name that ends in `.legacy`, such as `mappings.legacy`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, and a `kestrike-soak` run whose mappings file stands in the directory each take it, and each sweeps the directory first. `{bind_state_dir}` stands on XFS or on ext4 with its journal, which `findmnt -no FSTYPE,OPTIONS --target {bind_state_dir}` and, for ext4, `dumpe2fs -h` of its device (the `has_journal` feature) show: the record writer's crash claim covers those two file systems alone, as the entry of 2026-12-17 on the record staging scheme in `docs/DECISIONS.md` states, and the tool also admits a state directory on another local file system, whose records carry no claim across a power cut. Where the state directory stands on another file system, the procedure stops here. The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, through the profile `{ec2_read_profile}`, for step 1's read of the volume's type and its Multi-Attach setting, which runs where the operator holds that profile. |
 | Decision authority | `{oncall}` |
@@ -640,10 +640,18 @@ What the read does not see:
   files at every read, as a ring busy with submissions can; or a task's table showed a sign
   of a moved ring in every pass, a descriptor that vanished, rings at other numbers, or a ring whose
   `fdinfo` entry was missing while its descriptor stood. Run step 2 and this
-  step again. On a host whose release (`uname -r`) is a release candidate of Linux 6.15, the tool takes a
-  count of registered files with no slot line behind it for a listing that may be short, so a ring whose
-  table holds empty slots alone refuses each run under the reads label while it stands: escalate to
-  `{escalation_owner}` with the output and the release.
+  step again. From Linux 6.14 a whole printing of a ring whose registered files are empty slots alone and
+  whose table of registered buffers holds no slot shows a count of registered files above zero with no slot
+  line behind it. The tool takes that record for a listing that may be short, and refuses each run under the
+  reads label while the ring stands, on a host whose release (`/proc/sys/kernel/osrelease`, which the tool
+  reads with white space cut at both ends) is Linux 6.14, is Linux 6.15 with `6.15.0` at its start, as
+  `6.15.0-rc4`, `6.15.0` and `6.15.0-1-generic`, or with no ASCII digit directly behind a `6.15.` at its
+  start, or with a number there above 4294967295, or is Linux 6.15 and holds `rc` directly ahead of an ASCII
+  digit, as `6.15.3-rc1`: escalate to `{escalation_owner}` with the output and the release. A released build
+  of 6.15 that keeps patch level 0, the `0` behind `6.15.`, a distribution's among them, takes that route as
+  a release candidate does, since the release does not tell it from a build of a candidate's sources. A
+  kernel that prints the count only under the ring's lock prints no count at a read that finds the ring
+  busy, and the tool takes that record for no whole listing as well.
   `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
   outside the host's user namespace, or `/proc` does not show which; take the required access and run step 2
   and this step again.
@@ -659,9 +667,16 @@ What the read does not see:
   take the required access, which step 2 tests, and run step 2 and this step again. These two lines also
   stand for a wait between two passes that the host refused the tool, as a system call policy over it can,
   and for a wait that eight interrupts in a row each left no shorter, as a policy that interrupts the
-  tool's sleep and runs none can. The rings' line of the two also stands for a ring's registered file
-  whose last path component is above 4,096 bytes as the kernel prints it, which a FUSE mount allows:
-  while that ring lives, each bind that meets it refuses.
+  tool's sleep and runs none can. The rings' line of the two also stands for a slot of a ring's table
+  that shows the tool no name to tell the volume's node by: a registered file whose last path component is
+  above 4,096 bytes as the kernel prints it, which a FUSE mount allows, and a slot the kernel prints as `/`
+  or as `/\040(deleted)` and no more. Through Linux 6.13 the kernel prints `/` for a file system's root
+  directory, for a namespace's file and, from Linux 6.9, for a pidfd, and an empty text for an unnamed pipe,
+  which does not refuse;
+  from Linux 6.14, by the kernel's source, it prints `/` for what stands at the root of a detached mount,
+  which can be a device's node. So a registration that has nothing to do with the volume refuses too,
+  whichever volume the bind names, and step 2 prints no line for such a slot: each bind that reads the slot
+  refuses until the ring's table no longer holds the file or the slot prints a name the tool reads.
   Under each of these
   labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have

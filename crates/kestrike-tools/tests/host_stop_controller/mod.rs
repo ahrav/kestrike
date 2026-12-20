@@ -48,8 +48,10 @@ use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::host_stop_support::{
-    START, Scratch, gd2_mut, json, met, object, operator, package, rewrite, tree, value,
+    START, gd2_mut, json, met, object, operator, package, rewrite, scratch, snapshot, tree, value,
+    write,
 };
+use crate::paths::tests::Scratch;
 pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Held, Plant, Plants, Step, Steps};
@@ -181,11 +183,11 @@ pub(crate) struct Case {
 
 impl Case {
     pub(crate) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
-        scratch.snapshot();
+        let scratch = scratch(label);
+        snapshot(&scratch);
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
-        let catalog = scratch.write("gamedays.json", json(&met()).as_bytes());
+        let catalog = write(&scratch, "gamedays.json", json(&met()).as_bytes());
         let o = operator();
         let texts = |key: &str| -> Vec<String> {
             match (key, object(o.clone()).get(key)) {
@@ -242,7 +244,7 @@ impl Case {
             .operator_text
             .clone()
             .unwrap_or_else(|| format!("{}\n", json(&self.operator)));
-        self.scratch.write("operator.json", text.as_bytes())
+        write(&self.scratch, "operator.json", text.as_bytes())
     }
 
     pub(crate) fn plant(&self, plant: Plant) {
@@ -706,7 +708,7 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
         let code = case.run();
         panic!("the run ended with {code}, not by the kill");
     }
-    let place = Scratch::new(&format!("{label}-child"));
+    let place = scratch(&format!("{label}-child"));
     let (status, shown) = child(name, &place.0, &[]);
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{shown}");
     let named = fs::read(place.0.join("evidence")).expect("the child named it");

@@ -14,8 +14,8 @@ use crate::storage::layout::ObjectGeometry;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
-The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
+The owner runs from the kestrike test build or from the measure binary kestrike-measure, under a fixture
+authority with harness-saved coverage; no product binary serves here. A run overwrites the volume's metadata units and writes the workload's
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
@@ -37,15 +37,18 @@ placement is best effort. A thread that may use that CPU alone is refused with r
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
-RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+RECORD's warm.install_run is the warm load's install tick the executable was built with: the entries a
 lane installs, and the pairs a destination publishes, in one tick.
-A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
-whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
-the result is no timing of a shipped build.
+A measured run of the start form starts the cell recipe's measure executable, built with
+KESTRIKE_MEASURE_INSTALL_RUN=shipped, whose RECORD reads 1048576 there; the publication's run of 4 and the
+group bits of 2 stay the test build's, so that result is no timing of a shipped build.
+A measured run of a later build starts the recipe's copy of the binary as <binary> measure: the binary is built
+outside tests with the shipped tick, publication run and group bits, and its RECORD reads 1048576 there.
 Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
-measure executable and 16 from any other test executable.
-Run the ignored case as root in the host's PID namespace:
+measure executable or the binary and 16 from any other test executable.
+Run the command as root in the host's PID namespace, as the ignored case or as the binary's subcommand:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
+  <binary> measure
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number

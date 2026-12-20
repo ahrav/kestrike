@@ -35,7 +35,8 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The supervising test owns this directory and removes it on drop. It holds the child's fixtures, which a parked
-/// thread or a child killed at its deadline leaves on disk.
+/// thread or a child killed at its deadline leaves on disk. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {
