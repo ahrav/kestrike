@@ -632,18 +632,7 @@ fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() 
 fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let ran = whole(&scratch);
-    let mut candidate = inputs.clone();
-    candidate.class = "candidate".to_owned();
-    let none = || Ok::<_, Unjudged>(Vec::new());
-    let end = ended(
-        (&candidate, "made"),
-        Ok(&ran),
-        released(),
-        none,
-        provenance(),
-    );
-    assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
+    let end = passing_end(&scratch);
     let mut written: Vec<Vec<u8>> = Vec::new();
     let once = |line: &[u8]| {
         written.push(line.to_vec());
@@ -825,6 +814,60 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
         (calls.get(), retired.get(), refused.exit),
         (1, false, 1),
         "one publication and no retirement, and the end reads exit 1"
+    );
+    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    let planted = planted
+        .get()
+        .expect("the other writer's file took the name");
+    assert_eq!(
+        (identity_of(&named), std::fs::read(&named).unwrap()),
+        (planted, other.to_vec()),
+        "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
+}
+
+/// Behind a first publication that failed at the directory's sync, an amended publication that another
+/// writer's entry replaced at the record's name is followed by no retirement: the entry keeps its inode and
+/// its bytes. The end reads exit 1 with `unsynced`.
+#[test]
+fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
+ {
+    use super::binding::{RecordStep, Scripted};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    let named = dir.join("record");
+    let other = b"another writer's record\n";
+    let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
+    let mut observe = Some(observe);
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        let publish = || state::publish(dir, "record", line);
+        let (unsynced, observe) = match calls.get() {
+            // The first publication fails at the directory's sync, behind its rename.
+            1 => {
+                let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                let unobserved: Box<dyn FnMut(RecordStep)> = Box::new(|_| {});
+                (vec![unsynced], unobserved)
+            }
+            // Another writer puts its file at the record's name behind the amended publication's rename.
+            _ => (vec![], observe.take().expect("two publications")),
+        };
+        super::owner_tests::scripted(unsynced, observe, publish).0
+    };
+    let retire = || {
+        retired.set(true);
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), retired.get(), refused.exit),
+        (2, false, 1),
+        "two publications and no retirement, and the end reads exit 1"
     );
     assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
     let planted = planted
