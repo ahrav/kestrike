@@ -805,7 +805,8 @@ mod clock_probe {
     /// Read access to the two files is all a run needs: over a segment and a marker device that their owner
     /// can only read, in a directory that takes no new entry, the run reads both and reports as it does over
     /// writable ones. The premise shows that the user of the case cannot open the marker device for writing,
-    /// which a user that passes every permission check can; the case holds nothing for such a user.
+    /// which a user that passes every permission check can; the case holds nothing for such a user, and it
+    /// fails for one where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
     #[test]
     fn a_run_needs_read_access_to_its_two_files_alone() {
         let fixture = Fixture::new("read-only");
@@ -833,7 +834,12 @@ mod clock_probe {
                 ]
             ),
             None => {
-                eprintln!("the case's user opens a read-only file for writing: nothing is held")
+                let reason = "the case's user opens a read-only file for writing";
+                assert!(
+                    std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                    "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+                );
+                eprintln!("not run: {reason}");
             }
         }
     }
