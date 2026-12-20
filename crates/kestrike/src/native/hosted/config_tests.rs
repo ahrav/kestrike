@@ -1,0 +1,919 @@
+//! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, and a refused row that is let through reaches the engine's own refusal.
+
+use std::path::PathBuf;
+
+use super::super::bringup_tests;
+use super::config::{
+    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Valid,
+};
+use super::lock::{Monotonic, Shared, WAITER_BYTES};
+use crate::net::driver::INVALIDATED_INBOX;
+use crate::net::driver::table::RECORD_BYTES;
+use crate::net::{
+    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
+    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
+};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{
+    BufferArena, BufferConfigError, EngineBudget, EngineBudgetExceeded, NodeMask, PoolKind,
+    PoolSpec,
+};
+
+/// The runtime's principal in every case.
+pub(super) const PRINCIPAL: u32 = 0x0C11;
+
+/// One client for the one peer: two request slots, a batch of two, and retry times no case's turns reach.
+pub(super) fn client() -> ClientConfig {
+    ClientConfig {
+        endpoint: 1,
+        principal: PRINCIPAL,
+        caps: Caps {
+            slots: 2,
+            window: 4,
+        },
+        fetch: FetchConfig {
+            retry_us: 2_000_000,
+            attempts: 8,
+            window: 4,
+            boxes: 4,
+        },
+        upload: UploadConfig {
+            retry_us: 2_000_000,
+            attempts: 8,
+        },
+        bootstrap_retry_us: 2_000_000,
+        bootstrap_attempts: CONFIRM_REPEATS + 2,
+        batch: 2,
+    }
+}
+
+/// A valid configuration over the dataplane value the bring-up's scripted stages start from. It holds the configuration's view alone and is no example a writing service can copy: the client's own check of the reserve against the transport's receive ring is not run here, and a reserve equal to the client's batch, as this value has it, builds a client only on a transport whose receive ring reads zero.
+pub(super) fn config() -> Config {
+    let dataplane = bringup_tests::config();
+    Config {
+        dataplane: Dataplane {
+            pools: dataplane.arena.pools.to_vec(),
+            page: dataplane.arena.hugepage,
+            nodes: dataplane.arena.nodes,
+            reserve: dataplane.reserve,
+            descriptors: dataplane.descriptors,
+            batch: dataplane.batch,
+            port: dataplane.port,
+            hugepage_dir: dataplane.hugepage_dir.to_owned(),
+            dma: dataplane.dma,
+            recovery: dataplane.recovery,
+            teardown: dataplane.teardown,
+            peers: dataplane.peers.to_vec(),
+            engine_bytes: 1 << 24,
+        },
+        mappings: PathBuf::from("/var/lib/kestrike/bind/mappings"),
+        principal: PRINCIPAL,
+        key: PrincipalKey::from_bytes([0x5A; 32]),
+        key_epoch: 1,
+        clients: vec![client()],
+        entries: 4,
+        metadata_cap: 64,
+        body_cap: 16_384,
+        idle_sleep_us: 5_000,
+    }
+}
+
+/// One bound of the configuration: a change that breaks it, and the field its refusal names.
+struct Row {
+    bound: &'static str,
+    field: &'static str,
+    change: fn(&mut Config),
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        bound: "a node mask of no node",
+        field: "dataplane.nodes",
+        change: |config| config.dataplane.nodes = NodeMask::default(),
+    },
+    Row {
+        bound: "a recovery deadline of no time",
+        field: "dataplane.recovery",
+        change: |config| config.dataplane.recovery = std::time::Duration::ZERO,
+    },
+    Row {
+        bound: "a teardown deadline of no time",
+        field: "dataplane.teardown",
+        change: |config| config.dataplane.teardown = std::time::Duration::ZERO,
+    },
+    Row {
+        bound: "no pool",
+        field: "dataplane.pools",
+        change: |config| config.dataplane.pools.clear(),
+    },
+    Row {
+        bound: "no packet receive pool",
+        field: "dataplane.pools",
+        change: |config| {
+            (config.dataplane.pools).retain(|pool| pool.kind != PoolKind::PacketReceive);
+        },
+    },
+    Row {
+        bound: "no read-response buffer for a put's sources",
+        field: "dataplane.pools",
+        change: |config| {
+            (config.dataplane.pools).retain(|pool| pool.kind != PoolKind::ReadResponse);
+        },
+    },
+    Row {
+        bound: "read-response buffers shorter than one fragment",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2),
+    },
+    Row {
+        bound: "a relative mappings path",
+        field: "mappings",
+        change: |config| config.mappings = PathBuf::from("bind/mappings"),
+    },
+    Row {
+        bound: "a path that names no mappings file",
+        field: "mappings",
+        change: |config| config.mappings = PathBuf::from("/var/lib/kestrike/bind/"),
+    },
+    Row {
+        bound: "no client",
+        field: "clients",
+        change: |config| config.clients.clear(),
+    },
+    Row {
+        bound: "two clients for one peer",
+        field: "clients",
+        change: |config| config.clients.push(client()),
+    },
+    Row {
+        bound: "no peer",
+        field: "dataplane.peers",
+        change: |config| config.dataplane.peers.clear(),
+    },
+    Row {
+        bound: "two peers for one client",
+        field: "dataplane.peers",
+        change: |config| config.dataplane.peers.extend_from_within(..),
+    },
+    Row {
+        bound: "a client under another principal",
+        field: "principal",
+        change: |config| config.principal += 1,
+    },
+    Row {
+        bound: "no request slot",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.slots = 0,
+    },
+    Row {
+        bound: "a batch of no datagram",
+        field: "clients.batch",
+        change: |config| config.clients[0].batch = 0,
+    },
+    Row {
+        bound: "a batch above the reserve",
+        field: "clients.batch",
+        change: |config| config.clients[0].batch = config.dataplane.reserve + 1,
+    },
+    Row {
+        bound: "a batch above the request driver's bound, inside a reserve that holds it",
+        field: "clients.batch",
+        change: |config| roomy(config, INVALIDATED_INBOX + 1),
+    },
+    RESERVE,
+    Row {
+        bound: "a session window of no fragment",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = 0,
+    },
+    Row {
+        bound: "a session window one above the engine's largest",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = MAX_WINDOW + 1,
+    },
+    Row {
+        bound: "a fetch retry time under the engine's low end",
+        field: "clients.fetch.retry_us",
+        change: |config| config.clients[0].fetch.retry_us = FetchConfig::MIN_RETRY_US - 1,
+    },
+    Row {
+        bound: "fetch resends under the engine's low end",
+        field: "clients.fetch.attempts",
+        change: |config| config.clients[0].fetch.attempts = FetchConfig::MIN_ATTEMPTS - 1,
+    },
+    Row {
+        bound: "bootstrap resends at the engine's CONFIRM repeats",
+        field: "clients.bootstrap_attempts",
+        change: |config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS,
+    },
+    Row {
+        bound: "fewer entries than request slots",
+        field: "entries",
+        change: |config| config.entries = config.clients[0].caps.slots - 1,
+    },
+    Row {
+        bound: "entry buffers whose bytes overflow",
+        field: "entries",
+        change: |config| {
+            config.dataplane.engine_bytes = usize::MAX;
+            (config.entries, config.body_cap) = (u32::MAX, u32::MAX);
+            config.metadata_cap = u32::MAX;
+        },
+    },
+    Row {
+        bound: "entries whose bytes are one byte past the budget",
+        field: "dataplane.engine_bytes",
+        change: |config| {
+            config.dataplane.engine_bytes = entry_bytes(config) + fixed_bytes(config) - 1;
+        },
+    },
+];
+
+/// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
+fn entry_bytes(config: &Config) -> usize {
+    config.entries as usize * (config.metadata_cap as usize + config.body_cap as usize)
+}
+
+/// Gives every buffer of `config`'s pool of `kind` `buffer_len` bytes.
+pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
+    let pool = config
+        .dataplane
+        .pools
+        .iter_mut()
+        .find(|pool| pool.kind == kind);
+    pool.expect("a pool of the kind").buffer_len = buffer_len;
+}
+
+/// Gives `config`'s client a batch of `batch` datagrams inside a reserve that holds it and a receive pool that holds the reserve.
+fn roomy(config: &mut Config, batch: u32) {
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count = batch + 31;
+    (config.dataplane.reserve, config.clients[0].batch) = (batch, batch);
+}
+
+/// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
+fn fixed_bytes(config: &Config) -> usize {
+    config.entries as usize * (RECORD_BYTES + WAITER_BYTES)
+}
+
+/// The bytes `valid`'s table and the lock over it ask the allocator for on this thread, built as a start builds the two, with what the build of the table hands the start.
+fn built_bytes(valid: Valid) -> (usize, Charged) {
+    let before = crate::instrument::allocated_bytes();
+    let (table, charged) = valid.table();
+    let shared = Shared::new(table, Monotonic::start());
+    let requested = crate::instrument::allocated_bytes() - before;
+    drop(shared);
+    (requested, charged)
+}
+
+/// The refusal of `config` with the bytes the refused call asked the allocator for on this thread.
+fn refusal_and_its_heap(config: Config) -> (ConfigError, usize) {
+    let before = crate::instrument::allocated_bytes();
+    let refused = config.validate();
+    let heap = crate::instrument::allocated_bytes() - before;
+    (refused.expect_err("the configuration is refused"), heap)
+}
+
+/// The row a negative control lets through: a reserve the receive pool's count does not exceed.
+const RESERVE: Row = Row {
+    bound: "a reserve at the receive pool's count",
+    field: "dataplane.reserve",
+    change: |config| {
+        let receive = |pool: &&crate::storage::PoolSpec| pool.kind == PoolKind::PacketReceive;
+        let pool = config.dataplane.pools.iter().find(receive);
+        config.dataplane.reserve = pool.expect("a receive pool").count;
+        // The batch stays within the reserve, so the reserve's own bound is the first that fails.
+    },
+};
+
+/// What the engine itself answers a configuration that passed: the refusal of its receive view over a heap arena of the configuration's pools, built with the configuration's reserve as the bring-up's view stage builds it.
+fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
+    let dataplane = valid.config().dataplane.config();
+    let pools = dataplane.arena.validate().expect("a valid arena");
+    let mut budget = EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(&pools, TestPlatform::heap(4096), &mut budget)
+        .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error));
+    PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
+}
+
+/// `row`'s change to a valid configuration is refused with the row's field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
+fn refused(row: &Row) {
+    let mut config = config();
+    (row.change)(&mut config);
+    match config.validate() {
+        Err(error) => assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound),
+        Ok(valid) => panic!(
+            "{}: a refused row reached the engine's own refusal: {:?}",
+            row.bound,
+            engine_s_refusal(&valid)
+        ),
+    }
+}
+
+/// The scripted stages' configuration passes the checks and lends the bring-up its own form. The case holds the configuration's view alone: it builds no client and no driver, so the client's own check of the transport's receive ring is not run here, and the value is no example a writing service can copy.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_scripted_stages_configuration_passes_and_lends_the_bring_up_its_own_form() {
+    let valid = config().validate().expect("the configuration is valid");
+    assert_eq!(valid.config().dataplane.config(), bringup_tests::config());
+    assert_eq!(engine_s_refusal(&valid), None);
+    let (_, charged) = valid.table();
+    assert!(
+        charged.endpoint.charge() > 0,
+        "the validated shape prices its request table"
+    );
+    let limits = charged.config.limits();
+    assert_eq!((limits.metadata_cap, limits.body_cap), (64, 16_384));
+}
+
+/// ONE DEBIT, ONE TABLE, held at build time: if [`Valid`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous, so a validated value cannot be copied to stand behind a second table. That its fields are its module's alone and that its one way to a table consumes it are held by the module's privacy and by the signature of [`Valid::table`].
+const _: () = {
+    trait AmbiguousIfClone<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Valid as AmbiguousIfClone<_>>::item;
+};
+
+/// THE CREDENTIAL IS NO OBJECT KEY, held at build time: if [`PrincipalKey`] implements `PartialEq` or `Hash`, or converts from or into the array of its bytes, or if [`Config`] implements `PartialEq` or `Hash`, two `AmbiguousIfOpen` implementations apply and the lookup becomes ambiguous. `Eq`, `PartialOrd` and `Ord` each need `PartialEq`, so none of them is implemented either. That an object key's place takes no credential is held by the type's own `compile_fail` blocks.
+const _: () = {
+    trait AmbiguousIfOpen<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfOpen<()> for T {}
+    impl<T: ?Sized + PartialEq> AmbiguousIfOpen<u8> for T {}
+    impl<T: ?Sized + std::hash::Hash> AmbiguousIfOpen<u16> for T {}
+    impl<T: From<[u8; 32]>> AmbiguousIfOpen<u32> for T {}
+    impl<T: Into<[u8; 32]>> AmbiguousIfOpen<u64> for T {}
+    let _ = <PrincipalKey as AmbiguousIfOpen<_>>::item;
+    let _ = <Config as AmbiguousIfOpen<_>>::item;
+};
+
+/// The start's first charge holds the bytes of the buffers the table allocates from the same values: with every entry lent, the lent buffers' lengths sum to the buffers' product, and the budget's use is that sum and the entries' fixed bytes.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
+    let valid = config().validate().expect("the configuration is valid");
+    let (mut table, charged) = valid.table();
+    assert_eq!(table.entries(), charged.config.entries);
+    let mut loans = Vec::new();
+    for _ in 0..charged.config.entries {
+        loans.push(table.lend(0).expect("every entry is free"));
+    }
+    assert!(table.lend(0).is_err(), "every entry's buffer is out");
+    let allocated: usize = loans.iter_mut().map(|lent| lent.buffer().len()).sum();
+    assert_eq!(
+        charged.budget.used(),
+        allocated + fixed_bytes(&charged.config)
+    );
+    assert_eq!(allocated, entry_bytes(&charged.config));
+    assert_eq!(
+        charged.budget.limit(),
+        charged.config.dataplane.engine_bytes
+    );
+}
+
+/// At the bound: a debit equal to what the budget has left passes, and a budget one byte short refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_nothing_changed() {
+    let buffers = entry_bytes(&config());
+    let bytes = buffers + fixed_bytes(&config());
+    let mut exact = config();
+    exact.dataplane.engine_bytes = bytes;
+    let valid = exact
+        .validate()
+        .expect("a debit equal to the budget passes");
+    let (_, charged) = valid.table();
+    assert_eq!(
+        (charged.budget.used(), charged.budget.limit()),
+        (bytes, bytes)
+    );
+    let mut short = config();
+    short.dataplane.engine_bytes = bytes - 1;
+    let before = crate::instrument::allocated_bytes();
+    let refused = short.clone().validate();
+    let heap = crate::instrument::allocated_bytes() - before;
+    let refused = refused.expect_err("one byte short is refused");
+    assert!(
+        heap < buffers,
+        "the refused configuration allocated {heap} bytes, less than the buffers' {buffers}"
+    );
+    let exceeded = EngineBudgetExceeded {
+        limit: bytes - 1,
+        used: 0,
+        requested: bytes,
+    };
+    let short_of = |exceeded| ConfigError::EngineBytes {
+        exceeded,
+        part: "entries",
+    };
+    assert_eq!(refused, short_of(exceeded));
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
+    // Behind an earlier charge the bound is what the budget has left, and a refusal leaves its use as it was.
+    let prior = 4_096;
+    let mut budget = EngineBudget::new(prior + bytes);
+    budget.charge(prior).expect("the earlier charge fits");
+    assert_eq!(short.charge_entries(&mut budget), Ok(()));
+    assert_eq!(budget.used(), prior + bytes);
+    let mut budget = EngineBudget::new(prior + bytes - 1);
+    budget.charge(prior).expect("the earlier charge fits");
+    let refused = short.charge_entries(&mut budget);
+    let refused = refused.expect_err("one byte short");
+    let exceeded = EngineBudgetExceeded {
+        limit: prior + bytes - 1,
+        used: prior,
+        requested: bytes,
+    };
+    assert_eq!(
+        refused,
+        short_of(exceeded),
+        "the bytes needed, the limit and the part past it"
+    );
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
+    assert_eq!(
+        budget.used(),
+        prior,
+        "a refused charge leaves the use unchanged"
+    );
+}
+
+/// Record `b-configuration-refuses-invalid-sizes`: each bound this unit's checks hold is refused by its field's name.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn every_bound_of_the_configuration_is_refused_by_its_field_s_name() {
+    for row in ROWS {
+        refused(row);
+    }
+}
+
+/// The control of `b-configuration-refuses-invalid-sizes`: with the reserve let through unjudged, the same check reaches the receive view's own refusal of it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a refused row reached the engine's own refusal: Some(Reserve)")]
+fn negative_control_a_reserve_let_through_reaches_the_receive_view_s_own_refusal() {
+    /// Takes the plant out again when the case ends, by its panic too.
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            RESERVE_UNJUDGED.set(false);
+        }
+    }
+    RESERVE_UNJUDGED.set(true);
+    let _planted = Planted;
+    refused(&RESERVE);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_refusal_carries_the_validator_s_own_error() {
+    let refusal = |change: fn(&mut Config)| {
+        let mut config = config();
+        change(&mut config);
+        config.validate().expect_err("the change is refused")
+    };
+    assert_eq!(
+        refusal(|config| config.dataplane.pools.clear()),
+        ConfigError::Arena(BufferConfigError::NoPools)
+    );
+    assert_eq!(
+        refusal(|config| config.clients[0].batch = 0),
+        ConfigError::Batch,
+        "the hosted row on a client's batch stands ahead of the endpoint's validator"
+    );
+    assert_eq!(
+        refusal(|config| config.clients[0].batch = config.dataplane.reserve + 1),
+        ConfigError::Endpoint(EndpointConfigError::Batch)
+    );
+    assert_eq!(
+        refusal(|config| roomy(config, INVALIDATED_INBOX + 1)),
+        ConfigError::Batch,
+        "a batch above the request driver's bound, inside a reserve that holds it"
+    );
+    let mut bound = config();
+    roomy(&mut bound, INVALIDATED_INBOX);
+    let refused = bound.validate().err();
+    assert_eq!(
+        refused, None,
+        "a batch at the request driver's bound passes"
+    );
+    assert_eq!(
+        refusal(RESERVE.change),
+        ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
+    );
+    assert_eq!(refusal(|config| config.entries = 1), ConfigError::Entries);
+    assert_eq!(
+        refusal(|config| {
+            (config.dataplane.pools).retain(|pool| pool.kind != PoolKind::ReadResponse);
+        }),
+        ConfigError::Sources
+    );
+    assert_eq!(
+        refusal(|config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2)),
+        ConfigError::Sources,
+        "a put sends from no buffer shorter than one fragment"
+    );
+    let mut least = config();
+    resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
+    let refused = least.validate().err();
+    assert_eq!(refused, None, "buffers of one fragment pass");
+    // The passing side of the unit's two own bounds that compare with a count: the least value each admits.
+    assert_eq!(
+        refusal(|config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS),
+        ConfigError::BootstrapAttempts
+    );
+    let mut least = config();
+    least.clients[0].bootstrap_attempts = CONFIRM_REPEATS + 1;
+    let refused = least.validate().err();
+    assert_eq!(
+        refused, None,
+        "one bootstrap resend above the engine's CONFIRM repeats passes"
+    );
+    let mut least = config();
+    least.entries = least.clients[0].caps.slots;
+    let refused = least.validate().err();
+    assert_eq!(refused, None, "entries equal to the request slots pass");
+}
+
+/// A session window outside the range the engine negotiates is refused as the caps' own kind, which names the client's caps, with every other bound met, and both ends of the range pass. The ends are the engine's constants, 1 and `MAX_WINDOW`, and the refusal is the engine's own range check, called behind the endpoint's validator: a slot cap that validator refuses keeps the validator's error, whatever the window.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_session_window_outside_the_engine_s_range_is_refused_as_the_caps_and_both_ends_pass() {
+    let windowed = |window: u32| {
+        let mut config = config();
+        config.clients[0].caps.window = window;
+        config.validate().map(drop)
+    };
+    for window in [1, MAX_WINDOW] {
+        assert_eq!(windowed(window), Ok(()), "a window of {window} passes");
+    }
+    for window in [0, MAX_WINDOW + 1] {
+        let refused = windowed(window).expect_err("a window outside the range is refused");
+        assert_eq!(refused, ConfigError::Caps, "a window of {window}");
+        assert_eq!(refused.field(), "clients.caps");
+    }
+    let mut slotless = config();
+    slotless.clients[0].caps = Caps {
+        slots: 0,
+        window: 0,
+    };
+    assert_eq!(
+        slotless.validate().err(),
+        Some(ConfigError::Endpoint(EndpointConfigError::RequestSlots)),
+        "the endpoint's validator decides ahead of the range check"
+    );
+}
+
+/// No printed form holds a byte of the key. The credential prints as its type's name alone, in the plain and the alternate form, whatever its bytes, and a configuration prints the same text for two credentials that differ in every byte, with no `key` field. The constructor changes no byte and refuses no value, the least and the largest among them, and the type is the array's size and alignment.
+#[test]
+fn the_credential_s_and_a_configuration_s_printed_forms_hold_no_byte_of_the_key() {
+    let keys = [
+        [0x00; 32],
+        [0x5A; 32],
+        [0xFF; 32],
+        std::array::from_fn(|at| at as u8),
+    ];
+    for bytes in keys {
+        let key = PrincipalKey::from_bytes(bytes);
+        assert_eq!(key.bytes(), &bytes, "the constructor changes no byte");
+        assert_eq!(format!("{key:?}"), "PrincipalKey { .. }");
+        assert_eq!(format!("{key:#?}"), "PrincipalKey { .. }");
+    }
+    assert_eq!(
+        (size_of::<PrincipalKey>(), align_of::<PrincipalKey>()),
+        (size_of::<[u8; 32]>(), align_of::<[u8; 32]>())
+    );
+    let printed = |bytes: [u8; 32]| {
+        let mut config = config();
+        config.key = PrincipalKey::from_bytes(bytes);
+        (format!("{config:?}"), format!("{config:#?}"))
+    };
+    let [first, second] = [[0x5A; 32], [0xA5; 32]].map(printed);
+    assert_eq!(
+        first, second,
+        "a configuration prints the same text whatever its key"
+    );
+    let (plain, _) = first;
+    assert!(
+        plain.contains("principal") && !plain.contains("key:"),
+        "{plain}"
+    );
+}
+
+/// A watched deadline of zero is refused by its own error, the recovery's ahead of the teardown's as the error's variants stand, and the least positive deadlines pass: the bring-up's watchdogs read a zero deadline as one already passed, and the check holds the zero value alone. The polling thread's idle period stays free to be zero.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_watched_deadline_of_zero_is_refused_by_its_own_error_and_the_least_positive_one_passes() {
+    let (zero, least) = (
+        std::time::Duration::ZERO,
+        std::time::Duration::from_nanos(1),
+    );
+    let refusal = |recovery, teardown| {
+        let mut config = config();
+        (config.dataplane.recovery, config.dataplane.teardown) = (recovery, teardown);
+        config.idle_sleep_us = 0;
+        config.validate().map(|_| ())
+    };
+    assert_eq!(refusal(zero, least), Err(ConfigError::Recovery));
+    assert_eq!(refusal(least, zero), Err(ConfigError::Teardown));
+    assert_eq!(
+        refusal(zero, zero),
+        Err(ConfigError::Recovery),
+        "the first failing check decides"
+    );
+    assert_eq!(
+        refusal(least, least),
+        Ok(()),
+        "a positive deadline passes, with an idle period of zero"
+    );
+}
+
+/// The client list's refusals name `clients` and the peer list's name `dataplane.peers`: with one correct client, a missing or a second peer names the list whose edit cures it. The unchanged value, one client for one peer, is the control.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
+    let checked = |change: fn(&mut Config)| {
+        let mut config = config();
+        change(&mut config);
+        config.validate().map(|_| ())
+    };
+    assert_eq!(checked(|_| {}), Ok(()), "one client for one peer passes");
+    let clients: [fn(&mut Config); 2] = [
+        |config| config.clients.clear(),
+        |config| config.clients.push(client()),
+    ];
+    for change in clients {
+        let refused = checked(change).expect_err("a client list of another count than one");
+        assert_eq!(refused, ConfigError::Clients);
+        assert_eq!(refused.field(), "clients");
+    }
+    let peers: [fn(&mut Config); 2] = [
+        |config| config.dataplane.peers.clear(),
+        |config| config.dataplane.peers.extend_from_within(..),
+    ];
+    for change in peers {
+        let refused = checked(change).expect_err("a peer list of another count than one");
+        assert_eq!(refused, ConfigError::Peers);
+        assert_eq!(refused.field(), "dataplane.peers");
+    }
+}
+
+/// The engine's check of the fetch ladder is the configuration's: a retry time or a resend count one under the engine's low end is refused with the engine's own error and by its field, the retry time first where both are under, and both values at their low ends pass. The low ends are the engine's constants by name.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_low_ends_pass() {
+    let checked = |retry_us: u64, attempts: u32| {
+        let mut config = config();
+        let fetch = &mut config.clients[0].fetch;
+        (fetch.retry_us, fetch.attempts) = (retry_us, attempts);
+        config.validate().map(|_| ())
+    };
+    let (retry_us, attempts) = (FetchConfig::MIN_RETRY_US, FetchConfig::MIN_ATTEMPTS);
+    assert_eq!(
+        checked(retry_us, attempts),
+        Ok(()),
+        "both values at their low ends pass"
+    );
+    let short = FetchLadderError::RetryUs {
+        found: retry_us - 1,
+    };
+    let refused = checked(retry_us - 1, attempts).expect_err("a retry time under its low end");
+    assert_eq!(refused, ConfigError::FetchLadder(short));
+    assert_eq!(refused.field(), "clients.fetch.retry_us");
+    let few = FetchLadderError::Attempts {
+        found: attempts - 1,
+    };
+    let refused = checked(retry_us, attempts - 1).expect_err("a resend count under its low end");
+    assert_eq!(refused, ConfigError::FetchLadder(few));
+    assert_eq!(refused.field(), "clients.fetch.attempts");
+    assert_eq!(
+        checked(retry_us - 1, attempts - 1),
+        Err(ConfigError::FetchLadder(short)),
+        "the retry time is judged first"
+    );
+}
+
+/// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_product_that_overflows_names_entries_under_the_largest_limit() {
+    let mut config = config();
+    config.dataplane.engine_bytes = usize::MAX;
+    (config.entries, config.metadata_cap, config.body_cap) = (u32::MAX, u32::MAX, u32::MAX);
+    let refused = config.validate().expect_err("the product overflows");
+    let uncounted = EngineBudgetExceeded {
+        limit: usize::MAX,
+        used: 0,
+        requested: usize::MAX,
+    };
+    assert_eq!(refused, ConfigError::EntryBytes(uncounted));
+    assert_eq!(refused.field(), "entries");
+
+    // A product past the largest count whose remainder a budget could hold: the refusal is the product's own check and no later step's. With the first values the sum of a wrapped product and the fixed bytes overflows too, so a product that wraps is refused there by that sum; with these it is not.
+    let mut config = self::config();
+    config.dataplane.engine_bytes = usize::MAX;
+    (config.entries, config.metadata_cap, config.body_cap) = (3 << 30, u32::MAX, u32::MAX);
+    let (entries, room) = (u64::from(config.entries), 2 * u64::from(u32::MAX));
+    assert_eq!(
+        room.checked_mul(entries),
+        None,
+        "the buffers' product cannot be formed"
+    );
+    let fixed = entries * u64::try_from(RECORD_BYTES + WAITER_BYTES).expect("a size is a u64");
+    let remainder = room.wrapping_mul(entries).checked_add(fixed);
+    assert!(
+        remainder.is_some_and(|bytes| usize::try_from(bytes).is_ok()),
+        "its remainder with the fixed bytes is a count a budget can hold"
+    );
+    let refused = config.validate().expect_err("the product overflows");
+    assert_eq!(refused, ConfigError::EntryBytes(uncounted));
+    assert_eq!(refused.field(), "entries");
+}
+
+/// A debit whose buffers' product can be formed and whose sum with the entries' fixed bytes cannot still names `entries`, and leaves the budget's use unchanged: an overflow at any step of forming the debit is the configuration's.
+#[test]
+fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() {
+    let mut config = config();
+    (config.entries, config.metadata_cap, config.body_cap) = (1 << 31, u32::MAX, u32::MAX);
+    let entries = u64::from(config.entries);
+    let buffers = entries.checked_mul(2 * u64::from(u32::MAX));
+    let buffers = buffers.expect("the buffers' product can be formed");
+    let each = u64::try_from(RECORD_BYTES + WAITER_BYTES).expect("a size is a u64");
+    let fixed = entries.checked_mul(each);
+    let fixed = fixed.expect("the fixed bytes can be formed");
+    assert_eq!(buffers.checked_add(fixed), None, "their sum cannot");
+    let mut budget = EngineBudget::new(usize::MAX);
+    let refused = config.charge_entries(&mut budget);
+    let refused = refused.expect_err("the sum overflows");
+    let uncounted = EngineBudgetExceeded {
+        limit: usize::MAX,
+        used: 0,
+        requested: usize::MAX,
+    };
+    assert_eq!(refused, ConfigError::EntryBytes(uncounted));
+    assert_eq!(refused.field(), "entries");
+    assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
+}
+
+/// The debit is what the allocator is asked: at the fixture's count, with both caps zero and with the fixture's caps, the bytes the table's build and its lock's request on this thread equal the budget's use behind the checks. Between two counts of entries at both caps zero the two builds' requests differ by the fixed bytes of the entries between them, a record and a waiter for each. The one block a runtime and its handles share for each start is no entry's and is not built here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for() {
+    let fixture = config();
+    for caps in [(0, 0), (fixture.metadata_cap, fixture.body_cap)] {
+        let mut config = config();
+        (config.metadata_cap, config.body_cap) = caps;
+        let valid = config.validate().expect("the configuration is valid");
+        let (requested, charged) = built_bytes(valid);
+        assert_eq!(requested, charged.budget.used(), "caps {caps:?}");
+    }
+    let requested = |entries: u32| {
+        let mut config = config();
+        (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 0);
+        built_bytes(config.validate().expect("the configuration is valid")).0
+    };
+    let (few, many) = (fixture.entries, 2 * fixture.entries + 1);
+    assert_eq!(
+        requested(many) - requested(few),
+        (many - few) as usize * (RECORD_BYTES + WAITER_BYTES),
+        "the builds' requests grow by one record and one waiter an entry"
+    );
+}
+
+/// The largest count of entries with both caps zero is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' fixed bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused, a figure that no count of entries scales.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shortage() {
+    let mut largest = config();
+    (largest.entries, largest.metadata_cap, largest.body_cap) = (u32::MAX, 0, 0);
+    let limit = largest.dataplane.engine_bytes;
+    let needed = (largest.entries as usize).checked_mul(RECORD_BYTES + WAITER_BYTES);
+    let needed = needed.expect("the fixed bytes of the largest count can be formed");
+    assert!(needed > limit, "and they pass the fixture's budget");
+    let (refused, heap) = refusal_and_its_heap(largest);
+    let exceeded = EngineBudgetExceeded {
+        limit,
+        used: 0,
+        requested: needed,
+    };
+    let short_of = |exceeded| ConfigError::EngineBytes {
+        exceeded,
+        part: "entries",
+    };
+    assert_eq!(refused, short_of(exceeded));
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
+    let mut few = config();
+    (few.metadata_cap, few.body_cap) = (0, 0);
+    few.dataplane.engine_bytes = fixed_bytes(&few) - 1;
+    let (_, heap_of_few) = refusal_and_its_heap(few);
+    assert_eq!(
+        heap, heap_of_few,
+        "a refused call asks the allocator for the same bytes at every count of entries"
+    );
+}
+
+/// The entries' fixed bytes at the bound, with both caps zero: a budget of exactly a record and a waiter for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. Behind an earlier charge the bound is what the budget has left.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_with_nothing_built() {
+    let mut config = config();
+    (config.metadata_cap, config.body_cap) = (0, 0);
+    let fixed = fixed_bytes(&config);
+    let mut exact = config.clone();
+    exact.dataplane.engine_bytes = fixed;
+    let before = crate::instrument::allocated_bytes();
+    let valid = exact.validate();
+    let heap_of_a_pass = crate::instrument::allocated_bytes() - before;
+    let valid = valid.expect("fixed bytes equal to the budget pass");
+    let (requested, charged) = built_bytes(valid);
+    assert_eq!(
+        (charged.budget.used(), charged.budget.limit()),
+        (fixed, fixed)
+    );
+    assert_eq!(requested, fixed, "the table and its lock");
+    let mut short = config.clone();
+    short.dataplane.engine_bytes = fixed - 1;
+    let (refused, heap) = refusal_and_its_heap(short);
+    let short_of = |exceeded| ConfigError::EngineBytes {
+        exceeded,
+        part: "entries",
+    };
+    let exceeded = EngineBudgetExceeded {
+        limit: fixed - 1,
+        used: 0,
+        requested: fixed,
+    };
+    assert_eq!(refused, short_of(exceeded));
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
+    assert_eq!(
+        heap, heap_of_a_pass,
+        "a refused call allocates what the checks of a passing one do, and nothing of the table or its lock"
+    );
+    let prior = 4_096;
+    let mut budget = EngineBudget::new(prior + fixed);
+    budget.charge(prior).expect("the earlier charge fits");
+    assert_eq!(config.charge_entries(&mut budget), Ok(()));
+    assert_eq!(
+        (budget.used(), budget.limit()),
+        (prior + fixed, prior + fixed)
+    );
+    let mut budget = EngineBudget::new(prior + fixed - 1);
+    budget.charge(prior).expect("the earlier charge fits");
+    let refused = config.charge_entries(&mut budget);
+    let refused = refused.expect_err("one byte short");
+    let exceeded = EngineBudgetExceeded {
+        limit: prior + fixed - 1,
+        used: prior,
+        requested: fixed,
+    };
+    assert_eq!(refused, short_of(exceeded));
+    assert_eq!(
+        budget.used(),
+        prior,
+        "a refused debit leaves the use unchanged"
+    );
+}
