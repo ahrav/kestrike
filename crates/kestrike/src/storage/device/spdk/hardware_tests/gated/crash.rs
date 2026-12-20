@@ -28,7 +28,8 @@
 //!   filled key of the ledger wherever the judgment's reopen of the ledger succeeds, names its misses and its
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   reopen fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
-//!   a record that carries a miss is a refusal. A miss that the
+//!   a record that carries a miss is a refusal. A record at a start behind no interrupted start that names no
+//!   hit is held to its own list alone, since no rule judges its misses, and reopens no ledger. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
 //!   recovery that read it, by the rules of that recovery's own `check`: where a rule withholds a result
 //!   there, the later cycle is no result; where the miss fails there, a standing verdict that holds reads
@@ -1505,7 +1506,8 @@ impl<C: Call> Call for Tap<'_, C> {
 ///
 /// `written` holds the record's list of keys read to one pass as well. A pass reads each key once, so the list
 /// holds as many keys as the record counts read and none twice; each key that missed and the key with other
-/// bytes is a key of the list, and none is both; and the pass ends at the hit with other bytes, so that key is
+/// bytes is a key of the list, and none is both; the misses stand in the order of the keys read; and the pass
+/// ends at the hit with other bytes, so that key is
 /// the last of the list. A miss ends no pass, which reads on behind it: a pass that ended at the refill that
 /// covers its last range, or at a read that ended on its own error, lists that key last, and the key is no
 /// miss. `filled` holds the filled keys of the cycle's ledger, as [`domain`] reads them, where
@@ -1578,6 +1580,15 @@ fn written(reused: &Reused, filled: Option<&BTreeSet<u64>>) -> Result<(), String
         return Err(format!(
             "the reuse record names key {key} as missed or as hit with other bytes outside its one read of \
              that key, which no reuse writes"
+        ));
+    }
+    // A pass notes a miss at its read, so the misses stand in the order of the keys read.
+    let mut reads = reused.keys.iter();
+    let unordered = (reused.missed.iter()).find(|key| !reads.any(|read| read == *key));
+    if let Some(key) = unordered {
+        return Err(format!(
+            "the reuse record names the miss of key {key} out of the order of its reads, which no reuse \
+             writes"
         ));
     }
     let last = reused.other.first();
@@ -1794,7 +1805,8 @@ pub(super) fn misses(
 ///
 /// `in_flight` returns an error for a hold's record of the start whose session wrote the pattern's last ledger
 /// row that names another act in flight than that invalidation: a fill, the invalidation of another key, or
-/// the invalidation of that key at another version. The
+/// the invalidation of that key at another version; and for one that names that invalidation in flight and
+/// counts another number of acknowledged acts than its session has rows, which no owner writes. The
 /// pattern's sender sends its acts in order and writes a row behind each acknowledgment, so the act in flight
 /// at the hold of the pattern's writer is the first act with no row; a record that names another one places
 /// no act of the pattern, and its cycle is no result: the miss of the invalidation's key is excused by no
@@ -1823,8 +1835,19 @@ pub(super) fn in_flight(
             flight.op == Op::Invalidate.word()
                 && (flight.key, flight.version) == (act.key, act.version)
         };
+        let acted = |line: &&Line| Some(line.session) == start.session;
+        let written = ledger.lines.iter().filter(acted).count() as u64;
         match &hold.in_flight {
-            Some(flight) if matching(flight) => {}
+            Some(flight) if matching(flight) && hold.acked == written => {}
+            // The owner counts an act as acknowledged behind its flight's end, so a hold that names the
+            // invalidation in flight counts no acknowledgment beyond its session's rows.
+            Some(flight) if matching(flight) => {
+                return Err(format!(
+                    "the hold's record of start {} states the invalidation of key {} in flight and counts \
+                     {} acknowledged acts beside the {written} rows of its session",
+                    start.ordinal, flight.key, hold.acked
+                ));
+            }
             Some(flight) => {
                 return Err(format!(
                     "the hold's record of start {} states the {} of key {} at version {} in flight, and \
@@ -1834,8 +1857,6 @@ pub(super) fn in_flight(
                 ));
             }
             None => {
-                let acted = |line: &&Line| Some(line.session) == start.session;
-                let written = ledger.lines.iter().filter(acted).count() as u64;
                 parked |= hold.acked == written;
             }
         }
@@ -2055,7 +2076,9 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// that was not read. A record names
 /// no hit where it was read and names no key with other bytes, whatever start it stands behind, and where it
 /// names such a key and is not admitted: a record of a start behind no interrupted start that names an earlier
-/// start or a range or holds counts that no `reuse` writes, and a record that [`admitted`] refuses. The evidence
+/// start or a range or holds counts or a list of keys that no `reuse` writes, a record that [`admitted`]
+/// refuses, and a record that lists a key at or above the exercise's count of keys, which is refused behind
+/// the lookup of the start it stands behind. The evidence
 /// is unread where the record's read fails, where its bytes are no reuse record of its start, where the listing
 /// named it and its read does not find it, and, for a record that names a key with other bytes or carries a
 /// miss, where the lookup
@@ -2067,8 +2090,8 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// key at or above the exercise's count of keys), where the ledger cannot be opened and where [`unserved`]
 /// returns another error, a rule that withholds a result at that recovery among them: a miss that may fail
 /// is then not passed over as one that passes. The error of such a record names the record. `changed` reads
-/// every listed record, by rising ordinal, for a
-/// proven hit and for the misses it carries.
+/// the listed records by rising ordinal and returns at the first proven hit, so a record behind that hit is
+/// not read.
 ///
 /// # Errors
 ///
@@ -2112,14 +2135,20 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             true => Err(format!("{name}: {why}")),
             false => Ok(Carried::Misses(0)),
         };
-        // No pass reads a key at or above the exercise's count of keys, whatever the ledger holds.
-        if let Some(key) = reused.keys.iter().find(|key| **key >= keys) {
-            return refused(format!(
+        // No pass reads a key at or above the exercise's count of keys, whatever the ledger holds. The rule
+        // stands behind the lookup of the start that the record stands behind, so a lookup that fails leaves
+        // the record unread.
+        let beyond = reused.keys.iter().find(|key| **key >= keys).map(|key| {
+            format!(
                 "the reuse record lists key {key} as read, which no reuse writes: the exercise holds {keys} \
                  keys"
-            ));
-        }
-        let Some(interrupted) = Interrupted::read(dir, base, recovery)? else {
+            )
+        });
+        let lookup = Interrupted::read(dir, base, recovery);
+        let Some(interrupted) = lookup.map_err(|why| format!("{name}: {why}"))? else {
+            if let Some(beyond) = beyond {
+                return refused(beyond);
+            }
             // Behind no interrupted start `reusing` writes no earlier start and no range, with a pass's counts
             // and list of keys.
             if reused.earlier.is_some() || reused.ranges > 0 || reused.covered > 0 {
@@ -2138,7 +2167,10 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
                 Err(why) => refused(why),
             };
         };
-        interrupted.halved(keys)?;
+        (interrupted.halved(keys)).map_err(|why| format!("{name}: {why}"))?;
+        if let Some(beyond) = beyond {
+            return refused(beyond);
+        }
         let filled = held.ledger().ok().map(domain);
         match admitted(&interrupted, Some(&reused), filled.as_ref()) {
             Ok(_) if hit => Ok(Carried::Hit),
@@ -2454,7 +2486,12 @@ fn judged(
     let ruling = history.and_then(|interrupted| {
         let (result, clock, report) = standing()?;
         met.clone()?;
-        let reused: Option<Reused> = recorded(dir, "reuse", last, base)?;
+        // `reuse` publishes its record behind an accepted open alone: a record at a judged start whose open
+        // was refused is no record of a `reuse` of the cycle, and is passed over ahead of its read.
+        let reused: Option<Reused> = match accepted {
+            true => recorded(dir, "reuse", last, base)?,
+            false => None,
+        };
         let ledger = held.ledger()?;
         let flight = in_flight(&pattern, ledger, &interrupted)?;
         let lacking = flight
@@ -2489,8 +2526,8 @@ fn judged(
     };
     // The count is stated beside the verdict that it gave and beside no other: a rule of `ruled` that withholds
     // the result stands ahead of the carried miss, and the report of that cycle states none.
-    let missed = |result: &Value| result["reason_code"].as_str() == Some("check:missed-fill");
-    if carried > 0 && verdict.as_ref().is_ok_and(missed) {
+    let by_miss = |result: &Value| result["reason_code"].as_str() == Some("check:missed-fill");
+    if carried > 0 && verdict.as_ref().is_ok_and(by_miss) {
         report["missed_carried"] = carried.into();
     }
     if let Err(error) = state::publish(dir, &name, format!("{report}\n").as_bytes()) {
@@ -2740,7 +2777,8 @@ pub(super) fn ruled(
 /// `ordinal`, `arm` and `replacement` match the values [`commands::check_report`] produces for `exercise` and
 /// `ordinal`: every member that the standing check's writer fixes for the exercise and the start, so a report
 /// of the other arm, or of another event's replacement member, is no report of this check. It leaves `result`
-/// and `missed_fills` unread, which the check's own judgment gives.
+/// and `missed_fills` unread, which the check's own judgment gives, and drops a member `missed_carried` that
+/// the report of an earlier check of the start holds: a rewrite states that count for its own verdict alone.
 ///
 /// # Errors
 ///
@@ -2752,14 +2790,17 @@ fn reported(exercise: &Exercise, ordinal: u64) -> Result<Value, String> {
         serde_json::from_str::<Value>(text.trim_end()).map_err(|error| format!("{name}: {error}"))
     };
     let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let report = parsed(&text.ok_or_else(|| format!("{name} is absent"))?)?;
+    let mut report = parsed(&text.ok_or_else(|| format!("{name} is absent"))?)?;
     if !report.is_object() {
         return Err(format!("{name} is no object"));
     }
     let own = parsed(&commands::check_report(exercise, ordinal, &Value::Null, 0))?;
-    let same = |member: &&str| report.get(*member) == own.get(*member);
     let fixed = ["form", "run", "cycle", "ordinal", "arm", "replacement"];
-    match fixed.iter().all(same) {
+    let held = (fixed.iter()).all(|member| report.get(*member) == own.get(*member));
+    if let Some(members) = report.as_object_mut() {
+        members.remove("missed_carried");
+    }
+    match held {
         true => Ok(report),
         false => Err(format!(
             "{name} is of another form, run, cycle, ordinal, arm or replacement"
