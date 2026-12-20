@@ -6432,11 +6432,11 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
     let before = (versions[..at].iter().rev()).find(|version| version.attempts != bump.attempts);
     let bumped = before.is_some_and(|before| {
         (before.generation, before.owner) == (bump.generation, bump.owner)
-            && before.attempts + 1 == bump.attempts
+            && before.attempts.checked_add(1) == Some(bump.attempts)
     });
     let current = taken.generation == bump.generation
         && Some(taken.owner) == bump.standby
-        && taken.attempts == bump.attempts + 1;
+        && bump.attempts.checked_add(1) == Some(taken.attempts);
     let taker = taken.owner.get();
     let target = Target::of(bump);
     let named = (report.hosts.addressed_witnesses.iter())

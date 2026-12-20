@@ -228,6 +228,15 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         r.hosts.takeovers[0].refused = Some("Stopped".to_owned());
     });
     assert_eq!(refused, missing(hosts::CURRENT_TAKEOVER));
+    // A bumped record at the largest attempt count has no attempt above it for the takeover to commit at: the
+    // witness reads missing and adds to neither count.
+    let exhausted = altered(&taken, |r| {
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
+        versions[changed.unwrap()].attempts = u32::MAX;
+    });
+    assert_eq!(exhausted, missing(hosts::CURRENT_TAKEOVER));
     let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
     assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
     // The tenure deposed unopened owes no sweep because the taker sweeps the same volume's retained set: without
