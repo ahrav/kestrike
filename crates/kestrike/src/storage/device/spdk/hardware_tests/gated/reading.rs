@@ -2306,8 +2306,10 @@ impl Report {
     ///
     /// A report of another run, cycle or start reads [`UNREAD`]. Then the read at a landed hold is held
     /// to the record: [`UNSTORED`] where the trip record the check takes states, for a piece under which
-    /// the record states one completed write ahead of the held write, another old image than that
-    /// write's ([`Replay::lost`]), whatever the report's line states and whatever the unit reads as,
+    /// the record states one completed write ahead of the held write, another digest of the read at the
+    /// hold than that write's, at that write's own length: the piece's old image for a write of the
+    /// piece's length, and for a shorter one the digest of the piece's first bytes at that length
+    /// ([`Replay::lost`]), whatever the report's line states and whatever the unit reads as,
     /// whole as the held write's among it. The check derives that from the trip record and its own
     /// replay, and takes the report's failed piece for it on no word.
     ///
