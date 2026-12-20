@@ -51,10 +51,11 @@ const FORMS: [(&str, &str); 4] = [
     ("first or with an unknown predecessor", "first or unknown"),
 ];
 
-const BESIDE: &str = "beside is read from requests and not from commands: a hit or a fill is \
-                      taken to hold the volume from its start to its end, so a large hit counts \
-                      as holding between two of its commands. The reading is an observation: it \
-                      enters no target, no noise reading and no row's computation.";
+const BESIDE: &str = "beside is read from requests and not from commands: a hit, or a fill that \
+                      was acknowledged or failed, is taken to hold the volume from its start to \
+                      its end, so a large hit counts as holding between two of its commands. The \
+                      reading is an observation: it enters no target, no noise reading and no \
+                      row's computation.";
 
 const COPY: &str = "the first attempt of a steady fill less its miss's end includes the work \
                     ahead of the offer and does not isolate the copy; it is an observation and \

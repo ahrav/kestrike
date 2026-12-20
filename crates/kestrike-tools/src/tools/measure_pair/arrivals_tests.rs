@@ -162,7 +162,11 @@ fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_
         super::COPY.to_owned(),
     ];
     assert_eq!(lines, expected);
-    let words = ["beside is read from requests and not from commands"];
+    let words = [
+        "beside is read from requests and not from commands",
+        "a hit, or a fill that was acknowledged or failed, is taken to hold the volume from its \
+         start to its end",
+    ];
     assert!(
         words.iter().all(|words| lines[2].contains(words)),
         "{}",
