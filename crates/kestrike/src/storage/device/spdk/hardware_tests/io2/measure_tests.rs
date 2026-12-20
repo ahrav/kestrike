@@ -5689,7 +5689,7 @@ fn a_get_row_of_a_word_outside_the_reader_s_outcomes_and_the_list_counts_under_c
     assert_eq!(counted(&novel), [("steady", unlisted)]);
 }
 
-/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
+/// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs. The counts of the rig's own timed loop are those the checker holds a record's entries to: the refill counts the load's rows, which are acknowledged fills alone, and the steady, the saturation and the restart entry each count a hit, with their hits, refused and failed gets together at or below their rows.
 #[test]
 fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
     let none = five(&Dir::new());
@@ -5712,6 +5712,19 @@ fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states
         if span.phase != "restart" {
             assert_eq!(span.rows.hits == 0, fills_alone, "{}", span.phase);
         }
+    }
+    let (load, refill) = (spans[0].rows, spans[4].rows);
+    assert_eq!(load, refill, "the refill counts the load's rows");
+    let acked = Counted {
+        completed: load.completed,
+        ..Counted::default()
+    };
+    assert_eq!(load, acked, "acknowledged fills alone");
+    for span in &spans[1..4] {
+        let rows = span.rows;
+        let gets = rows.hits + rows.refused + rows.failed;
+        let hit = rows.hits >= 1 && gets <= rows.completed;
+        assert!(hit, "{}: {rows:?}", span.phase);
     }
     let saturation =
         saturated(&none.samples, &spans, |_, _| None).expect("a closed saturation span");
