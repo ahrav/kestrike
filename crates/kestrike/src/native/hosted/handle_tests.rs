@@ -832,18 +832,33 @@ fn the_all_zero_ticket_names_no_request_of_a_runtime() {
     assert_eq!(done(handle.take(own)).outcome(), Outcome::Missing);
 }
 
+/// A put that still waits in its entry ends `NotStarted`, by a take at its deadline, by the turn that finds it there and by the stop; a get that waits in its entry ends as the stop's. The two puts of the deadline are queued inside a window of 50 milliseconds. Where the thread stalls past that window the table refuses a put whose deadline the clock has reached, and the setup is made again on a fresh table: a refusal with the clock still ahead of the deadline fails the case.
 #[test]
 fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop() {
-    let shell = shell(3);
-    let handle = shell.handle();
-    // The window holds the two lends, writes and puts ahead of the deadline also where the thread stalls for some milliseconds between them.
-    let soon_us = handle.now_us() + 50_000;
-    let (taken, turned) = (written(&handle, b"abc"), written(&handle, b"abc"));
+    let queue = |handle: &Handle, deadline_us| {
+        let lent = written(handle, b"abc");
+        lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us)
+    };
+    let mut tries = 0..100;
+    let (shell, handle, soon_us, taken, turned) = loop {
+        tries
+            .next()
+            .expect("one try in a hundred stays inside its window");
+        let shell = shell(3);
+        let handle = shell.handle();
+        let soon_us = handle.now_us() + 50_000;
+        match (queue(&handle, soon_us), queue(&handle, soon_us)) {
+            (Ok(taken), Ok(turned)) => break (shell, handle, soon_us, taken.ticket, turned.ticket),
+            refused => assert!(
+                handle.now_us() >= soon_us,
+                "a put ahead of its deadline was refused: {refused:?}"
+            ),
+        }
+    };
     let put_at = |lent: Lent, deadline_us| {
         let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
         submitted.expect("the table takes the put").ticket
     };
-    let (taken, turned) = (put_at(taken, soon_us), put_at(turned, soon_us));
     while handle.now_us() < soon_us {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
