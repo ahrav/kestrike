@@ -410,11 +410,7 @@ fn fixture_rules() {
     // UTF-8 text, which the sender's argument carries as it is. A file past the bound reads as none.
     let fifo = first.join(std::ffi::OsStr::from_bytes(b"fifo-\xff"));
     let long = first.join("long");
-    let made = sent(
-        "mkfifo",
-        &[fifo.as_os_str()],
-        Instant::now() + Duration::from_secs(30),
-    );
+    let (made, _) = sent("mkfifo", &[fifo.as_os_str()], Duration::from_secs(30));
     std::fs::write(&long, vec![0; OWN_BYTES as usize + 1]).expect("a long file");
     let apart = (
         made.map(|status| status.success()),
@@ -754,44 +750,85 @@ pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
 }
 
 /// Held across the start of a child process alone.
-pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
+fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Starts the child of the case `id` while no case holds an owner lock ([`spawning`]) and returns it with the
+/// deadline of its reports and of its end: `budget` from the moment that guard is held. A case that holds an
+/// owner lock through slow file operations keeps the guard from this call, and that wait spends none of the
+/// child's budget.
+pub(crate) fn spawned(id: &str, budget: Duration) -> (io::Result<ExactChild>, Instant) {
+    let _alone = spawning();
+    let deadline = Instant::now() + budget;
+    (ExactChild::spawn(id, &[]), deadline)
+}
+
 /// Runs `program` with `args` as this process's own child, its three streams at the null device, polls it
-/// until `deadline`, and kills and reaps it there: the sender is waited for on every path, so none outlives
+/// for `budget`, and kills and reaps it there: the sender is waited for on every path, so none outlives
 /// the call, and nothing it prints reaches a stream of this process or of a supervised child. An argument is
 /// an OS string, so a path that is no UTF-8 text reaches the program byte for byte. Returns its
-/// exit status, or the words of what kept it from one.
-/// The child is started while no case holds an owner lock ([`spawning`]).
+/// exit status, or the words of what kept it from one, and the time the sender took.
+/// The child is started while no case holds an owner lock ([`spawning`]), and its budget and its time are
+/// counted from the moment that guard is held, so a wait for the guard spends none of either.
 fn sent<A: AsRef<std::ffi::OsStr>>(
     program: &str,
     args: &[A],
-    deadline: Instant,
-) -> Result<ExitStatus, String> {
-    let started = {
+    budget: Duration,
+) -> (Result<ExitStatus, String>, Duration) {
+    let (started, held) = {
         let _alone = spawning();
-        Command::new(program)
+        let held = Instant::now();
+        let started = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn();
+        (started, held)
     };
-    let mut sender = started.map_err(|error| format!("{program} did not start: {error}"))?;
+    let mut sender = match started {
+        Ok(sender) => sender,
+        Err(error) => {
+            return (
+                Err(format!("{program} did not start: {error}")),
+                held.elapsed(),
+            );
+        }
+    };
     loop {
         match sender.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(Some(status)) => return (Ok(status), held.elapsed()),
+            Ok(None) if held.elapsed() < budget => std::thread::sleep(Duration::from_millis(5)),
             polled => {
                 let killed = sender.kill();
                 let reaped = sender.wait().map(|status| status.to_string());
-                return Err(format!(
+                let ended = format!(
                     "{program} ran past its deadline or its poll failed ({polled:?}): killed {killed:?}, reaped {reaped:?}"
-                ));
+                );
+                return (Err(ended), held.elapsed());
             }
         }
     }
+}
+
+/// Holds the owner locks' guard for reading ([`locking`]) on a thread of its own, for `span` from the moment
+/// it is held, runs `start` meanwhile, and returns what `start` returned with the moment the guard was let go.
+fn held_through<T>(span: Duration, start: impl FnOnce() -> T) -> (T, Instant) {
+    let (held, stands) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(move || {
+            let guard = locking();
+            held.send(()).expect("the case waits for the guard");
+            std::thread::sleep(span);
+            let released = Instant::now();
+            drop(guard);
+            released
+        });
+        stands.recv().expect("the holder holds the guard");
+        let started = start();
+        (started, holder.join().expect("the holder's thread"))
+    })
 }
 
 /// The lab stop's guard in a process of its own, the child of the case below: the flag reads unset behind
@@ -844,9 +881,12 @@ fn guarded_stop() {
 /// stands, and through the process descriptor its supervisor holds for that child
 /// ([`ExactChild::terminate`]): the descriptor names that child whatever its process ID names by then, and a
 /// supervisor whose first wait reaped the child sends nothing, so the case fails on that refusal and signals
-/// no other process. The case holds [`sent`], through which the fixture's rules start a program, to both of
-/// its rules first: a sender finds its three streams at the null
-/// device, and one that runs past its deadline is killed and reaped there.
+/// no other process. The case holds [`sent`], through which the fixture's rules start a program, to its three
+/// rules first: a sender finds its three streams at the null
+/// device, one that runs past its budget is killed and reaped there, and the budget starts once the guard
+/// that serializes the starts is held, so a sender that waited for the guard longer than its budget still
+/// runs to its end. The start of the case's child ([`spawned`]) is held to the same rule: its deadline
+/// stands a whole budget behind the moment the guard was let go.
 #[test]
 fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal() {
     let caller = std::thread::current();
@@ -858,19 +898,13 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
     }
     let null =
         "for fd in 0 1 2; do [ \"$(readlink /proc/$$/fd/$fd)\" = /dev/null ] || exit 9; done";
-    let quiet = sent(
-        "sh",
-        &["-c", null],
-        Instant::now() + Duration::from_secs(30),
-    );
+    let (quiet, _) = sent("sh", &["-c", null], Duration::from_secs(30));
     assert_eq!(
         quiet.map(|status| status.code()),
         Ok(Some(0)),
         "the sender's three streams are the null device"
     );
-    let started = Instant::now();
-    let stalled = sent("sleep", &["20"], started + Duration::from_millis(200));
-    let ran = started.elapsed();
+    let (stalled, ran) = sent("sleep", &["20"], Duration::from_millis(200));
     assert!(
         stalled.as_ref().is_err_and(
             |ended| ended.ends_with("killed Ok(()), reaped Ok(\"signal: 9 (SIGKILL)\")")
@@ -881,12 +915,23 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
         ran < Duration::from_secs(10),
         "the sender's deadline bounds it: {ran:?}"
     );
+    let budget = Duration::from_secs(1);
+    let ((waited, _), _) = held_through(budget + Duration::from_millis(100), || {
+        sent("sleep", &["0.05"], budget)
+    });
+    assert_eq!(
+        waited.map(|status| status.code()),
+        Ok(Some(0)),
+        "a sender's budget starts once the spawn guard is held"
+    );
 
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let started = {
-        let _alone = spawning();
-        ExactChild::spawn(STOP_CASE, &[])
-    };
+    let budget = Duration::from_secs(60);
+    let ((started, deadline), released) =
+        held_through(Duration::from_millis(100), || spawned(STOP_CASE, budget));
+    assert!(
+        deadline >= released + budget,
+        "the child's deadline starts once the spawn guard is held"
+    );
     let mut guarded = started.unwrap_or_else(|error| panic!("spawn {STOP_CASE}: {error}"));
     let armed = std::iter::from_fn(|| guarded.next_report(deadline)).any(|report| report == ARMED);
     let delivered = armed.then(|| guarded.terminate().map_err(|error| error.to_string()));

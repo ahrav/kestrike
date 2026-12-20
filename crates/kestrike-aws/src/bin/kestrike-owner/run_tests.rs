@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kept_threads::child::{self, ExactChild};
+use kept_threads::child;
 use kestrike::bind::{Host, Metadata, OwnerLock};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::retire::Target;
@@ -28,7 +28,7 @@ use kestrike::net::ownership::ShardGeneration;
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::lines::{Lines, written};
 use super::start::{Start, Words};
-use crate::lab_tests::{BOOT, INSTANCE, Reader, ZONE, identity_host, lab_host, locking, spawning};
+use crate::lab_tests::{BOOT, INSTANCE, Reader, ZONE, identity_host, lab_host, locking, spawned};
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
@@ -509,11 +509,7 @@ fn limited() {
 /// Starts this case's child, waits for `report` where the case names one and sends the child its stop
 /// request behind it, and returns the child's reports once it has ended inside the deadline.
 fn supervised(id: &str, armed: Option<&str>) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let started = {
-        let _alone = spawning();
-        ExactChild::spawn(id, &[])
-    };
+    let (started, deadline) = spawned(id, Duration::from_secs(60));
     let mut child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
     if let Some(armed) = armed {
         let stood = std::iter::from_fn(|| child.next_report(deadline)).any(|said| said == armed);
