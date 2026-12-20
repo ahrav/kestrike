@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-slot-designation-model",
+  "kind": "contract-change",
+  "changed": "The invariant of standbys-slot-designation-model states the refusal of an attach record and an enrollment after their write committed at their exact-version shard write-back, which refuses once any shard write moved the version their first read held, a flip and a fresh acquisition that named a new volume among them, where it had stated their last shard read after their write and a flip and a fresh acquisition that named a new volume. quint/standbys.qnt states the write-back as the binders' fourth request since the shard write-back model.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-slot-designation-model",
+    "reason": "The invariant states the change in the clause \"at their exact-version shard write-back after their write committed\". The model's write-back and its retry stand in quint/standbys.qnt, whose safety cases pass at the distinct-state pins verification/quint/expected.json holds."
+  }
+}
