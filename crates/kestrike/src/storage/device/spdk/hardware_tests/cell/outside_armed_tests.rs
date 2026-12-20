@@ -41,6 +41,8 @@ struct Flushed {
     began_us: f64,
     ended_us: f64,
     bytes: u64,
+    /// `until_us` is the completion time of the last write the disk chose before the flush began.
+    until_us: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +101,9 @@ struct Armed<'c, O> {
     flushing: Option<f64>,
     flush_due: f64,
     flushed: Vec<Flushed>,
+    /// `answered` counts the commands the disk's buffer answered.
+    answered: u64,
+    wrote_us: f64,
 }
 
 impl<O: Ops> Armed<'_, O> {
@@ -121,6 +126,8 @@ impl<O: Ops> Armed<'_, O> {
                 _ => f64::INFINITY,
             },
             flushed: Vec::new(),
+            answered: 0,
+            wrote_us: f64::NEG_INFINITY,
             ops,
             control,
             terms,
@@ -196,23 +203,40 @@ impl<O: Ops> Armed<'_, O> {
         };
         self.waiting = false;
         let reach = self.sent.len().min(self.terms.held);
+        let formed = self.terms.linger_us > 0.0 || self.terms.segments > 0;
         let (mut pick, mut least, mut from) = (0, f64::INFINITY, leave);
         for (at, sent) in self.sent[..reach].iter().enumerate() {
             if sent.arrive_us > now {
                 break;
             }
             let (positioning, begin) = match self.arm.through(now, sent.command.start) {
+                _ if self.arm.holds(sent.command) => (0.0, now),
                 Some(wait) => (wait, now),
                 None if self.arm.follows(now, sent.command) => (0.0, now),
+                None if formed => {
+                    let left = self.arm.leaves(leave);
+                    (self.arm.positioning(left, sent.command.start), leave)
+                }
                 None => (self.arm.positioning(leave, sent.command.start), leave),
             };
             if positioning < least {
                 (pick, least, from) = (at, positioning, begin);
             }
         }
+        let awaited = (self.sent.iter())
+            .position(|sent| sent.arrive_us > now && self.arm.awaits(sent.arrive_us, sent.command));
+        let mut start = now;
+        if let (true, Some(at)) = (least > 0.0, awaited) {
+            (pick, least, start) = (at, 0.0, self.sent[at].arrive_us);
+        }
         let sent = self.sent.remove(pick);
-        let begin = if least > 0.0 { from } else { now };
+        let begin = if least > 0.0 { from } else { start };
+        let answered = self.arm.holds(sent.command);
         let (done, positioned) = self.arm.serve(begin, sent.command);
+        self.answered += u64::from(answered);
+        if sent.command.write {
+            self.wrote_us = done;
+        }
         let transfer = f64::from(sent.command.bytes) / self.terms.track_bytes * self.terms.turn_us;
         self.moved_us = done - now - transfer;
         self.serving = Some((done, sent, positioned));
@@ -241,6 +265,7 @@ impl<O: Ops> Armed<'_, O> {
             began_us,
             ended_us,
             bytes,
+            until_us: self.wrote_us,
         });
         self.flushing = Some(ended_us);
     }
@@ -326,6 +351,11 @@ impl<O: Ops> Armed<'_, O> {
 trait Drive {
     fn load(&mut self, id: u64, request: Request) -> Vec<(u64, u64)>;
     fn play(&mut self, tape: &[Start]) -> Played;
+    fn paced(&mut self, tape: &[Start], flight: usize) -> Played;
+    fn rest(&mut self);
+    fn flushed(&self) -> &[Flushed];
+    fn held(&self) -> bool;
+    fn answered(&self) -> u64;
     fn set_still(&mut self, still: u32);
 }
 
@@ -353,25 +383,34 @@ impl<O: Ops> Drive for Armed<'_, O> {
 
     /// `play` starts each request of `tape` at its time and runs the disk until every request has ended.
     fn play(&mut self, tape: &[Start]) -> Played {
+        self.paced(tape, usize::MAX)
+    }
+
+    /// `paced` starts requests in tape order when their scheduled time has arrived and fewer than `flight` requests are outstanding. It runs until every request ends. `start_us` records the scheduled time (`base + at_us`) even when dispatch occurs later.
+    fn paced(&mut self, tape: &[Start], flight: usize) -> Played {
         let (base, from) = (self.now, self.served.len());
         self.most = [0; 2];
         let mut ends: Vec<Option<End>> = vec![None; tape.len()];
         let (mut ended, mut ranges) = (Vec::new(), Vec::new());
-        let mut at = 0;
+        let (mut at, mut out) = (0, 0usize);
         loop {
-            while at < tape.len() && base + tape[at].at_us <= self.now {
+            while at < tape.len() && out < flight && base + tape[at].at_us <= self.now {
                 let start_us = base + tape[at].at_us;
-                if let Some(outcome) = self.ops.start(at as u64, tape[at].request) {
-                    ends[at] = Some(End {
-                        start_us,
-                        end_us: self.now,
-                        outcome,
-                    });
+                match self.ops.start(at as u64, tape[at].request) {
+                    Some(outcome) => {
+                        ends[at] = Some(End {
+                            start_us,
+                            end_us: self.now,
+                            outcome,
+                        });
+                    }
+                    None => out += 1,
                 }
                 self.absorb(&mut ranges);
                 at += 1;
             }
             self.quiesce(&mut ended, &mut ranges);
+            let freed = ended.len();
             for (id, outcome) in ended.drain(..) {
                 let id = id as usize;
                 ends[id] = Some(End {
@@ -380,9 +419,16 @@ impl<O: Ops> Drive for Armed<'_, O> {
                     outcome,
                 });
             }
+            out -= freed;
             ranges.clear();
+            if freed > 0 && at < tape.len() && base + tape[at].at_us <= self.now {
+                continue;
+            }
             self.choose();
-            let arrival = tape.get(at).map(|start| base + start.at_us);
+            let arrival = match out < flight {
+                true => tape.get(at).map(|start| base + start.at_us),
+                false => None,
+            };
             let due = (self.due.as_ref())
                 .and_then(|due| due())
                 .filter(|&due| due > self.now);
@@ -406,6 +452,25 @@ impl<O: Ops> Drive for Armed<'_, O> {
             served: self.served.split_off(from),
             most: self.most,
         }
+    }
+
+    fn rest(&mut self) {
+        self.reach(self.now + 1e6);
+        self.on = false;
+        self.quiesce(&mut Vec::new(), &mut Vec::new());
+        self.on = true;
+    }
+
+    fn flushed(&self) -> &[Flushed] {
+        &self.flushed
+    }
+
+    fn held(&self) -> bool {
+        self.flushes == Flushes::Held
+    }
+
+    fn answered(&self) -> u64 {
+        self.answered
     }
 
     fn set_still(&mut self, still: u32) {
@@ -469,23 +534,36 @@ fn bench(
     terms: Terms,
     work: &mut dyn FnMut(&mut dyn Drive, &[Place]),
 ) {
+    let shape = shape_of(extents, objects + spare, record);
+    pooled(&shape, objects, (terms, 1.0), work);
+}
+
+fn pooled(
+    shape: &Shape,
+    objects: u64,
+    terms: (Terms, f64),
+    work: &mut dyn FnMut(&mut dyn Drive, &[Place]),
+) {
     BUDGET.with(|budget| budget.set(Some(RAISED)));
     GUARD.with(|guard| guard.set(Some(RAISED)));
-    let shape = shape_of(extents, objects + spare, record);
     let scratch = Scratch::new();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
-    super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+    let mut rig = Sim::shaped(&arena, shape);
+    super::owner::zero(&mut rig, scratch.path(), shape, &mut || Ok(())).unwrap();
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let (record, tenure) = open(&mut rig, scratch.path(), shape, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let control = rig.control().cloned().expect("an attached disk");
     let classes = shape.classes.clone();
     let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
-    let mut armed = Armed::new(local, &control, terms, 1.0);
+    let mut armed = Armed::new(local, &control, terms.0, terms.1);
     let mut places: Vec<Place> = Vec::new();
     for key in 0..objects {
-        let runs = merged(armed.load(key, request(Op::Fill, key)));
+        let fill = Request {
+            class: (key % classes.len() as u64) as usize,
+            ..request(Op::Fill, key)
+        };
+        let runs = merged(armed.load(key, fill));
         places.extend(runs.into_iter().map(|(start, end)| (start, end, key)));
     }
     places.sort_unstable();
@@ -660,6 +738,8 @@ fn asked_terms() -> Terms {
         behind_us: setting("OUTSIDE_ARMED_BEHIND", fitted.behind_us),
         held: setting("OUTSIDE_ARMED_HELD", fitted.held),
         early_us: setting("OUTSIDE_ARMED_EARLY", fitted.early_us),
+        linger_us: setting("OUTSIDE_ARMED_LINGER", fitted.linger_us),
+        segments: setting("OUTSIDE_ARMED_SEGMENTS", fitted.segments),
         flush: match setting("OUTSIDE_ARMED_FLUSH_SETS", 0u8) {
             0 => FlushCost::Drain,
             _ => FlushCost::Sets,
@@ -1161,6 +1241,7 @@ fn a_fill_of_several_extents_beside_two_gets_is_written_as_one_run_of_its_extent
     );
 }
 
+mod beside_tests;
 mod follow_tests;
 mod journal_tests;
 mod range_tests;

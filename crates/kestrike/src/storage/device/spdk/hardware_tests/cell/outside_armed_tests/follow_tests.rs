@@ -28,7 +28,7 @@ struct Load {
     durable_most_us: f64,
 }
 
-fn classes_of(name: &str) -> Vec<Class> {
+pub(super) fn classes_of(name: &str) -> Vec<Class> {
     let class = |(metadata, body): (usize, usize)| Class { metadata, body };
     match name {
         "sealed" => SEALED.iter().copied().map(class).collect(),
@@ -39,7 +39,7 @@ fn classes_of(name: &str) -> Vec<Class> {
     }
 }
 
-fn fill_of(at: u64, classes: usize) -> Request {
+pub(super) fn fill_of(at: u64, classes: usize) -> Request {
     Request {
         op: Op::Fill,
         key: at,
