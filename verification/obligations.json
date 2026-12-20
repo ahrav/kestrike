@@ -16976,6 +16976,10 @@
         "failover::rollout::tests::gate::the_format_table_s_source_names_no_status_schema",
         "failover::rollout::tests::landed::the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks",
         "failover::rollout::tests::landed::the_status_breaks_are_the_steps_of_the_status_schema_up_to_the_one_this_build_seals",
+        "failover::rollout::tests::landed::an_owed_break_excuses_a_refusal_between_its_two_rows_alone",
+        "failover::rollout::tests::landed::a_refused_step_with_no_recorded_break_is_reported",
+        "failover::rollout::tests::landed::a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no_row",
+        "failover::rollout::tests::landed::a_break_that_names_no_migration_is_reported",
         "failover::report::status::tests::the_gate_state_seals_only_beside_a_reason_it_can_carry"
       ],
       "controls": [],
