@@ -88,7 +88,10 @@
 //!   next load counts the entry again, 49 units, ends `Open` and serves every judged key. The same holds where the
 //!   superseding fill is invalidated, evicted or replaced, or where it took the entry's key. The charge holds
 //!   where the entry holds more units than the fill and the refused fill comes a tenure ahead of the removal, for a
-//!   row of the checkpoint and for an insert of an earlier suffix. An entry superseded by a fill in its slot alone
+//!   row of the checkpoint and for an insert of an earlier suffix. Beside such a charge a refill of a superseding
+//!   fill of two units is acknowledged where the membership it leaves and the superseded units stand at the
+//!   capacity itself: the bound's projection loses the incumbent's units and not its extent rows. An entry
+//!   superseded by a fill in its slot alone
 //!   is charged as well: one history holds that charge with the superseding fill standing. Two histories are the
 //!   negative control. A refill, whose record names its incumbent, is charged nothing, and the fill to the capacity
 //!   itself behind it is acknowledged and served. Where the second suffix named no incumbent and the superseding fill
@@ -987,6 +990,9 @@ struct Warm {
     /// The tenure is judged to serve this key by the bytes of [`changed`], which an earlier tenure's refill
     /// published, in place of `body(n)`.
     serves: Option<u8>,
+    /// The key of `serves` is judged by the bytes of [`grown`], which an earlier tenure's fill of two units
+    /// published, in place of those of [`changed`].
+    serves_grown: bool,
 }
 
 /// How a warm tenure ended: the outcome of its load; the loss record of its report, whose counts include the
@@ -1168,9 +1174,10 @@ fn warm_tenure_on(
     tenure.lost.clear();
     tenure.missing.clear();
     for &n in keys {
-        let published = match plan.serves == Some(n) {
-            true => changed(n),
-            false => body(n),
+        let published = match (plan.serves == Some(n), plan.serves_grown) {
+            (true, true) => grown(n),
+            (true, false) => changed(n),
+            (false, _) => body(n),
         };
         let expected: Vec<u8> = key(n)[..4].iter().chain(&published).copied().collect();
         let served = match lookup(&mut reader, &key(n), 4) {
@@ -4902,6 +4909,128 @@ fn a_successor_that_evicted_the_fill_that_superseded_an_omitted_entry_refuses_a_
 fn a_successor_that_replaced_the_fill_that_superseded_an_omitted_entry_refuses_a_fill_past_the_unit_capacity()
  {
     superseder_left_by(Leaving::Replacement);
+}
+
+/// A refill beside the superseded units leaves its incumbent's units, also where the incumbent holds more units
+/// than extent rows, and is acknowledged at the unit capacity itself: the unit bound of REFUSE-BEFORE-ACK
+/// (`storage::recovery::suffix`) refuses no replacement while the membership it leaves and the charge stay within
+/// the capacity.
+///
+/// The first tenure publishes a checkpoint of 46 fills of one unit each and the wide fill of 16. The second loads
+/// under a coverage that holds the wide key, omits that entry and acknowledges the fill of key 50 with a record of
+/// two units at 46 + 2 + 16 units, the capacity of 64 itself; the fill takes two of the units the wide entry
+/// names. The third tenure's load finds the wide entry superseded by that fill, restores 47 members of 48 units,
+/// key 50 by its two units, and its install hands its log the entry's 16 units. The fourth tenure loads the same
+/// way and refills key 50 with a record of two units: the publication leaves 48 - 2 + 2 units in the membership,
+/// and the bound charges the 16 superseded units beside them, 64 against the capacity of 64, so the tenure
+/// acknowledges the refill. A projection that lost the incumbent's one extent row in place of its two units would
+/// stand at 65 and refuse it, and one that kept the incumbent's units at 66. The refill publishes the bytes its
+/// incumbent holds, so the history tells the two entries by the record and by the place: the one record of the
+/// tenure's suffix is the replacement that names the second tenure's insert, and the pool holds key 50 in two
+/// units and a slot that are none of the incumbent's, among 47 members of 48 units. The fifth tenure's load ends
+/// `Open` and serves every judged key, key 50 by its two units.
+#[test]
+fn a_refill_of_a_member_of_two_units_beside_the_superseded_units_leaves_its_incumbents_units_and_fits()
+ {
+    let first = First {
+        wide: true,
+        ..First::default()
+    };
+    let reserve = Some(2);
+    let second = Warm {
+        alone: Some(50),
+        grown: true,
+        reserve,
+        ..Warm::default()
+    };
+    let served = Warm {
+        serves: Some(50),
+        serves_grown: true,
+        ..Warm::default()
+    };
+    let covered = (&[WIDE_KEY][..], WIDE_KEY);
+    let seen = capacity_history((46, first), covered, [second, served]);
+    assert_eq!(
+        (seen.second.report.omitted, seen.second.published),
+        (1, true),
+        "premise: the second tenure's conversion omits the covered wide entry, and the tenure acknowledges the \
+         fill of key 50, of two units, at the capacity itself"
+    );
+    let over =
+        judge_landed(&seen).expect("premise: the second tenure's suffix holds key 50's insert");
+    let hidden = &seen.absent.units;
+    assert!(
+        seen.placed.as_ref() == Some(over)
+            && over.units.end - over.units.start == 2
+            && hidden.start <= over.units.start
+            && over.units.end <= hidden.end,
+        "premise: the fill of key 50 holds two units, both among the {WIDE} units the omitted entry names: \
+         {over:?} beside {:?}",
+        seen.absent
+    );
+    let load = seen.third.report;
+    assert_eq!(
+        (
+            seen.third.outcome,
+            load.installed,
+            load.slot_superseded,
+            &seen.third.lost
+        ),
+        (MetadataOutcome::Open, 47, 1, &Vec::new()),
+        "the third tenure's load finds the wide entry superseded by that fill, installs 47 entries and serves \
+         every judged key, key 50 by its two units"
+    );
+    judge_superseded_charge(&seen.third, u64::from(WIDE), "third");
+    let plan = Warm {
+        alone: Some(50),
+        grown: true,
+        reserve,
+        ..served
+    };
+    let storage = capacity_storage();
+    let fourth = further_tenure_on(&storage, &seen, (6, covered.0), plan);
+    assert_eq!(
+        (fourth.outcome, &fourth.lost),
+        (MetadataOutcome::Open, &Vec::new()),
+        "the fourth tenure's load ends Open, and the tenure serves every judged key"
+    );
+    judge_superseded_charge(&fourth, u64::from(WIDE), "fourth");
+    assert_eq!(
+        (fourth.published, fourth.refusal),
+        (true, None),
+        "the fourth tenure acknowledges the refill of key 50, two units for two: 48 - 2 + 2 units in the \
+         membership and the superseded entry's {WIDE}, the capacity of 64 itself"
+    );
+    let inserted = (seen.inserted)
+        .expect("premise: the landed blocks of the second tenure's suffix insert key 50's entry");
+    ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+    let behind = restart_tests::shard_now(&seen.records);
+    let landed = landed_suffix(&storage, (&behind, &seen.medium));
+    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+    assert!(
+        matches!(landed.as_slice(), [Record::Replace { old, new, .. }]
+            if *old == inserted && new.key == key(50)),
+        "the landed blocks of the fourth tenure's suffix hold one record, the replacement of the entry the \
+         second tenure's fill of key 50 inserted: {landed:?}"
+    );
+    let refilled = located(&storage, 50).expect("premise: the fourth tenure's pool holds key 50");
+    assert!(
+        refilled.units.end - refilled.units.start == 2 && !refilled.shares(over),
+        "the refill's entry holds two units, and neither its slot nor a unit of it is its incumbent's: \
+         {refilled:?} beside {over:?}"
+    );
+    assert_eq!(
+        claims(&storage),
+        members_alone(47, 48),
+        "the refill left 47 members of 48 units and no other claim"
+    );
+    let fifth = further_tenure(&seen, (7, covered.0), served);
+    assert_eq!(
+        (fifth.outcome, &fifth.lost, fifth.report.installed),
+        (MetadataOutcome::Open, &Vec::new(), 47),
+        "the load behind the refill ends Open, installs 47 entries and serves every judged key, key 50 by its \
+         two units"
+    );
 }
 
 /// The negative control of the superseded units, first form: an ordinary refill is charged nothing. A refill of
