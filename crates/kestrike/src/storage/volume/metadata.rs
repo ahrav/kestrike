@@ -13,7 +13,7 @@
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain. During an atomic area's scan, a stop, a volume close or the volume's loss reports `SlotUnreadable` at slot B, and the BOOTSTRAP-DEADLINE hold then writes back `Bootstrapping`.
 //! - BOOTSTRAP-DEADLINE: each accepted metadata submit of a running bootstrap stamps its command with a monotonic sample at or above the highest the bootstrap observed, or leaves the stamp for a later `metadata_step` check to fill. A check whose sample exceeds a stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`], in a tick whose `pick_drained` holds, withholds readiness and stops the bootstrap with the outcome it had; during an atomic area's scan that stop keeps `Bootstrapping`.
 //! - READ-RETRIES: A warm slot or suffix read retries `Failed` with `Failure::Device` at most `metadata_retries` times. `Failed` with `Failure::Device` after retry exhaustion, `Failed` with `Failure::Short` or `Failure::Deposed`, and `Quiesced` or `Abandoned` each mark the read's units or blocks unread.
-//! - ONE-UNIT-RETRY: When a multi-unit slot or suffix read ends `Failed` with `Failure::Device`, each replacement one-unit read counts the original failure toward its retry limit.
+//! - ONE-UNIT-RETRY: When a multi-unit slot or suffix read ends `Failed` with `Failure::Device`, each replacement one-unit read counts the original failure toward its retry limit. The reader passes the one-unit reads' bytes to the decode as the original read. After `SPLIT_UNITS` one-unit reads of a load fail past the retry limit, each later failed multi-unit read retries whole under READ-RETRIES.
 
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
@@ -963,15 +963,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Target::Slot,
             ) if command.failures < metadata.retries && metadata.reading.is_some() => {
                 self.recovery.warm_read_retried();
-                if recorded.range.byte_len() as usize > super::super::IO_UNIT {
-                    metadata.commands[cell] = None;
+                if self.slot_split(recorded.range) {
+                    self.metadata.commands[cell] = None;
                     drop(buffer);
-                    self.slot_split(recorded.range);
-                } else {
+                } else if let Some(command) = self.metadata.commands[cell].as_mut() {
                     command.failures += 1;
                     command.buffer = Some(buffer);
                     command.stamp = Sample::NONE;
-                    metadata.staged += 1;
+                    self.metadata.staged += 1;
                 }
             }
             (

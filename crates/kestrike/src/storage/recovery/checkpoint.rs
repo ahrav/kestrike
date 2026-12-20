@@ -1530,14 +1530,15 @@ struct Facts {
     classified: bool,
 }
 
-/// The decode of units `[first, first + count)` from `bytes`, whose missing whole units count as unread, classifying
-/// its entries under the suffix's patch once the replay landed.
+/// `Window` covers units `[first, first + count)`. Unit `first + i` counts as unread when
+/// `i >= bytes.len() / UNIT_LEN` or bit `i` of `absent` is set.
 #[derive(Debug)]
 pub struct Window {
     context: Arc<Context>,
     first: u32,
     count: u32,
     bytes: Vec<u8>,
+    absent: u64,
     patch: Option<Arc<Patch>>,
     confirms: Option<Arc<[(u32, UnitDamage)]>>,
 }
@@ -1580,8 +1581,9 @@ pub struct ReplayJob {
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
-    /// Maps each suffix read's first LSN to its block count and bytes.
-    blocks: BTreeMap<u64, (u64, Vec<u8>)>,
+    /// Maps each suffix read's first LSN to its block count, its bytes and its absent mask: bit `i` is set when the
+    /// read holds no bytes of block `i`.
+    blocks: BTreeMap<u64, (u64, Vec<u8>, u64)>,
     rounds: u32,
     confirmed: Vec<u64>,
     tails: Option<Vec<Hole>>,
@@ -1592,6 +1594,10 @@ pub struct ReplayJob {
 
 /// The maximum number of second-read rounds one replay requests.
 pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
+
+fn is_absent(absent: u64, at: u64) -> bool {
+    at < u64::from(u64::BITS) && absent >> at & 1 == 1
+}
 
 /// A replay job and the `(first LSN, block count)` reads it requests again.
 type Again = (Box<ReplayJob>, Vec<(u64, u64)>);
@@ -1777,8 +1783,12 @@ impl ReplayJob {
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
-        let (first, (_, bytes)) = self.blocks.range(..=lsn).next_back()?;
-        let at = (lsn - first) as usize * UNIT_LEN;
+        let (first, (_, bytes, absent)) = self.blocks.range(..=lsn).next_back()?;
+        let at = lsn - first;
+        if is_absent(*absent, at) {
+            return None;
+        }
+        let at = at as usize * UNIT_LEN;
         bytes.get(at..at + UNIT_LEN)
     }
 
@@ -1813,7 +1823,7 @@ impl ReplayJob {
             .map(|hole| hole.lsn)
             .chain(report.other.iter().copied());
         let held = lsns.filter_map(|lsn| {
-            let (&first, &(count, _)) = self.blocks.range(..=lsn).next_back()?;
+            let (&first, &(count, ..)) = self.blocks.range(..=lsn).next_back()?;
             (lsn - first < count && !self.confirmed.contains(&first))
                 .then_some((lsn, (first, count)))
         });
@@ -1843,7 +1853,8 @@ impl Window {
         let units: Vec<Option<std::ops::Range<usize>>> = (first..first + self.count)
             .map(|unit| {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
-                let decoded = match self.bytes.get(at..at + UNIT_LEN) {
+                let held = !is_absent(self.absent, u64::from(unit - first));
+                let decoded = match self.bytes.get(at..at + UNIT_LEN).filter(|_| held) {
                     Some(bytes) => context
                         .unit(context.write, unit, bytes, &mut tally, &mut rows)
                         .map_err(|failed| {
@@ -2164,10 +2175,19 @@ impl SlotDecode {
         (guard.slots.capacity() + guard.marked.capacity()) * 8
     }
 
-    /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
-    /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
-    /// under the patch once the replay landed.
-    pub(in crate::storage) fn window(&self, first: u32, count: u32, mut bytes: Vec<u8>) -> Work {
+    pub(in crate::storage) fn window(&self, first: u32, count: u32, bytes: Vec<u8>) -> Work {
+        self.window_absent(first, count, bytes, 0)
+    }
+
+    /// The decode job covers `[first, first + count)`, clipped to the named units. Within the clipped window, the job
+    /// treats unit `first + i` as unread when `i >= bytes.len() / UNIT_LEN` or bit `i` of `absent` is set.
+    pub(in crate::storage) fn window_absent(
+        &self,
+        first: u32,
+        count: u32,
+        mut bytes: Vec<u8>,
+        absent: u64,
+    ) -> Work {
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
@@ -2176,6 +2196,7 @@ impl SlotDecode {
             first,
             count,
             bytes,
+            absent,
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             confirms: self.confirming.get(&first).cloned(),
         }))
@@ -2183,11 +2204,21 @@ impl SlotDecode {
 
     /// Takes `bytes`, a read of the `count` suffix LSNs from `lsn`, empty when the read failed; the replay reads a
     /// unit the bytes do not hold whole as unread.
-    pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
+    pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, bytes: Vec<u8>) {
+        self.blocks_absent(lsn, count, bytes, 0);
+    }
+
+    pub(in crate::storage) fn blocks_absent(
+        &mut self,
+        lsn: u64,
+        count: u64,
+        mut bytes: Vec<u8>,
+        absent: u64,
+    ) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         if let Some(replay) = &mut self.replay {
-            replay.blocks.insert(lsn, (count, bytes));
+            replay.blocks.insert(lsn, (count, bytes, absent));
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
@@ -2198,18 +2229,6 @@ impl SlotDecode {
             && replay.unit(lsn).is_none()
         {
             replay.unreadable.push(lsn);
-        }
-    }
-
-    /// When `confirming` contains `first`, `split_units` groups the window's failures by unit over
-    /// `first..first.saturating_add(count)`, including empty entries for units with zero failures.
-    pub(in crate::storage) fn split_units(&mut self, first: u32, count: u32) {
-        let Some(failures) = self.confirming.remove(&first) else {
-            return;
-        };
-        for unit in first..first.saturating_add(count) {
-            let own = failures.iter().filter(|held| held.0 == unit).copied();
-            self.confirming.insert(unit, own.collect());
         }
     }
 

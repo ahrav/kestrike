@@ -1516,19 +1516,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    pub(super) fn slot_split(&mut self, range: super::super::device::DeviceRange) {
+    pub(super) fn slot_split(&mut self, range: super::super::device::DeviceRange) -> bool {
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
-            return;
+            return false;
         };
-        let work = match reading.reader.split(range) {
-            true => None,
-            false => reading.reader.failed(range),
-        };
-        match work {
-            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            None => helpers.unreserve(reading.window),
+        let split = reading.reader.split(range);
+        if split {
+            helpers.unreserve(reading.window);
         }
+        split
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in

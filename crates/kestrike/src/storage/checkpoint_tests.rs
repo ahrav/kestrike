@@ -1647,6 +1647,131 @@ fn a_split_read_is_issued_one_unit_a_read_and_only_the_unit_whose_read_fails_is_
     assert_eq!(load, GuardedLoad::Warm(outside(&entries, 5)));
 }
 
+/// The second and third reads each span more than `WINDOWS` units, so splitting either produces more one-unit reads
+/// than the reader has windows.
+fn four_window_reader() -> (Vec<CaptureEntry>, Vec<u8>, SlotReader, Vec<DeviceRange>) {
+    let entries = entries(41 * 64 * 4);
+    let (layout, ck, bytes) = slot_image(&entries, false);
+    let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
+    let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+    let units = |range: &DeviceRange| range.byte_len() as usize / IO_UNIT;
+    assert!(units(&issued[1]) > WINDOWS && units(&issued[2]) > WINDOWS);
+    (entries, bytes, reader, issued)
+}
+
+fn complete_each(
+    reader: &mut SlotReader,
+    bytes: &[u8],
+    mut outstanding: std::collections::VecDeque<DeviceRange>,
+) {
+    loop {
+        outstanding.extend(std::iter::from_fn(|| reader.next_read()));
+        let Some(range) = outstanding.pop_front() else {
+            return;
+        };
+        let at = range.start() as usize;
+        reader.complete(range, &bytes[at..at + range.byte_len() as usize]);
+    }
+}
+
+fn beside(
+    issued: &[DeviceRange],
+    split: &[DeviceRange],
+) -> std::collections::VecDeque<DeviceRange> {
+    let other = |range: &&DeviceRange| !split.contains(range);
+    issued.iter().filter(other).copied().collect()
+}
+
+#[test]
+fn two_reads_split_in_reverse_unit_order_load_the_whole_slot() {
+    let (entries, bytes, mut reader, issued) = four_window_reader();
+    let (low, high) = (issued[1], issued[2]);
+    assert!(reader.split(high) && reader.split(low));
+    complete_each(&mut reader, &bytes, beside(&issued, &[low, high]));
+    assert!(
+        reader.done(),
+        "the one-unit reads of the lower read are issued while the higher read's units wait to stitch"
+    );
+    assert_eq!(
+        canon(whole(reader.load())),
+        GuardedLoad::Warm(canonical(entries))
+    );
+}
+
+#[test]
+fn a_split_read_whose_first_unit_fails_its_check_is_read_again_and_the_slot_loads() {
+    let (entries, mut bytes, mut reader, issued) = four_window_reader();
+    let split = issued[1];
+    let unit = (split.start() - issued[0].start()) as usize / IO_UNIT;
+    bytes[split.start() as usize + IO_UNIT - 1] ^= 1;
+    assert!(reader.split(split));
+    complete_each(&mut reader, &bytes, beside(&issued, &[split]));
+    assert!(
+        reader.done(),
+        "the second read of the failed unit is issued while the units behind it wait to stitch"
+    );
+    let (damage, load) = damaged(reader.load());
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[unit as u32][..], &[][..])
+    );
+    assert_eq!(
+        canon(load),
+        GuardedLoad::Warm(canonical(outside(&entries, unit)))
+    );
+}
+
+#[test]
+fn a_split_read_whose_units_all_read_loads_the_chunks_of_the_whole_read() {
+    let chunks = |split: bool| {
+        let (entries, bytes, mut reader, issued) = four_window_reader();
+        let taken: &[DeviceRange] = if split { &issued[1..2] } else { &[] };
+        assert!(taken.iter().all(|range| reader.split(*range)));
+        complete_each(&mut reader, &bytes, beside(&issued, taken));
+        let load = reader.load();
+        let chunks: usize = load.shards.iter().map(Vec::len).sum();
+        assert_eq!(canon(whole(load)), GuardedLoad::Warm(canonical(entries)));
+        chunks
+    };
+    assert_eq!(
+        chunks(true),
+        chunks(false),
+        "a warm load's plan counts chunks by the reads the reader issues whole"
+    );
+}
+
+#[test]
+fn a_device_that_fails_every_read_bounds_the_reads_taken_one_unit_a_read() {
+    let entries = entries(41 * 64 * 4);
+    let (layout, ck, _) = slot_image(&entries, false);
+    let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
+    let per_read = READ_LEN as usize / IO_UNIT;
+    let (mut singles, mut whole) = (0, 0);
+    loop {
+        let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+        if issued.is_empty() {
+            break;
+        }
+        for range in issued {
+            let several = range.byte_len() as usize > IO_UNIT;
+            if several && reader.split(range) {
+                continue;
+            }
+            *(if several { &mut whole } else { &mut singles }) += 1;
+            let job = reader.exhausted(range);
+            settle(reader.decode(), job);
+        }
+    }
+    assert!(
+        singles < 2 * per_read,
+        "{singles} one-unit reads of a slot of {} units",
+        ck.units
+    );
+    assert!(whole > 0, "a read behind the bound fails whole");
+    let (damage, _) = damaged(reader.load());
+    assert_eq!(damage.unread, (0..ck.units).collect::<Vec<_>>());
+}
+
 /// An entry whose rows straddle a failed read has a row on an unread unit, so it is lost with that read, as
 /// unreadable damage; the whole entries after it load.
 #[test]

@@ -315,6 +315,56 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_of_the_tail_and_no
 }
 
 #[test]
+fn a_block_the_following_tenure_misread_as_the_tail_is_the_tail_again_where_the_next_start_cannot_read_it()
+ {
+    let base = base(1);
+    let ledger = (&base.world.held, &base.ever);
+    for bad in [Bad::Lying, Bad::Other(other(base.last))] {
+        let mut world = base.world.fork();
+        let misread = recover(&mut world, (base.last, Form::Twice(bad)), [1, 0]);
+        let following = &misread[0];
+        let behind = tally(following.ran(), ledger.0, ledger.1);
+        assert!(
+            behind.lost.len() + behind.back.len() >= 1,
+            "{bad:?}: the following tenure serves without the block's records: {behind:?}"
+        );
+        assert_eq!(
+            following.after.ancestry.as_slice().len(),
+            following.before.ancestry.as_slice().len() + 1,
+            "{bad:?}: the following tenure's suffix follows the misread one"
+        );
+
+        let incs = started(&mut world, unreadable(base.last), (1, 0));
+        let inc = &incs[0];
+        let Opened::Live(ran) = &inc.opened else {
+            let end = inc.end();
+            panic!("{bad:?}: the start ended {:?} {}", end.outcome, end.fell);
+        };
+        assert_eq!(inc.failed, [1 + RETRIES, 0], "{bad:?}");
+        let warm = ran.warm.as_ref().expect("the tenure's report").warm;
+        assert_eq!(
+            (
+                warm.suffix_tail_unreadable,
+                warm.suffix_unread,
+                warm.unread_units
+            ),
+            (1, 0, 0),
+            "{bad:?}"
+        );
+        let served = tally(ran, ledger.0, ledger.1);
+        assert!(
+            served.wrong.is_empty() && served.stale.is_empty() && served.odd == 0,
+            "{bad:?}: {served:?}"
+        );
+        assert_eq!(
+            (&served.lost, &served.back),
+            (&behind.lost, &behind.back),
+            "{bad:?}: the start serves what the following tenure served"
+        );
+    }
+}
+
+#[test]
 fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls_on_the_block_that_fails()
  {
     let base = base(1);
