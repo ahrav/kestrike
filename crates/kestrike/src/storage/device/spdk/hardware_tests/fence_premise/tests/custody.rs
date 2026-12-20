@@ -24,7 +24,7 @@ use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
 use crate::storage::device::spdk::hardware_tests::{
-    arena_on, census, check_stopped, script_disable, scripted, stop_outstanding, witness,
+    arena_on, census, check_stopped, masks, script_disable, scripted, stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -235,6 +235,51 @@ fn the_witness_returns_where_standard_error_refuses_its_line_and_the_stop_is_pro
         check_stopped(&stopped, &tokens);
         drop(out);
         assert_eq!(census(&table, &arena), (0, 0, 0));
+    });
+}
+
+/// With a standard error that takes every line, the witness and the stop print their lines in their order,
+/// each whole on that stream. Over the scripted driver with the schedule's eight commands dispatched, whose
+/// disable reads unproven once ahead of its proving read, standard error is a pipe the case reads behind the
+/// stop: it holds the witness's line, the first stop call's, one line of the registers for each of the two
+/// reads, and the stop's returns, and nothing else. The case runs in a child of its own, whose standard error
+/// it repoints.
+#[test]
+fn the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_takes_them() {
+    let name =
+        "the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_takes_them";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), DEADLINE, || {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let address = "scripted:stop-read-diagnostics";
+        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        script_disable(1);
+        let mut out = Vec::with_capacity(tokens.len());
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
+            let witnessed = witness(&mut table, &mut out);
+            let stopped = stop_outstanding(&mut table, &arena, &mut out, || true);
+            (witnessed, stopped.map(drop))
+        });
+        drop(writer);
+        let (witnessed, stopped) = ran.expect("neither the witness nor the stop unwinds");
+        assert_eq!((witnessed, stopped), (Ok(8), Ok(())));
+        let mut printed = String::new();
+        reader.read_to_string(&mut printed).unwrap();
+        let (enabled, _) = masks();
+        let (reads, writes) = tokens.split_at(4);
+        let expected = format!(
+            "outstanding before stop: accepted 8, staged 0, delivered 0\n\
+             first stop call: Draining {{ outstanding: 8 }}\n\
+             registers: CC {enabled:#010x} CSTS 0x00000000 proven false\n\
+             registers: CC 0x00000000 CSTS 0x00000000 proven true\n\
+             returns after stop: completed [], quiesced reads {reads:?}, writes of unknown outcome \
+             {writes:?}\n"
+        );
+        assert_eq!(printed, expected);
     });
 }
 
