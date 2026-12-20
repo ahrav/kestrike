@@ -185,7 +185,7 @@ fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_ope
         let file = fs::File::open(&path).unwrap();
         let descriptor = format!("descriptor {}", file.as_raw_fd());
         let stand_in = StandIn::not_found(operation, &descriptor, 0);
-        let by_descriptor = refused(Mappings::read_opened(file, MAPPINGS_BYTES, |_| true));
+        let by_descriptor = refused(Mappings::read_opened(&file, MAPPINGS_BYTES, |_| true));
         drop(stand_in);
         seen.push((operation, by_path, by_name, by_descriptor));
         wanted.push((
