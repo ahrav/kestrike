@@ -771,25 +771,28 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         files(&state)
     };
     for step in ["serve", "start-fail"] {
-        // The locks are taken and the records removed; the mappings then cannot be read.
+        // The locks are taken and the records removed; the mappings then cannot be read. The refusal names the file by the words' path and the program that writes it.
+        let record = bound.join("mappings");
+        let unwritten = format!("the mappings: {record:?} does not stand: kestrike-bind writes it");
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &bound.join("mappings"), "the mappings: ");
+            refused(step, &state, &record, &unwritten);
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &bound.join("mappings"), "the mappings: ");
+        refused(step, &bound, &record, &unwritten);
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
-        // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
-        let record = bound.join("mappings");
+        // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record, by the format line it lacks.
         written(&record, "no record\n");
         mode(&record, 0o606);
         let rule = "the mappings file is to be a regular file";
         refused(step, &state, &record, rule);
         mode(&record, 0o644);
-        refused(step, &state, &record, "the mappings: ");
+        let unversioned =
+            format!("the mappings: {record:?} holds no line format=4, which this build reads");
+        refused(step, &state, &record, &unversioned);
         fs::remove_file(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");

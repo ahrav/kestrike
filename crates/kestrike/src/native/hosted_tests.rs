@@ -21,17 +21,20 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{Native, ReleaseStage, Stage};
+use super::bringup::{Native, ReleaseStage, Stage, StartError};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, native_stages, notified, parse, run_client, served_run,
+    Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, cause, check,
+    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::{HugepageSize, PoolKind};
+use crate::storage::{
+    ArenaFailure, BufferConfigError, HugepageSize, InitError, InitPhase, OsCode, PlacementError,
+    PoolKind, Region,
+};
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
@@ -899,13 +902,21 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
     other.instance = "i-0fffffffffffffff0".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
-    for (step, stale) in [("serve", &other), ("start-fail", &earlier)] {
+    for (step, stale, of) in [
+        ("serve", &other, "instance"),
+        ("start-fail", &earlier, "boot"),
+    ] {
         let state = scratch("stale");
         let (kind, start) = start_of(step, &state, ROUTED);
         let two = [free(10), free(10)];
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
+        // The start's line names the inventory by the words' path, what it is stale by and the program that writes it again, ahead of the typed error.
+        let said = format!(
+            "the start failed: the inventory \"/var/lib/kestrike/client/mappings\" is of another {of}: run kestrike-bind again: Inventory(Inventory(\"{of}\"))"
+        );
+        assert_eq!(shown.said.first(), Some(&said), "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
@@ -941,7 +952,50 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
         "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
     ];
     assert_eq!(facts, expected);
+    // The start's line names the word that sets the budget beside the charge it is below, the one page of 2 MiB the fixture's pools back the arena with.
+    let said = "the start failed: --engine-bytes 1 is below the 2097152 bytes the arena charges: ";
+    assert!(shown.said[0].starts_with(said), "{:?}", shown.said);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A start the arena's stage refused says what its operator can change:
+/// the backing the kernel had no memory for beside the host's free
+/// hugepages, each spelled as a record spells a count, the `--pool` words
+/// of a configuration the arena does not take, and the word of a node the
+/// host cannot place the arena on. A refusal that no word of the line
+/// answers gives no such sentence, so its line holds the typed error alone.
+#[test]
+fn a_start_the_arena_refuses_says_what_its_operator_can_change() {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let (_, start) = start_over("serve", state, ROUTED, &UNIT_POOLS, &[UNIT_BUDGET]);
+    let arena = |error| {
+        let retained = None;
+        StartError::Arena(ArenaFailure { error, retained })
+    };
+    let mapped = |code| {
+        let (phase, region) = (InitPhase::Map, Region::Buffers);
+        arena(InitError::Os {
+            phase,
+            region,
+            code: OsCode(code),
+        })
+    };
+    let said = |error: &StartError<_>| cause(error, &start, free(3).as_ref());
+    // The unit's pools back the arena with nine pages of 2 MiB, and the host showed three free.
+    let short = "the kernel had no memory for the arena's backing of 2048kB:9; the host's free hugepages read 2048kB:3,1048576kB:0 ahead of the start";
+    assert_eq!(said(&mapped(libc::ENOMEM)).as_deref(), Some(short));
+    assert_eq!(said(&mapped(libc::EPERM)), None, "no word answers it");
+    let twice = StartError::Config(BufferConfigError::DuplicateKind(PoolKind::PacketReceive));
+    let pools = "the --pool words give the arena no configuration";
+    assert_eq!(said(&twice).as_deref(), Some(pools));
+    let (region, node) = (Region::Buffers, 7);
+    let absent = arena(InitError::Placement(PlacementError::NodeDoesNotExist {
+        region,
+        node,
+    }));
+    let placed = "the host cannot place the arena on the node of --node";
+    assert_eq!(said(&absent).as_deref(), Some(placed));
+    assert_eq!(said(&StartError::Second), None, "no word answers it");
 }
 
 /// A start run through the scripted process leaves the script nothing
@@ -1693,11 +1747,9 @@ fn the_end_record_stands_ahead_of_the_lines_on_the_error_stream() {
     assert_eq!(*heard.borrow(), [], "the start wrote a line itself");
     assert!(state.join("end").exists(), "the lines come back published");
     assert_eq!(shown.said.len(), 2, "{:?}", shown.said);
-    assert!(
-        shown.said[0].starts_with("the start failed: "),
-        "the failed stage's line: {:?}",
-        shown.said
-    );
+    // The failed stage's line names the peer by its word and the inventory that holds no next hop of it, ahead of the typed error.
+    let failed = "the start failed: the inventory \"/var/lib/kestrike/client/mappings\" holds no next hop of --peer 10.0.3.3: Stations(Peer(10.0.3.3))";
+    assert_eq!(shown.said[0], failed, "{:?}", shown.said);
     // A start that ended otherwise than its rule asks says which fact failed.
     let unmet = shown.said[1].strip_prefix("the start ended otherwise than at 0: ");
     let third = "the third count is lower than the first less the environment's share";

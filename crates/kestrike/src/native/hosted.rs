@@ -190,15 +190,19 @@ use super::bringup::{
     CallerStage, DataplaneConfig, Ended, Held, Native, Returned, Stage, Stages, StartError,
     run as start,
 };
+use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use crate::bind::{
+    HeldDirectory, Host, MAPPINGS_NAME, MAPPINGS_VERSION, Mappings, MappingsError, OwnerLock,
+    Trusted,
+};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
-    BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, Platform,
-    PoolKind, PoolSpec,
+    BufferArena, BufferConfig, EngineBudget, HugepageSize, InitError, InitPhase, LinuxPlatform,
+    NodeMask, OsCode, Platform, PoolKind, PoolSpec,
 };
 
 #[cfg_attr(
@@ -1289,7 +1293,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());
     if let Err(error) = &body {
-        unsaid.push(format!("the start failed: {error:?}"));
+        let cause = cause(error, words, end.first.as_ref());
+        let cause = cause.map_or(String::new(), |cause| format!("{cause}: "));
+        unsaid.push(format!("the start failed: {cause}{error:?}"));
     }
     if let Err(held) = &release {
         unsaid.push(format!("the release held: {held:?}"));
@@ -1298,6 +1304,67 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
     (record, published.is_ok() && end.ok(), unsaid)
+}
+
+/// What the operator of a start that `error` refused can change, for the
+/// refusals one word of the line or one program answers: a stale
+/// inventory, `--pool` words that give the arena no configuration, an
+/// arena the kernel had no memory to map, with its backing beside `first`,
+/// the host's free hugepages ahead of the start, both spelled as a record
+/// spells a count, a node the host cannot place the arena on, a charge
+/// past `--engine-bytes` and a peer the inventory holds no next hop of.
+/// `None` for every other error, whose line holds the error alone.
+pub(crate) fn cause(
+    error: &StartError<Infallible>,
+    words: &Start,
+    first: Option<&Free>,
+) -> Option<String> {
+    let inventory = &words.mappings;
+    let arena = match error {
+        StartError::Inventory(DataplaneError::Inventory("host")) => {
+            return Some("this host's instance ID or boot ID is unreadable".to_owned());
+        }
+        StartError::Inventory(DataplaneError::Inventory(of)) => {
+            return Some(format!(
+                "the inventory {inventory:?} is of another {of}: run kestrike-bind again"
+            ));
+        }
+        StartError::Stations(DataplaneError::Peer(peer)) => {
+            return Some(format!(
+                "the inventory {inventory:?} holds no next hop of --peer {peer}"
+            ));
+        }
+        StartError::Config(_) => {
+            return Some("the --pool words give the arena no configuration".to_owned());
+        }
+        StartError::Arena(failure) => failure.error,
+        _ => return None,
+    };
+    match arena {
+        InitError::Os {
+            phase: InitPhase::Map,
+            code: OsCode(libc::ENOMEM),
+            ..
+        } => {
+            let pages = words
+                .backing()
+                .map_or(UNBACKED.to_owned(), |pages| pages.to_string());
+            let (page, free) = (kilobytes(words.page), counted(first));
+            Some(format!(
+                "the kernel had no memory for the arena's backing of {page}kB:{pages}; the host's free hugepages read {free} ahead of the start"
+            ))
+        }
+        InitError::Envelope(over) => {
+            let (limit, asked) = (over.limit, over.used.saturating_add(over.requested));
+            Some(format!(
+                "--engine-bytes {limit} is below the {asked} bytes the arena charges"
+            ))
+        }
+        InitError::Placement(_) => {
+            Some("the host cannot place the arena on the node of --node".to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// Tells the service manager's notify socket `socket` that the unit is
@@ -1566,6 +1633,26 @@ fn stoppable() -> std::io::Result<()> {
     }
 }
 
+/// Why the mappings file of `words` gave no inventory, as the rest of a
+/// refusal's line: the file by its path, what its read met, and the program
+/// that writes the file where it does not stand.
+fn unread(error: &MappingsError, words: &Start) -> String {
+    let file = &words.mappings;
+    match error {
+        MappingsError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            format!("{file:?} does not stand: kestrike-bind writes it")
+        }
+        MappingsError::Io(error) => format!("{file:?}: {error}"),
+        MappingsError::Version => {
+            format!("{file:?} holds no line format={MAPPINGS_VERSION}, which this build reads")
+        }
+        MappingsError::Format(field) => {
+            format!("{file:?}: the field {field} is missing, repeated, unknown or malformed")
+        }
+        other => format!("{file:?}: {other:?}"),
+    }
+}
+
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, the mappings file's entry held to the
 /// proc rule, their locks, RECORDS under the locks,
@@ -1636,7 +1723,7 @@ pub(crate) fn admitted_on(
                 .to_owned(),
         );
     }
-    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mappings = mappings.map_err(|error| format!("the mappings: {}", unread(&error, words)))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
