@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -381,9 +381,11 @@ shows no type-2 reservation beside an unknown registrant; and `Excess` for a row
 key and for a count two or more above the bound. With no type-2 reservation and every row admitted the restart
 refuses `Unheld` (check `unheld`) and requests no flip. Read a retirement request on `Excess` beside a table whose
 rows step F1 classes as recorded or ended as the false sign of a volume fault that
-[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry shows that
+[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry, where a
+caller of the recovery seals one, shows that
 request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and `entries.ended` `retire`, with
-`entries.registrants` null; a serving owner's entry shows it as `entries.registrants` `excess`.
+`entries.registrants` null (through the incarnation function a restart's request seals none:
+[RB-blocker](RB-blocker.md#a-park-ahead-of-a-served-tenure)); a serving owner's entry shows it as `entries.registrants` `excess`.
 
 ### Step F0: Tell a table at the bound from one above it
 
@@ -590,7 +592,11 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   reads `flip` with `entries.ended` `retire`: a restart or a fresh acquisition parked on its request, and its
   `entries.flip` reads false, since a refused sequence builds no serving authority. `entries.metadata` reads
   `foreign-format` with `entries.ended` `retire`: the bring-up parked on a whole root of another encoding version
-  (`short_of_live` in `host/serve.rs`). RB-blocker's step M1 reads the root version first: it holds a root of this
+  (`short_of_live` in `host/serve.rs`). The second and the third form are read from an entry only where a caller
+  builds one: through the incarnation function a restart's request publishes nothing behind its `Starting`
+  status, and a fresh acquisition's and a short bring-up's publish a parked status with the label `retire` and
+  no entry, so the owner process's open line is where those requests stand
+  ([RB-blocker](RB-blocker.md#a-park-ahead-of-a-served-tenure)). RB-blocker's step M1 reads the root version first: it holds a root of this
   build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic, and a root whose version is
   unread, with the request standing and the volume retained, and sends no such entry to retirement.
   `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`

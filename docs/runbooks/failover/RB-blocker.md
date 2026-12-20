@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -36,12 +36,64 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
   rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`) or on a stop request (`host/exit.rs`). A parked process does not set the health bit false.
+  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`;
+  `wait_with` in `host/serve.rs`). Through the incarnation function (`incarnate` of the host module) an
+  exit that parks runs no park behind a stop of its custody that erred, or once its store client is lost, and
+  the process then ends. A parked process whose parked status reached the agent does not set the health bit
+  false: the silence rule exempts a volume whose last status reads the phase `Parked` (`host/agent.rs`). Which
+  parks publish one is stated [below](#a-park-ahead-of-a-served-tenure).
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
 A takeover refusal never reads `next = hold`: after its compare-and-swap it reruns as a restart
 (`next = restart`), and before it (`takeover::Next::Stop`) it records no recovery status.
+
+### A park ahead of a served tenure
+
+The incarnation function is the one composition outside the tests that runs a recovery, and its one caller
+outside the test build is a lab build of the owner binary ([production reach](README.md#production-reach-on-this-tree)).
+It publishes a `Starting` status, with the exit label of the volume's last end, ahead of its role read. A park
+behind a served tenure, one that reached `Live`, publishes a parked status, which keeps the entry of the
+tenure's ending status where the tenure's duties published one. A
+park with no served tenure publishes nothing behind `Starting`, with two exceptions that publish a parked
+status with the exit's label `retire` and no entry: the request to retire of a fresh acquisition, and the
+request to retire of a bring-up that ended short of `Live`. A restart that refused or requested a retirement,
+a fresh acquisition that refused and a retired role publish nothing (`incarnate` and `Status::parked` of the
+host module). No park ahead of a served tenure seals an owner entry, so no report entry
+names its check, its `next` or its exit label. Where a step or a section of this runbook names such a park by
+`entries.ended`, or by its `entries.recovery` check and `next`, it names the exit's label and the refusal's
+check and hint, which an entry reads only where a caller of the recovery seals one.
+
+Such a park is a wait past the restart grace. The agent reads a volume whose last status is `Starting` as
+silent, and strictly past `RESTART_GRACE_US` (60 s), while the last sync still names this host owner of the
+active volume and a standby on another host, the host's one health bit reads false (HOST-HEALTH in
+`host/agent.rs`). The bit is the host's: it reads false for every shard the host owns whose record names a
+standby on another host, and that standby's detector can nominate it. Behind a refusal that recurs on every
+host the takeover cures nothing and spends one attempt. A parked status with the label `retire` that reached
+the agent is exempt from the silence rule. A shared store's outage gets no healthy publication of its own, and
+silence is no proof that a controller is contained.
+
+What an operator reads of such a park:
+
+- The host report's `health` past 60 s, where the shard record names a standby on another host.
+- The rows `producer-missing`, which counts an owned volume with no eligible entry, inside the grace as well,
+  and `shard-silent`, for a shard that no owner entry at its record's tenure reports. Both are aggregate rows:
+  neither names the refusal.
+- The owner process's open line. The incarnation function writes one line for each open, ahead of the stop of
+  the custody and of the park: `open volume=<id> incarnation=<n> refused <cause>`, whose first word behind
+  `refused` is the refusal's code. The lab build's owner binary passes its standard output as the line's
+  writer. The command that reads that output: `TBD - BLOCKS EXECUTION` (no unit file or supervisor of this
+  tree says where an owner process's standard output goes).
+
+`shard-blocked` stays quiet for such a park, since no entry reads parked, and so does every row that reads
+`entries.recovery` or `entries.ended`. No alarm row and no monitor names the park by its cause; such a row
+needs an input the code does not have, a status of the park that carries its check, and is left to the work
+`park-cause-row`.
+
+Behind an end whose stop was not proven the lab build's owner binary does not end and does not park. It prints
+the cause once on standard error and keeps its custody, its arena and the owner lock until the host is
+contained, on a host with an IOMMU and on one without. It starts no takeover, and no rule reads its silence as
+containment.
 
 ### Step 1: Find the blocked shard
 
@@ -56,7 +108,8 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   metadata unloadable (`ShardState::class` in `zone_loop/status.rs`, `entry_class` in `report/status/build.rs`).
   An owner entry with a null tenure or another tenure joins no shard, and its shard reads class `silent`; a held
   restart's diagnostic entry is the one exception and reads `blocked` at `2E` and at `2E - 2`. A record at
-  `E = 0` reads class `fresh`, so a fresh acquisition that parked is shown by its report entry alone.
+  `E = 0` reads class `fresh` whether or not a fresh acquisition parked on it, and no report entry shows that
+  park ([a park ahead of a served tenure](#a-park-ahead-of-a-served-tenure)).
 - **Expected invariant:** one state and at most one blocker per shard (ONE-STATE).
 - **Timeout:** none.
 - **Deviation:** state `RetirementRequested`: read the owner entry as step 2 does. An entry that reads
@@ -184,8 +237,10 @@ Alarm `hold-no-holder` (slug `RB-hold-no-holder`). NO-HOLDER-HOLD: Report #1, or
 showed nobody holding the reservation beside registrants the restart admits: recorded pairs and registrations
 under ended keys. The restart issues no Register or Acquire, so every rerun refuses again, and a designated
 host's takeover refuses `Holder(Unresolved)`. The host exit parks the
-process (`Exit::Refused`, `host/recover.rs`), so the health bit stays true and no standby takes the shard over on
-host probes. The volume stays active and retained, and the shard stays unavailable until an operator acts or the
+process (`Exit::Refused`, `host/recover.rs`). Through the incarnation function that park publishes nothing
+behind its `Starting` status, so past the restart grace, while the shard record names a standby on another
+host, the health bit reads false and that standby can be nominated; its takeover refuses as above
+([a park ahead of a served tenure](#a-park-ahead-of-a-served-tenure)). The volume stays active and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 ### Step U1: Confirm the reservation state
@@ -217,9 +272,10 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
   deviation until a poll reads the record. While the entry reads as in the Precondition,
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
-  restart issues only role reads, and its park has three ends: a stop request, a changed role, and a role read
-  that fails on a store client that has withdrawn, which ends the process as a rerun (`wait` and `wait_with` in
-  `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
+  restart issues only role reads, and its park has four ends: a stop request, a changed role, a role read
+  that fails on a store client that has withdrawn, which ends the process as a rerun, and a role read that
+  unwinds, which ends it `Rerun::Unwound`; a failed read on a client that is still usable is read again a
+  period later (`wait` and `wait_with` in `host/serve.rs`). A rerun runs the restart again, its Report #1 judges the holder, and the entry then
   reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
   Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
   `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
@@ -734,9 +790,9 @@ hands over the held final status as before, and its entry reads `unloadable` wit
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or its one
 attempt ended with the clear not committed. A composition that calls `bring_up` and not `fall_back` publishes no
 held final status for a refusal the fallback covers: the bring-up keeps that status for the fallback, so no entry
-of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the gated
-composition of the crate's test build alone calls
-the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
+of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the
+incarnation function alone calls the fallback outside the tests, and its one caller outside the test build is a
+lab build of the owner binary (the production gates stay closed), so a deployed owner holds as the sections above and below state.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
 ([RB-rollback](RB-rollback.md)).
@@ -1141,17 +1197,24 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A volume record whose prefix `M` is below this build's floor of `9 + K*S` units refuses before any attach. The
   restart's step 1 refuses `Check::Volume` on it (`Layout::check_floor` in `failover/records.rs`, which `recorded`
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
-  `failover/restart.rs`): the process parks with `Exit::Retire`, its entry reads `entries.recovery.check` `volume`
-  with `next` `flip`, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md). A takeover
+  `failover/restart.rs`): the process parks with `Exit::Retire`. Neither the exit nor the refusal the recovery
+  status takes puts `entries.recovery.check` `volume` with `next` `flip` into a report by itself, and through
+  the incarnation function a restart's request to retire publishes nothing behind `Starting`
+  ([a park ahead of a served tenure](#a-park-ahead-of-a-served-tenure)): where an entry does read that pair, step 3's row for `next` `flip` opens
+  [RB-retirement](RB-retirement.md), and where none does, the owner process's open line names the check. A takeover
   refuses the same check at its step 1, before its compare-and-swap, with no flip request and no recovery status
   (`takeover::Next::Stop` in `failover/takeover.rs`), so a standby raises no request for it. The layout before the
   root area started its slots at unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`). No alarm
-  row reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch` or `slot-unreadable`. On this tree the serving duties
-  are the one publisher of an owner's entry (`host/duties.rs`, `mod status`), and they start only once a bring-up
-  reaches `Live`, so which entry and which exit label of a bring-up that parked, held or faulted reach the host
-  report is set by the supervisor, which ships on no tree ([production reach](README.md#production-reach-on-this-tree)). An
+  row reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch` or `slot-unreadable`. The serving duties
+  publish an owner's entry (`host/duties.rs`, `mod status`), where their caller gives them a status link, and
+  they start only once a bring-up reaches `Live`. Ahead of that the bring-up itself hands over the final status
+  of a load it holds, or withholds it for the cold fallback, and the incarnation function hands over what is
+  left unpublished; a bring-up that ended short of `Live` on a request to retire publishes a parked status with
+  the label `retire` and no entry, and every other bring-up that parked or faulted publishes nothing behind
+  `Starting` (`settle` and `incarnate` of the host module). The lab build's owner binary gives its duties
+  no status link, and a supervisor ships on no tree ([production reach](README.md#production-reach-on-this-tree)). An
   owner with no entry reads silent: step 2's deviation.
 
 While the remedy is open, the operator does not:
@@ -1746,9 +1809,11 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   later report that the owner the record names reads `serving`, and stand down; where that owner does not read
   `serving` within `{recovery_wait}`, return to step 1 for the shard. Where it names another active
   volume, this host's volume is no longer the shard's, and the next incarnation reads `Retired` and parks with
-  `entries.ended` `retired`. Where it still names this host, this volume and the refused attempt, the
-  next incarnation runs the same-host restart of the reach the record states at that `E`, the single-reach
-  restart for single reach and the reservation restart for `Reach::Shared`: return to step 2 on the next report, and escalate to
+  the exit `Exit::Retired`; that park publishes nothing behind `Starting`, so no entry reads `entries.ended`
+  `retired` for it. Where it still names this host, this volume and the refused attempt, the
+  next incarnation runs the same-host restart for `Reach::Shared`; over a record of single reach the
+  incarnation function refuses a restart role ahead of every sequence and parks on `SingleReachCheck::Reach`,
+  and only a caller of `recover` itself runs the single-reach restart: return to step 2 on the next report, and escalate to
   `{escalation_owner}` with the record and the entry where that owner does not reach `serving`.
 - `records`, `fresh`, `restart` and an unreadable host-local record (`local`) end it `Rerun::Records`, and the
   next incarnation reads its role from the record. A restart's `local` of this kind also covers a state
@@ -1783,11 +1848,13 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   single-reach restart. A `coverage` park that a single-reach sequence took in its record step, before any
   device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
   (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped kind this build
-  attaches no device of refuses where the fencer is built, before any sequence runs, and no composition
-  publishes an entry for it at this head.
+  attaches no device of refuses where a single-reach fencer is built, before any sequence runs, and no
+  composition publishes an entry for it at this head; the incarnation function builds the reserving fencer,
+  which refuses nothing there.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
-  single-reach restart at epoch 1. While the hold stands (below) that restart refuses the name before its
+  single-reach restart at epoch 1 where its caller runs `recover` itself; through the incarnation function it
+  parks on `SingleReachCheck::Reach` at `begin`. While the hold stands (below) that restart refuses the name before its
   connect and parks `named` again (`SingleReachCheck::Unconfirmed`), with `E` unchanged and no device command;
   no start ends that park, and it is escalated. Behind a parked `confirm` the restart does the same where the
   record names a checkpoint, and where the record names nothing it bumps, releases the hold and opens cold,
