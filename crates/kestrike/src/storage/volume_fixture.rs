@@ -1338,6 +1338,21 @@ impl<'s, 'a> Device<'s, 'a> {
         Self { volume, control }
     }
 
+    pub(crate) fn granting(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        (granted, depth): (u32, u32),
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: depth,
+            ..config(7, granted)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(granted));
+        let (clock, authority) = (ScriptedClock::trusted(), record_backed(storage));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        Self { volume, control }
+    }
+
     pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
         let session = self.volume.tenure();
         (session.shard(), session.get())
