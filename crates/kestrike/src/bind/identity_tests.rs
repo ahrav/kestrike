@@ -7842,6 +7842,10 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
             .unwrap()
             .ends_with("/sys rw sysfs sysfs rw")
     );
+    assert!(
+        (fixture.host.mount_table_untrimmed().unwrap()).ends_with("/sys rw sysfs sysfs rw\n"),
+        "the untrimmed read keeps the line feed behind the last record"
+    );
     let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
     assert_eq!(
         fixture.host.kernel_text(&seqnum),

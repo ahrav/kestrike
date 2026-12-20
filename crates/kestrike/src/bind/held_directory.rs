@@ -12,6 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use super::behind_open::Opened;
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
@@ -32,6 +33,10 @@ thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
     /// calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// [`Place::record`] clears the mount-root bit from the attribute mask of each answer it reads on the
+    /// calling thread for the file with this device and inode.
+    pub(crate) static ROOT_UNREPORTED: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
     /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
     /// A simulated attempt returns `EINTR` before the `openat` system call.
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -49,6 +54,10 @@ impl Place {
     ///
     /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
     pub(crate) fn of(held: &File) -> io::Result<Self> {
+        Self::read(&Self::record(held)?)
+    }
+
+    fn record(held: &File) -> io::Result<libc::statx> {
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
         // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
@@ -71,9 +80,18 @@ impl Place {
         let found = {
             let mut found = found;
             found.stx_mask &= !UNREPORTED.get();
+            let read = (
+                libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+                found.stx_ino,
+            );
+            if ROOT_UNREPORTED.get() == Some(read)
+                && let Ok(root) = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT)
+            {
+                found.stx_attributes_mask &= !root;
+            }
             found
         };
-        Self::read(&found)
+        Ok(found)
     }
 
     pub(super) fn read(found: &libc::statx) -> io::Result<Self> {
@@ -85,6 +103,17 @@ impl Place {
             dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
             ino: found.stx_ino,
         })
+    }
+
+    /// # Errors
+    ///
+    /// `mount_root` returns `Unsupported` when `found` omits the mount-root attribute from its attribute mask.
+    pub(super) fn mount_root(found: &libc::statx) -> io::Result<bool> {
+        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).map_err(io::Error::other)?;
+        if found.stx_attributes_mask & root == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(found.stx_attributes & root != 0)
     }
 }
 
@@ -194,10 +223,8 @@ impl HeldDirectory {
     /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
-        reopened_regular(
-            &self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?,
-            write,
-        )
+        let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        reopened_regular(Opened::Named(name), &pinned, write)
     }
 
     /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
@@ -211,7 +238,7 @@ impl HeldDirectory {
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(path)?;
-        reopened_regular(&pinned, write)
+        reopened_regular(Opened::Named(path.as_os_str()), &pinned, write)
     }
 
     /// `mode` specifies the requested permissions when `flags` create an entry.
@@ -313,10 +340,11 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `link_metadata` returns `NotFound` for an absent entry and preserves the kind of each metadata read error.
+    /// `link_metadata` propagates lookup errors from [`entry`](Self::entry), including `NotFound` for an absent
+    /// entry and `PermissionDenied` when the held directory denies search.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
-            .metadata()
+        let entry = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// `target_metadata` follows a symbolic link at `name` and returns the target's metadata.
@@ -326,7 +354,8 @@ impl HeldDirectory {
     /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
     /// and for a dangling link.
     pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH, 0)?.metadata()
+        let entry = self.entry(name, libc::O_PATH, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// # Errors
@@ -353,6 +382,18 @@ impl HeldDirectory {
     /// inode.
     pub(crate) fn place(&self) -> io::Result<Place> {
         Place::of(&self.0)
+    }
+
+    /// `mounted` returns the directory's [`Place`] and whether the directory is the root of its mount, both
+    /// from one `statx` record.
+    ///
+    /// # Errors
+    ///
+    /// `mounted` returns the errors of [`place`](Self::place), and `Unsupported` when the kernel's answer omits
+    /// the mount-root attribute.
+    pub(crate) fn mounted(&self) -> io::Result<(Place, bool)> {
+        let found = Place::record(&self.0)?;
+        Ok((Place::read(&found)?, Place::mount_root(&found)?))
     }
 
     /// # Errors
@@ -423,7 +464,8 @@ impl HeldDirectory {
     ///
     /// `links` propagates the lookup error, including `NotFound` when `name` is absent.
     pub(crate) fn links(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.link_metadata(name)?, file.metadata()?);
+        let named = self.link_metadata(name)?;
+        let own = Opened::Descriptor(file).read("fstat", || file.metadata())?;
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
@@ -473,9 +515,9 @@ impl HeldDirectory {
 ///
 /// # Errors
 ///
-/// `reopened_regular` propagates errors from `pinned.metadata()` and [`reopened`].
-pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
-    let kind = pinned.metadata()?.file_type();
+/// `reopened_regular` propagates errors from [`Opened::read`] for `pinned.metadata()` and from [`reopened`].
+pub(crate) fn reopened_regular(opened: Opened<'_>, pinned: &File, write: bool) -> io::Result<File> {
+    let kind = opened.read("fstat", || pinned.metadata())?.file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }

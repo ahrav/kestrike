@@ -2224,13 +2224,20 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
+        Ok(self.mount_table_untrimmed()?.trim().to_owned())
+    }
+
+    /// # Errors
+    ///
+    /// As [`mount_table`](Self::mount_table).
+    pub(super) fn mount_table_untrimmed(&self) -> io::Result<String> {
         let table = Self::regular(&self.proc.join("thread-self/mountinfo"))
             .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
             .map_err(|_| io::Error::other("the mount table is unreadable"))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
-        Ok(Self::escaped(table).trim().to_owned())
+        Ok(Self::escaped(table))
     }
 
     pub(super) fn root_mount(&self) -> Option<u64> {
