@@ -17,7 +17,9 @@
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition and
 //! evaluates those that meet it as any other record. A held record leaves its series unchanged. A record outside the
 //! row's `where` filter ends the run. The evaluator caps severity at `ticket` for rows with an assumed number. A
-//! counter forms deltas within the reset identity its contract names, as `rise` states. The evaluator measures `us`
+//! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
+//! counter the other way: its run counts the consecutive records of one reset identity that show no rise, and the
+//! first record of an identity is the run's baseline, which counts nothing. The evaluator measures `us`
 //! windows and absence using input timestamps from its receive clock. Absence checks cover previously seen series,
 //! so an external evaluator needs the list of expected writers and zones.
 
@@ -29,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
 mod emitters;
+mod flat;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -53,8 +56,9 @@ const ROW_KEYS: [&str; 15] = [
     "clean",
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
-/// The conditions a run counts: the row fires when one holds on its window of consecutive records.
-const RUNS: [&str; 4] = ["in", "positive", "full", "ratio"];
+/// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
+/// on a record of a counter that shows no rise within its reset identity.
+const RUNS: [&str; 5] = ["in", "positive", "full", "ratio", "flat"];
 /// The zone flags that read false when a tick's source answered only in part. Among records matching a guard filter
 /// on one of them, the evaluator holds those that fail the row's condition; a guard filter on another field holds
 /// every record it matches.
@@ -435,13 +439,13 @@ fn validate_row(
     }
     let op = row["condition"]["op"].as_str();
     match (op, contract.counters.contains_key(signal)) {
-        (Some("delta"), false) => {
-            refuse(out, id, format!("delta on {signal}, which is no counter"))
+        (Some(op @ ("delta" | "flat")), false) => {
+            refuse(out, id, format!("{op} on {signal}, which is no counter"))
         }
         (Some("positive" | "above" | "in"), true) => refuse(
             out,
             id,
-            format!("{signal} is a counter, which only delta reads"),
+            format!("{signal} is a counter, which only delta and flat read"),
         ),
         _ => {}
     }
@@ -569,7 +573,8 @@ fn validate_filters(
 }
 
 /// Refuses a condition outside the closed shape of its operator or the kind of its signal, and returns the basis
-/// names of its numbers. A ratio takes exactly one of `at_least` in (0, 1] and `above` in [0, 1).
+/// names of its numbers. A ratio takes exactly one of `at_least` in (0, 1] and `above` in [0, 1). `flat` takes no
+/// number of its own: its one number is its window.
 fn validate_condition(
     row: &Value,
     contract: &Contract,
@@ -604,6 +609,7 @@ fn validate_condition(
             vec![]
         }
         (Some("positive"), Some(Kind::Number)) => vec![],
+        (Some("flat"), Some(Kind::Number)) => vec![],
         (Some("full"), Some(Kind::Gauge)) => vec![],
         (Some("ratio"), Some(Kind::Gauge)) => {
             let fraction = |value: &Value, range: fn(f64) -> bool| {
@@ -691,7 +697,9 @@ fn validate_window(
 }
 
 /// Refuses a missing policy other than `breach` or `quiet`, or one its operator does not take: `absent` breaches on
-/// a missing record and takes no filters, and `above` and `delta` read a missing value as quiet.
+/// a missing record and takes no filters, and `above` and `delta` read a missing value as quiet. `delta` takes no
+/// `where` filter, and neither `delta` nor `flat` takes a completeness guard: a counter's reading is one record's,
+/// whatever the tick's sources read.
 fn validate_missing(row: &Value, op: Option<&str>, id: &str, out: &mut Vec<Refusal>) {
     let missing = row["missing"].as_str();
     if !matches!(missing, Some("breach" | "quiet")) {
@@ -716,8 +724,10 @@ fn validate_missing(row: &Value, op: Option<&str>, id: &str, out: &mut Vec<Refus
         refuse(out, id, "delta takes no where filter".into());
     }
     let partial = |filter: &Value| COMPLETENESS.iter().any(|flag| filter["field"] == *flag);
-    if op == Some("delta") && filters(&row["guard"]).iter().any(partial) {
-        refuse(out, id, "delta takes no completeness guard".into());
+    if let Some(op @ ("delta" | "flat")) = op
+        && filters(&row["guard"]).iter().any(partial)
+    {
+        refuse(out, id, format!("{op} takes no completeness guard"));
     }
 }
 
@@ -2240,7 +2250,7 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "report-forged",
-            "zones.events.refused.tag is a counter, which only delta reads",
+            "zones.events.refused.tag is a counter, which only delta and flat read",
             &|c| {
                 set(c, "report-forged", "condition", json!({"op": "positive"}));
                 set(
