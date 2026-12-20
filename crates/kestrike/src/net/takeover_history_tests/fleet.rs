@@ -6822,8 +6822,10 @@ fn duties_ended(serving: &mut Serving<'_>) {
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
-/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
+/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties had named an exit before
+/// the call takes no turn and acknowledges nothing; the acknowledgments of a turn that ran are read ahead of that
+/// turn's exit, so a turn that acknowledges the held key and names an exit reads as acknowledged. `turn` runs
+/// each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
 /// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
 /// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
@@ -6851,14 +6853,17 @@ fn duties_acknowledged_each(
         if pending.is_empty() {
             break;
         }
-        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
+        let ran = serving.duty_exit.is_none();
+        let exited = !ran || turn(serving).is_some();
         note_capture(world, serving);
-        if exited {
+        if !ran {
             break;
         }
         let Some(duties) = serving.duties.as_ref() else {
             break;
         };
+        // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
         let committed = |n: &u8| {
             let key = crate::storage::warm_sim::object_key(*n);
@@ -6870,6 +6875,9 @@ fn duties_acknowledged_each(
             let tenure = Some(serving.tenure);
             world.events.push(super::Event::Invalidate { n, tenure });
             acknowledged.push(n);
+        }
+        if exited {
+            break;
         }
     }
     acknowledged
