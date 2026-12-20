@@ -717,7 +717,7 @@ fn listed_record(name: &[u8]) -> bool {
 thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
-    static BEHIND_UNNAMED: std::cell::Cell<Option<Box<dyn FnOnce(&File)>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_UNNAMED: std::cell::Cell<Option<Unnamed>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -730,6 +730,9 @@ thread_local! {
 
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
+
+#[cfg(test)]
+type Unnamed = Box<dyn FnOnce(&File)>;
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
