@@ -11,7 +11,7 @@
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -83,7 +83,9 @@ the greatest of a fill's first attempt less its miss's end, an interval that inc
 ahead of the offer and does not isolate the copy. The observation enters no target, no noise
 reading and no row's computation, and no line, note, exit status or record member reads it.
 The command writes it behind the lines of standard output, so that its bytes take no room of
-theirs where the two streams are one file.
+theirs where the two streams are one file. Where the two are one regular file under an offset
+each, as a shell's > log 2> log opens them, each write on standard error is first moved up to
+standard output's offset, so the observation overwrites no line; the notes may be overwritten.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -256,7 +258,38 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     }
     let (ended, observed) = observed(args);
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    written(&ended, &observed, &mut err, out)
+    written(&ended, &observed, &mut Behind(err, one()), out)
+}
+
+/// Standard error for [`written`], behind what standard output holds where the two are one
+/// regular file under an offset each, as a caller that opens one file for each stream gives
+/// them: ahead of each write, an offset of standard error that is short of standard output's
+/// is moved up to it, so no byte of standard error overwrites a line. Streams of one open
+/// file description share one offset, and nothing moves.
+struct Behind(io::Stderr, Option<(File, File)>);
+
+/// The descriptors of standard error and standard output, where the two are one regular file.
+fn one() -> Option<(File, File)> {
+    let held = |stream: &dyn AsFd| stream.as_fd().try_clone_to_owned().map(File::from).ok();
+    let (err, out) = (held(&io::stderr())?, held(&io::stdout())?);
+    let (on, of) = (err.metadata().ok()?, out.metadata().ok()?);
+    (on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out))
+}
+
+impl Write for Behind {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some((err, out)) = &mut self.1
+            && let (Ok(at), Ok(end)) = (err.stream_position(), out.stream_position())
+            && at < end
+        {
+            let _ = err.seek(SeekFrom::Start(end));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Writes an ending and the observation beside it, and returns the run's exit status: the
