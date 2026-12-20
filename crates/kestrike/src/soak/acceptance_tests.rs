@@ -2961,7 +2961,9 @@ fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_
     child(
         "a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration",
         || {
-            for (bdf, (how, late)) in ["0000:5d:02.0", "0000:5d:02.1"].into_iter().zip(LATENESS) {
+            let bdfs = ["0000:5d:02.0", "0000:5d:02.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let step = apart(bdf, move |hooks| {
                     let deadlines = hooks.deadlines.clone();
                     Scripted::on_connect(Box::new(move || {
@@ -2986,7 +2988,9 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
     child(
         "an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call",
         || {
-            for (bdf, (how, late)) in ["0000:5d:08.0", "0000:5d:08.1"].into_iter().zip(LATENESS) {
+            let bdfs = ["0000:5d:08.0", "0000:5d:08.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let supervisor = Arc::new(Contained::default());
                 let containing = supervisor.clone();
                 let (holding, held) = std::sync::mpsc::channel();
@@ -3063,36 +3067,20 @@ fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
     child(
         "a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage",
         || {
-            let bdfs = [
-                "0000:5d:04.0",
-                "0000:5d:04.1",
-                "0000:5d:04.2",
-                "0000:5d:04.3",
-            ];
-            let stages = [false, false, true, true];
-            let lates = LATENESS.into_iter().chain(LATENESS);
-            for ((bdf, unregistering), (how, late)) in bdfs.into_iter().zip(stages).zip(lates) {
+            let bdfs = ["0000:5d:04.0", "0000:5d:04.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let step = apart(bdf, move |hooks| {
                     let deadlines = hooks.deadlines.clone();
-                    let crossing = Box::new(move || clocked(&deadlines, Deadline::Stop, late));
-                    if unregistering {
-                        hooks.undoing = (UndoStep::Extmem, crossing);
-                    } else {
-                        Scripted::on_admin_poll(crossing);
-                    }
+                    Scripted::on_admin_poll(Box::new(move || {
+                        clocked(&deadlines, Deadline::Stop, late);
+                    }));
                 });
-                let (why, armed) = if unregistering {
-                    (
-                        "the stop outlived its deadline at its unregistration",
-                        vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown],
-                    )
-                } else {
-                    (
-                        "the stop outlived its deadline at its proven disable",
-                        vec![Deadline::Attach, Deadline::Stop],
-                    )
-                };
-                let log = parked(&step, bdf, why);
+                let log = parked(
+                    &step,
+                    bdf,
+                    "the stop outlived its deadline at its proven disable",
+                );
                 assert!(
                     log.contains(&Call::Free),
                     "{how}: the disable was proven: {log:?}"
@@ -3100,7 +3088,7 @@ fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
                 assert!(!log.contains(&Call::Detach), "{how}: {log:?}");
                 assert_eq!(
                     began(&step.deadlines),
-                    armed,
+                    [Deadline::Attach, Deadline::Stop],
                     "{how}: the deadlines that began"
                 );
                 assert_eq!(step.written(), accepted_ebs(bdf), "{how}");

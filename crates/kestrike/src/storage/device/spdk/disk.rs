@@ -843,6 +843,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // and the NVMe base specification (2.0c, section 5.2) has the controller report the notice at most once on
             // the connection.
             opts.disable_read_changed_ns_list_log_page = 1;
+            super::connect::admit_within(
+                deadline,
+                "the attach outlived its deadline ahead of its connect",
+            );
             NonNull::new(N::connect(&trid, &opts))
         };
         super::connect::admit_within(deadline, "the attach outlived its deadline at its connect");

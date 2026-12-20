@@ -32,6 +32,7 @@ fn an_undo_step_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
             let cases = rows
                 .into_iter()
                 .flat_map(|row| LATENESS.map(|lateness| (row, lateness)));
+            assert_eq!(bdfs.len(), rows.len() * LATENESS.len());
             for (bdf, ((mapped, at, why, ran), (how, late))) in bdfs.into_iter().zip(cases) {
                 let step = apart(bdf, move |hooks| {
                     let deadlines = hooks.deadlines.clone();
@@ -66,7 +67,9 @@ fn a_stop_due_behind_its_teardown_s_arm_parks_the_owner_ahead_of_the_first_undo_
     child(
         "gates::a_stop_due_behind_its_teardown_s_arm_parks_the_owner_ahead_of_the_first_undo_step",
         || {
-            for (bdf, (how, late)) in ["0000:5d:0c.0", "0000:5d:0c.1"].into_iter().zip(LATENESS) {
+            let bdfs = ["0000:5d:0c.0", "0000:5d:0c.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let (phase, teardown) = (
                     Arc::new(Contained::default()),
                     Arc::new(Contained::default()),
@@ -146,6 +149,7 @@ fn a_stop_due_behind_its_teardown_s_arm_parks_the_owner_ahead_of_the_first_undo_
     );
 }
 
+const CONNECT: &str = "the attach outlived its deadline ahead of its connect";
 const QPAIR: &str = "the attach outlived its deadline ahead of its queue pair";
 const TIMEOUT: &str = "the attach outlived its deadline ahead of its timeout registration";
 const ROLLBACK: &str = "the attach outlived its deadline ahead of its rollback detach";
@@ -157,7 +161,8 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
         "gates::a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_next_gated_call",
         || {
             let refused = Live::Serial("vol0fedcba9876543210");
-            let rows: [(Live, Call, &str, Call); 4] = [
+            let rows: [(Live, Call, &str, Call); 5] = [
+                (Live::Recorded, Call::ConnectOptions, CONNECT, Call::Connect),
                 (
                     Live::Recorded,
                     Call::NamespaceFacts,
@@ -182,10 +187,13 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
                 "0000:5d:0d.5",
                 "0000:5d:0d.6",
                 "0000:5d:0d.7",
+                "0000:5d:0f.0",
+                "0000:5d:0f.1",
             ];
             let cases = rows
                 .into_iter()
                 .flat_map(|row| LATENESS.map(|lateness| (row, lateness)));
+            assert_eq!(bdfs.len(), rows.len() * LATENESS.len());
             for (bdf, ((live, inside, why, gated), (how, late))) in bdfs.into_iter().zip(cases) {
                 let (pause, paused) = pause();
                 let step = apart_live(bdf, live, move |_| Scripted::entering(inside, paused));
@@ -194,7 +202,18 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
                 pause.resume();
                 let case = format!("{inside:?} ahead of {gated:?}, {how}");
                 let log = parked(&step, bdf, why);
-                assert!(log.contains(&inside), "{case}: {log:?}");
+                let at = log.iter().position(|call| *call == inside);
+                let at = at.unwrap_or_else(|| panic!("{case}: {log:?}"));
+                let cached: &[Call] = if inside == Call::Pci {
+                    &[Call::ActiveNamespace, Call::Namespace]
+                } else {
+                    &[]
+                };
+                let behind = &log[at + 1..];
+                assert!(
+                    behind.iter().all(|call| cached.contains(call)),
+                    "{case}: the scripted calls that began behind the crossing: {behind:?}"
+                );
                 assert!(!log.contains(&gated), "{case}: {log:?}");
                 assert!(!log.contains(&Call::RegisterTimeout), "{case}: {log:?}");
                 assert!(!log.contains(&Call::Detach), "{case}: {log:?}");
@@ -209,13 +228,11 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
     );
 }
 
-const SETUP_LIMIT: Duration = Duration::from_secs(30);
-
 #[test]
-fn a_connect_whose_steps_each_stay_inside_the_setup_limit_outruns_the_attach_s_deadline_and_parks_the_owner()
+fn a_connect_that_returns_behind_the_attach_s_deadline_parks_the_owner_with_or_without_a_controller()
  {
     child(
-        "gates::a_connect_whose_steps_each_stay_inside_the_setup_limit_outruns_the_attach_s_deadline_and_parks_the_owner",
+        "gates::a_connect_that_returns_behind_the_attach_s_deadline_parks_the_owner_with_or_without_a_controller",
         || {
             let rows = [
                 (Live::Recorded, "0000:5d:0e.0"),
@@ -229,7 +246,6 @@ fn a_connect_whose_steps_each_stay_inside_the_setup_limit_outruns_the_attach_s_d
                         let expired = clocked(&deadlines, Deadline::Attach, |clock| {
                             steps.map(|reading| clock.wake_at(reading))
                         });
-                        assert!(steps[0] < SETUP_LIMIT && steps[2] - steps[1] < SETUP_LIMIT);
                         assert!(steps[1] < PHASE && PHASE < steps[2]);
                         assert_eq!(expired, [false, false, true]);
                     }));
