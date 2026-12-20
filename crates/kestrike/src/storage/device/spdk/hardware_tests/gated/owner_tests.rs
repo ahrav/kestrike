@@ -5048,7 +5048,6 @@ fn planted(dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut placed = false;
     let observe = Box::new(move |step| {
         if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
-            std::fs::remove_file(&staging).unwrap();
             std::fs::write(&staging, FOREIGN).unwrap();
         }
     });
@@ -5091,7 +5090,6 @@ fn staged(how: Staged, dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::R
             let mut placed = false;
             let observe = Box::new(move |step| {
                 if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
-                    std::fs::remove_file(&staging).unwrap();
                     std::fs::write(&staging, FOREIGN).unwrap();
                 }
             });
