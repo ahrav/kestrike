@@ -13,9 +13,10 @@ use super::client::{
 };
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
-use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
+use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, TAIL_LEN, Terminal};
 use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
@@ -469,6 +470,132 @@ fn a_session_and_gets_deliver_ordered_fragments_and_one_outcome() {
         |client| client.outcome(missing).is_some(),
     );
     assert_eq!(client.outcome(missing), Some(Outcome::Missing));
+}
+
+/// When the first batch ends at the penultimate fragment, the poll receives a final fragment of at most [`TAIL_LEN`] bytes in a second batch and sends one ACK covering both fragments. At `TAIL_LEN + 1` bytes, the final fragment stays in flight and the ACK covers only the penultimate fragment.
+#[test]
+fn a_short_last_fragment_is_taken_by_the_poll_that_takes_the_fragment_before_it() {
+    let tail = TAIL_LEN as usize;
+    for (tail, received, left, base) in [(tail, 3, 0, 2), (tail + 1, 2, 1, 1)] {
+        let source = object(FRAGMENT_LEN as usize + tail, 7);
+        let pool = receive_pool();
+        let releases = releases();
+        let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+        let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+        // A batch of two datagrams ends the first receive at START and the first fragment.
+        let config = ClientConfig { batch: 2, ..CONFIG };
+        let mut client = client_with(&pool, &releases, client_end, config);
+        client.session(0);
+        let mut turn = drive(
+            &mut client,
+            &mut owner,
+            &mut owner_end,
+            &net,
+            0,
+            1_000,
+            active,
+        );
+        let id = client
+            .get([1; 32], 0, 1 << 20, turn * 100, 1_000_000)
+            .unwrap();
+        client.poll(turn * 100);
+        owner.turn(&mut owner_end, turn * 100);
+        turn += 1;
+        net.borrow_mut().advance(turn);
+        assert_eq!(
+            (net.borrow().pending(0), net.borrow().pending(1)),
+            (3, 0),
+            "START and both fragments are in flight toward the client"
+        );
+        let report = client.poll(turn * 100);
+        assert_eq!(
+            (report.received, net.borrow().pending(0)),
+            (received, left),
+            "a tail of {tail} bytes"
+        );
+        let ack = net
+            .borrow()
+            .peek(1)
+            .and_then(|bytes| {
+                parse(Crc32c::detect(), &bytes, false)
+                    .ok()
+                    .map(|frame| frame.header())
+            })
+            .expect("the poll's ACK toward the owner");
+        assert_eq!(
+            (net.borrow().pending(1), ack.kind, ack.index),
+            (1, Kind::Ack, base),
+            "a tail of {tail} bytes"
+        );
+        let mut bytes = Vec::new();
+        drive(
+            &mut client,
+            &mut owner,
+            &mut owner_end,
+            &net,
+            turn + 1,
+            5_000,
+            |client| {
+                while let Some(fragment) = client.take(id) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+                client.outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(bytes, source);
+    }
+}
+
+/// With `window = 8` and a batch of three, the poll takes the short final fragment on its second receive call. With `window = 2`, the grant covers the first two fragments, so the poll takes START and those fragments in one call. With a batch of eight, one call takes START and all three fragments.
+#[test]
+fn a_short_last_fragment_at_the_advertised_grant_brings_no_second_receive() {
+    for (window, batch, calls, received) in [(8, 3, 2, 4), (2, 3, 1, 3), (8, 8, 1, 4)] {
+        let source = object(2 * FRAGMENT_LEN as usize + 48, 9);
+        let pool = receive_pool();
+        let releases = releases();
+        let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+        let (end, limits) = Throttled::new(client_end);
+        let mut owner = Owner::new(vec![([1; 32], source)]);
+        let config = ClientConfig {
+            batch,
+            fetch: FetchConfig {
+                window,
+                ..CONFIG.fetch
+            },
+            ..CONFIG
+        };
+        let mut client = client_with(&pool, &releases, end, config);
+        client.session(0);
+        let mut turn = drive(
+            &mut client,
+            &mut owner,
+            &mut owner_end,
+            &net,
+            0,
+            1_000,
+            active,
+        );
+        client
+            .get([1; 32], 0, 1 << 20, turn * 100, 1_000_000)
+            .unwrap();
+        client.poll(turn * 100);
+        owner.turn(&mut owner_end, turn * 100);
+        turn += 1;
+        net.borrow_mut().advance(turn);
+        assert_eq!(
+            net.borrow().pending(0),
+            received,
+            "START and the fragments below a grant of {window} are in flight"
+        );
+        let before = limits.receives.get();
+        let report = client.poll(turn * 100);
+        assert_eq!(
+            (limits.receives.get() - before, report.received as usize),
+            (calls, received),
+            "a grant of {window} and a batch of {batch}"
+        );
+    }
 }
 
 /// Owner pressure statuses reach the application as their own outcome, so storage and retransmission pressure stay distinct, and the client's own receive pressure refuses a GET before it starts.
@@ -1389,6 +1516,7 @@ struct Limits {
     fail_after: Cell<Option<usize>>,
     /// The lengths of the datagrams each call was given, a failed or refused call included.
     offered: RefCell<Vec<Vec<usize>>>,
+    receives: Cell<usize>,
 }
 
 /// A simulated end whose sends obey the shared [`Limits`].
@@ -1417,6 +1545,7 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        self.limits.receives.set(self.limits.receives.get() + 1);
         self.end.receive(pool, into, meta)
     }
 

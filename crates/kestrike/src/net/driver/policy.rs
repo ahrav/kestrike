@@ -47,7 +47,7 @@
 //!
 //! # The premise on observing an activation
 //!
-//! The record's generation is the driver's count of the activations it saw, and [`Signal::Activated`] is shown for each of them and for no other. Both rest on CONFIRM UNCHALLENGED of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: the driver then sees no activation in that turn, the policy is shown none, and the record keeps its generation, so a request admitted before that activation still counts as one of the standing session. The policy adds no check of the premise.
+//! The record's generation is the driver's count of the activations it saw, and [`Signal::Activated`] is shown for each of them and for no other. Both rest on CONFIRM UNCHALLENGED of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, a poll's receive batches can hold an activation that the turn's two reads of the state do not show: the driver then sees no activation in that turn, the policy is shown none, and the record keeps its generation, so a request admitted before that activation still counts as one of the standing session. The policy adds no check of the premise.
 
 use crate::net::client::ClientConfig;
 

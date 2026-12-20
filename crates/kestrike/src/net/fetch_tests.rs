@@ -3404,7 +3404,7 @@ fn cross_every_call<'p>(
         (
             "data",
             Box::new(|core, requests| {
-                core.data(requests, SESSION, &start, None, lease_of(pool, &[0; 64]), 0)
+                core.data(requests, SESSION, &start, None, lease_of(pool, &[0; 64]), 0);
             }),
         ),
         (

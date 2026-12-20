@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: [`initialize`](Client::initialize) charges every key, session, request and upload structure once; [`poll`](Client::poll) handles at most one receive batch and stages at most `batch` request frames, which leave in at most `batch` datagrams, and steady-state get, put, poll, cancel and release allocate nothing.
+//! - BOUNDED: [`initialize`](Client::initialize) charges every key, session, request and upload structure once; [`poll`](Client::poll) handles at most two receive batches and stages at most `batch` request frames, which leave in at most `batch` datagrams, and steady-state get, put, poll, cancel and release allocate nothing.
 //! - Every received datagram is parsed with its truncation flag and authenticated under the owner's key. Every frame but an ownership frame is admitted by the session table before any request state reads it. A response frame is then admitted by the shared shard route, which raises the shard's high-water to the session's tenure and admits the frame only while the route is Bound to that tenure; once it refuses, the poll ends the session's GETs with `SessionMismatch` and its uploads, and requests on the session are refused with `Unrouted` until a later poll finds the route Bound to the session's tenure or a READY activates another session. Ownership frames (Holder, WrongOwner, Heartbeat and ProbeReply) merge into the shard routes on authentication alone, and a repeated one merges to the route it already produced; one withdraws a binding only as a WrongOwner of the active session, admitted above every sequence that session admitted and naming its tenure, while that session made the route's latest binding admission (`ShardRoutes::reply`). A receive batch authenticates its parsed datagrams two at a time, in order, each with the verdict it gets alone.
 //! - The session opens through HELLO, CHALLENGE, CONFIRM and READY. The client resends its bootstrap frame after `bootstrap_retry_us`, at most `bootstrap_attempts` times per opening or accepted CHALLENGE, so an absent owner ends the opening with [`SessionState::Failed`]; a CHALLENGE that still arrives reopens it. A resend repeats the pending handshake's CONFIRM up to [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) times and then sends a fresh HELLO, so an opening whose CONFIRM keeps mismatching restarts the handshake when `bootstrap_attempts` exceeds that bound. A GET needs the active session, and replacing a session, or spending its send sequence, ends its GETs with `SessionMismatch` and its PUTs `Unknown`, or `NotStarted` when no send call reached any of their frames.
 //! - [`initialize`](Client::initialize) accepts only caps the wire can carry and a receive pool whose buffers' data room holds a complete protocol datagram, so every opening can encode its HELLO and every DATA frame can arrive whole, and whose configured control reserve holds the device ring's posted buffers plus one batch, so at initialization the data buffers that grants count and the buffers the ring and one batch hold are separate buffers. A retirement after initialization lowers the pool's data cap by one, and data leases live at that moment may exceed the cap, which leaves the reserve short by the excess until they drain ([`PacketPoolReport::reserve_shortfall`](super::PacketPoolReport::reserve_shortfall)).
@@ -170,7 +170,7 @@ pub enum PutRefused {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
-    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
+    /// Of `received`, the datagrams of this poll's receive batches that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
     pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
@@ -704,7 +704,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.close(&mut self.requests, id) || self.upload.close(&mut self.requests, id)
     }
 
-    /// One bounded turn at `now_us`: GET deadlines, one receive batch, the shard-route check that ends the active session's requests once its route stops admitting its tenure, timers, then at most `batch` request frames staged together and handed to the transport in calls of up to 8 datagrams, ending the session's requests when its send sequence ran out, then the transport's device returns.
+    /// One bounded turn at `now_us`: GET deadlines, one receive batch and a second when [`FetchCore::data`] returned `true` for the last DATA frame of the first, the shard-route check that ends the active session's requests once its route stops admitting its tenure, timers, then at most `batch` request frames staged together and handed to the transport in calls of up to 8 datagrams, ending the session's requests when its send sequence ran out, then the transport's device returns.
     ///
     /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. Every other frame leaves in a datagram of its own, so a poll with fewer than two GET frames sends each frame in a datagram of its own, in the order it selected them. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
     #[inline]
@@ -720,7 +720,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
-        self.receive_batch(now_us, report);
+        // When the first batch returns `true`, the second batch gives the fetch core another chance to receive the tail before the turn stages an ACK.
+        if self.receive_batch(now_us, report) {
+            self.receive_batch(now_us, report);
+        }
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
         self.upload.tick(&mut self.requests, now_us);
@@ -756,7 +759,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
     }
 
-    fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) {
+    /// Returns the last [`FetchCore::data`] result in the batch, or `false` if the batch makes zero such calls.
+    fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) -> bool {
         let got = match self
             .transport
             .receive(self.receive, &mut self.scratch, &mut self.meta)
@@ -770,7 +774,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report.received += got as u32;
         // An empty receive hands the inbox nothing.
         if got == 0 {
-            return;
+            return false;
         }
         let Self {
             config,
@@ -813,6 +817,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            tail_follows: false,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
         let got = got.min(scratch.len());
@@ -884,6 +889,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        inbox.tail_follows
     }
 
     /// Resends the bootstrap frame of an opening that went unanswered, or fails the opening once its resends are spent. The resend is the pending handshake's CONFIRM while [`Sessions::confirm`] grants a repeat, and a fresh HELLO otherwise.
@@ -1271,6 +1277,8 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    /// The result of [`FetchCore::data`] for the batch's last DATA frame handed to the fetch core: true when the request's next fragment is its last, lies below the advertised grant and holds at most `TAIL_LEN` bytes.
+    tail_follows: bool,
 }
 
 impl<'m> Inbox<'_, 'm> {
@@ -1301,8 +1309,9 @@ impl<'m> Inbox<'_, 'm> {
             Taken::Dropped => false,
             Taken::Accepted => true,
             Taken::Data(session, wanted) => {
-                self.fetch
-                    .data(self.requests, session, &header, wanted, lease, now_us);
+                self.tail_follows =
+                    self.fetch
+                        .data(self.requests, session, &header, wanted, lease, now_us);
                 true
             }
         }

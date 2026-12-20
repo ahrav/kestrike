@@ -23,7 +23,7 @@ use crate::storage::{EngineBudget, EngineBudgetExceeded};
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, Kind, MAX_WINDOW, RETRY_DOUBLINGS, Status, retry_wait};
-use super::geometry::FRAGMENT_LEN;
+use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::packet::PacketLease;
 use super::requests::{GENERATION_LIMIT, RequestId};
@@ -36,6 +36,9 @@ pub const GAP_WAIT_US: u64 = 500;
 
 /// Microseconds a gap may stand after a gap ACK before the request queues another, so a lost gap ACK or a lost resend costs about this long rather than a retry interval.
 pub const GAP_ACK_US: u64 = 1_000;
+
+/// The longest last fragment for which [`FetchCore::data`] answers that it follows the fragment before it: an eighth of [`FRAGMENT_LEN`].
+pub const TAIL_LEN: u64 = FRAGMENT_LEN as u64 / 8;
 
 /// Timing of the client's retries and its window.
 ///
@@ -1021,6 +1024,8 @@ impl<'p> FetchCore<'p> {
 
     /// Takes an admitted DATA frame that [`parse`](super::parse) accepted and whose body crc verified, received in `lease`, so its index, offset and length match the manifest it names: holds it in the request's window, or drops it as a duplicate, outside the window, against the manifest or for an ended request; a fragment the pool has no data box for counts under `data_pressure`.
     /// `wanted` takes the handle [`wants`](Self::wants) returned for `header`; `None` uses header-based routing.
+    ///
+    /// Returns whether the held fragment is followed by the request's last fragment: the fragment above every index received is the manifest's last, lies below the advertised grant and holds at most [`TAIL_LEN`] bytes. The owner sends a request's fragments in index order, so that fragment left the owner behind this one.
     pub fn data(
         &mut self,
         requests: &mut ClientRequests<'p>,
@@ -1029,7 +1034,7 @@ impl<'p> FetchCore<'p> {
         wanted: Option<Wanted>,
         lease: PacketLease<'p>,
         now_us: u64,
-    ) {
+    ) -> bool {
         self.check_pair(requests);
         let routed = match wanted {
             Some(Wanted { request }) => {
@@ -1043,7 +1048,7 @@ impl<'p> FetchCore<'p> {
         };
         let Some((id, fetch)) = routed else {
             self.report.dropped += 1;
-            return;
+            return false;
         };
         let manifest = manifest_of(header);
         let window = self.config.window;
@@ -1062,11 +1067,11 @@ impl<'p> FetchCore<'p> {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
                 }
-                return;
+                return false;
             }
             Hold::Pressure => {
                 self.report.data_pressure += 1;
-                return;
+                return false;
             }
         }
         fetch.filled += 1;
@@ -1093,7 +1098,14 @@ impl<'p> FetchCore<'p> {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
         }
         fetch.track_gap(now_us);
+        let next = fetch.seen_to;
+        let tail_follows =
+            manifest.count().checked_sub(next) == Some(1) && next < fetch.advertised && {
+                let tail = FragmentGeometry::fragment(next, manifest.total());
+                tail.end - tail.start <= TAIL_LEN
+            };
         self.retime(id.slot(), fetch);
+        tail_follows
     }
 
     /// Takes an admitted COMPLETE: success once every fragment arrived under the bound manifest.
