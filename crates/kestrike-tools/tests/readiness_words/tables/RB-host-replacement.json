@@ -496,5 +496,17 @@
              "The two documents count only while the unit reads `active` and its `InvocationID` equals the one recorded at the first document",
              "An `InvocationID` that differs reads as a restart",
              "A unit in any other state than `active` is stopping, stopped or waiting for its restart",
-             "For a shard that every survey of the last `debt_max_us` read, the count from the records is the most the loop charges the host"]}
+             "For a shard that every survey of the last `debt_max_us` read, the count from the records is the most the loop charges the host"]},
+  {"case": "the_committed_capacity_proof_bars_no_host_for_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"row": "Revision"}],
+   "equals": "52"},
+  {"case": "the_committed_capacity_proof_bars_no_host_for_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"section": "## The capacity proof of step 4"}, {"after": " 5. holds no device-failure hold"}, {"before": " 6. has role room"}],
+   "in": ["and the diagnostic entry of a restart held after a bump whose reply is unknown, and one that reads `entries.metadata` `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final entry of a bring-up held on such a load, whose further fields the Target proof of [RB-hold-device](RB-hold-device.md) step D1 names."]},
+  {"case": "the_committed_capacity_proof_bars_no_host_for_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"section": "## The capacity proof of step 4"}, {"after": " 5. holds no device-failure hold"}, {"before": " 6. has role room"}],
+   "in": ["a held entry beside a store label that `hold-store` pages on, and a held entry with no check, unless it is that final entry;"]}
 ]}

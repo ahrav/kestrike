@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -315,9 +315,13 @@ For the shard of each role, the named host:
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
    `entries.recovery.check` reads `recorded-holder` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
-   held after a bump whose reply is unknown. `hold-device` pages on nine of the checks only. A held entry outside
+   held after a bump whose reply is unknown, and one that reads `entries.metadata` `collided` or `metadata-failed`
+   with no `entries.load_refusal` and otherwise matches the final entry of a bring-up held on such a load, whose
+   further fields the Target proof of [RB-hold-device](RB-hold-device.md) step D1 names. `hold-device` pages on
+   nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
+   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, unless
+   it is that final entry;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
