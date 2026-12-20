@@ -185,8 +185,8 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 
 /// `committed` gives the committed files a judgment depends on, under `top`: the declaration, the
 /// Verus declaration and inventory its gap closures are checked against, the manifests, every
-/// tracked file of the two compiled packages and the file of [`super::INCLUDED`], which a build of them
-/// compiles from outside, in the order of [`build_sources`], then each hashed source of the
+/// tracked file of the two compiled packages and the file from outside them that [`super::INCLUDED`]
+/// names, in the order of [`build_sources`], then each hashed source of the
 /// judge itself in the
 /// order of [`judges::files`]. A receipt binds each, so a changed judge source refuses it at credit.
 ///

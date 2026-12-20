@@ -43,10 +43,11 @@ pub const MANIFESTS: [&str; 3] = [
 ];
 /// The two local packages a build of `kestrike` compiles: the package and its path dependency.
 pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
-/// The one tracked file a build of `kestrike` compiles from outside those two packages: the build
-/// script of `crates/spdk-sys` includes it by `#[path]`, for the SHA-256 of the commit's patch
-/// set. [`check_surface`] and the judge's committed list take it through [`build_sources`], so a
-/// change of it alone moves an input hash of a receipt.
+/// The file this list names of what a build of `kestrike` compiles from outside those two
+/// packages, and the only one it names: the build script of `crates/spdk-sys` includes it by
+/// `#[path]`, for the SHA-256 of the commit's patch set. [`check_surface`] and the judge's
+/// committed list take it through [`build_sources`], so a change of it alone moves an input hash
+/// of a receipt.
 pub const INCLUDED: [&str; 1] = ["crates/kestrike-tools/src/measure/sha256.rs"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
@@ -473,9 +474,9 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
 /// and its strings kept; a `cfg(not(kani))` or `cfg!(kani)` switch, a macro that builds a path from
 /// the crate's name, an admitted item re-exported from a declared source, a local item or import
 /// named `kani`, a local `assert` or `panic` macro and a source included under another extension
-/// pass it. So does a source included from outside the two packages, other than the file of
-/// [`INCLUDED`]: the check and the committed list name that one file, and a further file that a
-/// package came to include from outside would stand in neither until it is named there.
+/// pass it. So does a source from outside the two packages, other than the file of
+/// [`INCLUDED`]: the check and the committed list name that one file, and a further source that a
+/// build takes from outside them stands in neither until it is named there.
 ///
 /// # Errors
 ///

@@ -219,12 +219,15 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
 /// prefix is empty or relative, or whose library directory is another than
-/// that prefix and `/lib`; a library directory or a linked archive that
-/// resolves, through links, outside the `lib` of the resolved prefix; and a
-/// bindings-only
+/// that prefix and `/lib`; a library directory, a linked archive or an
+/// archive in that directory of a library the link takes by a bare name
+/// that resolves, through links, outside the `lib` of the resolved prefix;
+/// and a bindings-only
 /// build, which reads no install. A record states the build that wrote it:
 /// a manual install over a prefix that a controlled build made keeps that
-/// build's record, and the constant then states its patch set. The build
+/// build's record, and the constant states that build's patch set there
+/// unless a clause above withholds it, as the lane's measure of the
+/// replaced archives does. The build
 /// compared the digest with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");

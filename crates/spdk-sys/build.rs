@@ -24,9 +24,10 @@
 //! is no failure of the build. The build names the record's directory and
 //! the record as rerun inputs, and Cargo reruns it for a named path whose
 //! modification time is newer than its last run: a record written, changed
-//! or removed is read at the next build, and one that keeps an older time,
-//! restored under it, exchanged by a rename for an older file or made
-//! unreadable, at the script's next rerun, which a new target directory
+//! or removed is read at the next build, and so is one exchanged by a
+//! rename, which moves its directory's time. One that keeps an older time,
+//! written in place and set back to it or made unreadable, is read at the
+//! script's next rerun, which a new target directory
 //! brings. Where the install holds no such directory at
 //! the build's run and holds `share`, the build names `share`, so it reads a
 //! record that is created later; an install
@@ -38,7 +39,8 @@
 //! unset, the record is bound to the archives by its place under the
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
-//! prefix and each linked archive to a file under it. The second,
+//! prefix and each linked archive to a file under it, as does each archive
+//! in that directory of a library the link takes by a bare name. The second,
 //! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
 //! files of the checkout it runs in and no commit's objects, by the rule of
 //! the tool `native-install`, which
@@ -187,8 +189,9 @@ fn main() {
     // directory, with all it holds, at each build. The script names no directory above `share`: the
     // prefix holds the archives' directory, and a change of that directory would rerun the checks of
     // a warm build for an archive replaced by an older file. A record that keeps an older time is
-    // read at the script's next rerun: one restored under its old time, one exchanged by a rename
-    // for an older file, and one made unreadable. The record is read in the one arm that names it as
+    // read at the script's next rerun: one written in place and set back to its old time, and one
+    // made unreadable. One exchanged by a rename moves its directory's time and reruns the script.
+    // The record is read in the one arm that names it as
     // a rerun input and nowhere else, behind the one check of its directory, so no digest comes from
     // a place Cargo was not told of.
     let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
