@@ -5679,7 +5679,8 @@ fn second_tenure_of_the_marks_case(
         ),
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
-    let ((hit, scan, bare, [recorded_hit, refuted], (estranged, untouched)), refusal) = scans;
+    let ((hit, scan, bare, [recorded_hit, refuted], (estranged, untouched), unconnected), refusal) =
+        scans;
     let ((unpublished, left, begun, stands), unsynced, overtaken, unrecorded, stale) = ends;
     assert_eq!(
         unpublished,
@@ -5785,6 +5786,27 @@ fn second_tenure_of_the_marks_case(
         fails_on_bytes(recorded_hit.0, &recorded_hit.1),
         "a hit with other bytes in the last reuse record fails the cycle: {recorded_hit:?}"
     );
+    let (recorded, report, unrecorded) = unconnected;
+    assert!(
+        fails_on_bytes(recorded.0, &recorded.1),
+        "behind a connection that fails ahead of the first request, the hit with other bytes that the last \
+         reuse record names fails the cycle: {recorded:?}"
+    );
+    assert_eq!(
+        (
+            &report["scan"],
+            &report["other"],
+            &report["reuse_other"],
+            &report["scan_ended_at"]
+        ),
+        (&json!("unfinished"), &json!([]), &json!(true), &Value::Null),
+        "the report says the scan did not finish, names the reuse record's hit and no read: {report}"
+    );
+    assert_eq!(
+        unrecorded,
+        (1, Value::Null),
+        "a connection that fails ahead of the first request behind no such record is no result"
+    );
     assert_eq!(
         (estranged, untouched),
         ((1, Value::Null), true),
@@ -5872,16 +5894,47 @@ impl<C: Call> Call for Estranged<C> {
     }
 }
 
+/// What the two checks behind a connection that failed ahead of its first request left: the check behind a
+/// reuse record that names a hit with other bytes, the report it left, and the check behind a record that
+/// names none.
+type Unconnected = (Checked, Value, Checked);
+
+/// A connection that no case reaches: the type of a connection that failed ahead of its first request.
+struct Unreached;
+
+impl Call for Unreached {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        unreachable!("the connection of this case fails ahead of every request")
+    }
+}
+
+/// `check` behind a connection that fails ahead of the first request, at which the standing check exits 1.
+fn check_unconnected(exercise: &Exercise) -> Checked {
+    let failing = |_: &Exercise, _: &Acts, _: &Opening| -> Result<Unreached, String> {
+        Err("the connection of this case fails".to_owned())
+    };
+    check_through(exercise, failing)
+}
+
 /// Five checks whose standing scan ends at a bare error. Four end at the one in answer to the read of `later`:
 /// one through a connection that hands back other bytes in the hit of `key`, with the report it left; one with
 /// no such hit; one with no such hit behind a last reuse record that names `key` as a hit with other bytes; and
 /// one through a connection that answers the read of `key` in the judged-error form. The fifth runs behind that
 /// same reuse record and ends at its first read, whose bare error comes under another session than the last
 /// start's accepted open: it is returned with whether the report under the start's name stands byte for byte.
+/// Then two checks whose connection fails ahead of the first request: one behind that same reuse record, with
+/// the report it left, and one behind the last round's own record, which names no such hit.
 fn unfinished_scans(
     exercise: &Exercise,
     (key, later): (u64, u64),
-) -> (Checked, Value, Checked, [Checked; 2], (Checked, bool)) {
+) -> (
+    Checked,
+    Value,
+    Checked,
+    [Checked; 2],
+    (Checked, bool),
+    Unconnected,
+) {
     let dir = exercise.base.state.as_path();
     let through = |other: Option<u64>| {
         check_through(exercise, |exercise, acts, opening| {
@@ -5898,6 +5951,8 @@ fn unfinished_scans(
     let ended = ended_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     let recorded_hit = through(None);
+    let recorded = check_unconnected(exercise);
+    let unconnected = check_report(dir, 2);
     let report = record_name("check", 2);
     let stood = state::read(dir, &report).unwrap();
     let estranged = check_through(exercise, |exercise, acts, opening| {
@@ -5906,6 +5961,7 @@ fn unfinished_scans(
     });
     let untouched = stood.is_some() && state::read(dir, &report).unwrap() == stood;
     state::publish(dir, &name, last.as_bytes()).unwrap();
+    let unrecorded = check_unconnected(exercise);
     let refuted = check_through(exercise, |exercise, acts, opening| {
         let call = Refuting(commands::remote(exercise, acts, opening)?, key);
         Ok(cut_short(call, opening, (None, later)))
@@ -5916,6 +5972,7 @@ fn unfinished_scans(
         bare,
         [recorded_hit, refuted],
         (estranged, untouched),
+        (recorded, unconnected, unrecorded),
     )
 }
 
@@ -6310,6 +6367,232 @@ fn the_same_hit_ahead_of_such_a_refill_behind_a_start_armed_with_a_held_instant_
         fails_on_bytes(finished.0, &finished.1),
         "premise: the scan reads the hit with other bytes, which fails the cycle where the scan finishes: \
          {finished:?}"
+    );
+}
+
+/// How a connection of the case below ends the standing scan at the read of its key, ahead of that check's
+/// report and at an answer that is no error, no refusal and no missing reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The read's hit comes under another session than the open record's.
+    Session,
+    /// The read is answered as the owner of another run or cycle answers.
+    Foreign,
+    /// The read is answered with an acknowledgment.
+    Acked,
+    /// The read is answered as mismatched.
+    Mismatched,
+    /// The read misses, and another writer's row stands in the ledger behind the book that the standing check
+    /// holds: the ledger refuses the room of the refill's row, ahead of the refill's request.
+    Room,
+    /// The read misses, and the sync of the refill's row fails: the owner acknowledged the refill, and the
+    /// ledger holds no row of it.
+    Append,
+}
+
+/// A connection that ends the standing scan at the read of `at` as `end` says.
+struct Ending<'d, C> {
+    call: C,
+    at: u64,
+    end: End,
+    dir: &'d Path,
+}
+
+impl<C: Call> Call for Ending<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        use super::super::cell::ledger::{FAILED_SYNCS, LEDGER, Line};
+        let mut reply = self.call.call(request)?;
+        if request.op != Op::Get || request.key != self.at {
+            return Ok(reply);
+        }
+        match self.end {
+            End::Session => reply.session += 1,
+            End::Foreign => reply.replied = Replied::Foreign,
+            End::Acked => reply.replied = Replied::Acked,
+            End::Mismatched => reply.replied = Replied::Mismatched,
+            End::Room => {
+                // The row of a refill of the key, as another writer appends it: the key's last fill under
+                // the next sequence number and the session of the ledger's last row.
+                let path = self.dir.join(LEDGER);
+                let text = std::fs::read_to_string(&path).unwrap();
+                let rows = text.lines().skip(1);
+                let rows: Vec<Line> = rows.map(|row| serde_json::from_str(row).unwrap()).collect();
+                let mut fills = rows.iter().filter(|row| row.key == self.at);
+                let fill = fills.next_back().expect("a row of the key");
+                assert_eq!(fill.op, Op::Fill, "premise: the key's last row is a fill");
+                let row = Line {
+                    seq: rows.len() as u64,
+                    session: rows[rows.len() - 1].session,
+                    ..*fill
+                };
+                let row = serde_json::to_string(&row).unwrap() + "\n";
+                std::fs::write(&path, text + &row).unwrap();
+                reply.replied = Replied::Miss;
+            }
+            End::Append => {
+                FAILED_SYNCS.set(1);
+                reply.replied = Replied::Miss;
+            }
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_and_the_same_end_behind_no_such_hit_is_no_result()
+ {
+    use super::super::cell::ledger::FAILED_SYNCS;
+    use super::crash_tests::{Changing, later as opened_behind, refuse, second_session};
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let dir = cycle.dir();
+    // The interrupted start, by its records alone: start 1 was armed with `late`, opened under a session of
+    // its own and left no end record. The tenure of this case is start 2, whose open is cold, so the standing
+    // check refills a key whose read missed.
+    cycle.started(1, &given);
+    opened(&cycle, 1, SESSION);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = Started {
+        ordinal: 2,
+        given: &given,
+        boot: None,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let ends = [
+        End::Session,
+        End::Foreign,
+        End::Acked,
+        End::Mismatched,
+        End::Room,
+        End::Append,
+    ];
+    let (second, (sent, key, scans, adopted)) =
+        tenure(&cycle, (&mut rig, &mut kept), started, &delay, |_| {
+            let sent = fill(exercise, &given);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let keys = filled(&held.expect("the fill's ledger").0);
+            let (key, later) = (keys[0].0, keys[keys.len() - 1].0);
+            assert!(key < later, "two filled keys");
+            // Each end twice: behind other bytes in the hit of `key`, with the report that check left and
+            // the requests it sent, and behind no such hit.
+            let through = |end: End, other: Option<u64>| {
+                let requests = RefCell::new(Vec::new());
+                let checked = check_through(exercise, |exercise, acts, opening| {
+                    let call = Changing {
+                        call: commands::remote(exercise, acts, opening)?,
+                        miss: None,
+                        other,
+                        sent: Some(&requests),
+                    };
+                    let at = later;
+                    Ok(Ending { call, at, end, dir })
+                });
+                let unspent = FAILED_SYNCS.replace(0);
+                (checked, requests.into_inner(), unspent)
+            };
+            let scans = ends.map(|end| {
+                let (hit, requests, unspent) = through(end, Some(key));
+                let report = state::read(dir, &record_name("check", 2)).unwrap();
+                let (bare, _, _) = through(end, None);
+                (hit, report, bare, requests, unspent)
+            });
+            // The same hit ahead of a bare error behind a refused open of the last start: start 3, whose
+            // open names no session, so the standing check adopts the owner of start 2 and holds its answers
+            // to no session.
+            let session = second_session(dir);
+            let planted = opened_behind(exercise, (3, session), false);
+            refuse(dir, 3);
+            let requests = RefCell::new(Vec::new());
+            let adopted = check_through(exercise, |exercise, acts, opening| {
+                let call = Changing {
+                    call: commands::remote(exercise, acts, opening)?,
+                    miss: None,
+                    other: Some(key),
+                    sent: Some(&requests),
+                };
+                Ok(Erring {
+                    call,
+                    session,
+                    unread: Some(later),
+                    unfilled: Vec::new(),
+                    failing: None,
+                    foreign: None,
+                })
+            });
+            let report = state::read(dir, &record_name("check", 3)).unwrap();
+            for name in &planted {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            let _ = std::fs::remove_file(dir.join(record_name("check", 3)));
+            let adopted = (adopted, report, requests.into_inner());
+            (sent.0, (key, later), scans, adopted)
+        });
+    assert_eq!(
+        (second.open, sent),
+        (Opened::Cold, 0),
+        "premise: the open is cold and the fill sent the pattern: {second:?}"
+    );
+    let (key, later) = key;
+    let mut unjudged = Vec::new();
+    for (end, (hit, report, bare, requests, unspent)) in ends.into_iter().zip(scans) {
+        let refills = requests.iter().filter(|(op, _)| *op == Op::Fill);
+        // What the standing check sent last, and the refills it sent: it ended at the read of `later`; or,
+        // behind every read, ahead of the request of that key's refill; or at that refill, whose row the
+        // ledger did not take.
+        let (last, sent) = match end {
+            End::Room => ((Op::Get, exercise.keys - 1), Vec::new()),
+            End::Append => ((Op::Fill, later), vec![(Op::Fill, later)]),
+            _ => ((Op::Get, later), Vec::new()),
+        };
+        assert_eq!(
+            (
+                requests.last(),
+                refills.copied().collect::<Vec<_>>(),
+                unspent
+            ),
+            (Some(&last), sent, 0),
+            "premise, {end:?}: where the standing check ended"
+        );
+        if !fails_on_bytes(hit.0, &hit.1) {
+            unjudged.push((end, hit));
+            continue;
+        }
+        let report = report.expect("the check report");
+        let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+        assert_eq!(
+            (&report["scan"], &report["other"], &report["scan_ended_at"]),
+            (&json!("unfinished"), &json!([key]), &Value::Null),
+            "{end:?}: the report says the scan did not finish and names no read as its end: {report}"
+        );
+        assert_eq!(
+            bare,
+            (1, Value::Null),
+            "{end:?}: the same end behind no hit with other bytes is no result"
+        );
+    }
+    assert!(
+        unjudged.is_empty(),
+        "a hit with other bytes read ahead of an end of the standing scan fails the cycle, and at these \
+         ends the check printed no failing RESULT: {unjudged:?}"
+    );
+    let (adopted, report, requests) = adopted;
+    // The connection answers the read of `later` itself, with the bare error, and hands it on to no owner.
+    let below = (0..later).map(|read| (Op::Get, read));
+    assert!(
+        key < later && requests == below.collect::<Vec<_>>(),
+        "premise: behind the refused open the standing check read key {key} and ended at the read of key \
+         {later}: {requests:?}"
+    );
+    assert_eq!(
+        (adopted, report),
+        ((1, Value::Null), None),
+        "behind a refused open of the last start the tap notes no hit, since that open names no session \
+         that a hit could come under: the check ends as the standing check did, with no RESULT and no report"
     );
 }
 
