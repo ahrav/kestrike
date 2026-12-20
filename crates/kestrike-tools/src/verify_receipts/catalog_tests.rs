@@ -567,10 +567,13 @@ fn the_expected_panic_text_is_the_literal_as_the_compiler_decodes_it() {
     );
 }
 
-/// A declaration with no body names no expected text under the bare attribute, and the reader's
-/// item of it runs on through the body of the next function of the macro's input. A control of
-/// the declaration is judged by the declaration's own text: it is admitted on a text of its
-/// header and refused on a text that stands in the next function's body alone.
+/// The catalog's lookup from one root reads no function inside a macro call's input, and no
+/// declaration with no body, as a test of its target. A record that cites one is refused for
+/// its test, and for its control's test, before the control is credited: on a text of the
+/// declaration's header as on a text that stands in the next function's body alone. So this
+/// case no longer shows where the declaration's text ends, which
+/// `control_text::expected_tests::the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item`
+/// still judges.
 #[test]
 fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
     let library = r#"mod m {
@@ -591,10 +594,23 @@ fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
         let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
         of_record_a(judged_under(INVENTORY, library, &catalog))
     };
-    assert_eq!(judged("fn t()"), ADMITTED);
+    let unplaced = "nonexistent-test: m::t is no #[test] fn under its module path in the target k \
+                    of the k sources";
+    assert_eq!(
+        judged("fn t()"),
+        [
+            unplaced,
+            unplaced,
+            "missing-violation: 'fn t()' is absent from the attributes and body of m::t",
+        ]
+    );
     assert_eq!(
         judged("neighbor"),
-        ["missing-violation: 'neighbor' is absent from the attributes and body of m::t"]
+        [
+            unplaced,
+            unplaced,
+            "missing-violation: 'neighbor' is absent from the attributes and body of m::t",
+        ]
     );
 }
 
