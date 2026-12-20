@@ -10,8 +10,8 @@ use crate::measure::judge::{Line, Verdict};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::{
-    BEGIN_US, WORKLOAD, drained, part, plan_text, read, read_for, sample, samples, samples_at,
-    samples_for, tape_sha256, taped, taped_for, workload, workload_at, workload_for,
+    BEGIN_US, WORKLOAD, armed, drained, part, plan_text, read, read_for, sample, samples,
+    samples_at, samples_for, tape_sha256, taped, taped_for, workload, workload_at, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
@@ -1329,4 +1329,60 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     let short = std::panic::catch_unwind(|| stands(&[[0, 1]], &[1, 1], &[8192, 8076]));
     let long = std::panic::catch_unwind(|| stands(&[[0, 1], [1, 1]], &[1], &[8192]));
     assert!(short.is_err() && long.is_err(), "counts of other classes");
+}
+
+/// The derivation reaches the record for a volume's file of either arm of the raw volume case. A run that held
+/// a read gives the default run's seven lines and, behind the arm's note, its notes: the held reads
+/// are no rows. A run that wrote nothing gives the default run's five lines of the hit and neither line of the
+/// fill, each with its note: its open part holds no write, and the derivation asks no write part of a file
+/// that holds none.
+#[test]
+fn an_arm_s_file_gives_the_lines_its_rows_hold_and_no_line_of_a_write_it_lacks() {
+    let (default, wire) = fixture();
+    let default = derive(&workload(), &default, &wire);
+    let lines = |held: Option<(u64, u64)>, reads_only: bool| {
+        let volume = read(Which::Volume, &armed(held, reads_only)).expect("the arm's file reads");
+        derive(&workload(), &volume, &wire)
+    };
+    let held = lines(Some((7, 2)), false);
+    assert_eq!(
+        (held.text(), &held.notes()[1..]),
+        (default.text(), default.notes())
+    );
+    let reads = lines(None, true);
+    let whole = default.text();
+    let hits = whole.lines().filter(|line| !line.contains(".fill-"));
+    let hits: String = hits.map(|line| format!("{line}\n")).collect();
+    assert_eq!((reads.text(), reads.lines().len()), (hits, 5));
+    let notes = [
+        "volume: the file's run wrote nothing, an arm of the raw volume case",
+        "fill-latency-p99: the volume's open part holds 0 counting rows of the line, too few for a value with \
+         its 95 percent ranks",
+        "fill-throughput: no line: the volume's file is of a run that wrote nothing and holds no write part",
+        "volume: rows that are error count for no measure: open 0, read-1 0, read 0",
+        "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 0, fill-1 0, fill 0",
+    ];
+    assert_eq!(reads.notes(), notes);
+}
+
+/// Standard error names the arm of the volume's run, which no line carries a mark of: the first note of a file
+/// of an arm says what its run did, and the default run's file gets no note of an arm.
+#[test]
+fn the_first_note_names_the_arm_of_the_volume_s_run() {
+    let (default, wire) = fixture();
+    let notes = |volume: &Raw| derive(&workload(), volume, &wire).notes().to_vec();
+    let (held, wrote) = ("held one read through its open part", "wrote nothing");
+    let both = format!("{held} and {wrote}");
+    let arms = [
+        (Some((7, 2)), false, held),
+        (None, true, wrote),
+        (Some((1, 0)), true, &both),
+    ];
+    for (counts, reads_only, did) in arms {
+        let volume = read(Which::Volume, &armed(counts, reads_only)).unwrap();
+        let named = format!("volume: the file's run {did}, an arm of the raw volume case");
+        assert_eq!(notes(&volume)[0], named);
+    }
+    let plain = notes(&default);
+    assert!(plain.iter().all(|note| !note.contains("an arm of")));
 }

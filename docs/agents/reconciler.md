@@ -23,10 +23,19 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   empty store watermark. It runs once per state directory: a directory that
   already holds a watermark is refused, so a watermark the service raised is
   never reset. A directory that holds no watermark but another entry is
-  refused too (a `watermark.tmp` left by an interrupted `init` aside). The
+  refused too. The other
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
-  such as a file system root's `lost+found`.
+  such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
+  first removes a `watermark.tmp` of the service's user that holds no bytes,
+  the empty watermark, or a whole watermark beside a `watermark` that loads,
+  the file a crash between the record writer's link and its rename leaves,
+  and refuses with exit 4 and a line that names the entry where another
+  `watermark.tmp` stands, a whole one that holds marks beside a missing or
+  unreadable `watermark` among them. With the service stopped, the operator
+  moves that entry aside by hand and puts no staging entry in the place of
+  `watermark`; a missing or damaged `watermark` is restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it, and starts a tick at most once per `tick_us`. Each tick
@@ -358,7 +367,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 3`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -381,7 +390,13 @@ The files:
   for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
-  (`generation`, `owner`, `attempts`), `exposure_us` and `overdue`. An `Unobserved` shard's
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+  (the serving class the tick's status builder counted for the shard:
+  `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
+  `Fresh`). The rows of one class number what the same tick's
+  `status.sealed` holds for that class under `zones.classes`, whose labels
+  are the same names in lower case; the service computes no class of its
+  own. A document carries `class` from format 4 on. An `Unobserved` shard's
   `error` is the store error for source `Store`, the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and
@@ -390,7 +405,11 @@ The files:
   states and blockers are the names of `ShardState` and `Blocker` in
   `crates/kestrike/src/failover/zone_loop/status.rs`, whose module
   documentation gives their precedence, and the closed causes are the
-  names of `Closed` in `crates/kestrike/src/failover/standbys.rs`.
+  names of `Closed` in `crates/kestrike/src/failover/standbys.rs`. The
+  classes are the names of `Class` in
+  `crates/kestrike/src/failover/report/status/part.rs`, and the module
+  documentation of `crates/kestrike/src/failover/report/status/build.rs`
+  states the rule that gives a shard its class (ONE-CLASSIFICATION).
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -407,7 +426,13 @@ The files:
 
 The report source answers `Unreachable` for every host, so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its
-retirement. While the admitted directory lists a host in the zone,
+retirement. No owner entry then gives a shard its class: a row reads
+`Blocked` from the state `VolumeImpaired` or `LossUnconfirmed` alone (the
+third state of that class, `RetirementRequested`, is read from an owner's
+entry and so needs a report source), and a shard whose state fixes no class
+reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
+holds or parks therefore does not make its shard's row read `Blocked`.
+While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
 time has passed and each source has read complete on some tick of the run
 (the store: answered, as below), so it stays on for a run whose every
