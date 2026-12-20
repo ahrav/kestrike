@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::bounded_start::Ended;
 
-use super::support::{PATIENCE, Scratch, started};
+use super::support::{PATIENCE, Stage, started};
 use crate::process_support::{Pinned, marker};
 
 const RECORDER: &str = r#"for signal in HUP INT QUIT TERM USR1 USR2 ALRM PIPE CONT WINCH TSTP TTIN TTOU URG; do
@@ -87,7 +87,7 @@ fn logged(log: &Path, lines: &str) -> String {
 
 #[test]
 fn a_start_signals_no_process_outside_the_leader_s_group() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let recorder = scratch.stand_in("recorder", RECORDER);
     let logs = [
         scratch.path().join("apart.log"),

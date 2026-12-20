@@ -92,8 +92,9 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while a guard or
-    /// another claim holds `ACTIVE`, which stays with its holder.
+    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is held:
+    /// by an install on its way, by a live guard, by a guard's drop that has not ended or by another claim.
+    /// `ACTIVE` stays with its holder.
     pub(crate) fn claimed() -> std::io::Result<Claim> {
         if ACTIVE.swap(true, Ordering::Relaxed) {
             return Err(held());
@@ -141,8 +142,10 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
-    ///   another guard, or a [`Claim`], holds `ACTIVE`; `ACTIVE` stays with that holder.
+    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is
+    ///   held: by another install on its way, which can still fail, by a live guard, by a guard's drop that
+    ///   has not ended, or by a [`Claim`]. `ACTIVE` stays with that holder, and the refusal says nothing of
+    ///   the signal's action.
     /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
     ///   saved action and releases `ACTIVE`.
@@ -244,5 +247,93 @@ impl Drop for Serving {
         // flags and mask it replaced, and a null old action is valid.
         unsafe { libc::sigaction(self.signal, self.previous.as_ptr(), std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
+/// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
+/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
+/// blocks the signal again if that thread had it blocked and then tries to put back the action the install
+/// replaced. The drop reports no failure of either call, so a refused one leaves the mask or the action as
+/// the guard had it. At most one guard of the process holds the disposition, the crate's own serving guard
+/// among them.
+///
+/// What stands behind the drop follows from those two calls. Where the restore took effect, a later SIGTERM
+/// meets the action the install replaced, whatever it was, as the signal's delivery and the threads' masks
+/// have it: the default action ends the process once a thread has the signal open, an ignored signal does
+/// nothing, and a handler does what it does, which can be to end the process or, for the close handler that
+/// an earlier guard's refused restore left as the action, to set the request word. Where the restore was
+/// refused, the close handler stays the signal's action with no guard to read its flag. A caller that takes
+/// custody of a device installs the guard ahead of that custody and keeps it until its last release has
+/// ended.
+///
+/// A statement that checks the install's result and binds no guard drops the guard where the statement ends,
+/// and the drop gives the signal up again. The type is `must_use`, so a build that denies unused values
+/// refuses the statement that leaves the value unused, `LabStop::install()?;`, as the second block below
+/// shows. It does not refuse `let _ = LabStop::install()?;`: the lint takes the value of a `let` statement
+/// as used, and the pattern `_` binds nothing, so that statement compiles, drops the guard where it ends
+/// and has the drop try to put back the replaced action. The guard holds the signal only while a binding
+/// with a name keeps it, as `_stop` does in the first block. Both blocks are compiled where this item is,
+/// under the lab cfg alone, so a run of the documentation's cases without that cfg holds neither:
+///
+/// ```no_run
+/// #![deny(unused_must_use)]
+/// fn held() -> std::io::Result<()> {
+///     let _stop = kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// fn dropped() -> std::io::Result<()> {
+///     kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+#[must_use = "a dropped guard no longer holds SIGTERM: keep it until the last release has ended"]
+#[cfg(kestrike_lab)]
+pub struct LabStop {
+    /// Its drop tries to put back the action the install replaced.
+    _serving: Serving,
+}
+
+#[cfg(kestrike_lab)]
+impl LabStop {
+    /// Installs the close handler for SIGTERM and opens the signal on the calling thread. The install clears
+    /// the flag; a SIGTERM pending for the thread runs the handler inside the install, so the flag can read set
+    /// at the return.
+    ///
+    /// # Errors
+    ///
+    /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
+    ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
+    ///   a start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that
+    ///   action, which the holder may still install, fail to install or put back. The refused call returns no
+    ///   guard and no flag, and it leaves a guard its caller already holds, with that guard's flag and the
+    ///   request it reads, as they stood.
+    /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
+    /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
+    ///   the install has tried to put the replaced action back, with no report of that attempt.
+    pub fn install() -> std::io::Result<Self> {
+        Serving::try_installed().map(|serving| Self { _serving: serving })
+    }
+
+    /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
+    /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
+    /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
+    /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
+    /// the process's one request word, which the next install clears. A handler that a SIGTERM started on
+    /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
+    /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
+    /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
+    /// guards dates a request to a guard's life: a SIGTERM that was pending for the installing thread when the
+    /// install opened the signal reaches the handler inside the install, and the flag reads it, and one
+    /// pending for the process does so while every other thread blocks it and no signal wait or `signalfd`
+    /// read on another thread takes it first. A SIGTERM pending for another thread stays pending there, so a
+    /// flag that reads unset at the install's return shows that no handler ran, and not that no SIGTERM is
+    /// pending.
+    pub fn flag(&self) -> &AtomicBool {
+        &REQUESTED
     }
 }

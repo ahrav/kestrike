@@ -116,8 +116,18 @@ pub enum BindError {
     RecordChanged {
         state_dir: PathBuf,
     },
-    /// A mappings file already records a bound device; release it first.
-    AlreadyBound,
+    /// The state directory holds an entry under the mappings record's name
+    /// that is no symbolic link, and the requested bind was not performed:
+    /// the refusal comes ahead of every check of a device and of every
+    /// driver write. `state_dir` is the path the binder was given, and
+    /// `requested_volume` the volume the refused request named, `None`
+    /// where it named none, as a request of an ENI alone does. The refusal
+    /// reads no record: the entry can record another device than the
+    /// request's, or a bind that ended midway.
+    AlreadyBound {
+        state_dir: PathBuf,
+        requested_volume: Option<String>,
+    },
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
     Request,
     /// The write-combining kernel or modules failed their check; nothing moved after it.
@@ -187,6 +197,19 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
+            Self::AlreadyBound {
+                state_dir,
+                requested_volume,
+            } => {
+                write!(
+                    f,
+                    "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
+                )?;
+                if let Some(volume) = requested_volume {
+                    write!(f, " of volume {volume:?}")?;
+                }
+                f.write_str(" was not performed")
+            }
             other => write!(f, "{other:?}"),
         }
     }
@@ -733,7 +756,15 @@ impl<K: Kernel> Binder<K> {
     ///
     /// # Errors
     ///
-    /// `Lock` when another holder has a requested device's lock,
+    /// `Lock` where the state directory's lock cannot be taken, as while a
+    /// bind, a release or an owner holds it, ahead of every other refusal.
+    /// Behind that lock,
+    /// `Mappings` where the entry under the mappings record's name is a
+    /// symbolic link or its lookup fails otherwise than with `NotFound`,
+    /// and `AlreadyBound` with the state directory and the requested volume
+    /// where that entry is anything else than a symbolic link, each ahead
+    /// of the request's own check and of every check of a device.
+    /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
     /// record finds an entry and its read returns `NotFound`,
@@ -777,7 +808,12 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
-                Ok(_) => return Err(BindError::AlreadyBound),
+                Ok(_) => {
+                    return Err(BindError::AlreadyBound {
+                        state_dir: self.state_dir.clone(),
+                        requested_volume: request.device.map(|device| device.volume.to_owned()),
+                    });
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
             }

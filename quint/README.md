@@ -288,10 +288,15 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. A passing shard's
-artifact is kept 14 days and a failed one's 90, and a refused join's shards
-are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
-re-derivable while those artifacts or a saved copy of them exist.
+shards judged with no run identity or with another run's. With a nonempty path
+from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
+step each ask for 14 days if `job.status` is `success` at that upload, or
+90 days otherwise. A join whose workflow uploads its `shards` directory includes
+the shard files it received under `shards/` of its own artifact, both shard
+runs where both reached it. If `failure()` is true and `Prepare Quint receipt`
+set a nonempty path, `Raw shards of a refused judgment` asks for 90 days for
+any shard files it uploads from `${{ steps.prepare.outputs.path }}/shards` as
+`quint-refused-RUN-ATTEMPT`.
 
 Outside GitHub the two shards and their join run under a host run, which
 names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,

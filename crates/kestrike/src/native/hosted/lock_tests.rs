@@ -875,7 +875,13 @@ fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
         thread::yield_now();
     }
     lock.close();
-    polling.join().expect("the close wakes the parked idle");
+    // The wait returns at a signal alone, so an idle the close did not signal stays parked for good: the join stands behind a bound on the thread's end, and a missed wake fails the case in place of hanging it.
+    let closed = Instant::now();
+    while !polling.is_finished() {
+        assert!(closed.elapsed() < PROMPT, "the close wakes the parked idle");
+        thread::yield_now();
+    }
+    polling.join().expect("the woken idle returned");
     assert_eq!(parked(), 1);
 }
 
@@ -1281,7 +1287,13 @@ fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_
     }
     assert_eq!(lock.sleepers(ticket.entry), (true, 0), "the idle is marked");
     lock.close();
-    polling.join().expect("the close wakes the marked idle");
+    // The idle's wait returns at a signal alone, so the join stands behind a bound on the thread's end: a close that signalled nothing fails the case in place of hanging it.
+    let closed = Instant::now();
+    while !polling.is_finished() {
+        assert!(closed.elapsed() < PROMPT, "the close wakes the marked idle");
+        thread::yield_now();
+    }
+    polling.join().expect("the woken idle returned");
     assert_eq!(lock.sleepers(ticket.entry), (false, 0), "the mark is down");
 }
 

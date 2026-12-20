@@ -2,6 +2,16 @@
 //! `key=value` line per field, written to a temporary file, synced and
 //! renamed into place, so a reader sees either the old file or the new one.
 //!
+//! A record write publishes its staging file in one of two forms, and its caller chooses by what a standing
+//! record means to it. The replacing form ([`Mappings::write`], [`Mappings::write_bytes`],
+//! [`Mappings::write_kept`], [`Mappings::write_bytes_in`]) renames the staging file over whatever the record's
+//! name links: the form of a caller that owns the record and writes its next state. The create-only form
+//! (`Mappings::create_bytes`, `Mappings::create_bytes_in`, in the module `record_create` beside this one)
+//! renames it only where the name links nothing
+//! and refuses with the cause `Taken` where an entry stands there, which is left as it stood: the form of a
+//! caller that writes a record only when it is absent and must replace no file, whoever put it there. Both
+//! forms share every step but the rename (`Mappings::published_in`).
+//!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
@@ -11,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
@@ -148,7 +158,6 @@ pub(crate) enum Unconfirmed {
 
 impl Unconfirmed {
     /// The cause `error` carries, if a record write built it.
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
@@ -177,12 +186,11 @@ impl std::error::Error for Unconfirmed {}
 pub(crate) struct Unsynced(io::Error);
 
 impl Unsynced {
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
 
-    fn error(failed: io::Error) -> io::Error {
+    pub(super) fn error(failed: io::Error) -> io::Error {
         io::Error::new(failed.kind(), Self(failed))
     }
 }
@@ -194,6 +202,11 @@ impl std::fmt::Display for Unsynced {
 }
 
 impl std::error::Error for Unsynced {}
+
+/// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
+/// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
+/// leaves a standing entry.
+pub(super) type Publication = fn(&HeldDirectory, &OsStr, &OsStr) -> io::Result<()>;
 
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
@@ -559,10 +572,20 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, false)
+    }
+
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and sets the staging file's mode to 0600
+    /// before the rename.
+    pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, true)
+    }
+
+    fn kept(path: &Path, bytes: &[u8], private: bool) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes)?;
+        let file = Self::installed_in(&directory, name, bytes, private)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -579,7 +602,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes)?;
+        let file = Self::installed_in(directory, name, bytes, false)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -592,7 +615,26 @@ impl Mappings {
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
     /// [`check_record_name`] refuses.
-    fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+    fn installed_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<File> {
+        Self::published_in(directory, name, bytes, private, HeldDirectory::rename)
+    }
+
+    /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for both forms of
+    /// the record write. A failure ahead of a completed rename, a create-only rename's refusal of a taken name
+    /// among them, leaves the record's name as it stood and unlinks the staging file where the staging name
+    /// still links it.
+    pub(super) fn published_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+        publication: Publication,
+    ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -603,11 +645,18 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        let renamed = StepWriter(&file)
-            .write_all(bytes)
+        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask.
+        let moded = match private {
+            true => file.set_permissions(fs::Permissions::from_mode(0o600)),
+            false => Ok(()),
+        };
+        let renamed = moded
+            .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {
-                true => step(RecordStep::Rename, || directory.rename(&staging, name)),
+                true => step(RecordStep::Rename, || {
+                    publication(directory, &staging, name)
+                }),
                 false => Err(Unconfirmed::Staging.error()),
             });
         if let Err(error) = renamed {
@@ -622,11 +671,14 @@ impl Mappings {
     /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
     /// read as the link itself, and `synced` the directory sync that followed it. A record's name that links
     /// another file than the one written refuses ahead of the sync's own result.
-    fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
-        if !installed? {
-            return Err(Unconfirmed::Installed.error());
+    /// When `installed` fails, `confirmed` returns the `synced` error if both failed, or the `installed` error if
+    /// `synced` succeeded.
+    pub(super) fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
+        match installed {
+            Ok(true) => synced,
+            Ok(false) => Err(Unconfirmed::Installed.error()),
+            Err(looked) => synced.and(Err(looked)),
         }
-        synced
     }
 
     /// Removes the file at `path` durably.
@@ -670,7 +722,7 @@ impl Mappings {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
-    fn synced(readable: io::Result<File>) -> io::Result<()> {
+    pub(super) fn synced(readable: io::Result<File>) -> io::Result<()> {
         let readable = readable?;
         super::record_step::sync_directory(&readable)
     }

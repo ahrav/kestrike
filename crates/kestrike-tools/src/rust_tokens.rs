@@ -711,7 +711,10 @@ fn trivia_end(text: &str, from: usize, to: usize) -> usize {
     at
 }
 
-fn shebang_end(text: &str) -> usize {
+/// The end of what the compiler discards at the head of `text`, a file's source: one leading
+/// U+FEFF and, behind it, the first line where it opens with `#!` and no `[` follows as the next
+/// token, so an inner attribute at the head of a file is kept.
+pub(crate) fn shebang_end(text: &str) -> usize {
     let bom = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -724,6 +727,12 @@ fn shebang_end(text: &str) -> usize {
         }
         _ => bom,
     }
+}
+
+/// Whether `text`, a file's source, opens with an interpreter line, which the compiler discards:
+/// whether what [`shebang_end`] passes over holds more than a byte order mark.
+pub(crate) fn interpreted(text: &str) -> bool {
+    text[..shebang_end(text)].contains('#')
 }
 
 /// `proc-macro2` parses the text `view` returns. `lifetimes` and `continued` replace single ASCII
@@ -796,7 +805,9 @@ fn continued(bytes: &[u8], copy: &mut Option<Vec<u8>>) {
     }
 }
 
-/// `is_white` is true for a character the lexer reads as white space between two tokens.
+/// Whether `c` is white space to the compiler's lexer, which passes over it between two tokens:
+/// the tab, the line feed, the vertical tab, the form feed, the carriage return, the space, the
+/// next line, the two direction marks and the two separators of lines and paragraphs.
 pub(crate) fn is_white(c: char) -> bool {
     matches!(
         c,
