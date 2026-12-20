@@ -321,6 +321,76 @@ fn a_created_receipt_stands_at_its_name_as_the_file_the_open_returns_and_leaves_
     assert_eq!(entries, 2, "the receipt and the control file stand alone");
 }
 
+#[test]
+fn a_new_receipt_has_the_mode_of_a_create_under_the_umask_where_the_unnamed_file_was_made_wider() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_umask_where_the_unnamed_file_was_made_wider";
+    in_child(id, || {
+        // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
+        let _earlier = unsafe { libc::umask(0o027) };
+        let state = state("receipt-umask");
+        let (receipt, control) = (state.join("fresh"), state.join("control"));
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(&control);
+        drop(created.unwrap());
+        BEHIND_UNNAMED.set(Some(Box::new(|file| {
+            file.set_permissions(fs::Permissions::from_mode(0o666))
+                .unwrap();
+        })));
+        let opened = open(&receipt, &state).map(drop);
+        let widened = BEHIND_UNNAMED.take().is_none();
+        let modes = [&receipt, &control].map(|path| {
+            fs::symlink_metadata(path)
+                .map(|named| named.mode() & 0o7777)
+                .map_err(|error| error.kind())
+        });
+        remove(&state);
+        assert!(
+            widened,
+            "premise: the unnamed file had mode 0666 behind its open"
+        );
+        assert_eq!(opened, Ok(()));
+        assert_eq!(
+            modes,
+            [Ok(0o640), Ok(0o640)],
+            "the mode of (the published receipt, a file created with `O_CREAT | O_EXCL` and 0666) under a umask \
+             of 027"
+        );
+    });
+}
+
+#[test]
+fn the_umask_is_read_from_one_field_of_a_tab_and_octal_digits_and_from_no_other_text() {
+    let invalid = Err(std::io::ErrorKind::InvalidData);
+    let rows = [
+        ("Name:\tsoak\nUmask:\t0022\nState:\tR\n", Ok(0o022)),
+        ("Umask:\t0000\n", Ok(0)),
+        ("Umask:\t777\n", Ok(0o777)),
+        ("Umask:\t0027", Ok(0o027)),
+        ("Name:\tsoak\nState:\tR\n", invalid),
+        ("Umask:\t0022\nUmask:\t0022\n", invalid),
+        ("Umask:\t\n", invalid),
+        ("Umask: 0022\n", invalid),
+        ("Umask:\t0o22\n", invalid),
+        ("Umask:\t0028\n", invalid),
+        ("Umask:\t+022\n", invalid),
+        ("Umask:\t00022\n", invalid),
+        ("Umask:\t0022 \n", invalid),
+        (" Umask:\t0022\n", invalid),
+        ("", invalid),
+    ];
+    let seen = rows.map(|(status, _)| (status, umask_of(status).map_err(|error| error.kind())));
+    assert_eq!(seen, rows, "(the status text, the umask read from it)");
+    let own = umask().map_err(|error| error.kind());
+    assert!(
+        own.is_ok_and(|mask| mask <= 0o777),
+        "this thread's status holds one field of that form: {own:?}"
+    );
+}
+
 fn looped_store_entry(state: &Path) {
     let store = state.join(STORE_DIR);
     fs::create_dir(&store).unwrap();
@@ -3216,7 +3286,7 @@ fn a_staged_receipt_is_linked_in_the_directory_its_entry_holds_where_its_path_na
     std::os::unix::fs::symlink(&first, &link).unwrap();
     let path = link.join("fresh");
     let entry = Entry::of(&path).unwrap();
-    let staged = entry.stage().map_err(|error| error.kind());
+    let staged = entry.stage(0o022).map_err(|error| error.kind());
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&second, &link).unwrap();
     let published = staged.as_ref().ok().map(|file| {
@@ -3562,7 +3632,7 @@ fn a_stage_that_every_attempt_interrupts_is_refused_once_its_retries_are_spent_a
         let path = outside.join(format!("fresh-{scripted}"));
         let entry = Entry::of(&path).unwrap();
         INTERRUPTED.set(scripted);
-        let staged = entry.stage();
+        let staged = entry.stage(0o022);
         let made = scripted - INTERRUPTED.replace(0);
         let refusal = staged
             .as_ref()

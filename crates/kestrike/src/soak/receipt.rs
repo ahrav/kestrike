@@ -19,11 +19,11 @@
 //! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
 
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{File, Metadata};
+use std::fs::{File, Metadata, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
@@ -93,7 +93,8 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             still_named(state)?;
             entry.still_parent()?;
-            let file = entry.stage().map_err(|error| unstaged(path, &error))?;
+            let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
+            let file = entry.stage(mask).map_err(|error| unstaged(path, &error))?;
             (file, true)
         }
         Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
@@ -237,10 +238,17 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    fn stage(&self) -> io::Result<File> {
+    fn stage(&self, mask: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        self.directory.unnamed(0o666)
+        let file = self.directory.unnamed(0o666)?;
+        #[cfg(test)]
+        if let Some(change) = BEHIND_UNNAMED.take() {
+            change(&file);
+        }
+        // `stage` applies the calling thread's umask so the staged receipt has mode `0o666 & !mask`.
+        file.set_permissions(Permissions::from_mode(0o666 & !mask))?;
+        Ok(file)
     }
 
     fn publish(&self, file: &File) -> io::Result<()> {
@@ -285,6 +293,33 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
+const UMASK_SOURCE: &str = "/proc/thread-self/status";
+
+/// `umask` reads the calling thread's file mode creation mask from [`UMASK_SOURCE`].
+fn umask() -> io::Result<u32> {
+    umask_of(&std::fs::read_to_string(UMASK_SOURCE)?)
+}
+
+/// `umask_of` parses the one `Umask:` field of a task's status text: a tab, then one to four octal digits.
+///
+/// # Errors
+///
+/// `umask_of` returns `InvalidData` for a missing, repeated, or malformed `Umask:` field.
+fn umask_of(status: &str) -> io::Result<u32> {
+    let mut fields = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("Umask:"));
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let digits = field.strip_prefix('\t').unwrap_or("");
+    let octal = (1..=4).contains(&digits.len())
+        && digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit));
+    if !octal {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    u32::from_str_radix(digits, 8).map_err(|_| io::ErrorKind::InvalidData.into())
+}
 
 /// `blocking` clears `O_NONBLOCK` from the open file description of `file`, which every duplicate of its
 /// descriptor shares.
@@ -704,6 +739,7 @@ thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_STAGED_REFUSAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
+    static BEHIND_UNNAMED: std::cell::Cell<Option<Box<dyn FnOnce(&File)>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
