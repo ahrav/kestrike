@@ -27,7 +27,8 @@
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   reopen fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A record at a start behind no interrupted start that names no
-//!   hit reopens no ledger, since no rule judges its misses: it is held to its own list and to the exercise's
+//!   hit reopens no ledger, since no rule judges its misses: it is held to the filled keys of the ledger that
+//!   an earlier record of the same judgment reopened, and else to its own list, and to the exercise's
 //!   count of keys, and where it names an earlier start or a range, or those rules refuse it, the miss that it
 //!   carries is unread and the cycle is no result. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
@@ -1875,7 +1876,8 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// recovery's own `check`, and `changed` returns
 /// the sum of those that fail. The record of `last` itself carries none: the rules of its own `check` read it.
 /// A record of a start behind no interrupted start carries none either: no rule of that start's own `check`
-/// reads its misses, so such a record that names no hit is held to its own list and opens no ledger.
+/// reads its misses, so such a record that names no hit opens no ledger: it is held to the filled keys of the
+/// ledger that `held` holds where an earlier record of the same call opened it, and else to its own list.
 /// A record that names no key with other bytes and, below `last`, no key that missed is read no further, and
 /// opens no ledger.
 ///
@@ -1965,9 +1967,13 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
                 ));
             }
             // A hit is held to the ledger's filled keys where the ledger opens. No rule judges a miss of
-            // this record, so a record that names none but misses is held to its own list and opens no
-            // ledger.
-            let filled = hit.then(|| held.ledger().ok().map(domain)).flatten();
+            // this record, so a record that names none but misses opens no ledger: it is held to the ledger
+            // that an earlier record of this call opened, and else to its own list.
+            let filled = match hit {
+                true => held.ledger().ok(),
+                false => held.opened.get().and_then(|opened| opened.as_ref().ok()),
+            };
+            let filled = filled.map(domain);
             return match written(&reused, filled.as_ref()) {
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) => Ok(Carried::Misses(0)),

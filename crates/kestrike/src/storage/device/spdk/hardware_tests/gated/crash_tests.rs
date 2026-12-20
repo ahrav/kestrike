@@ -4548,6 +4548,134 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
     );
 }
 
+/// A reuse record that names only misses, at a start behind no interrupted start, is held to the filled keys of
+/// the ledger where an earlier record of the same `check` reopened that ledger, and to its own list where none
+/// did. Start 1 fills and is killed with every act owed. The reuse of start 2 records a miss of one filled
+/// key, and start 2 stops clean. Start 3 stands behind that clean stop and stops clean; its reuse record names
+/// that miss and no hit, with no earlier start and no range. The `check` of start 4 judges the miss of start
+/// 2's record against the ledger, which it reopens for it, and reads the record of start 3 behind it.
+#[test]
+fn a_record_of_misses_alone_behind_no_interrupted_start_is_held_to_the_ledger_that_an_earlier_record_reopened()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let key = first_filled(exercise);
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss: Some(key),
+                other: None,
+                sent: None,
+            })
+        };
+        reusing(exercise, own_euid(), missing, &mut clock_us)
+    });
+    assert_eq!(
+        (reused, second.open, &second.stopped),
+        (0, Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| ());
+    assert_eq!(
+        (third.open, &third.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{third:?}"
+    );
+    cycle.ended(3);
+    // The record of start 3 as a pass behind no interrupted start writes it: the reads and the miss of start
+    // 2's pass, with no earlier start named.
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (&tally.missed, tally.other.is_empty(), tally.ranges),
+        (&vec![key], true, 0),
+        "{tally:?}"
+    );
+    let text = state::read(dir, &record_name("reuse", 2)).unwrap();
+    let mut third: Value =
+        serde_json::from_str(text.expect("the reuse record").trim_end()).unwrap();
+    (third["ordinal"], third["earlier"]) = (3.into(), Value::Null);
+    let own: Reused = serde_json::from_value(third).unwrap();
+    // The same record with one read more, a miss of a key that the pattern filled and invalidated: a key that
+    // is no filled key of the ledger, which no pass over that ledger reads.
+    let ledger = cycle.ledger();
+    let kept: BTreeSet<u64> = filled(&ledger).into_iter().map(|(key, _)| key).collect();
+    let mut rows = ledger.lines.iter().map(|line| line.key);
+    let gone = rows.find(|key| !kept.contains(key));
+    let gone = gone.expect("a key whose last ledger row is an invalidation");
+    let mut outside = own.clone();
+    outside.read += 1;
+    outside.keys.push(gone);
+    outside.missed.push(gone);
+    // The record of start 2 with a hit in place of its miss: it names no key to judge and reopens no ledger.
+    let mut served = tally.clone();
+    served.missed.clear();
+    served.exact += 1;
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    let (fourth, (passed, refused, alone), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+            let name = record_name("reuse", 3);
+            state::publish(dir, &name, line(&own).as_bytes()).unwrap();
+            let passed = check_with(exercise, None, 4);
+            state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
+            let refused = check_with(exercise, None, 4);
+            let earlier = record_name("reuse", 2);
+            state::publish(dir, &earlier, line(&served).as_bytes()).unwrap();
+            (passed, refused, check_with(exercise, None, 4))
+        });
+    assert_eq!(fourth.open, Opened::Warm, "{fourth:?}");
+    let (exit, result, report) = passed;
+    assert_eq!(
+        (exit, &result["reason_code"], &report["missed_carried"]),
+        (0, &json!("check:missed-fill"), &json!(1)),
+        "the record of start 3 as one pass over the ledger's filled keys writes it carries no miss beside \
+         the ledger that the record of start 2 reopened: the check fails on the miss of start 2's record \
+         alone: {report}"
+    );
+    let (exit, result, report) = refused;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            result_of(&report),
+            told.contains("cell-reuse.3") && told.contains("is no filled key of the ledger")
+        ),
+        (1, &Value::Null, &Value::Null, true),
+        "a record of misses alone that lists a read of a key outside the ledger's filled keys, behind a \
+         record that reopened the ledger: it is held to that ledger, is no pass's record, and the miss \
+         that it names is not read, so the cycle is no result: {report}"
+    );
+    let (exit, result, report) = alone;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), report.get("missed_carried")),
+        (0, Some(true), None),
+        "the same record of start 3 where no earlier record reopened the ledger: it is held to its own \
+         list, opens no ledger and carries no miss, and the standing check's verdict stands: {report}"
+    );
+}
+
 /// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
 /// other bytes than the owner's, and returns its exit.
 fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
