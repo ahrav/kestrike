@@ -672,39 +672,42 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
 
 /// In the restart's form the meeting is the earlier incarnation's disable, and a controller's event there
 /// takes the trial's credit as well. Of two kept writes the stop ends one, which has no end and is the form's
-/// witness, and the stop's first poll returns the other as ended by a submission queue's deletion, generic
-/// code 0x08, at the stop's own reading of the clock: that write counts as in flight at the disable, under
-/// `event`, and the trial reads `apart`, where the witness alone would count it.
+/// witness, and the stop's first poll returns the other as ended by a controller's event, an abort request,
+/// generic code 0x07, or a submission queue's deletion, generic code 0x08, at the stop's own reading of the
+/// clock: that write counts as in flight at the disable, under `event`, and the trial reads `apart`, where
+/// the witness alone would count it.
 #[test]
 fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
-    let (rig, [holder, _]) = Rig::new();
-    let mut side = rig.side(1, 9, PLAN);
-    side.form = Form::Restart;
-    let mut table = rig.table(holder, 2);
-    let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
-    let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
-    let [ended, stopped] = writer.tokens()[..] else {
-        panic!("two kept writes");
-    };
-    let terminals = vec![
-        Terminal::Quiesced {
-            token: stopped,
-            op: Operation::Write,
-            buffer: buffer(),
-        },
-        Terminal::Failed {
-            token: ended,
-            op: Operation::Write,
-            buffer: buffer(),
-            status: status(0x08),
-            failure: Failure::Device,
-        },
-    ];
-    writer.stopped(terminals, 50 * MS).unwrap();
-    let met = writer.met.expect("the disable meets the writer");
-    assert_eq!((met.in_flight, met.ready), (2, true));
-    let endings = writer.endings();
-    assert_eq!((endings.none, endings.event), (1, 1));
-    trial.writes = Some(writer);
-    assert_eq!(trial.word(), Word::Apart);
+    for event in [0x07, 0x08] {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        side.form = Form::Restart;
+        let mut table = rig.table(holder, 2);
+        let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
+        let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
+        let [ended, stopped] = writer.tokens()[..] else {
+            panic!("two kept writes");
+        };
+        let terminals = vec![
+            Terminal::Quiesced {
+                token: stopped,
+                op: Operation::Write,
+                buffer: buffer(),
+            },
+            Terminal::Failed {
+                token: ended,
+                op: Operation::Write,
+                buffer: buffer(),
+                status: status(event),
+                failure: Failure::Device,
+            },
+        ];
+        writer.stopped(terminals, 50 * MS).unwrap();
+        let met = writer.met.expect("the disable meets the writer");
+        assert_eq!((met.in_flight, met.ready), (2, true), "{event:#04x}");
+        let endings = writer.endings();
+        assert_eq!((endings.none, endings.event), (1, 1), "{event:#04x}");
+        trial.writes = Some(writer);
+        assert_eq!(trial.word(), Word::Apart, "{event:#04x}");
+    }
 }
