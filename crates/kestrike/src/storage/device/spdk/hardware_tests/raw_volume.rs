@@ -164,7 +164,7 @@ const BUFFER: u32 = 256 << 10;
 /// case asks, and [`Shape::of`] judges the plan by the queue it granted.
 const QUEUE: u32 = 64;
 /// The commands the case asks the driver to hold for each object of the plan's concurrency: room for an object
-/// split in four, which takes the io2 workload's longest object, 241,059 bytes with its metadata, at any transfer
+/// split in four, which takes the io2-served workload's longest object, 241,059 bytes with its metadata, at any transfer
 /// from 61,440 bytes up. An object of more commands runs where the granted queue holds them, and [`Shape::of`]
 /// refuses it where the queue does not.
 const QUEUE_PER_OBJECT: u32 = 4;
