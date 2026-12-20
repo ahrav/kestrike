@@ -287,7 +287,12 @@
 //! still reach memory that release kept. That holds for a `serve`'s
 //! stop and for a start refused at or behind the port's attach, a
 //! `start-fail` among them, which parks until it is killed. The start
-//! prints no `END` line and none of the lines behind the record. The
+//! prints no `END` line and none of the lines behind the record. As it
+//! parks it writes one line on the error stream, which a unit's journal
+//! holds:
+//! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+//! The runbook of the bind reads that line, beside the line of a client
+//! asked to contain, as a parked client's. The
 //! parked process keeps its locks, so a `check` beside it answers
 //! `check:running`; `check:release` is the answer once that process has
 //! ended. A release held behind the proven stop, at the port's close or

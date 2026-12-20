@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -732,9 +732,15 @@ What the read does not see:
   refuse all the same: the directory records a bound device, and a new bind there follows a release of
   that binding, whose retry behind a client the Rollback states. Leave the client as it is and escalate
   to `{escalation_owner}` with the line, the reads
-  above and the output of `ls -ln {bind_state_dir}`. A client whose journal holds the line
-  `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`
-  is parked behind a stop its device did not prove: it keeps its memory and both its locks, so that no
+  above and the output of `ls -ln {bind_state_dir}`. A client whose journal holds one of two lines is
+  parked behind a stop its device did not prove. The first,
+  `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
+  is the line of a client asked to contain, behind a stop that stayed unproven or passed its
+  deadline. The second,
+  `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`,
+  is the line of a client whose release held with that stop unproven, behind its `end` record, whose
+  `held` names the stage. A client
+  with either line keeps its memory and both its locks, so that no
   other process takes memory the device may still write. Leave that process as it is, and do not stop
   its unit: the unit's stop timeout would end the process and free the lock with the device
   uncontained. Start nothing on `{bind_host}`, run no bind and no release, and escalate to
@@ -936,7 +942,11 @@ What the read does not see:
   prints one line for each record with one value, and `grep -x 'held=.*' {client_state_dir}/end` prints
   `held=none`. Where the stop did not return inside the stop timeout, the service manager ended the
   process, the `end` record is absent or names another run, `held` reads another value, or the journal
-  holds the line of the park: the stop is unproven. The lock can be free by then, and the device is not
+  holds one of the two lines of the park,
+  `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`
+  or
+  `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`:
+  the stop is unproven. The lock can be free by then, and the device is not
   contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
   runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
   and the reads above.
