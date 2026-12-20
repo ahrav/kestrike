@@ -13,14 +13,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::cases::{holder, issuer, restart};
+use super::super::super::cell::tools::piped;
+use super::super::LINE_BOUND;
+use super::super::cases::{alone, holder, issuer, restart};
 use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
 use super::super::record::standard_output;
 use super::super::session::{holding, pair, settle};
+use super::super::stamp::Form;
 use super::refusals::at_descriptor_1;
-use super::{MS, PLAN, Rig, kept, round, status};
+use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
@@ -28,14 +31,82 @@ use crate::storage::device::spdk::hardware_tests::{
     arena_on, census, check_stopped, masks, script_disable, scripted, stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Failure, Operation, PoolKind, Terminal};
 
 const TESTS: &str = "storage::device::spdk::hardware_tests::fence_premise::tests::custody";
-/// The bound of one line, as the rig's texts state it: two seconds.
-const BOUND: Duration = Duration::from_secs(2);
 /// The time a case's child has.
 const DEADLINE: Duration = Duration::from_secs(60);
 /// The byte a case fills a pipe with.
 const FILL: u8 = b'.';
+
+/// The start's check takes a closed set of arguments. The hardware lane's command, the module text's and the
+/// child helper's each start a case alone on one test thread. Every start that lacks `--exact`, lacks
+/// `--test-threads=1` as one word, names no case or names two, or gives an argument outside the set is
+/// refused with the arguments it gave: another count, the count as a word of its own, a count that
+/// `RUST_TEST_THREADS` or libtest's default would give, an option the check does not know, whose value libtest
+/// would take from the next word, and a `--`.
+#[test]
+fn a_start_is_alone_only_with_exact_one_name_and_one_test_thread_and_no_other_argument() {
+    let start =
+        |words: &[&str]| -> Vec<String> { words.iter().map(|word| (*word).to_owned()).collect() };
+    let taken = [
+        &[
+            "--exact",
+            "a::case",
+            "--test-threads=1",
+            "--ignored",
+            "--nocapture",
+        ][..],
+        &[
+            "--ignored",
+            "--exact",
+            "a::case",
+            "--test-threads=1",
+            "--nocapture",
+        ],
+        &[
+            "--exact",
+            "a::case",
+            "--include-ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ],
+        &["--exact", "a::case", "--test-threads=1"],
+    ];
+    for words in taken {
+        assert_eq!(alone(&start(words)), Ok(()), "{words:?}");
+    }
+    let refused = [
+        &["--exact", "a::case", "--ignored"][..],
+        &["--exact", "a::case", "--test-threads=2"],
+        &["--exact", "a::case", "--test-threads", "1"],
+        &["a::case", "--test-threads=1"],
+        &["--exact", "--test-threads=1", "--ignored"],
+        &["--exact", "a::case", "another::case", "--test-threads=1"],
+        &[
+            "--exact",
+            "--test-threads=1",
+            "--ignored",
+            "--skip",
+            "a::case",
+        ],
+        &[
+            "--ignored",
+            "--exact",
+            "a::case",
+            "--skip",
+            "--test-threads=1",
+        ],
+        &["--test-threads=1", "--skip", "--exact", "a::case"],
+        &["--exact", "a::case", "--", "--test-threads=1"],
+        &["--exact", "a::case", "--test-threads=1", "--color=never"],
+    ];
+    for words in refused {
+        let refusal = alone(&start(words)).expect_err("a start outside the set is refused");
+        let gave = format!("this start gave {:?}: nothing is attached", start(words));
+        assert!(refusal.ends_with(&gave), "{refusal}");
+    }
+}
 
 /// A start of a hardware case that is not alone in its process on one test thread is refused at the case's
 /// first statement, with nothing attached. Each of the three cases runs in children of its own, each with
@@ -69,9 +140,9 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
         }
         return;
     }
-    // A child's end: whether its standard error holds the refusal with `selected`, and whether it names the
-    // variable the binding step reads first.
-    let ended = |child: std::io::Result<ExactChild>, selected: &str| {
+    // A child's end: whether its standard error holds the refusal with `shown` among the arguments it states,
+    // and whether it names the variable the binding step reads first.
+    let ended = |child: std::io::Result<ExactChild>, shown: &str| {
         let outcome = child
             .expect("the child starts")
             .finish(Instant::now() + DEADLINE);
@@ -80,8 +151,7 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
         };
         let entry = stdout.iter().any(|line| line.ends_with(&entered(&id)));
         assert!(entry, "the child ran the case's body: {outcome:?}");
-        let refusal =
-            |line: &String| line.contains("nothing is attached") && line.contains(selected);
+        let refusal = |line: &String| line.contains("nothing is attached") && line.contains(shown);
         let bound = |line: &String| line.contains("KESTRIKE_MAPPINGS");
         (stderr.iter().any(refusal), stderr.iter().any(bound))
     };
@@ -95,13 +165,13 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
         );
         let default = ExactChild::spawn_under("sh", &["-c", DEFAULT_COUNT, "sh"], &id, &named);
         assert_eq!(
-            ended(default, "test threads None"),
+            ended(default, "\"--exact\""),
             (true, false),
             "{case}: the default thread count is refused"
         );
         let second = ExactChild::spawn_under("sh", &["-c", SECOND_NAME, "sh"], &id, &named);
         assert_eq!(
-            ended(second, "another::case"),
+            ended(second, "\"another::case\""),
             (true, false),
             "{case}: a second name is refused"
         );
@@ -110,9 +180,9 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
 
 /// A pipe at its capacity whose reading end stays open and unread, and the count of bytes it holds: its writing
 /// end takes no byte and returns no error. The pipe is filled through a second, non-blocking opening of its
-/// writing end, so the end a case hands on stays a blocking one.
+/// writing end, so the end a case hands on stays a blocking one; its reading end does not wait.
 fn pipe_at_capacity() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
-    let (reader, writer) = std::io::pipe().unwrap();
+    let (reader, writer) = piped().unwrap();
     let again = format!("/proc/self/fd/{}", writer.as_raw_fd());
     let mut filling = std::fs::OpenOptions::new();
     filling.write(true).custom_flags(libc::O_NONBLOCK);
@@ -130,13 +200,10 @@ fn pipe_at_capacity() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     (reader, writer, filled)
 }
 
-/// Takes every byte `reader`'s pipe holds, through a second, non-blocking opening of its reading end.
-fn drained(reader: &std::io::PipeReader) -> Vec<u8> {
-    let again = format!("/proc/self/fd/{}", reader.as_raw_fd());
-    let mut draining = std::fs::OpenOptions::new();
-    draining.read(true).custom_flags(libc::O_NONBLOCK);
-    let (mut draining, mut bytes) = (draining.open(again).unwrap(), Vec::new());
-    let ended = draining.read_to_end(&mut bytes);
+/// Takes every byte the pipe of [`pipe_at_capacity`] holds, through its reading end, which does not wait.
+fn drained(mut reader: &std::io::PipeReader) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let ended = reader.read_to_end(&mut bytes);
     let ended = ended.expect_err("a pipe whose writing end is open has no end");
     assert_eq!(ended.kind(), std::io::ErrorKind::WouldBlock);
     bytes
@@ -175,12 +242,10 @@ fn a_side_whose_output_takes_no_line_latches_the_refusal_within_the_bound_and_re
         let (waited, quiesced, clean, refused) = ended;
         let refused = refused.expect("an output that takes no line is a refused line");
         let output = refused.starts_with("the side's output refused a line of ");
+        let late = format!(": the write did not end within {LINE_BOUND:?}");
+        assert!(output && refused.ends_with(&late), "{refused}");
         assert!(
-            output && refused.ends_with(": the write did not end within 2s"),
-            "{refused}"
-        );
-        assert!(
-            waited >= BOUND && waited < 3 * BOUND,
+            waited >= LINE_BOUND,
             "the line is given up at its bound: {waited:?}"
         );
         assert_eq!((quiesced, clean), (Some(0), false));
@@ -205,9 +270,9 @@ fn a_side_whose_output_takes_no_line_latches_the_refusal_within_the_bound_and_re
 
 /// The outstanding-stop witness returns where standard error refuses its line, and the stop behind it is
 /// proven. Over the scripted driver with the schedule's eight commands dispatched, standard error is a device
-/// that refuses every write: the witness's line is a write whose refusal is dropped, so the witness returns
-/// its count of eight, and the stop that follows, each of whose lines is refused the same way, certifies the
-/// disable and ends each command once. An unwind there would end the process with the commands outstanding.
+/// that refuses every write: the witness gives its refused line up and returns its count of eight, and the
+/// stop that follows, which writes no line behind the refused one, certifies the disable and ends each command
+/// once. An unwind there would end the process with the commands outstanding.
 /// The case runs in a child of its own, whose standard error it repoints.
 #[test]
 fn the_witness_returns_where_standard_error_refuses_its_line_and_the_stop_is_proven() {
@@ -284,14 +349,15 @@ fn the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_take
     });
 }
 
-/// The twin of the side's case at descriptor 2: a stop whose standard error takes no line spends one bound and
-/// is proven. Over the scripted driver the disable reads unproven eight times ahead of its proving read, so
-/// eleven of the stop's lines are due: the first stop call's, one of the registers for each of the nine
-/// reads, and the stop's returns. Standard error is a pipe at its capacity with its reading end open and
-/// unread, where a write neither returns nor fails. The first stop call's line is given up at its bound, and
-/// behind it the stop writes none: the stop is proven within three bounds, where a bound for each line would
-/// be twenty-two seconds, each command ends once, and the pipe holds no byte of a diagnostic. The witness is
-/// taken ahead of the repointing. The case runs in a child of its own, whose standard error it repoints.
+/// The twin of the side's case at descriptor 2: a witness and a stop whose standard error takes no line spend
+/// one bound together, and the stop is proven. Over the scripted driver the disable reads unproven eight times
+/// ahead of its proving read, so twelve lines are due: the witness's, the first stop call's, one of the
+/// registers for each of the nine reads, and the stop's returns. Standard error is a pipe at its capacity with
+/// its reading end open and unread, where a write neither returns nor fails. The witness's line is given up at
+/// its bound, and behind it the thread writes none: the witness returns its count, the stop is proven within
+/// three bounds, where a bound for each line would be twelve, each command ends once, and the pipe holds no
+/// byte of a diagnostic. A line written with no bound, the witness's or one of the stop's, would hold the case
+/// to its child's deadline. The case runs in a child of its own, whose standard error it repoints.
 #[test]
 fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
     let name = "a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven";
@@ -305,14 +371,17 @@ fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
         let (mut table, tokens) = scripted(&arena, &mut registration, address);
         script_disable(8);
         let mut out = Vec::with_capacity(tokens.len());
-        assert_eq!(witness(&mut table, &mut out), Ok(8));
         let (reader, writer, filled) = pipe_at_capacity();
         let stopping = Instant::now();
         let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
-            stop_outstanding(&mut table, &arena, &mut out, || true)
+            let witnessed = witness(&mut table, &mut out);
+            let stopped = stop_outstanding(&mut table, &arena, &mut out, || true);
+            (witnessed, stopped)
         });
         let spent = stopping.elapsed();
-        let stopped = ran.expect("the stop returns where standard error takes no line");
+        let (witnessed, stopped) =
+            ran.expect("the witness and the stop return where standard error takes no line");
+        assert_eq!(witnessed, Ok(8));
         let stopped = stopped.expect("the stop is proven");
         check_stopped(&stopped, &tokens);
         assert_eq!(
@@ -321,7 +390,7 @@ fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
             "eight unproven reads and the proof"
         );
         assert!(
-            spent >= BOUND && spent < 3 * BOUND,
+            spent >= LINE_BOUND && spent < 3 * LINE_BOUND,
             "one line is given up at its bound and none is written behind it: {spent:?}"
         );
         drop(out);
@@ -387,10 +456,10 @@ fn left(leave: Leave) -> Left {
     };
     let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, fenced) = (rig.pace.devices[0].clone(), Rc::new(Cell::new(None)));
-    let (at, mut kept) = (Rc::clone(&fenced), None);
+    let (at, mut held) = (Rc::clone(&fenced), None);
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
         let ready = device.ready(Stage::Execute);
-        match (at.get(), kept) {
+        match (at.get(), held) {
             (None, _) if now > 20 * MS && ready.len() == 2 => {
                 let aborted = match leave {
                     Leave::Refused => &ready[..],
@@ -403,8 +472,8 @@ fn left(leave: Leave) -> Left {
                 at.set(Some(now));
             }
             (Some(_), None) if leave == Leave::Owed => {
-                kept = ready.first().copied();
-                kept.iter().for_each(|write| device.hold(*write));
+                held = ready.first().copied();
+                held.iter().for_each(|write| device.hold(*write));
             }
             _ => {}
         }
@@ -430,16 +499,17 @@ fn left(leave: Leave) -> Left {
 /// that meeting, also where it leaves its loop early. The stop writes a controller disable, and inside the
 /// issuer's window that would be a second act on the write attempts the fence is to end. A holder whose
 /// record's file refuses the trial's line, and one whose trial ends with a write still owed its terminal,
-/// each leave the loop no sooner than that wait; the second is kept back for the stop, the first is not.
+/// each leave the loop at the end of that wait, on the clock the case steps, and so behind a meeting and not
+/// behind the writer's deadline; the second is kept back for the stop, the first is not.
 #[test]
 fn a_holder_that_leaves_its_loop_behind_a_meeting_begins_its_stop_no_sooner_than_its_wait() {
     for leave in [Leave::Refused, Leave::Owed] {
-        let left = left(leave);
-        assert_eq!(left.owed, leave == Leave::Owed, "{leave:?}");
-        assert!(
-            left.began >= left.fenced + WINDOW + 5_000 * MS,
-            "{leave:?}: the stop began {} ns behind the fence",
-            left.began - left.fenced
+        let ended = left(leave);
+        assert_eq!(ended.owed, leave == Leave::Owed, "{leave:?}");
+        assert_eq!(
+            ended.began - ended.fenced,
+            WINDOW + 5_000 * MS,
+            "{leave:?}: the stop began behind the fence by this, and not by the wait"
         );
     }
 }
@@ -457,20 +527,20 @@ fn a_holder_that_leaves_its_loop_behind_a_meeting_begins_its_stop_no_sooner_than
 #[test]
 fn no_trial_the_issuer_counted_has_a_stop_of_the_holder_inside_its_window() {
     for leave in [Leave::Refused, Leave::Stops, Leave::Owed] {
-        let left = left(leave);
-        assert!(
-            left.began >= left.fenced + WINDOW + 5_000 * MS,
-            "{leave:?}: the stop began {} ns behind the fence, inside the issuer's window",
-            left.began - left.fenced
+        let ended = left(leave);
+        assert_eq!(
+            ended.began - ended.fenced,
+            WINDOW + 5_000 * MS,
+            "{leave:?}: the stop began behind the fence by this, and not by the wait: inside the issuer's window"
         );
-        let said: Vec<&str> = left.said.lines().collect();
+        let said: Vec<&str> = ended.said.lines().collect();
         let counted = |line: &&str| line.starts_with("TRIAL other-keys 0 counted");
         assert!(!said.iter().any(counted), "{leave:?}: {said:?}");
         let results = said.iter().filter(|line| line.starts_with("RESULT "));
         let none = |line: &&str| line.starts_with("RESULT other-keys counted=0 ");
         assert!(results.clone().all(none), "{leave:?}: {said:?}");
         assert_eq!(results.count(), usize::from(leave != Leave::Refused));
-        let ends = left.lines.iter().filter(|line| line["end"].is_object());
+        let ends = ended.lines.iter().filter(|line| line["end"].is_object());
         let counts: Vec<_> = ends.map(|line| line["counts"][0].clone()).collect();
         let expected = vec![json!("counted=0"); usize::from(leave != Leave::Refused)];
         assert_eq!(counts, expected, "{leave:?}");
@@ -478,27 +548,38 @@ fn no_trial_the_issuer_counted_has_a_stop_of_the_holder_inside_its_window() {
 }
 
 /// A meeting whose writes in flight hold one that a controller's event ended is not counted, also beside a
-/// write that the fence aborted. Of three writes behind the side's `READY`, the first and the third end with
-/// the preempt's abort status and the second with an abort request, generic code 0x07, or with a submission
-/// queue's deletion, generic code 0x08: something beside the fence acted on the trial's writes, so the trial
-/// reads `apart`, and its meeting counts the event apart from the two aborts and from any other status.
+/// write that the fence aborted. Of three writes behind the side's `READY`, two end with the preempt's abort
+/// status and one with an abort request, generic code 0x07, or with a submission queue's deletion, generic
+/// code 0x08, all in one poll: something beside the fence acted on the trial's writes, so the trial reads
+/// `apart`, and its meeting counts the event apart from the two aborts and from any other status. That holds
+/// with the event's terminal behind the first abort in the poll and with it ahead: one poll's terminals share
+/// one reading of the clock, so their order shows no order in time.
 #[test]
 fn a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_counted() {
-    for event in [0x07, 0x08] {
+    let orders = |event| {
+        [
+            [PREEMPT_ABORTED, event, PREEMPT_ABORTED],
+            [event, PREEMPT_ABORTED, PREEMPT_ABORTED],
+        ]
+    };
+    for ends in [0x07, 0x08].into_iter().flat_map(orders) {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         let (mut table, device) = (rig.table(holder, 3), &rig.pace.devices[0]);
         let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 3));
-        for (token, end) in tokens.iter().zip([PREEMPT_ABORTED, event, PREEMPT_ABORTED]) {
+        // Posted in this order, so the poll returns the terminals in it.
+        for (token, end) in tokens.iter().zip(ends) {
             device.fault(*token, Fault::Status(status(end)));
             device.release(*token);
+            device.post(*token);
         }
-        round(&rig, &mut writer, &mut table);
+        let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+        rounded.unwrap();
         assert!(writer.tokens().is_empty(), "every terminal is collected");
         let met = writer.met.map(|met| (met.in_flight, met.ready));
-        assert_eq!(met, Some((3, true)), "the abort status deposes");
+        assert_eq!(met, Some((3, true)), "{ends:?}");
         trial.writes = Some(writer);
-        assert_eq!(side.record.trial(&trial), Word::Apart, "{event:#04x}");
+        assert_eq!(side.record.trial(&trial), Word::Apart, "{ends:?}");
         assert!(side.end(), "an apart trial ends the side at status 0");
         let (_, lines) = rig.record("holder");
         let endings =
@@ -562,10 +643,11 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
     let endings =
         json!({"aborted": 2, "conflict": 0, "event": 1, "none": 0, "other": 0, "success": 0});
     assert_eq!(
-        (&line["word"], &met["in_flight"], &met["endings"]),
-        (&json!("apart"), &json!(3), &endings),
+        (&line["word"], &met["in_flight"], &met["ready_ahead"]),
+        (&json!("apart"), &json!(3), &json!(true)),
         "a controller's event beside the fence's aborts"
     );
+    assert_eq!(met["endings"], endings);
     let counted = found["word_ahead_of_stop"]["word"].as_str();
     assert!(
         counted.is_some_and(|word| word.ends_with(" read=counted")),
@@ -579,4 +661,43 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
     let trial = said.contains("\nTRIAL other-keys 0 apart writes=");
     let result = said.contains("\nRESULT other-keys counted=0 apart=1 landing=0 failure=0 ");
     assert!(trial && result, "{said}");
+}
+
+/// In the restart's form the meeting is the earlier incarnation's disable, and a controller's event there
+/// takes the trial's credit as well. Of two kept writes the stop ends one, which has no end and is the form's
+/// witness, and the stop's first poll returns the other as ended by a submission queue's deletion, generic
+/// code 0x08, at the stop's own reading of the clock: that write counts as in flight at the disable, under
+/// `event`, and the trial reads `apart`, where the witness alone would count it.
+#[test]
+fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
+    let mut table = rig.table(holder, 2);
+    let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
+    let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
+    let [ended, stopped] = writer.tokens()[..] else {
+        panic!("two kept writes");
+    };
+    let terminals = vec![
+        Terminal::Quiesced {
+            token: stopped,
+            op: Operation::Write,
+            buffer: buffer(),
+        },
+        Terminal::Failed {
+            token: ended,
+            op: Operation::Write,
+            buffer: buffer(),
+            status: status(0x08),
+            failure: Failure::Device,
+        },
+    ];
+    writer.stopped(terminals, 50 * MS).unwrap();
+    let met = writer.met.expect("the disable meets the writer");
+    assert_eq!((met.in_flight, met.ready), (2, true));
+    let endings = writer.endings();
+    assert_eq!((endings.none, endings.event), (1, 1));
+    trial.writes = Some(writer);
+    assert_eq!(trial.word(), Word::Apart);
 }

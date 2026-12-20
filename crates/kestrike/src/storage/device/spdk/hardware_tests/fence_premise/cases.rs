@@ -153,50 +153,64 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     );
 }
 
-/// Refuses a start that is not alone in its process on one test thread. A case on the bound volume runs this
-/// as its first statement, ahead of the binding step: the check reads the process's arguments and the variable
-/// `RUST_TEST_THREADS` and nothing else, so a refused start has bound and attached nothing.
+/// The arguments of libtest that a case on the bound volume takes beside its own name. `--exact` and
+/// `--test-threads=1` are required, the others allowed.
+const START: [&str; 5] = [
+    "--exact",
+    "--test-threads=1",
+    "--ignored",
+    "--include-ignored",
+    "--nocapture",
+];
+
+/// Whether `arguments`, libtest's own, start one case alone in its process on one test thread: `--exact` and
+/// `--test-threads=1` each given, one argument beside the words of [`START`], which is then the case's name,
+/// and nothing else.
 ///
-/// One test thread is libtest's `--test-threads=1`, or the variable at 1 where the arguments name no count.
 /// Beside more than one test thread libtest's own thread writes to descriptor 1 while a case runs, its notice
 /// of a case that has run for a minute. Neither the side's latch nor the signal mask of the case's thread
 /// covers that write, and where descriptor 1 refuses it the process ends with the controller attached. Alone
-/// in its process is `--exact` with one name, which is then the case's own: the environment initializes once
-/// in a process, and no other case of the run stands beside this one. Each argument that opens with no dash
-/// counts as a name, so a start that gives an option its value as a word of its own is refused as well.
+/// in its process is `--exact` with one name: the environment initializes once in a process, and no other
+/// case of the run stands beside this one. The set of words is closed, since libtest gives an option that
+/// takes a value the next word whatever it opens with: behind `--skip`, a `--test-threads=1` is a filter and
+/// selects no count. So any other argument is refused and none is read as libtest would read it: an option
+/// this check does not know, `--test-threads` with its count as a word of its own, a count taken from
+/// `RUST_TEST_THREADS` alone, and a second name.
+///
+/// # Errors
+///
+/// In words, with the arguments the start gave.
+pub(super) fn alone(arguments: &[String]) -> Result<(), String> {
+    let given = |word: &str| arguments.iter().any(|argument| argument == word);
+    let names = arguments
+        .iter()
+        .filter(|argument| !START.contains(&argument.as_str()));
+    if given("--exact") && given("--test-threads=1") && names.count() == 1 {
+        return Ok(());
+    }
+    Err(format!(
+        "a case on the bound volume starts alone in its process on one test thread, with `--exact`, its own \
+         name and `--test-threads=1`, and beside them `--ignored`, `--include-ignored` or `--nocapture` \
+         alone; this start gave {arguments:?}: nothing is attached"
+    ))
+}
+
+/// Refuses a start of a case on the bound volume that is not [`alone`] on one test thread. A case runs this as
+/// its first statement, ahead of the binding step: it reads the process's arguments and nothing else, so a
+/// refused start has bound and attached nothing.
 ///
 /// # Panics
 ///
-/// With what the start selected, where it selected another count of test threads than one or none, no
-/// `--exact`, or another count of names than one.
-pub(super) fn alone() {
-    let mut arguments = std::env::args().skip(1);
-    let mut threads = std::env::var("RUST_TEST_THREADS").ok();
-    let (mut exact, mut names) = (false, Vec::new());
-    while let Some(argument) = arguments.next() {
-        match argument.as_str() {
-            "--" => names.extend(arguments.by_ref()),
-            "--exact" => exact = true,
-            "--test-threads" => threads = arguments.next(),
-            option if option.starts_with('-') => {
-                if let Some(count) = option.strip_prefix("--test-threads=") {
-                    threads = Some(count.to_owned());
-                }
-            }
-            _ => names.push(argument),
-        }
+/// With the refusal of [`alone`].
+pub(super) fn start_alone() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(refusal) = alone(&arguments) {
+        panic!("{refusal}");
     }
-    let one = threads.as_deref().map(str::parse::<usize>) == Some(Ok(1));
-    assert!(
-        one && exact && names.len() == 1,
-        "a case on the bound volume starts alone in its process on one test thread, with `--exact`, its own \
-         name and `--test-threads=1`; this start selected test threads {threads:?}, exact {exact} and the \
-         names {names:?}: nothing is attached"
-    );
 }
 
 pub(super) fn holder() {
-    alone();
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),
@@ -232,7 +246,7 @@ pub(super) fn holder() {
 }
 
 pub(super) fn issuer() {
-    alone();
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),

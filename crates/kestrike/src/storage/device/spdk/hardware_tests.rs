@@ -145,19 +145,24 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 #[cfg(test)]
 thread_local! {
     /// Whether standard error did not take a diagnostic of a stop on this thread: behind such a line
-    /// [`diagnose`] writes none.
+    /// [`diagnose`] writes none, for this stop and for every later one of the thread.
     static UNTAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A line given up at its bound leaves the stop's wait most of its patience: the first stop call's line stands
+/// ahead of the wait's first register read.
+#[cfg(test)]
+const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
+
 /// Writes one diagnostic of a stop to standard error through the soak's bounded line writer. Standard error
-/// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the line is dropped,
-/// whether standard error refused it or took nothing
-/// within the bound: between the dispatch of a stop's commands and its proof an unwind would end the process,
-/// and a write with no bound would hold it, with the commands outstanding. Behind the first line that
-/// standard error did not take, the calling thread writes no further diagnostic, so a standard error that
-/// takes nothing costs a stop one bound. The stop routine, the outstanding-stop witness and the stop print
-/// through this one writer. With a standard error that takes every line, each line ends whole on that stream
-/// ahead of the next, in the order of the calls.
+/// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the stop gives the line
+/// up, whether standard error refused it or took nothing within the bound: between the dispatch of a stop's
+/// commands and its proof an unwind would end the process, and a write with no bound would hold it, with the
+/// commands outstanding. Behind the first line that standard error did not take, the calling thread writes no
+/// further diagnostic, of this stop or of a later one, so a standard error that takes nothing costs the thread
+/// one bound. The stop routine, the outstanding-stop witness and the stop print through this one writer. With
+/// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
+/// order of the calls.
 #[cfg(test)]
 fn diagnose(line: std::fmt::Arguments<'_>) {
     use std::os::fd::AsFd;
@@ -167,6 +172,7 @@ fn diagnose(line: std::fmt::Arguments<'_>) {
         UNTAKEN.set(taken.is_err());
     }
 }
+
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
 #[cfg(test)]
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;
@@ -1102,11 +1108,11 @@ fn witness<'a, N: Native>(
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
 /// Each diagnostic goes through [`diagnose`]: standard error takes it
-/// within two seconds or it is dropped, and behind the first line that
-/// standard error did not take the stop writes none. Two of the stop's
-/// four diagnostic sites stand ahead of its proof: the first stop call's
-/// line, written once, and the registers' line, written in each turn of
-/// the wait that reads a report. That wait runs under the caller's
+/// within two seconds or the stop gives it up, and behind the first line
+/// that standard error did not take the thread writes none. Two of the
+/// stop's four diagnostic sites stand ahead of its proof: the first stop
+/// call's line, written once, and the registers' line, written in each
+/// turn of the wait that reads a report. That wait runs under the caller's
 /// patience, ten seconds in the restart form's stop and in the standing
 /// stop cases. The two census checks
 /// ahead of the proof still unwind: a census that differs is the driver's

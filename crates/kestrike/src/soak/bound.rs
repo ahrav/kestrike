@@ -274,11 +274,15 @@ pub fn complain(line: impl std::fmt::Display) {
 }
 
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
+/// The hardware cases reach the soak's bounded line writer through this entry.
 ///
 /// # Errors
 ///
-/// The write's own error, or one of kind `TimedOut` where the write did not end within `patience`.
-pub fn complain_within(
+/// The write's own error; one of kind `TimedOut` where the write did not end within `patience`; and the error
+/// of a duplicate, of a writer thread or of a signal mask that could not be made. Behind any of them the line
+/// is not known to stand whole on the stream, and a line that timed out can still arrive.
+#[cfg(test)]
+pub(crate) fn complain_within(
     stream: std::os::fd::BorrowedFd<'_>,
     line: impl std::fmt::Display,
     patience: Duration,

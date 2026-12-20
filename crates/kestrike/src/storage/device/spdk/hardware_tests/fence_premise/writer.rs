@@ -100,7 +100,9 @@ pub(super) struct Met {
     pub(super) at: u64,
     /// The writes in flight then: accepted, with no terminal seen. The write whose refusal showed the fence counts
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
-    /// the answer to a write that reached the device behind the fence. The count is a census at that completion,
+    /// the answer to a write that reached the device behind the fence. A write that a controller's event ended
+    /// at the meeting's own reading of the clock counts as well, wherever its terminal stood in that poll. The
+    /// count is a census at that completion,
     /// when no later terminal's status is known: [`Endings`] says how each of those writes ended.
     pub(super) in_flight: usize,
     /// A write of the trial had ended with success in a round ahead of the one that met it, so the side had said
@@ -128,7 +130,10 @@ pub(super) struct Endings {
     /// Ended with a reservation conflict.
     pub(super) conflict: usize,
     /// Ended by a controller's event, as the status type reads one: an abort request, generic code 0x07, or a
-    /// submission queue's deletion, generic code 0x08. A meeting that counts one is not counted.
+    /// submission queue's deletion, generic code 0x08. A trial whose meeting counts one is not counted. The
+    /// census holds such a write also where its terminal shared the meeting's poll ahead of the first refused
+    /// completion, as `Writer::meet` states. An event that ended a write set up behind the meeting, or at a
+    /// reading of the clock ahead of it, stands in that write's row alone and is not read.
     pub(super) event: usize,
     /// No terminal with a status was collected: the table still owns the write, whose completion may not have
     /// been polled yet, or a proven stop ended its custody with no status. The count alone shows neither that
@@ -286,10 +291,24 @@ impl Writer {
     }
 
     /// Records the fence at `now`: every write still without a terminal was in flight, and so was `ended`, a write
-    /// the fence itself ended.
+    /// the fence itself ended. So was each write that a controller's event ended at this same reading of the
+    /// clock: its terminal stood ahead of the first refused completion in the meeting's poll, or the stop's
+    /// first poll returned it, and the terminals of one poll share one reading, so their order shows no order in
+    /// time and the event is not shown to stand ahead of the fence.
     fn meet(&mut self, now: u64, ended: Option<usize>) {
+        let event = |write: &Write| {
+            let at_meeting =
+                |(at, status)| at == now && ControllerEvent::of_status(status).is_some();
+            write.end.is_some_and(at_meeting)
+        };
+        let events = self
+            .writes
+            .iter()
+            .enumerate()
+            .filter(|(_, write)| event(write));
+        let events: Vec<usize> = events.map(|(place, _)| place).collect();
         let flying = self.units.iter().flatten().map(|(_, write)| *write);
-        let flying: Vec<usize> = flying.chain(ended).collect();
+        let flying: Vec<usize> = flying.chain(ended).chain(events).collect();
         for write in &flying {
             self.writes[*write].in_flight = true;
         }

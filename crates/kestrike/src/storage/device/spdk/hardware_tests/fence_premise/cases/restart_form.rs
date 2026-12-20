@@ -20,7 +20,7 @@ use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
-use super::{DEPTH, POLICY, STOP, alone, finish, open, say_refused, writing};
+use super::{DEPTH, POLICY, STOP, finish, open, say_refused, start_alone, writing};
 use crate::bind::{Host, OwnerLock};
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Release;
@@ -205,7 +205,7 @@ pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, 
 }
 
 pub(in super::super) fn restart() {
-    alone();
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),

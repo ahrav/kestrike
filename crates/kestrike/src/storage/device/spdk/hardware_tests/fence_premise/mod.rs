@@ -19,8 +19,10 @@
 //! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
 //! the driver. A last trial that ends the run early, by a word that stops it, by a line its record refused or
 //! by a command still owed its terminal, is followed by no look for the word; where such a trial holds a
-//! meeting, the stop still begins no sooner than the window and five seconds behind it, so on no leave of the
-//! holder's loop is the disable written inside the window the issuer scans.
+//! meeting, the stop still begins no sooner than the window and five seconds behind it, so behind a meeting no
+//! leave of the holder's loop lets the disable be written inside the window the issuer scans. A trial that
+//! holds no meeting is followed by the stop at once: the holder then knows of no fence to wait behind, and its
+//! record reads `failure` for that trial.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -35,15 +37,19 @@
 //! was outstanding at the disable, and no status of the fence. In either form a write in flight at the meeting
 //! that a controller's event ended, generic status 0x07 or 0x08, takes the trial's credit: something beside the
 //! fence acted on the trial's writes, so the trial reads `apart`, also beside a witness, and its meeting counts
-//! the event apart from every other status.
+//! the event apart from every other status. A write that such an event ended at the meeting's own reading of
+//! the clock counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
+//! share one reading; an event on a write set up behind the meeting stands in that write's row and is not
+//! read.
 //!
-//! Each case starts as root, alone in its process on one test thread, by `--exact`, its own name and
-//! `--test-threads=1`, in a boot of its host in which no attach under another host identifier came first: a host
+//! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
+//! `--test-threads=1`, beside which a start may give `--ignored`, `--include-ignored` and `--nocapture` and
+//! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
 //! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
-//! that selects another count of test threads than one or none, that leaves `--exact` out or that names another
-//! case beside its own is refused at the case's first statement, ahead of the binding step, with nothing
-//! attached: beside more than one test thread libtest writes to descriptor 1 from a thread of its own, which no
-//! latch of the side covers. The case reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
+//! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
+//! from a thread of its own, which no latch of the side covers, and the check reads no argument it does not
+//! know as libtest would. The case reads `KESTRIKE_MAPPINGS` and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`

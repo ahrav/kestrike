@@ -518,16 +518,16 @@ pub(super) fn holding<'a, D: Disk>(
         let met = trial.writes.as_ref().and_then(|writer| writer.met);
         // Ahead of this time no step of the side follows the trial, on any leave of the loop: a trial with no
         // meeting has none to wait behind.
-        let waited = met.map_or(0, |met| met.at + side.inputs.window + 5_000_000_000);
+        let earliest = met.map_or(0, |met| met.at + side.inputs.window + 5_000_000_000);
         let owned = table.report();
         if owned.pending + owned.abandoned > 0 {
             side.record.ahead_of_stop(&trial);
-            side.steps.pace.until(waited);
+            side.steps.pace.until(earliest);
             return Some(trial);
         }
         let word = side.record.trial(&trial);
         let goes_on = !word.stops() && side.record.refused().is_none();
-        side.steps.pace.until(waited);
+        side.steps.pace.until(earliest);
         let Some(met) = met.filter(|_| goes_on) else {
             break;
         };

@@ -129,18 +129,23 @@ struct Ahead<'a> {
 
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
 /// holds and writes a line at a time. Each line goes to the descriptor through the soak's bounded line writer,
-/// within [`LINE_BOUND`]: a write returns the kernel's error, and a descriptor that neither takes a line nor refuses
-/// it within the bound returns a timeout, so each is a refusal the record latches. A write with no bound to a
-/// descriptor whose reader stopped reading would hold the thread that owns the controller from its stop.
-/// Standard output's own handle returns success for a descriptor that is not open for writing, and a line said
-/// through it would pass the latch unseen.
-pub(super) struct Output(File);
+/// within [`LINE_BOUND`]: a write returns the kernel's error, and a descriptor that neither takes a line nor
+/// refuses it within the bound returns a timeout, so each is a refusal the record latches. A write with no
+/// bound to a descriptor whose reader stopped reading would hold the thread that owns the controller from its
+/// stop. A line given up at its bound is not known to be absent from the stream: where its write ended just
+/// past the bound, or still stands in the kernel on a descriptor that is no pipe, the line can arrive whole or
+/// in part behind the refusal, and the side has ended at a status other than 0 all the same. Standard output's
+/// own handle returns success for a descriptor that is not open for writing, and a line said through it would
+/// pass the latch unseen.
+pub(super) struct Output(std::os::fd::OwnedFd);
 
 impl Write for Output {
-    /// Hands the descriptor `line`, one line of the record with its newline, whole or not within the bound.
+    /// Hands the descriptor one line of the record, which ends with its newline and is text; any other buffer
+    /// is refused, since the writer behind this one takes a line and ends it itself.
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
-        let text = String::from_utf8_lossy(line);
-        let text = text.strip_suffix('\n').unwrap_or(&text);
+        let text = std::str::from_utf8(line).ok();
+        let text = text.and_then(|text| text.strip_suffix('\n'));
+        let text = text.ok_or(std::io::ErrorKind::InvalidInput)?;
         crate::soak::complain_within(self.0.as_fd(), text, LINE_BOUND)?;
         Ok(line.len())
     }
@@ -156,8 +161,7 @@ impl Write for Output {
 ///
 /// The failed duplicate: descriptor 1 is closed, or the process has no descriptor left.
 pub(super) fn standard_output() -> std::io::Result<Output> {
-    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
-    Ok(Output(File::from(duplicate)))
+    Ok(Output(std::io::stdout().as_fd().try_clone_to_owned()?))
 }
 
 impl Record {
@@ -228,7 +232,7 @@ impl Record {
 
     /// Says `line` on the side's output, which takes lines until it refuses one of its own. The line and its
     /// newline go to the output as one buffer, with none of the record's between them: a refused line stands in
-    /// no buffer that a later write or the record's drop would send.
+    /// no buffer of the record that a later write or the record's drop would send.
     fn say(&mut self, line: &str) {
         if self.unsaid.is_some() {
             return;
