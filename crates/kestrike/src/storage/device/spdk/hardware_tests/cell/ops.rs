@@ -108,6 +108,11 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
+    /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
+    fn found(&self) -> bool {
+        false
+    }
+
     fn failed(&self) -> Option<String> {
         None
     }
@@ -703,6 +708,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+    }
+
+    fn found(&self) -> bool {
+        !self.events.is_empty()
     }
 
     fn failed(&self) -> Option<String> {
