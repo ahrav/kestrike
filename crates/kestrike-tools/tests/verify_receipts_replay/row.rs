@@ -98,8 +98,9 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// directory, and under `git-trace-stderr` one that sends the trace to standard error; under
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
-/// trace.
-const CALLER: [(&str, &str, &str); 27] = [
+/// trace, and so under `quint-traced`, which also holds what `quint-results` gives a stored
+/// run.
+const CALLER: [(&str, &str, &str); 28] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -143,6 +144,7 @@ const CALLER: [(&str, &str, &str); 27] = [
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
     ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
+    ("quint-traced", "XDG_CONFIG_HOME", "{work}/xdg"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -1024,7 +1026,7 @@ pub(super) struct Case {
     /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
     /// replace ref, `assume-unchanged` marks the statement file in the index,
-    /// `quint-results` writes a `results.json` into the evidence, as a runner of the Quint
+    /// `quint-results` and `quint-traced` write a `results.json` into the evidence, as a runner of the Quint
     /// lane leaves one at its end, and `quint-stopped` the exit of such a runner that a
     /// deadline stopped, with no results. `quint-linked-shards` puts a link at the evidence's
     /// `shards`, behind the lane's receipt step, to a directory outside the evidence that
@@ -1436,6 +1438,7 @@ pub(super) fn ran(case: &Case) -> Ran {
     for (standin, configuration) in [
         ("configured-trace", home.join(".gitconfig")),
         ("xdg-trace", work.join("xdg/git/config")),
+        ("quint-traced", work.join("xdg/git/config")),
     ] {
         if case.standin == standin {
             let target = out.join("events.json");
@@ -1551,7 +1554,9 @@ pub(super) fn ran(case: &Case) -> Ran {
     // A stored run of the Quint lane states its revision in the results its runner writes at
     // its end, and the arm takes no stored run without them.
     match case.standin {
-        "quint-results" => planted(&work, "e/results.json", Value::String("{}\n".into())),
+        "quint-results" | "quint-traced" => {
+            planted(&work, "e/results.json", Value::String("{}\n".into()));
+        }
         "quint-stopped" => planted(&work, "e/quint.exit", Value::String("124\n".into())),
         _ => {}
     }
@@ -2995,6 +3000,10 @@ const QUINT: &[Case] = &[
         shows: "one full commit, under --mutant: the plan stands, and the run that states no revision is refused as the live run is; exit 2 and no receipt",
         row: MODEL_ROW, standin: "quint-stopped",
         said: "the stored lane run states no revision: it holds no regular file results.json there", ..UNJUDGED },
+    Case { name: "a row of the Quint lane over a stored run, under a Git configuration that names a trace target",
+        shows: "the receipt is the one write: a trace that a child of the lane's judge writes: the caller's directory of configuration files holds a Git configuration that names a file of the receipts' directory as the target of the event trace, with no trace variable in the environment; the lane's judge and the listings that the admission and the read-only path of credit start hold the three targets set off, so a Git process of theirs writes no such file; exit 2 by the judgment of a run that is none of the lane, and the receipts' directory holds nothing",
+        row: MODEL_ROW, standin: "quint-traced",
+        said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..REFUSED },
     Case { name: "a stored run of the Quint lane whose shards is a link",
         shows: "the Quint arm reads a stored run behind the structural check of its evidence: a link at shards leads to a directory outside the evidence, where an arm that lists through the link finds a shard with no results and refuses the run by that shard's name; the evidence is refused as a tree that holds a link, ahead of the arm's reading and with nothing listed behind the link; exit 2",
         row: MODEL_ROW, standin: "quint-linked-shards",

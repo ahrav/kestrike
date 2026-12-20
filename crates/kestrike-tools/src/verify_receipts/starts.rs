@@ -31,11 +31,21 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::contract::untraced;
 use super::shared::Crash;
 use super::terminations::Terminations;
 use crate::bounded_start::{PREFIX, REAP, REFUSED};
+use crate::environ::{self, Environ};
+use crate::git::REPOSITORY_VARIABLES;
 use crate::process::{self, FIRST_PAUSE, GRACE, POLL};
 use crate::text::{Text, text};
+
+/// The start-up files of a shell that a caller's environment may name. A Bash that is not
+/// interactive runs the file `BASH_ENV` names ahead of its script's first line, and an
+/// interactive `sh` the file `ENV` names. No tool of a start inherits them, and no child of
+/// the command `row`: such a file can export each variable that a start or that command took
+/// out or set.
+pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 
 /// The link that names the image this process runs, also where a build replaced the file at the
 /// image's path.
@@ -107,7 +117,8 @@ pub struct Starts {
 }
 
 /// `Variable` pairs an environment variable's name with the value the supervisor sets, or `None`
-/// for a variable the start removes. Every other variable is this process's.
+/// for a variable the start removes. Every other variable is this process's, but for those
+/// that [`Starts::run`] takes out or sets for every start.
 pub type Variable<'a> = (&'a str, Option<&'a OsStr>);
 
 impl Starts {
@@ -132,7 +143,14 @@ impl Starts {
     /// `run` launches the supervisor for `tool` with `words` under `limit`, reads both supervisor
     /// output streams to EOF, reaps the supervisor and returns the tool's end. The supervisor
     /// leads a new process group and inherits this process's working directory and its
-    /// environment, changed by `environment`.
+    /// environment, with three changes ahead of those of `environment`. It holds no variable
+    /// of [`REPOSITORY_VARIABLES`], so the tool and each Git child of it read the checkout
+    /// that the start names and no repository, work tree, index or object store of a caller's
+    /// naming. It holds no variable of [`STARTUP_FILES`], so a shell that a child of the tool
+    /// starts runs no file of the caller's. And each target of Git's second tracing that this
+    /// process leaves unset or empty is set off, by [`untraced`], so a Git child of the tool
+    /// writes no trace to a target that a Git configuration names; a target that the
+    /// process's environment names stays the caller's.
     /// The calling thread must be the only waiter that can reap the supervisor until `run`
     /// returns.
     ///
@@ -175,8 +193,15 @@ impl Starts {
         if let Some(signal) = Terminations::recorded() {
             return Err(crash(&Cut::Signal(signal).reason(limit)));
         }
+        let mut inherited: Environ = std::env::vars_os().collect();
+        for name in REPOSITORY_VARIABLES.iter().chain(&STARTUP_FILES) {
+            environ::remove(&mut inherited, name);
+        }
+        untraced(&mut inherited);
         let mut command = Command::new(&self.image);
         command
+            .env_clear()
+            .envs(inherited.iter().map(|(name, value)| (name, value)))
             .arg(&self.top)
             .args([SUPERVISOR, "--seconds"])
             .arg(limit.seconds.to_string())

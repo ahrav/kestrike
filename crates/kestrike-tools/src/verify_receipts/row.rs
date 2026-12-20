@@ -55,8 +55,9 @@ use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
-use super::row_workspace::{STARTUP_FILES, Workspace};
+use super::row_workspace::Workspace;
 use super::saved::open_evidence;
+use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -970,9 +971,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// reads is the one judged. The lane, the reading of a package's targets and a rerun start
 /// with each target of Git's second tracing that the caller leaves unset or empty set off,
 /// by [`untraced`], so a Git process that inherits them from one of the three writes no
-/// trace to a target of a Git configuration; a judge that the read-only path of `credit`
-/// starts holds this process's environment, and a Git process of such a judge writes its
-/// trace to a target that the caller's configuration names. The detail is one line.
+/// trace to a target of a Git configuration; a tool that the admission or the read-only
+/// path of `credit` starts, a lane's judge and the listing of a runner's cases among them,
+/// starts in this process's environment with those targets set off as well, without the
+/// variables that name a repository and without the names of a shell's start-up files, by
+/// [`Starts::run`](super::starts::Starts::run). The detail is one line.
 ///
 /// # Errors
 ///
@@ -1031,8 +1034,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for
     // the tree's status and revision, start in this copy of the environment, which holds
     // the three targets set off where the caller leaves them unset or empty: a Git process
-    // that inherits them writes no such trace. A judge that the read-only path of `credit`
-    // starts holds this process's environment and none of this copy.
+    // that inherits them writes no such trace. A tool that the admission or the read-only
+    // path of `credit` starts holds none of this copy: its start sets the same targets off
+    // in this process's environment.
     untraced(&mut environ);
     // A caller's environment, a hook of Git among the callers, can name another repository,
     // work tree, index or object store than the checkout's own. The command's Git calls and
@@ -1043,9 +1047,8 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // repository of the scratch copy they run in. The names of a shell's start-up files go
     // with them, ahead of the command's first Git call: a shell that Git starts, for a filter
     // or a hook of the repository's configuration, would run the caller's file, as a child
-    // of the arm would. A judge that the read-only path of `credit` starts holds this
-    // process's environment, and each of its Git starts removes the variables that name a
-    // repository.
+    // of the arm would. A tool that the admission or the read-only path of `credit` starts
+    // holds this process's environment without the same variables, by its start.
     for name in REPOSITORY_VARIABLES.iter().chain(&STARTUP_FILES) {
         environ::remove(&mut environ, name);
     }
