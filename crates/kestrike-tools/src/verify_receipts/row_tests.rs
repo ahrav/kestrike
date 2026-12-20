@@ -380,7 +380,8 @@ fn values(words: &[&str]) -> Values {
     }
 }
 
-/// The command takes one module for a keyed job and none for another, ahead of any read: for
+/// The command takes one module for a keyed job and none for another, ahead of the ledger's
+/// read: for
 /// each keyed job, words with no module, with an empty one and with two are refused, each by
 /// a line that names `--module`, the first two with the job; the words with one module are
 /// the judge, the module behind the job in the judge's one order, for a record and for exact

@@ -52,13 +52,15 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     tested target of the package bears, or more than one, is exit 2.\n\
     A module keys the records and the receipts of the jobs loom, genmc, kani and tlc, and the\n\
     judge of a row of one names it: a keyed job with no module or an empty one, another job\n\
-    with a module, and --module given twice are exit 2 ahead of any lane's judgment, and a\n\
-    module other than the row's own names another judge than the row's. row hands the module\n\
-    to the read-only path of credit, which decides whether the job and the module cover the\n\
-    record. No arm of row serves a keyed job, so a row of one ends at exit 2, and admit reads\n\
-    no link of a row to a record of one. The word amends the verification contract's\n\
-    specification, whose clause has a judge string keep its form: the judge of a keyed job\n\
-    names its module in that one word, and the judge of any other job names none.\n\
+    with a module, and --module given twice are exit 2 ahead of the ledger's read and of any\n\
+    lane's judgment, and a module other than the row's own names another judge than the\n\
+    row's. Each of these is refused behind the placement of the receipt, so it clears an\n\
+    earlier receipt at the path --receipt names. row hands the module to the read-only path\n\
+    of credit, which decides whether the job and the module cover the record. No arm of row\n\
+    serves a keyed job, so a row of one ends at exit 2, and admit reads no link of a row to a\n\
+    record of one. The word amends the verification contract's specification, whose clause\n\
+    has a judge string keep its form: the judge of a keyed job names its module in that one\n\
+    word, and the judge of any other job names none.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2, and so is a receipt whose directory, at the run's end,\n\
