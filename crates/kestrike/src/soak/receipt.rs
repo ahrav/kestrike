@@ -364,15 +364,36 @@ fn spelled(
     shown: &str,
     beside: bool,
 ) -> Result<Option<String>, String> {
-    for spelling in state.names().map_err(state_lookup)? {
-        if !spelling
-            .as_bytes()
-            .eq_ignore_ascii_case(STORE_DIR.as_bytes())
+    let names = state.names().map_err(state_lookup)?;
+    for opened in spellings(state, &names, beside) {
+        let (spelling, directory) = opened?;
+        if directory
+            .is(own)
+            .map_err(|error| spelled_lookup(spelling, error))?
         {
-            continue;
+            return Ok(Some(format!("{}/{shown}", spelling.to_string_lossy())));
         }
-        let directory = match state.subdirectory(&spelling) {
-            Ok(directory) => directory,
+    }
+    Ok(None)
+}
+
+/// `spellings` opens, in the order of `names`, each name that matches [`STORE_DIR`] under ASCII case folding as a
+/// directory of `state`, and yields the name with the opened directory. If `beside` is true, it skips a name
+/// whose open fails with `NotADirectory` or `NotFound`.
+///
+/// # Errors
+///
+/// For every other open failure, `spellings` yields an error that includes the matching name.
+fn spellings<'a>(
+    state: &'a HeldDirectory,
+    names: &'a [OsString],
+    beside: bool,
+) -> impl Iterator<Item = Result<(&'a OsString, HeldDirectory), String>> + 'a {
+    names
+        .iter()
+        .filter(|name| name.as_bytes().eq_ignore_ascii_case(STORE_DIR.as_bytes()))
+        .filter_map(move |name| match state.subdirectory(name) {
+            Ok(directory) => Some(Ok((name, directory))),
             Err(error)
                 if beside
                     && matches!(
@@ -380,18 +401,10 @@ fn spelled(
                         io::ErrorKind::NotADirectory | io::ErrorKind::NotFound
                     ) =>
             {
-                continue;
+                None
             }
-            Err(error) => return Err(spelled_lookup(&spelling, bare(error))),
-        };
-        if directory
-            .is(own)
-            .map_err(|error| spelled_lookup(&spelling, error))?
-        {
-            return Ok(Some(format!("{}/{shown}", spelling.to_string_lossy())));
-        }
-    }
-    Ok(None)
+            Err(error) => Some(Err(spelled_lookup(name, bare(error)))),
+        })
 }
 
 /// `resolved` applies [`placed`] to the canonical path's final entry after matching its device and inode to `own`,
@@ -468,12 +481,8 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
     {
         return Err(store_lookup(missing));
     }
-    let spelled = listed
-        .iter()
-        .map(|name| match state.subdirectory(name) {
-            Ok(directory) => Ok((name.clone(), directory)),
-            Err(error) => Err(spelled_lookup(name, bare(error))),
-        })
+    let spelled = spellings(state, listed, false)
+        .map(|opened| opened.map(|(name, directory)| (name.clone(), directory)))
         .collect::<Result<_, String>>()?;
     Ok(Listed::Spelled(spelled))
 }
