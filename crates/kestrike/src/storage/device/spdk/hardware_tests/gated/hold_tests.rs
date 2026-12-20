@@ -2367,6 +2367,98 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
     case.stopped();
 }
 
+/// An entry that another writer left at the name of the pending mark is none the wrapper takes for its
+/// own mark or takes away, and no hold parks beside it. Where a link to nothing, or a regular file,
+/// stands there ahead of the hold, the hold's line is written and the record latches; no step of a trip
+/// record's publish is reached, no trip record stands and no park is called; the entry stands as it
+/// was, and a look for the mark finds one. Where the wrapper's own mark is replaced by another file
+/// between its install and the publish's return, the removal leaves that file: no park is called, and
+/// no trip record stands. Beside a published trip record, a reader takes the record only where the
+/// mark's name reads and holds no entry: it refuses it beside a link to nothing there and beside a
+/// name that does not read.
+#[test]
+fn an_entry_of_another_writer_at_the_mark_s_name_stays_and_no_hold_parks_beside_it() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let other = b"another writer's\n";
+    let no_entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind());
+        entry.err() == Some(io::ErrorKind::NotFound)
+    };
+    let scripted = |observe: Box<dyn FnMut(RecordStep)>| {
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe,
+        }));
+    };
+    for linked in [true, false] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (mark, nothing) = (dir.join(PENDING), dir.join("nothing"));
+        if linked {
+            std::os::unix::fs::symlink(&nothing, &mark).unwrap();
+        } else {
+            std::fs::write(&mark, other).unwrap();
+        }
+        scripted(Box::new(|_| {}));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "linked {linked}: the write is kept");
+        assert_eq!(reached, [], "linked {linked}: no step of a publish");
+        assert_eq!(case.stands(), (true, false, 0), "linked {linked}");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "linked {linked}: {lines:?}");
+        assert!(no_entry(&dir.join(TRIP)), "linked {linked}: no trip record");
+        assert_eq!(pending(&dir), Ok(true), "linked {linked}: a mark is found");
+        if linked {
+            assert_eq!(std::fs::read_link(&mark).unwrap(), nothing);
+        } else {
+            assert_eq!(std::fs::read(&mark).unwrap(), other);
+        }
+        case.stopped();
+    }
+    // The wrapper's own mark gives way to another writer's file once the trip record's rename is reached.
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    let mark = dir.join(PENDING);
+    let replaced = mark.clone();
+    scripted(Box::new(move |step| {
+        if step == RecordStep::Rename {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::write(&replaced, other).unwrap();
+        }
+    }));
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    let renamed = reached.iter().any(|(step, _)| *step == RecordStep::Rename);
+    assert!(kept.is_err() && renamed, "premise: {reached:?}");
+    assert_eq!(case.stands(), (true, false, 0), "no park beside that file");
+    assert_eq!(std::fs::read(&mark).unwrap(), other, "the other file stays");
+    assert!(no_entry(&dir.join(TRIP)), "no trip record stands");
+    case.stopped();
+    // A published trip record, beside no mark, and what a reader takes of it.
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    assert!(kept.is_err(), "the write is kept");
+    assert_eq!((case.stands(), pending(&dir)), ((true, true, 1), Ok(false)));
+    assert!(case.trip().is_some(), "beside no mark");
+    // A name under a regular file does not read: the look fails otherwise than for no entry.
+    let unread = Trip::confirmed(&dir.join(WRITES), Trip::found(&dir));
+    let why = unread.expect_err("beside a name that does not read");
+    assert!(why.contains("does not read"), "{why}");
+    std::os::unix::fs::symlink(dir.join("nothing"), dir.join(PENDING)).unwrap();
+    let beside = Trip::standing(&dir).expect_err("beside a link to nothing");
+    assert!(beside.contains("is not confirmed"), "{beside}");
+    case.stopped();
+}
+
 /// A record arms once. A second arming while a landed write waits for its completion arms nothing and
 /// leaves that hold as it stands: the completion is withheld and the trip record states the first payload
 /// write. A second arming behind an arming that ended revives nothing: a later write that the instant
