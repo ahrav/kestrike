@@ -1528,9 +1528,18 @@ fn links() -> String {
          place=$(printf '%s\\n' \"$records\" | sed -n 's/^{ROLE}=//p')\n\
          case \"$place\" in [!/]* | '') \
          refused 'the parent names no absolute {ROLE}' 125 ;; esac\n\
-         if [ ! -h \"$place/exit\" ]; then\n\
+         case \"$place\" in *\"$(printf '\\002')\"*) \
+         refused 'the parent names a {ROLE} with a line feed or the byte 2' 125 ;; esac\n\
+         [ ! \"$place\" -ef / ] || refused 'the parent names the root directory as {ROLE}' 125\n\
          [ -f \"$place/environ\" ] && [ ! -h \"$place/environ\" ] || \
          refused \"$place holds no environ\" 125\n\
+         if [ ! -h \"$place/exit\" ]; then\n\
+         [ ! -e \"$place/exit\" ] || refused \"$place holds an exit\" 125\n\
+         for name in stdout stderr; do\n\
+         [ -f \"$place/$name\" ] && [ ! -L \"$place/$name\" ] || \
+         refused \"$place holds no regular $name\" 125\n\
+         done\n\
+         # The refusals above stand ahead of this loop: -ef follows a link at stdout.\n\
          held=\n\
          for open in /proc/$PPID/fd/*; do [ \"$open\" -ef \"$place/stdout\" ] && held=1; done\n\
          [ -n \"$held\" ] || refused \"the parent holds no stdout of $place\" 125\n\
@@ -1552,16 +1561,29 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
         }
         at
     };
-    let held = directory("held dir", &["environ", "stdout"]);
-    directory("decoy", &["environ", "stdout"]);
-    let unheld = directory("unheld", &["environ", "stdout"]);
-    let bare = directory("bare", &["stdout"]);
+    let held = directory("held dir", &["environ", "stdout", "stderr"]);
+    directory("decoy", &["environ", "stdout", "stderr"]);
+    let unheld = directory("unheld", &["environ", "stdout", "stderr"]);
+    let bare = directory("bare", &["stdout", "stderr"]);
     let planted = directory("planted", &["environ", "stdout"]);
     std::os::unix::fs::symlink("environ", planted.join("exit")).expect("the link is made");
+    let stale = directory("stale", &["stdout", "stderr"]);
+    std::os::unix::fs::symlink("stdout", stale.join("exit")).expect("the link is made");
+    let standing = directory("standing", &["environ", "stdout", "stderr"]);
+    fs::create_dir(standing.join("exit")).expect("a directory of the case is made");
+    let into = directory("into", &["environ", "stdout"]);
+    let other = directory("other", &[]);
+    fs::write(other.join("environ"), "kept").expect("the other environ is written");
+    std::os::unix::fs::symlink(&other, into.join("stderr")).expect("the link is made");
+    let null = directory("null", &["environ", "stderr"]);
+    std::os::unix::fs::symlink("/dev/null", null.join("stdout")).expect("the link is made");
+    let fed = directory("a\nb", &["environ", "stdout", "stderr"]);
+    let marked = directory("a\u{2}b", &["environ", "stdout", "stderr"]);
     // A trailing `exit $?` keeps the outer shell the parent of the lines' shell and passes on its
     // exit status.
     let outer = format!(
-        "exec 7< \"$2/bare/stdout\" 8< \"$2/decoy/stdout\" 9< \"$2/held dir/stdout\"\n\
+        "exec 3< \"$2/standing/stdout\" 4< \"$2/into/stdout\" 5< \"$2/a\u{2}b/stdout\" \
+         6< /dev/null 7< \"$2/bare/stdout\" 8< \"$2/decoy/stdout\" 9< \"$2/held dir/stdout\"\n\
          {ROLE}=\"$2/decoy\" /bin/sh -c \"$1\"; exit $?"
     );
     let asked = |stubs: &str, token: Option<&OsStr>| {
@@ -1573,6 +1595,7 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
                 links()
             ))
             .arg(&place)
+            .current_dir(&place)
             .env_clear()
             .envs(ENVIRONMENT);
         if let Some(token) = token {
@@ -1585,20 +1608,52 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
     };
     let mut newline = held.clone().into_os_string();
     newline.push("\nmore");
-    let names = ["", "held", "./held", "/", "//"].map(OsStr::new);
-    let refused = [None]
-        .into_iter()
-        .chain(names.map(Some))
-        .chain([&unheld, &bare].map(|at| Some(at.as_os_str())))
-        .chain([Some(newline.as_os_str())]);
-    let refusals: Vec<_> = refused.map(|token| (token, asked("", token))).collect();
+    let absolute = format!("the parent names no absolute {ROLE}");
+    let root = format!("the parent names the root directory as {ROLE}");
+    let byte = format!("the parent names a {ROLE} with a line feed or the byte 2");
+    let lacks = |at: &Path, what: &str| format!("{} holds no {what}", at.display());
+    let unopened = format!("the parent holds no stdout of {}", unheld.display());
+    let refused = [
+        (None, absolute.clone()),
+        (Some(OsStr::new("")), absolute.clone()),
+        (Some(OsStr::new("held dir")), absolute.clone()),
+        (Some(OsStr::new("./held dir")), absolute),
+        (Some(OsStr::new("/")), root.clone()),
+        (Some(OsStr::new("//")), root),
+        (Some(unheld.as_os_str()), unopened),
+        (Some(bare.as_os_str()), lacks(&bare, "environ")),
+        (Some(stale.as_os_str()), lacks(&stale, "environ")),
+        (
+            Some(standing.as_os_str()),
+            format!("{} holds an exit", standing.display()),
+        ),
+        (Some(null.as_os_str()), lacks(&null, "regular stdout")),
+        (Some(fed.as_os_str()), byte.clone()),
+        (Some(marked.as_os_str()), byte.clone()),
+        (Some(newline.as_os_str()), byte),
+    ];
+    let refusal = |why: &str| ((Some(125), String::new()), format!("links: {why}\n"));
+    let refusals = refused.map(|(token, why)| (token, asked("", token), refusal(&why)));
     let failed = asked("tr() { return 1; }\n", Some(held.as_os_str()));
     let again = asked("", Some(planted.as_os_str()));
+    let through = asked("unset -f ln\n", Some(into.as_os_str()));
+    let beyond = fs::read(other.join("environ")).map_err(|error| error.kind());
+    let made = fs::symlink_metadata(into.join("exit")).map_err(|error| error.kind());
     let accepted = asked("", Some(held.as_os_str()));
     fs::remove_dir_all(&place).expect("the scratch directory is removed");
-    for (token, (ran, said)) in refusals {
-        assert_eq!(ran, (Some(125), String::new()), "{token:?}: {said}");
-    }
+    let linked = (
+        Some(into.as_os_str()),
+        through,
+        refusal(&lacks(&into, "regular stderr")),
+    );
+    let unrefused: Vec<_> = refusals
+        .iter()
+        .chain([&linked])
+        .filter(|(_, ran, owed)| ran != owed)
+        .collect();
+    assert!(unrefused.is_empty(), "{unrefused:?}");
+    let kept = (Ok(b"kept".to_vec()), Some(std::io::ErrorKind::NotFound));
+    assert_eq!((beyond, made.err()), kept);
     assert_eq!(failed.0, (Some(97), String::new()), "{}", failed.1);
     assert_eq!(again.0, (Some(0), String::new()), "{}", again.1);
     let below = ["exit", "stdout", "stderr"].map(|name| {
