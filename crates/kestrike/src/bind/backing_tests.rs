@@ -70,13 +70,17 @@ fn record(id: u64, root: &str, at: &Path) -> String {
 }
 
 fn record_on(device: &str, id: u64, root: &str, at: &Path) -> String {
-    written(device, id, &escaped(root), at)
+    record_of("xfs", device, id, root, at)
+}
+
+fn record_of(kind: &str, device: &str, id: u64, root: &str, at: &Path) -> String {
+    written(kind, device, id, &escaped(root), at)
 }
 
 /// `written` takes the root field as the record spells it, with its escapes.
-fn written(device: &str, id: u64, root: &str, at: &Path) -> String {
+fn written(kind: &str, device: &str, id: u64, root: &str, at: &Path) -> String {
     let at = escaped(at.to_str().unwrap());
-    format!("{id} 1 {device} {root} {at} rw - tmpfs none rw\n")
+    format!("{id} 1 {device} {root} {at} rw - {kind} none rw\n")
 }
 
 fn escaped(field: &str) -> String {
@@ -369,16 +373,23 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     };
     let control = read();
     let mounted = [
-        ("0:65", "/", volatile.clone()),
-        ("0:61", "/", volatile.join("user/1000")),
-        ("0:62", "/", volatile.join("lock")),
-        ("8:17", "/shown", volatile.join("media")),
-        ("0:4", "net:[4026531840]", volatile.join("netns/one")),
-        ("8:33", "/shown/state", volatile.join("deep")),
-        ("0:63", "/", scratch.base.join("volatile-beside")),
+        ("0:65", "tmpfs", "/", volatile.clone()),
+        ("0:61", "tmpfs", "/", volatile.join("user/1000")),
+        ("0:62", "tmpfs", "/", volatile.join("lock")),
+        ("8:17", "xfs", "/shown", volatile.join("media")),
+        (
+            "0:4",
+            "nsfs",
+            "net:[4026531840]",
+            volatile.join("netns/one"),
+        ),
+        ("8:33", "xfs", "/shown/state", volatile.join("deep")),
+        ("0:25", "tmpfs", "/udev", volatile.join("udev")),
+        ("0:26", "ramfs", "/other", volatile.join("ram")),
+        ("0:63", "tmpfs", "/", scratch.base.join("volatile-beside")),
     ];
     let mounted: String = (mounted.iter().zip(first..))
-        .map(|((device, root, at), id)| record_on(device, id, root, at))
+        .map(|((device, kind, root, at), id)| record_of(kind, device, id, root, at))
         .collect();
     let own = |device: &str, root: &str| record_on(device, state_id, root, &point);
     let beside = |own: &str| format!("{real}{mounted}{own}");
@@ -386,7 +397,13 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
     let disjoint = record_on("8:49", aside, "/other", &volatile.join("one"));
     let covering = record_on("8:49", above, "/shown", &volatile.join("two"));
     let apart = |device: &str, root: &str| {
-        written(device, first + 14, root, &scratch.base.join("elsewhere"))
+        written(
+            "xfs",
+            device,
+            first + 14,
+            root,
+            &scratch.base.join("elsewhere"),
+        )
     };
     let malformed = "the mount table is malformed";
     let repeated = "the mount table repeats a mount ID";
@@ -421,6 +438,17 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             "on the device of a mount below the root, beside the root that mount shows",
             beside(&own("8:17", "/shown-beside")),
             Ok(false),
+        ),
+        (
+            "a bind of one directory of a tmpfs, beside a mount below the root that shows another directory \
+             of it, as a container holds the host's /run/kestrike and /run/udev",
+            beside(&record_of("tmpfs", "0:25", state_id, "/kestrike", &point)),
+            Ok(true),
+        ),
+        (
+            "on the device of a ramfs, beside the directory that its mount below the root shows",
+            beside(&record_of("ramfs", "0:26", state_id, "/kestrike", &point)),
+            Ok(true),
         ),
         (
             "on the device of a mount below the root that shows the directory itself",
@@ -488,7 +516,7 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
         ),
         (
             "a root with an escaped NUL byte in the record of the directory's mount",
-            beside(&written("0:61", state_id, "/kestrike\\000", &point)),
+            beside(&written("xfs", "0:61", state_id, "/kestrike\\000", &point)),
             Err(malformed),
         ),
         (

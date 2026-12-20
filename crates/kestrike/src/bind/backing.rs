@@ -16,6 +16,9 @@ use super::held_directory::HeldDirectory;
 use super::host::device_number;
 use super::identity::{Mount, beneath_root, records, unescaped};
 
+/// File system types whose contents a reboot discards.
+const VOLATILE_KINDS: [&str; 2] = ["tmpfs", "ramfs"];
+
 /// `Seen::of` substitutes these values for the matching directory's mount observations.
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -136,8 +139,9 @@ impl<'d> Seen<'d> {
 /// match and by filesystem location when they differ. A root on another device that is the root of its mount
 /// must have its own record in the table. `backed` then scans every record of the mount table whose mount
 /// point lies at or below the root's path, including records whose mount points later mounts cover, and
-/// compares the record's device with the device of the directory's own record. When the devices match,
-/// `backed` returns `true` if the directory's filesystem location starts with the record's root.
+/// compares the record's device with the device of the directory's own record. `backed` treats a matching
+/// record of a kind in [`VOLATILE_KINDS`] as exposing the entire device and any other matching record as
+/// exposing the subtree rooted at the record's root.
 ///
 /// `backed` skips roots that return `NotFound`. After processing all root opens, `backed` reads the mount
 /// table if at least one root opened.
@@ -204,7 +208,10 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
                 continue;
             }
             let (on, place) = own_located()?;
-            if device(record)? == *on && place.starts_with(self::root(record)?) {
+            if device(record)? != *on {
+                continue;
+            }
+            if VOLATILE_KINDS.contains(&record.kind) || place.starts_with(self::root(record)?) {
                 return Ok(true);
             }
         }
