@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -19,10 +20,12 @@ use super::super::cell::tape::Tape;
 use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
-    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    admitted_pinned_by, captured, held_form, held_form_with, identity, thread_cpu_us,
+    Arm, Captured, Counted, CutSpan, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH,
+    UNHELD, admitted_pinned_by, captured, held_form, held_form_with, held_path, identity, looped,
+    thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::register::INTERPOSE_BEFORE_CUTOFF;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, CaptureError, ReadEvent, ServingAuthority, Storage};
 
@@ -432,7 +435,9 @@ fn phases(text: &str) -> Vec<Phase> {
 #[test]
 fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fill() {
     let (plan, dir) = (plan(), Dir::new());
+    let ahead_us = thread_clock_us();
     let (ran, stops) = played(&plan, &dir);
+    let around_us = (ahead_us.zip(thread_clock_us())).map(|(ahead, behind)| behind - ahead);
     assert_eq!(
         (&ran.cut, stops),
         (&None, 2),
@@ -545,6 +550,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
                 hits: sampled,
                 refused: 0,
                 failed: 0,
+                ..Counted::default()
             },
             cpu_us,
         }
@@ -552,11 +558,17 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     let [first, second_span] = ran.spans.as_slice() else {
         panic!("{:?}", ran.spans);
     };
-    let readable = thread_cpu_us().is_some();
+    let readable = around_us.is_some();
     assert_eq!(
         (first.cpu_us.is_some(), second_span.cpu_us.is_some()),
         (readable, readable),
         "a span states a processor time where this thread's processor clock can be read, and none where it cannot"
+    );
+    // Both spans run on the calling thread between the two `thread_clock_us` readings, so `around_us` bounds their combined `cpu_us`.
+    let spent_us = (first.cpu_us.zip(second_span.cpu_us)).map(|(first, second)| first + second);
+    assert!(
+        spent_us <= around_us,
+        "the two spans state {spent_us:?} of the {around_us:?} the thread's clock gained around the tenure"
     );
     // The steady span counts from the clock's first reading behind the pass's start, one step of the made clock behind its opening reading, and credits that step to no word; the saturation opens behind the start and is in flight for its whole length.
     let both = vec![
@@ -580,6 +592,51 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     assert!(
         restart.begin_us - steady.begin_us < u64::from(ran.units - 1) * ran.pace_us,
         "behind the saturation the pass ends ahead of its last unit's paced time"
+    );
+}
+
+/// The calling thread's processor time in microseconds, read from `CLOCK_THREAD_CPUTIME_ID` by a call of its own and not through [`thread_cpu_us`]: `None` where `clock_gettime` fails or states a negative field.
+fn thread_clock_us() -> Option<u64> {
+    let mut spent = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names a live local of that type, and keeps no pointer.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spent) };
+    let seconds = u64::try_from(spent.tv_sec).ok()?;
+    let nanos = u64::try_from(spent.tv_nsec).ok()?;
+    (read == 0).then_some(seconds * 1_000_000 + nanos / 1_000)
+}
+
+/// The inner and outer `thread_clock_us` intervals bound the CPU time measured by [`thread_cpu_us`] because both functions sample the same thread clock. Scheduling delays can extend the sleep, but the clock advances only while the thread runs.
+#[test]
+fn the_thread_s_processor_time_gains_what_its_clock_gains_and_a_sleep_adds_none() {
+    const BURNED_US: u64 = 20_000;
+    const SLEPT_US: u64 = 50_000;
+    let direct = || thread_clock_us().expect("premise: this host reads a thread's processor clock");
+    let reader = || thread_cpu_us().expect("the reader states a time where the clock can be read");
+
+    let (outer_from, from, inner_from) = (direct(), reader(), direct());
+    let mut inner_to = inner_from;
+    while inner_to - inner_from < BURNED_US {
+        inner_to = direct();
+    }
+    let (to, outer_to) = (reader(), direct());
+    let (inner, outer) = (inner_to - inner_from, outer_to - outer_from);
+    let gained = to.checked_sub(from);
+    assert!(
+        gained.is_some_and(|gained| inner <= gained && gained <= outer),
+        "over the spent stretch the reader gained {gained:?}, the clock {inner} inside and {outer} outside"
+    );
+
+    let (outer_from, from) = (direct(), reader());
+    std::thread::sleep(std::time::Duration::from_micros(SLEPT_US));
+    let (to, outer_to) = (reader(), direct());
+    let outer = outer_to - outer_from;
+    let gained = to.checked_sub(from);
+    assert!(
+        gained.is_some_and(|gained| gained <= outer && gained * 10 < SLEPT_US),
+        "over a sleep of {SLEPT_US} the reader gained {gained:?}, the clock {outer} outside"
     );
 }
 
@@ -932,13 +989,13 @@ thread_local! {
     static HOOK_FROM: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
+/// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit. The samples hold the steady span as opened at that cut, so the tenure leaves its phase in `cut_span` with a count of zero rows.
 #[test]
 fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_the_stop() {
     let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
     let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_guard().unwrap();
+        let capture = cell_form::membership(storage).unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     let (dir, now, cut_at) = (Dir::new(), Cell::new(FIRST_US), Cell::new(0));
@@ -974,6 +1031,15 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
         (steady.word.as_str(), steady.begin_us),
         ("steady", opened_us)
     );
+    let no_row = Some(CutSpan {
+        phase: "steady",
+        rows: Counted::default(),
+        drained_hits: 0,
+    });
+    assert_eq!(
+        ran.cut_span, no_row,
+        "the span that opened and did not close"
+    );
 }
 
 /// A pass whose end finds the capture mutex busy is left after one step behind the cut, and the cut is handed on. The rig holds the capture mutex for good from a step inside the capture `steady`, behind the pass's start, so the pass stays at the turn it stood at. The clock then gives no reading, which cuts the span: the tenure cuts its pass off, which puts the pass at its end's turn, and steps the owner's loop. That step's try at the pass's end finds the mutex busy, as every later step's would, so the tenure takes one step of the rig behind the cut and no second, where the rig's patience allows 2^20 of them. The tenure is cut with `clock` and stopped, and its pass is not intact. The same tenure with the mutex free ends its pass at that one step: the capture slot reads idle in the rig's first step behind the cut. A cut that finds a unit's command outstanding, with the mutex free, takes two steps behind it: the first takes the command's result, which puts the pass at its end's turn, and only the second ends the pass, so the slot reads idle in the rig's second step. A loop that left the pass wherever a step put it at its end's turn, or behind its first step whatever that step did, would take one step there and leave the pass started. For that row the clock gives no third reading behind the capture `saturation`'s close: the pass's unpaced end staged its first unit's write at its first step, and the poll of its second step completed that write, so the cut finds the pass waiting on a result the volume holds.
@@ -983,10 +1049,10 @@ fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut
     let plain = phases(played(&plan, &Dir::new()).0.samples.text());
     let (opened_us, closed_us) = (plain[1].begin_us, plain[2].end_us);
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
+        std::mem::forget(cell_form::membership(storage).unwrap());
     };
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_guard().unwrap();
+        let capture = cell_form::membership(storage).unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     // The hold runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
@@ -1065,7 +1131,7 @@ fn a_refused_open_and_a_failed_stop_are_named_in_the_tenure_s_cut() {
 #[test]
 fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_close() {
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
+        std::mem::forget(cell_form::membership(storage).unwrap());
     };
     let stayed = "capture-end: the pass stood at Unit(Write(0)) 30 s behind the capture saturation";
     let held = |limit_us: u64| {
@@ -1089,11 +1155,7 @@ fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_clos
 #[test]
 fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_released() {
     let release: fn(&Storage<TestPlatform>) = |storage| {
-        storage
-            .pool()
-            .capture_membership_guard()
-            .unwrap()
-            .joined(false);
+        cell_form::membership(storage).unwrap().joined(false);
     };
     let plan = plan();
     let whole = played(&plan, &Dir::new()).0;
@@ -1166,14 +1228,10 @@ fn the_steady_span_counts_in_flight_from_the_reading_behind_the_pass_s_start() {
 #[test]
 fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
     let abandon: fn(&Storage<TestPlatform>) = |storage| {
-        storage.pool().capture_membership_guard().unwrap().abandon();
+        cell_form::membership(storage).unwrap().abandon();
     };
     let release: fn(&Storage<TestPlatform>) = |storage| {
-        storage
-            .pool()
-            .capture_membership_guard()
-            .unwrap()
-            .joined(false);
+        cell_form::membership(storage).unwrap().joined(false);
     };
     let whole = {
         let (plan, dir) = (plan(), Dir::new());
@@ -1798,13 +1856,13 @@ fn a_swap_that_fails_at_either_move_leaves_the_held_directory_at_its_name() {
     assert!(other.path().is_dir(), "the other directory stayed");
 }
 
-/// A stand over a simulated rig that owns the owner lock of its state directory and replaces it at its draw: it releases that lock, opens the directory `other` until a descriptor of it stands at the number the lock's directory stood at, and takes the owner lock of `other`. `renumbered` tells whether a descriptor of `other` took that number; another thread's descriptor can take it first. `pinned` holds the count of descriptors that stood open on the directory of the numbers `admitted`, the first lock's, at the draw behind that lock's release.
+/// At its draw, `Replacing` releases its owner lock, opens `other` once, then takes the owner lock of `other`. If the open reuses the released descriptor number, the saved `held_path` resolves to `other`. `led` records the device and inode that `held_path` resolves to after the open. `pinned` counts descriptors that refer to the directory identified by `admitted` immediately after lock release.
 struct Replacing<'a> {
     sim: Sim<'a>,
     lock: Option<OwnerLock>,
     other: PathBuf,
-    opened: Vec<std::fs::File>,
-    renumbered: bool,
+    opened: Option<std::fs::File>,
+    led: Option<(u64, u64)>,
     admitted: (u64, u64),
     pinned: Option<usize>,
 }
@@ -1823,58 +1881,59 @@ impl<'a> Stand<'a> for Replacing<'a> {
     }
 
     fn draw(&mut self) -> Result<(), Cut> {
-        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
         let released = self.lock.take().expect("premise: one draw");
-        let number = binding::held_state(&released)
-            .file_name()
-            .and_then(|number| number.to_str()?.parse::<i32>().ok())
-            .expect("premise: the held state is a descriptor's path");
+        let taken = held_path(&released);
         drop(released);
         self.pinned = Some(descriptors_on(self.admitted));
-        // An open takes the lowest free number, so the opens come to the released one unless another thread took it.
-        while (self.opened.last()).is_none_or(|last| last.as_raw_fd() < number) {
-            self.opened.push(std::fs::File::open(&self.other).unwrap());
-        }
-        self.renumbered = (self.opened.last()).is_some_and(|last| last.as_raw_fd() == number);
-        let taken = OwnerLock::acquire(&self.other);
-        self.lock = Some(taken.map_err(|error| Cut::new(format!("{:?}", error.kind())))?);
+        self.opened = Some(std::fs::File::open(&self.other).unwrap());
+        let led = std::fs::metadata(&taken).ok();
+        self.led = led.map(|led| (led.dev(), led.ino()));
+        let lock = OwnerLock::acquire(&self.other);
+        self.lock = Some(lock.expect("premise: the other directory's lock is free"));
         Ok(())
     }
 }
 
 /// A stand that replaces its owner lock behind the tenure's admission is seen ahead of the next stretch. The stand here releases its lock at its draw and takes the lock of another private directory, with a descriptor of that directory at the number the first lock's directory stood at, so the path the tenure took at its admission leads to the other directory. The tenure is cut ahead of its open, by the words of a lock that does not hold the admitted directory, and the other directory keeps every entry and gains none: no store is made in it and no session is drawn over it. At the draw, behind the lock's release, one descriptor still stands open on the first directory, the tenure's own.
+///
+/// Running this test alone on one thread in a dedicated child isolates descriptor allocation. Opening `elsewhere` reuses the released lock's descriptor number because `open` selects the lowest free number. The path saved at admission then resolves to `elsewhere`. Closing a lock's sole descriptor releases the lock immediately.
 #[test]
 fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open() {
-    let plan = plan();
-    for _ in 0..16 {
+    let id = concat!(
+        module_path!(),
+        "::a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let plan = plan();
         let (dir, elsewhere) = (Dir::new(), Dir::new());
         std::fs::write(elsewhere.path().join("kept"), "another cell\n").unwrap();
-        drop(OwnerLock::acquire(elsewhere.path()).unwrap());
+        let other = identity(&OwnerLock::acquire(elsewhere.path()).unwrap());
+        let other = other.expect("premise: the other lock's directory");
         let before = entries(elsewhere.path());
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let lock = OwnerLock::acquire(dir.path()).unwrap();
         let admitted = identity(&lock).expect("premise: the lock's directory");
+        assert_ne!(admitted, other, "premise: two directories");
         let mut stand = Replacing {
             sim: Sim::shaped(&arena, &plan.shape),
             lock: Some(lock),
             other: elsewhere.path().to_owned(),
-            opened: Vec::new(),
-            renumbered: false,
+            opened: None,
+            led: None,
             admitted,
             pinned: None,
         };
         let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
         assert_eq!(stand.pinned, Some(1), "the tenure's own descriptor");
-        if !stand.renumbered {
-            continue;
-        }
+        let led = "premise: the path the tenure took leads to the other directory";
+        assert_eq!(stand.led, Some(other), "{led}");
         assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
         assert!(ran.open.is_none() && ran.spans.is_empty());
         assert_eq!(stand.sim.stops, 1, "the zeroing's driver alone");
         assert!(entries(elsewhere.path()) == before, "the other directory");
-        return;
-    }
-    panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
+    });
 }
 
 /// A stand over a simulated rig that states one owner lock, or none, at the first ask and another at every later ask, and names each stretch and each draw it is asked for in `calls`.
@@ -2314,7 +2373,7 @@ fn a_capture_span_of_no_length_stands_the_capture_arm_down() {
     assert!(ran.stands());
 }
 
-/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. The rows here hold four hits, three misses, two refused gets and one failed, so that no count stands for another and a missed get is told from each. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
+/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. The rows here hold four hits, three misses, two refused gets and one failed, so that no count stands for another and a missed get is told from each. A get that missed and the fill it queued, where the fill was acknowledged, are rows of `completed` alone. A fill that the cache refused, and one that ended in an error, count under `fills_refused` and `fills_failed` beside `completed`, and under no count of a get.
 #[test]
 fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     let mut rows = Counted::default();
@@ -2335,6 +2394,7 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
         hits: 4,
         refused: 2,
         failed: 1,
+        ..Counted::default()
     };
     assert_eq!(rows, counted);
     for outcome in [Outcome::Refused, Outcome::Error] {
@@ -2342,9 +2402,285 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     }
     let fills = Counted {
         completed: 13,
+        fills_refused: 1,
+        fills_failed: 1,
         ..counted
     };
     assert_eq!(rows, fills, "a fill refused or failed is no get");
+}
+
+/// After the first `steady` hit, the hook exhausts the cache's lease credits so the cache refuses the second get. The `third_us` cutoff lets capture record the refusal before the `clock` cut. `cut_span` retains the phase and outcome counts; the sample text retains the corresponding rows.
+#[test]
+fn a_cut_capture_span_keeps_its_phase_and_its_refused_get_beside_the_closed_spans() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let whole = played(&plan, &Dir::new()).0;
+    assert_eq!(whole.cut_span, None, "a tenure whose spans both closed");
+    let steady = &phases(whole.samples.text())[1];
+    let (first_end_us, second_us, third_us) =
+        (steady.rows[0].2, steady.rows[1].0, steady.rows[2].0);
+    assert!(
+        first_end_us + 2 * STEP_US < second_us && second_us + 2 * STEP_US < third_us,
+        "premise: the first get ends ahead of the second one's time, and that ahead of the third's"
+    );
+    let spend: fn(&Storage<TestPlatform>) = |storage| {
+        let mut reader = storage.register().expect("premise: a second reader");
+        for key in 0..8 {
+            while let Ok(lease) = reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
+                std::mem::forget(lease);
+            }
+        }
+        std::mem::forget(reader);
+    };
+    let (dir, now) = (Dir::new(), Cell::new(FIRST_US));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: first_end_us + STEP_US,
+        hook: Some(spend),
+        close_us: None,
+    };
+    let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
+        if now.get() >= third_us {
+            return None;
+        }
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(cut, Some("clock"));
+    let counted = Counted {
+        completed: 2,
+        hits: 1,
+        refused: 1,
+        ..Counted::default()
+    };
+    let cut_span = CutSpan {
+        phase: "steady",
+        rows: counted,
+        drained_hits: 0,
+    };
+    assert_eq!(ran.cut_span, Some(cut_span), "no hit from draining");
+    assert!(ran.spans.is_empty() && !ran.stands() && !ran.samples.whole());
+    let text = ran.samples.text();
+    let cut_steady = &phases(text)[1];
+    let taken: Vec<(&str, &str)> = (cut_steady.rows.iter())
+        .map(|row| (row.3.as_str(), row.5.as_str()))
+        .collect();
+    assert_eq!(
+        (cut_steady.word.as_str(), taken.as_slice()),
+        ("steady", &[("get", "hit"), ("get", "refused")][..]),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_capture_span_whose_closing_line_the_samples_refuse_keeps_its_count() {
+    let whole = played(&plan(), &Dir::new()).0;
+    let text = whole.samples.text();
+    let closing = "{\"phase\":\"steady\",\"end_us\":";
+    let rows_end = text.find(closing).expect("premise: a closed steady");
+    let limited = Plan {
+        samples_limit: rows_end as u64,
+        ..plan()
+    };
+    let ran = played(&limited, &Dir::new()).0;
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    let passed = format!("samples: the file would pass {rows_end} bytes");
+    assert_eq!(cut, Some(passed.as_str()));
+    let rows = whole.spans[0].rows;
+    assert!(rows.completed > 0, "premise: a steady of some rows");
+    let cut_span = CutSpan {
+        phase: "steady",
+        rows,
+        drained_hits: 0,
+    };
+    assert_eq!(ran.cut_span, Some(cut_span));
+    assert!(ran.spans.is_empty() && !ran.samples.whole());
+    assert_eq!(
+        ran.samples.text(),
+        &text[..rows_end],
+        "the rows are written"
+    );
+}
+
+/// What a span's timed loop left states the span's hits that reported from the draining state whatever ended the loop. The count is read once on each road: a loop that another cause cut, the clock here, keeps that cut and states the count beside the rows it sampled; a loop that ran to its end with such a hit is cut with the count's own words and states it; and a loop with no such hit states 0 on both roads and returns the span's end with its rows. No simulated rig of this module's cases delivers a hit from the draining state, so the case holds the count at the function that reads it behind the loop.
+#[test]
+fn a_span_s_hits_from_the_draining_state_are_stated_whatever_ended_its_timed_loop() {
+    let rows = Counted {
+        completed: 3,
+        hits: 2,
+        refused: 1,
+        ..Counted::default()
+    };
+    let open = |drained_hits| CutSpan {
+        phase: "saturation",
+        rows,
+        drained_hits,
+    };
+    let reads = Cell::new(0);
+    let drained = |hits: u64| {
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            hits
+        }
+    };
+    let clock = || Err(Cut::new("clock"));
+    let what = |ended: Result<(u64, Counted), Cut>| ended.map_err(|cut| cut.what);
+
+    let (span, ended) = looped("saturation", clock(), rows, drained(2));
+    assert_eq!(span, open(2), "a hit from draining ahead of another cut");
+    assert_eq!(what(ended), Err("clock".to_owned()), "the first cause");
+    let (span, ended) = looped("saturation", clock(), rows, drained(0));
+    assert_eq!((span, what(ended)), (open(0), Err("clock".to_owned())));
+
+    let (span, ended) = looped("saturation", Ok(77), rows, drained(1));
+    let reported = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!((span, what(ended)), (open(1), Err(reported.to_owned())));
+    let (span, ended) = looped("saturation", Ok(77), rows, drained(0));
+    assert_eq!((span, what(ended)), (open(0), Ok((77, rows))));
+    assert_eq!(reads.get(), 4, "one read of the count on each road");
+}
+
+/// A span whose reader the storage refuses is cut as `reader`: a capture span leaves its phase in `cut_span` with a count of zero rows, beside the spans that closed before it, and the load leaves `cut_span` as `None`. The storage's seam closes admission inside the thread's next registration, so each row refuses one span's reader.
+#[test]
+fn a_capture_span_that_cannot_make_its_reader_keeps_its_phase_with_no_row_and_the_load_keeps_none()
+{
+    let plan = plan();
+    let plain = phases(played(&plan, &Dir::new()).0.samples.text());
+    let arm: fn(&Storage<TestPlatform>) = |_| {
+        let close: fn(&AtomicBool) = |closed| closed.store(true, Ordering::SeqCst);
+        INTERPOSE_BEFORE_CUTOFF.set(Some(close));
+    };
+    let no_row = |phase| {
+        Some(CutSpan {
+            phase,
+            rows: Counted::default(),
+            drained_hits: 0,
+        })
+    };
+    let rows = [
+        (0, "load", None, &[][..]),
+        (plain[0].begin_us, "steady", no_row("steady"), &[][..]),
+        (
+            plain[1].begin_us,
+            "saturation",
+            no_row("saturation"),
+            &["steady"][..],
+        ),
+    ];
+    for (at_us, span, cut_span, closed) in rows {
+        let (ran, stops) = hooked(&plan, &Dir::new(), at_us, arm);
+        assert!(
+            INTERPOSE_BEFORE_CUTOFF.take().is_none(),
+            "premise: the reader's registration of {span} closed the admission"
+        );
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!((cut, stops), (Some("reader"), 2), "{span}");
+        assert_eq!(ran.cut_span, cut_span, "{span}");
+        let spans: Vec<&str> = ran.spans.iter().map(|span| span.phase).collect();
+        assert_eq!(spans, closed, "the spans that closed: {span}");
+        let last = phases(ran.samples.text()).pop().unwrap();
+        assert_eq!(
+            (last.word.as_str(), last.rows.len(), last.end_us),
+            (span, 0, 0),
+            "the cut span opened, took no row and has no closing line"
+        );
+        assert!(!ran.stands() && !ran.samples.whole(), "{span}");
+    }
+}
+
+/// When a release between the last unit's write and its proof causes a proof refusal, `Captured.ended` and `capture.pass.ended` retain `capture-proof Released`. `capture.cut` records the refusal if the refusal ends the tenure. A later `limit`, `clock`, or `stop-driver` cut takes precedence in `capture.cut`. An owner cut at the limit during `steady` and a successful proof both leave `Captured.ended` empty.
+#[test]
+fn a_refused_proof_stands_as_the_pass_s_own_early_end_whatever_cuts_the_tenure() {
+    let release: fn(&Storage<TestPlatform>) = |storage| {
+        cell_form::membership(storage).unwrap().joined(false);
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let run = |plan: &Plan, at_us: u64, unstopped: bool, none_us: u64| {
+        let (dir, now) = (Dir::new(), Cell::new(FIRST_US));
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Hooked {
+            sim: Sim::shaped(&arena, &plan.shape),
+            now: &now,
+            at_us,
+            hook: Some(release),
+            close_us: None,
+        };
+        rig.sim.stop_refused_at = unstopped.then_some(2);
+        captured(&mut rig, dir.path(), plan, &tape, || {
+            if now.get() + STEP_US >= none_us {
+                return None;
+            }
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        })
+    };
+    let stated = |ran: &Captured| {
+        let cut = ran.cut.as_ref().map(|cut| cut.what.clone());
+        let ended = ran.ended.as_ref().map(|ended| ended.what.clone());
+        let capture = super::relay::record(ran, None, None, 3);
+        assert_eq!(
+            (capture["cut"].as_str(), capture["pass"]["ended"].as_str()),
+            (cut.as_deref(), ended.as_deref()),
+            "the record states both: {capture}"
+        );
+        (cut, ended)
+    };
+    let word = |word: &str| Some(word.to_owned());
+
+    let whole = played(&plan(), &Dir::new()).0;
+    assert_eq!(
+        stated(&whole),
+        (None, None),
+        "a pass that ended with its proof"
+    );
+    let closed_us = phases(whole.samples.text())[2].end_us;
+    let proof = word("capture-proof Released");
+    let refused_us = (0..64)
+        .map(|step| closed_us + step * STEP_US)
+        .find(|&at_us| stated(&run(&plan(), at_us, false, u64::MAX)).0 == proof)
+        .expect("premise: a reading between the last unit's write and the proof");
+    let alone = run(&plan(), refused_us, false, u64::MAX);
+    assert_eq!(
+        stated(&alone),
+        (proof.clone(), proof.clone()),
+        "a refused proof with no tenure cut behind it"
+    );
+    assert!(!alone.intact && alone.spans.len() == 2 && alone.samples.whole());
+
+    let last_us = phases(alone.samples.text())[3].begin_us;
+    let limited = Plan {
+        limit_us: last_us,
+        ..plan()
+    };
+    let followed = [
+        ("limit", run(&limited, refused_us, false, u64::MAX)),
+        ("clock", run(&plan(), refused_us, false, last_us)),
+        ("stop-driver", run(&plan(), refused_us, true, u64::MAX)),
+    ];
+    for (tenure, ran) in &followed {
+        assert_eq!(
+            stated(ran),
+            (word(tenure), proof.clone()),
+            "a refused proof that the tenure's {tenure} follows"
+        );
+        assert!(!ran.intact && !ran.stands(), "{tenure}");
+    }
+
+    let inside = Plan {
+        limit_us: FIRST_US + 600_000,
+        ..plan()
+    };
+    let owner_cut = played(&inside, &Dir::new()).0;
+    assert!(owner_cut.units > 0, "premise: the pass had started");
+    assert_eq!(
+        stated(&owner_cut),
+        (word("limit"), None),
+        "a pass that its owner cut with no early end of its own"
+    );
 }
 
 /// A reading at the run's limit inside a span cuts the tenure with `limit` and stops it; a plan with no slot cuts it ahead of its zeroing.
