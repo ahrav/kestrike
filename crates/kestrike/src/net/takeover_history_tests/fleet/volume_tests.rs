@@ -1185,6 +1185,25 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let rule = "a replacement receipt's create made a second volume";
     let second = altered(&correlated, |r| r.volumes.made = 2);
     assert_eq!(second.rule(), Some(rule));
+    let doubled = altered(&correlated, |r| {
+        let first = r.volumes.provided[0].clone();
+        r.volumes.provided.push(first);
+    });
+    assert_eq!(doubled.rule(), Some(rule));
+    let retried = |r: &mut Report, made: usize| {
+        let at = r.volumes.lost[0] as usize - 1;
+        let receipt = r.evidence.receipts[at].as_mut().unwrap();
+        receipt.attempt = 2;
+        let volume = receipt.phase.volume().unwrap();
+        r.volumes.provided.push((receipt.token(), volume));
+        r.volumes.made = made;
+        r.evidence.replaced = vec![(1, made)];
+    };
+    let third = altered(&correlated, |r| retried(r, 3));
+    assert_eq!(third.rule(), Some(rule));
+    assert_eq!(altered(&correlated, |r| retried(r, 2)), Verdict::Pass);
+    let twice = altered(&correlated, |r| r.evidence.replaced = vec![(1, 2)]);
+    assert_eq!(twice, missing(hosts::FLIPS));
     let rule = "a create reached the provider before the operator released the correlated hold";
     let early = altered(&correlated, |r| r.volumes.calls_at_release = Some(1));
     assert_eq!(early.rule(), Some(rule));

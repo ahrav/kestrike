@@ -148,6 +148,9 @@
 //!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld. An abandon the loop owes
 //!   follows the entry it keeps in place of this tick's listing, under the same unheld receipt and behind the
 //!   same receipt read (ABANDON-OWED).
+//! - SPARE-HOST-LOST: `abandon` also follows a survey whose shard record names the created volume spare under an
+//!   attaching host the survey marks lost while the spare's surveyed record is in a pre-retirement state
+//!   (`spare_host_lost`).
 //! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. From its write spend the loop
 //!   keeps an entry under the shard for the receipt's request, attempt and created volume, and the entry takes the
 //!   retirement's witness once a retirement step returns it. An entry stands on a survey when it fits the survey's
@@ -334,7 +337,8 @@ pub enum Replaced {
     /// `Reconciler::flip_to` activated the replacement in this call. The step then calls `Reconciler::retire` for
     /// the displaced volume, and this loop repeats a failed retirement on later ticks.
     Flipped,
-    /// The receipt's lost created volume is retired and the receipt stands at its next attempt.
+    /// Abandoning an attempt retires the volume it created and advances the receipt to the next attempt
+    /// (ABANDON-ENTRY, SPARE-HOST-LOST).
     Abandoned,
     /// The replacement is retired in the records after its attachment listing showed another attachment.
     Rejected,
@@ -480,6 +484,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (verdict, None);
             }
             return self.reject((shard, target), volume, trigger, budget);
+        }
+        if spare_host_lost(tick.view, records, volume) {
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let listed = listed_layout(&receipt, tick.view);
         let refused = listed.and_then(Result::err).map(ReconcileError::Layout);
@@ -1498,6 +1505,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
     }
+}
+
+fn spare_host_lost(view: &ZoneView, held: &ShardRecords, volume: VolumeId) -> bool {
+    let Some((_, host)) = held.record.spare.filter(|&(spare, _)| spare == volume) else {
+        return false;
+    };
+    let short = created(held, volume).is_some_and(|record| record.state < VolumeState::Retired);
+    let lost = (view.hosts.iter())
+        .any(|found| found.entry.host == host && found.verdict == HostEvidence::Lost);
+    short && lost
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory

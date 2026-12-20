@@ -6334,6 +6334,72 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+#[test]
+fn a_lone_loss_whose_spare_s_host_is_lost_in_the_fence_wait_flips_its_next_attempt_on_a_live_host()
+{
+    use crate::failover::loss::Phase;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    let script = lost_alone_then_h1_crashes(|fleet| fleet.fencing(), None);
+    let crash = script.len() - 1;
+    let report = scripted(&Config::lost_alone(1), script);
+    let fired = report.hosts.fired[crash].expect("H1's crash fired");
+    let shard = hosts::FAULTED as u32 + 1;
+    let history = &report.evidence.histories[hosts::FAULTED].1;
+    let on_h1 = |record: &&ShardRecord| record.spare.is_some_and(|(_, host)| host.get() == H1);
+    let abandoned = history.iter().find(on_h1).and_then(|record| record.spare);
+    let (abandoned, _) = abandoned.expect("the spare named on H1");
+    let last = *history.last().unwrap();
+    assert_eq!(last.generation.get(), 4);
+    assert_ne!(last.active, abandoned);
+    assert_ne!(
+        last.owner.get(),
+        H1,
+        "the flip names a spare on a live host"
+    );
+    let receipt = report.evidence.receipts[hosts::FAULTED]
+        .as_ref()
+        .expect("the receipt");
+    assert_eq!(
+        (receipt.attempt, receipt.phase),
+        (2, Phase::Created(last.active))
+    );
+    let volumes = &report.volumes;
+    assert_eq!((volumes.flipped, &volumes.cold), (1, &vec![shard]));
+    let served = recoveries_on_the_replacement(&report);
+    let [(tenure, host, Some(_))] = served[..] else {
+        panic!("one recovery serves the replacement: {served:?}");
+    };
+    assert_eq!((tenure.g, host), (4, last.owner.get()));
+    use crate::failover::zone_loop::plan::Step;
+    let rows = (report.recon.outcomes.iter())
+        .filter(|row| row.round >= fired && row.step.shard().get() == shard)
+        .filter(|row| matches!(row.step, Step::Replace { .. }));
+    let mut replaced: Vec<StepVerdict> = Vec::new();
+    for row in rows {
+        if replaced.last() != Some(&row.verdict) || row.verdict == StepVerdict::Advance {
+            replaced.push(row.verdict);
+        }
+    }
+    let waits = StepVerdict::Wait(Reason::Attacher);
+    let settling = StepVerdict::Wait(Reason::Settling);
+    let advance = StepVerdict::Advance;
+    assert_eq!(
+        replaced,
+        [
+            waits, advance, advance, advance, advance, advance, settling, advance
+        ],
+        "the spare's host reads unknown, then lost: the abandon, the create, the attach record and request, the \
+         naming, the next attempt's fence and its flip"
+    );
+    assert_eq!(
+        report.verdicts.settles,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
 /// A crash that drops the rising tenure of a fresh activation leaves the replacement's cold start to the return's
 /// restart. s3's volume is lost alone, and H0 crashes in the round its fresh activation acquired `(g 4, a 2)`,
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:

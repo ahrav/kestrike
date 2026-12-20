@@ -2838,7 +2838,15 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if stall_only && let Some((shard, _)) = unrowed {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
-    if volumes.made > volumes.lost.len() {
+    let attempts: usize = (volumes.lost.iter())
+        .filter_map(|&shard| {
+            let at = (shard as usize).checked_sub(1)?;
+            report.evidence.receipts.get(at)?.as_ref()
+        })
+        .map(|receipt| receipt.attempt as usize)
+        .sum();
+    let tokens: BTreeSet<&String> = volumes.provided.iter().map(|(token, _)| token).collect();
+    if volumes.made > volumes.lost.len().max(attempts) || tokens.len() < volumes.provided.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
         return Err(Verdict::Fail(SECOND_VOLUME, at));
     }
@@ -2919,9 +2927,13 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     .is_some_and(|(of, served)| of > 0 && of == served)
         })
     };
+    let flipped_once = match report.evidence.replaced[..] {
+        [(1, made)] => made == 1 || (made > 1 && made <= attempts),
+        _ => false,
+    };
     let replaced = vec![
         (volumes.lost.len() == 1, VOLUME_LOST),
-        (report.evidence.replaced == [(1, 1)], FLIPS),
+        (flipped_once, FLIPS),
         (volumes.cold.len() == 1, COLD_START),
     ];
     if let Some(failed) = zone_outcome(report) {
