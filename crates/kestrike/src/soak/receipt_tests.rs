@@ -87,11 +87,11 @@ fn a_refused_staged_receipt_has_no_name_while_it_is_staged_and_leaves_no_entry()
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let (seen, count) = counting(&outside);
-    BEHIND_STAGED_REFUSAL.set(Some(Box::new(count)));
+    BEHIND_OPEN.set(Some(Box::new(count)));
 
     let (refused, stages) = staging(|| open(&outside.join("authority"), &state).unwrap_err());
 
-    let hook = BEHIND_STAGED_REFUSAL.take();
+    let hook = BEHIND_OPEN.take();
     let kept = fs::read(state.join("authority")).unwrap();
     let left = lookup(&outside.join("authority"));
     let rest = fs::read_dir(&outside).unwrap().count();
@@ -101,7 +101,7 @@ fn a_refused_staged_receipt_has_no_name_while_it_is_staged_and_leaves_no_entry()
     assert_eq!(
         (stages, hook.is_none(), seen.get()),
         (1, true, Some(0)),
-        "(the files the open staged, the hook ran behind the staged refusal, the directory's entries while the \
+        "(the files the open staged, the hook ran while the open validated, the directory's entries while the \
          staged file was open): {refused}"
     );
     assert!(
@@ -125,14 +125,14 @@ fn a_refused_staged_receipt_has_no_name_while_it_is_staged_and_leaves_no_entry()
 }
 
 #[test]
-fn a_file_another_writer_renames_onto_the_receipt_s_name_behind_the_refusal_keeps_the_name_and_its_bytes()
+fn a_file_another_writer_renames_onto_the_receipt_s_name_ahead_of_a_check_s_refusal_keeps_the_name_and_its_bytes()
  {
-    let state = state("receipt-replaced-behind");
+    let state = state("receipt-replaced-ahead");
     looped_store_entry(&state);
     let (receipt, written) = (state.join("fresh"), state.join("written"));
     let replaced = receipt.clone();
     let (seen, count) = counting(&state);
-    BEHIND_STAGED_REFUSAL.set(Some(Box::new(move || {
+    BEHIND_OPEN.set(Some(Box::new(move || {
         count();
         fs::write(&written, b"another writer's file").unwrap();
         fs::rename(&written, &replaced).unwrap();
@@ -140,14 +140,14 @@ fn a_file_another_writer_renames_onto_the_receipt_s_name_behind_the_refusal_keep
 
     let (refused, stages) = staging(|| open(&receipt, &state).unwrap_err());
 
-    let hook = BEHIND_STAGED_REFUSAL.take();
+    let hook = BEHIND_OPEN.take();
     let kept = read(&receipt);
     let entries = records(&state);
     remove(&state);
     assert_eq!(
         (stages, hook.is_none(), seen.get()),
         (1, true, Some(1)),
-        "(the files the open staged, the hook ran behind the staged refusal, the state directory's entries \
+        "(the files the open staged, the hook ran while the open validated, the state directory's entries \
          while the staged file was open, the store alone): {refused}"
     );
     assert!(

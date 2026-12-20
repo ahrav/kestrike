@@ -105,76 +105,59 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         }
         Err(_) => return Err(cannot()),
     };
-    let checked = file
+    let own = file
         .metadata()
-        .map_err(|error| format!("receipt: {error}"))
-        .and_then(|own| {
-            if own.file_type().is_block_device() {
-                return Err(block.to_owned());
-            }
-            #[cfg(test)]
-            if let Some(pause) = BEHIND_OPEN.take() {
-                pause();
-            }
-            let scanned = alias(state, &own)?;
-            #[cfg(test)]
-            if let Some(pause) = BEHIND_ALIAS.take() {
-                pause();
-            }
-            still_named(state)?;
-            if !staged {
-                still_target(path, &own)?;
-            }
-            still_store(state, scanned.as_ref())?;
-            #[cfg(test)]
-            if let Some(pause) = BEHIND_STILL_STORE.take() {
-                pause();
-            }
-            still_held(store, scanned.as_ref())?;
-            if let Some(record) = entry.record(state, store, scanned.as_ref())? {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
-            }
-            if staged {
-                entry.still_parent()?;
-                if let Err(error) = entry.publish(&file) {
-                    let failed = || match error.kind() {
-                        io::ErrorKind::AlreadyExists => cannot(),
-                        _ => format!("receipt: publishing {}: {error}", path.display()),
-                    };
-                    // A link can install its entry and still return an error. `file` stays open through this
-                    // read, so its device and inode identify the staged file alone.
-                    match entry.directory.links(entry.name, &file) {
-                        Ok(true) => {}
-                        Ok(false) => return Err(failed()),
-                        Err(look) if look.kind() == io::ErrorKind::NotFound => {
-                            return Err(failed());
-                        }
-                        Err(look) => {
-                            return Err(format!(
-                                "receipt: publishing {}: {error}, and the receipt may stand: {look}",
-                                path.display()
-                            ));
-                        }
-                    }
+        .map_err(|error| format!("receipt: {error}"))?;
+    if own.file_type().is_block_device() {
+        return Err(block.to_owned());
+    }
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_OPEN.take() {
+        pause();
+    }
+    let scanned = alias(state, &own)?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_ALIAS.take() {
+        pause();
+    }
+    still_named(state)?;
+    if !staged {
+        still_target(path, &own)?;
+    }
+    still_store(state, scanned.as_ref())?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_STILL_STORE.take() {
+        pause();
+    }
+    still_held(store, scanned.as_ref())?;
+    if let Some(record) = entry.record(state, store, scanned.as_ref())? {
+        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+    }
+    if staged {
+        entry.still_parent()?;
+        if let Err(error) = entry.publish(&file) {
+            let failed = || match error.kind() {
+                io::ErrorKind::AlreadyExists => cannot(),
+                _ => format!("receipt: publishing {}: {error}", path.display()),
+            };
+            // A link can install its entry and still return an error. `file` stays open through this read, so
+            // its device and inode identify the staged file alone.
+            match entry.directory.links(entry.name, &file) {
+                Ok(true) => {}
+                Ok(false) => return Err(failed()),
+                Err(look) if look.kind() == io::ErrorKind::NotFound => return Err(failed()),
+                Err(look) => {
+                    return Err(format!(
+                        "receipt: publishing {}: {error}, and the receipt may stand: {look}",
+                        path.display()
+                    ));
                 }
-            } else if own.is_file()
-                && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
-            {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
-            Ok(own)
-        });
-    let own = match checked {
-        Ok(own) => own,
-        Err(error) => {
-            #[cfg(test)]
-            if staged && let Some(pause) = BEHIND_STAGED_REFUSAL.take() {
-                pause();
-            }
-            return Err(error);
         }
-    };
-    if !staged && own.is_file() {
+    } else if own.is_file() {
+        if let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
+            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        }
         file.set_len(0)
             .map_err(|error| format!("receipt: {error}"))?;
     }
@@ -718,7 +701,6 @@ fn listed_record(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static BEHIND_STAGED_REFUSAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
     static BEHIND_UNNAMED: std::cell::Cell<Option<Box<dyn FnOnce(&File)>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
