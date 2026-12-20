@@ -700,18 +700,26 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
 
 /// A stored page that reads saturated and holds entries refuses as malformed at a successor's fence: nothing of it
 /// is adopted and nothing is written (row one). The same flag with no entry fences as a saturated page (row two),
-/// and the same interval with the flag clear fences as an interval (row three). The two passing rows run first.
+/// and the same interval with the flag clear fences as an interval (row three). Under the fence of a tenure later
+/// than the successor, the refused page answers as a newer fence, ahead of the form check (row four). Row one runs
+/// last.
 #[test]
 fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
     let held = entry(0, 5, 9);
-    let interval = super::encode_entries(&[held]);
+    let (lower, above) = (earlier().get(), next().get());
     let malformed = Err(Withdraw::Malformed { page: 0 });
+    let newer = Err(Withdraw::NewerFence {
+        page: 0,
+        fence: above,
+    });
     let done = Ok(Progress::Done);
     let every: &[u64] = &[0, 4, 5, 9, 10, u64::MAX];
-    for (row, saturated, entries, fenced, covered) in [
-        ("row two", true, Vec::new(), done, every),
-        ("row three", false, interval.clone(), done, &[5, 9][..]),
-        ("row one", true, interval, malformed, &[][..]),
+    let none: &[Entry] = &[];
+    for (row, fence, saturated, entries, fenced, covered) in [
+        ("row two", lower, true, none, done, every),
+        ("row three", lower, false, &[held][..], done, &[5, 9][..]),
+        ("row four", above, true, &[held][..], newer, &[][..]),
+        ("row one", lower, true, &[held][..], malformed, &[][..]),
     ] {
         let store = seeded();
         let mut client = process(&store, &MemLog::default());
@@ -719,9 +727,9 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
         assert_eq!(writer.fence(&mut client, 0), Ok(Progress::Done));
         let basis = writer.known(0).unwrap().clone();
         let planted = CoveragePage {
+            fence,
             saturated,
-            entries,
-            ..basis.value().clone()
+            entries: super::encode_entries(entries),
         };
         client.replace(&basis, planted.clone()).unwrap();
         let before = commits(&store, 0);

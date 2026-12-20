@@ -1361,7 +1361,7 @@ pub enum Withdraw {
     /// saturated write, and any other error, lands here.
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
-    /// than `C_page`, more intervals of one key than the tenure's interval bound, or the saturation flag beside
+    /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
     /// entries.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
