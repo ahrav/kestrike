@@ -6025,10 +6025,18 @@ fn a_reuse_takes_no_read_under_another_session_and_counts_no_hit_the_owner_judge
     let first = first.expect("a key whose last ledger row is a fill");
     let (exit, appended, tally) = strayed;
     assert_eq!(
-        (exit, appended, tally.read, tally.exact, tally.other.len()),
-        (1, 0, 1, 0, 0),
+        (
+            exit,
+            appended,
+            tally.read,
+            tally.keys.as_slice(),
+            tally.exact,
+            tally.other.len()
+        ),
+        (1, 0, 1, [first].as_slice(), 0, 0),
         "a read answered under another session than the open record's is no hit: the reuse ends there \
-         with exit 1, refills nothing and counts no exact hit"
+         with exit 1, refills nothing and counts no exact hit, and its record lists the key of that read, \
+         which it noted ahead of the read's answer"
     );
     let (exit, appended, tally) = judged;
     assert_eq!(
@@ -6036,10 +6044,11 @@ fn a_reuse_takes_no_read_under_another_session_and_counts_no_hit_the_owner_judge
             exit,
             appended,
             tally.read,
+            tally.keys.as_slice(),
             tally.exact,
             tally.other.as_slice()
         ),
-        (0, 0, 1, 0, [first].as_slice()),
+        (0, 0, 1, [first].as_slice(), 0, [first].as_slice()),
         "a hit that the owner judged in error is no hit with exact bytes, whatever its bytes read: the \
          reuse names its key among the hits with other bytes and refills nothing"
     );
@@ -10977,7 +10986,8 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
 /// by, under the lifecycle lock: the mappings file's serial against that read. Each row runs that comparison
 /// itself over a mappings file in the state directory, with a live unit and a release that notes the serial it
 /// is handed. An identity record of another device than the mappings file records, one that stands and does
-/// not read, and a mappings file that the stop of its kind refuses each exit 2 ahead of any signal; the second
+/// not read, and a mappings file that the stop of its kind refuses each exit 2 ahead of any signal and of the
+/// call that returns the release; the second
 /// row publishes an identity of another device behind that read, where a second read of the record would find
 /// it and signal the unit. The fourth row publishes that identity behind a read of the record that the mappings
 /// file names: the kill releases the serial it read and compared, and no other. Behind the record that the
@@ -11003,7 +11013,9 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
             *asked.borrow_mut() = Some(serial.to_owned());
             released_in(dir, Ok(()))
         };
+        let owned = Cell::new(false);
         let own = || {
+            owned.set(true);
             if arriving {
                 let other = super::super::cell::record::identity(base, OTHER_SERIAL, "nvme1n1");
                 state::publish(dir, identity, other.as_bytes()).unwrap();
@@ -11013,7 +11025,7 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
         let custody = (Some(FIRST_BOOT), false);
         let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
         let killed = tagged(&String::from_utf8(out).unwrap(), "KILL").is_some();
-        (exit, killed, asked.into_inner())
+        (exit, killed, asked.into_inner(), owned.get())
     };
     let foreign = |cycle: &Cycle| {
         let other = super::super::cell::record::identity(cycle.base(), OTHER_SERIAL, "nvme1n1");
@@ -11045,16 +11057,17 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
             run(&absent, false),
         ],
         [
-            (2, false, None),
-            (2, false, None),
-            (2, false, None),
-            (0, true, serial.clone()),
-            (0, true, serial),
-            (1, true, None),
+            (2, false, None, false),
+            (2, false, None, false),
+            (2, false, None, false),
+            (0, true, serial.clone(), true),
+            (0, true, serial, true),
+            (1, true, None, true),
         ],
         "an identity of another device than the mappings file records, an identity that does not read \
          while one of another device arrives behind that read, and a mappings file of another original \
-         driver, which the stop of its kind refuses: exit 2 with no signal and no release. The identity \
+         driver, which the stop of its kind refuses: exit 2 with no signal and no release, ahead of the \
+         call that returns the release, which did not run. The identity \
          that the mappings file names, with one of another device arriving behind the read and with \
          none: the kill, and the release of the serial that was read and compared. No identity record: \
          the signal and a cut with no release, as before"
@@ -11100,8 +11113,9 @@ fn the_kill_command_admits_the_state_path_again_under_the_lifecycle_lock_and_rea
 /// The stop mark exception holds for the release's own refusal under this boot's stop mark alone: the release's
 /// word and the cell's refusal of a mark of this boot, by itself or with the diagnostic of the bound node behind
 /// it, and with no other text behind it. A refusal for another cause is a cut, also where it holds the mark's
-/// text elsewhere, and a release that answered that the device is released beside this boot's mark waives no
-/// mark: the mark is the cut. The last row is the
+/// text elsewhere or lacks the release's word, and a release that answered that the device is released beside
+/// this boot's mark waives no mark: the mark is the cut. Where an IOMMU is allowed the exception does not
+/// hold, and the same refusal is a cut with no `CUSTODY` line. The last row is the
 /// order of the two reads: one read error ends the release's read of the mark and `kill`'s own, and the mark
 /// holds this boot's id at the read behind them. The two error texts match, and the kill is a cut all the same.
 #[test]
@@ -11120,17 +11134,24 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
     );
     let unit = super::super::cell::units::unit_name(base, 1);
     let (held, launched) = opened(dir);
-    let run = |answer: Result<(), String>| {
+    let run_under = |answer: Result<(), String>, no_iommu: bool| {
         let units = Signalled(vec![unit.clone()], true, launched.clone());
         let mut out = Vec::new();
         let release = |_: &str, _: u64, _: &mut Vec<u8>| released_in(dir, answer);
-        let custody = (Some(FIRST_BOOT), true);
+        let custody = (Some(FIRST_BOOT), no_iommu);
         let own = || Ok(release);
         let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
         let told = tagged(&String::from_utf8(out).unwrap(), "CUSTODY");
         (exit, told.map(|told| told["released"].clone()))
     };
+    let run = |answer: Result<(), String>| run_under(answer, true);
     let own = format!("release: {UNPROVEN_STOP}");
+    assert_eq!(
+        run_under(Err(own.clone()), false),
+        (1, None),
+        "where an IOMMU is allowed the exception does not hold: the release's refusal under this boot's \
+         mark and the mark are cuts, and no `CUSTODY` line stands"
+    );
     // The refusal with the diagnostic of the bound node behind it, as the cell's settlement joins the two for a
     // refused release whose block node does not return inside the limit.
     let mut passed = || Some(u64::MAX);
@@ -11189,6 +11210,16 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
             format!("{own}; "),
             1,
             "the mark's text with the separator and no diagnostic behind it",
+        ),
+        (
+            UNPROVEN_STOP.to_owned(),
+            1,
+            "the mark's text with no word of the release ahead of it",
+        ),
+        (
+            format!("{UNPROVEN_STOP}{NODE_LATE}"),
+            1,
+            "the mark's text and the diagnostic of the bound node with no word of the release ahead of them",
         ),
     ];
     for (refusal, exit, row) in rows {
