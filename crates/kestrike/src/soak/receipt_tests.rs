@@ -333,43 +333,147 @@ fn a_created_receipt_stands_at_its_name_as_the_file_the_open_returns_and_leaves_
     assert_eq!(entries, 2, "the receipt and the control file stand alone");
 }
 
+/// The hook changes the child's umask from `0o027` to `0` after the read, so the receipt's mode tests whether
+/// `open` used the saved mask.
 #[test]
-fn a_new_receipt_has_the_mode_of_a_create_under_the_umask_where_the_unnamed_file_was_made_wider() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_umask_where_the_unnamed_file_was_made_wider";
+fn a_new_receipt_has_the_mode_of_a_create_under_the_umask_read_ahead_of_its_create() {
+    use std::os::unix::fs::MetadataExt;
+    let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_umask_read_ahead_of_its_create";
     in_child(id, || {
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
         let _earlier = unsafe { libc::umask(0o027) };
         let state = state("receipt-umask");
-        let (receipt, control) = (state.join("fresh"), state.join("control"));
-        let created = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o666)
-            .open(&control);
-        drop(created.unwrap());
-        BEHIND_UNNAMED.set(Some(Box::new(|file| {
-            file.set_permissions(fs::Permissions::from_mode(0o666))
-                .unwrap();
+        let [receipt, control, unmasked] =
+            ["fresh", "control", "unmasked"].map(|name| state.join(name));
+        let create = |path: &Path| {
+            let created = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o666)
+                .open(path);
+            drop(created.unwrap());
+        };
+        create(&control);
+        let cleared = std::rc::Rc::new(std::cell::Cell::new(None));
+        let into = cleared.clone();
+        BEHIND_UMASK.set(Some(Box::new(move || {
+            // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
+            into.set(Some(unsafe { libc::umask(0) }));
         })));
         let opened = open(&receipt, &state).map(drop);
-        let widened = BEHIND_UNNAMED.take().is_none();
-        let modes = [&receipt, &control].map(|path| {
+        drop(BEHIND_UMASK.take());
+        create(&unmasked);
+        let modes = [&receipt, &control, &unmasked].map(|path| {
             fs::symlink_metadata(path)
-                .map(|named| named.mode() & 0o7777)
+                .map(|named| format!("{:04o}", named.mode() & 0o7777))
                 .map_err(|error| error.kind())
         });
         remove(&state);
-        assert!(
-            widened,
-            "premise: the unnamed file had mode 0666 behind its open"
+        let octal = |mode: &str| Ok(mode.to_owned());
+        assert_eq!(
+            (cleared.get(), &modes[2]),
+            (Some(0o027), &octal("0666")),
+            "premise: (the umask the hook replaced with 0 behind the umask's read, the mode of a file created \
+             with 0666 behind the hook)"
         );
         assert_eq!(opened, Ok(()));
         assert_eq!(
-            modes,
-            [Ok(0o640), Ok(0o640)],
+            modes[..2],
+            [octal("0640"), octal("0640")],
             "the mode of (the published receipt, a file created with `O_CREAT | O_EXCL` and 0666) under a umask \
              of 027"
+        );
+    });
+}
+
+const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+
+/// `system.posix_acl_default` stores version 2 followed by owner, owning-group and other entries. Each entry
+/// contains a tag, permission bits and the undefined ID. `OWNER_ALONE` is `user::rw-,group::---,other::---`.
+const OWNER_ALONE: [u8; 28] = [
+    2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255,
+    255, 255, 255,
+];
+/// `GROUP_WRITES` is `user::rw-,group::rw-,other::r--` in the layout of [`OWNER_ALONE`].
+const GROUP_WRITES: [u8; 28] = [
+    2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 6, 0, 255, 255, 255, 255, 32, 0, 4, 0, 255,
+    255, 255, 255,
+];
+
+fn default_acl(directory: &Path, acl: &[u8]) -> io::Result<()> {
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` and the attribute's name are NUL-terminated strings and `acl` is readable for its length;
+    // each outlives the call.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            DEFAULT_ACL.as_ptr(),
+            acl.as_ptr().cast(),
+            acl.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// With a directory default ACL, the file system derives a new file's permissions from the requested mode and
+/// the ACL. Receipt creation requests `0o666 & !umask`, so the receipt's mode equals the control's `& !umask`.
+#[test]
+fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds() {
+    use crate::bind::fixture::{not_run, run_body};
+    use std::os::unix::fs::MetadataExt;
+    let id = "soak::receipt::tests::a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds";
+    run_body(id, Duration::from_secs(10), || {
+        let rows = [
+            ("user::rw-,group::---,other::---", OWNER_ALONE, 0o022),
+            ("user::rw-,group::rw-,other::r--", GROUP_WRITES, 0o027),
+        ];
+        let octal = |mode: u32| format!("{mode:04o}");
+        let mut seen = Vec::new();
+        for (acl, stored, mask) in rows {
+            // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
+            let _earlier = unsafe { libc::umask(mask) };
+            let state = state("receipt-default-acl");
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let (receipt, control) = (outside.join("fresh"), outside.join("control"));
+            let set = default_acl(&outside, &stored).map_err(|error| error.raw_os_error());
+            let opened = set.is_ok().then(|| {
+                let created = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o666)
+                    .open(&control);
+                drop(created.unwrap());
+                let opened = open(&receipt, &state).map(drop);
+                let modes = [&control, &receipt].map(|path| {
+                    fs::symlink_metadata(path)
+                        .map(|named| octal(named.mode() & 0o7777))
+                        .map_err(|error| error.kind())
+                });
+                (opened, modes)
+            });
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            seen.push((acl, octal(mask), set, opened));
+        }
+        if (seen.iter()).any(|(_, _, set, _)| *set == Err(Some(libc::EOPNOTSUPP))) {
+            not_run("the scratch file system refuses a default ACL");
+            return;
+        }
+        let took =
+            |control: u32, receipt: u32| Some((Ok(()), [Ok(octal(control)), Ok(octal(receipt))]));
+        assert_eq!(
+            seen,
+            [
+                (rows[0].0, octal(0o022), Ok(()), took(0o600, 0o600)),
+                (rows[1].0, octal(0o027), Ok(()), took(0o664, 0o640)),
+            ],
+            "(the directory's default ACL, the umask, the ACL was set, (the receipt's open, the mode of [a file \
+             created there with `O_CREAT | O_EXCL` and 0666, the published receipt]))"
         );
     });
 }

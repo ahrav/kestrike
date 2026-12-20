@@ -19,11 +19,11 @@
 //! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata, Permissions};
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
@@ -94,6 +94,10 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             still_named(state)?;
             entry.still_parent()?;
             let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
+            #[cfg(test)]
+            if let Some(change) = BEHIND_UMASK.take() {
+                change();
+            }
             let file = entry.stage(mask).map_err(|error| unstaged(path, &error))?;
             (file, true)
         }
@@ -220,17 +224,11 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
+    /// `mask` records the calling thread's umask before staging.
     fn stage(&self, mask: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        let file = self.directory.unnamed(0o666)?;
-        #[cfg(test)]
-        if let Some(change) = BEHIND_UNNAMED.take() {
-            change(&file);
-        }
-        // `stage` applies the calling thread's umask so the staged receipt has mode `0o666 & !mask`.
-        file.set_permissions(Permissions::from_mode(0o666 & !mask))?;
-        Ok(file)
+        self.directory.unnamed(0o666 & !mask)
     }
 
     fn publish(&self, file: &File) -> io::Result<()> {
@@ -717,7 +715,7 @@ fn listed_record(name: &[u8]) -> bool {
 thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
-    static BEHIND_UNNAMED: std::cell::Cell<Option<Unnamed>> = const { std::cell::Cell::new(None) };
+    static BEHIND_UMASK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -730,9 +728,6 @@ thread_local! {
 
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
-
-#[cfg(test)]
-type Unnamed = Box<dyn FnOnce(&File)>;
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
