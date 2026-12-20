@@ -795,8 +795,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             let dir = HeldDir::open(&named).map_err(refused_open)?;
             #[cfg(test)]
             behind(Admission::Opened);
-            let listed = format!("/proc/thread-self/fd/{}", dir.0.as_raw_fd());
-            let mut entries = std::fs::read_dir(listed).map_err(failed)?;
+            let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
             if entries.next().transpose().map_err(failed)?.is_some() {
                 return Err(format!(
                     "soak store: {} holds an entry at the open behind its create",
