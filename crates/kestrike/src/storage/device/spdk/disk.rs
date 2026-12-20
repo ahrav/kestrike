@@ -2107,7 +2107,9 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// namespace follows here as it follows in the install and behind a statistics poll, so a driver that can
     /// submit a command of its pair polls its admin queue through the statistics path alone. Then the
     /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
-    /// controller detached, and every later Host Identifier command of the driver refuses.
+    /// controller detached, and every later Host Identifier command of the driver refuses. A command that
+    /// completes with an abort or a queue-deletion status, and a submit that SPDK refuses as gone, turn the
+    /// driver gone with that event, as the statistics path does, so no later command reaches the native layer.
     #[cfg(any(test, kestrike_lab))]
     pub(super) fn host_id_command(
         &mut self,
@@ -2150,6 +2152,20 @@ impl<N: Native> SpdkDisk<'_, N> {
                 // SAFETY: SPDK refused the submit or ran the callback, so it holds no pointer to the request, which
                 // this function allocated with `Box`.
                 let request = unsafe { Box::from_raw(request.as_ptr()) };
+                // The controller's loss is latched as the statistics path latches it: a completion with an abort or
+                // a queue-deletion status, and a submit SPDK refused as gone.
+                match outcome {
+                    Err(HostIdFailure::Status(status)) => {
+                        if let Some(event) = ControllerEvent::of_status(DeviceStatus::Nvme(status))
+                        {
+                            self.failed(event, None);
+                        }
+                    }
+                    Err(HostIdFailure::Submit(rc)) if refusal_for(rc).1 => {
+                        self.failed(ControllerEvent::Reset, Some(-rc));
+                    }
+                    _ => {}
+                }
                 outcome.map(|()| request.payload)
             }
         }

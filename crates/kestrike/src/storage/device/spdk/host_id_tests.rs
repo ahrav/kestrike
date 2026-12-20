@@ -252,3 +252,54 @@ fn a_driver_with_a_statistics_command_outstanding_refuses_a_host_identifier_comm
     assert!(SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()));
     detached(disk);
 }
+
+/// A Host Identifier command latches the controller's loss as the statistics path does. Behind a command that
+/// completed with an abort status or a queue-deletion status, and behind a submit SPDK refused as gone, the
+/// driver is gone with the event of that end, and a further command is refused ahead of the native layer: the
+/// call log holds the first command's calls and no more. A driver left running there would send its next
+/// command to a controller that ended the last one.
+#[test]
+fn a_host_identifier_command_that_ends_with_the_controller_s_loss_turns_the_driver_gone() {
+    use crate::storage::ControllerEvent;
+    let generic = |code: u16| code << 1;
+    type Fault = fn(&mut super::disk_tests::Script);
+    let rows: [(&str, Fault, HostIdFailure, ControllerEvent); 3] = [
+        (
+            "abort",
+            |script| script.feature_status = 0x07 << 1,
+            HostIdFailure::Status(generic(0x07)),
+            ControllerEvent::Abort,
+        ),
+        (
+            "queue-deletion",
+            |script| script.feature_status = 0x08 << 1,
+            HostIdFailure::Status(generic(0x08)),
+            ControllerEvent::QueueDelete,
+        ),
+        (
+            "gone-submit",
+            |script| script.feature_rc = -libc::ENXIO,
+            HostIdFailure::Submit(-libc::ENXIO),
+            ControllerEvent::Reset,
+        ),
+    ];
+    for (name, fault, ended, event) in rows {
+        let mut disk = driver(name);
+        SCRIPT.with_borrow_mut(fault);
+        assert_eq!(disk.host_id_command(None, TIMEOUT), Err(ended), "{name}");
+        assert!(disk.lost(), "{name}: the driver is gone");
+        assert_eq!(disk.controller_event(), Some(event), "{name}");
+        let sent = calls();
+        assert_eq!(
+            disk.host_id_command(Some(SET), TIMEOUT),
+            Err(HostIdFailure::Submit(-libc::ENXIO)),
+            "{name}: a further command"
+        );
+        assert_eq!(calls(), sent, "{name}: no native call follows");
+        assert!(
+            SCRIPT.with_borrow(|script| script.set_host_ids.is_empty()),
+            "{name}"
+        );
+        detached(disk);
+    }
+}
