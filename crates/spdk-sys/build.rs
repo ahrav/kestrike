@@ -227,20 +227,24 @@ fn main() {
         .unwrap_or_else(|reason| fail(&reason));
     // The record under the prefix describes the linked archives only where they are the prefix's
     // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
-    // each archive of the link plan to a file under it. The record's directory stands two levels
-    // under the prefix.
+    // each archive of the link plan to a file under it. A library the plan names bare is left to the
+    // linker where the library directory, which is a search path of the link, holds no archive of its
+    // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
+    // archive is. The record's directory stands two levels under the prefix.
     let own = directory.is_some_and(|directory| {
         let prefix = Path::new(directory).ancestors().nth(2);
         let prefix = prefix.and_then(|prefix| fs::canonicalize(prefix).ok());
         let (Some(prefix), Ok(resolved)) = (prefix, fs::canonicalize(&libdir)) else {
             return false;
         };
-        let mut archives = plan.archives.iter().chain(&plan.bundled);
+        let named = |name: &String| libdir.join(format!("lib{name}.a"));
+        let inside = |name: &String| {
+            fs::canonicalize(named(name)).is_ok_and(|file| file.starts_with(&resolved))
+        };
+        let searched = |name: &&String| fs::symlink_metadata(named(name)).is_ok();
         resolved == prefix.join("lib")
-            && archives.all(|archive| {
-                let file = fs::canonicalize(libdir.join(format!("lib{archive}.a")));
-                file.is_ok_and(|file| file.starts_with(&resolved))
-            })
+            && plan.archives.iter().chain(&plan.bundled).all(inside)
+            && plan.system.iter().filter(searched).all(inside)
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
     // own `Archive: ` lines.

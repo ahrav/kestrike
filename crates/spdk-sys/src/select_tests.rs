@@ -863,7 +863,9 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// lines the variable states, the record under the prefix stating the prefix's own; under that
 /// link they hold no value with the variable unset either, since the linked archives are not
 /// the prefix's own; nor do they where one linked archive of the copy's own `lib` is a link to
-/// a file outside the prefix, under a record whose lines the variable states. With the
+/// a file outside the prefix, under a record whose lines the variable states, nor where a
+/// library that the link takes by a bare name has an entry of its archive's name in that `lib`
+/// which leads nowhere, with the variable unset. With the
 /// archives moved under another name than `lib` and the metadata's library directory renamed
 /// with them, the record under the unchanged prefix, which states the measured lines, gives no
 /// value: it is no record of the linked archives. A build script that handed the commit's digest
@@ -891,6 +893,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
             lines.lines().any(|held| held == line),
             "{digest:?}: {lines}"
         );
+        lines
     };
     // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
     // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
@@ -965,9 +968,18 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     let outside = warm.tree.0.join("libspdk_nvme.a");
     std::fs::rename(&archive, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &archive).unwrap();
-    handed(measured, "");
+    let printed = handed(measured, "");
     std::fs::remove_file(&archive).unwrap();
     std::fs::rename(&outside, &archive).unwrap();
+    // A library the link takes by a bare name has an entry of its archive's name in the prefix's own
+    // `lib`, a link that leads nowhere, and the lane states no measure: the library directory is a
+    // search path of the link, and that entry is not the prefix's own.
+    let mut bare = printed.lines();
+    let bare = bare.find_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="));
+    let bare = warm.lib.join(std::format!("lib{}.a", bare.unwrap()));
+    std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
+    handed(None, "");
+    std::fs::remove_file(&bare).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
     // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
     // is no record of the linked archives.
