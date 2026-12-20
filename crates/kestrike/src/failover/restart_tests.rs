@@ -162,6 +162,13 @@ pub(crate) fn shard_now_of(store: &Shared, shard: Shard) -> ShardRecord {
         .value()
 }
 
+/// The commits `store` holds over all its keys: a count that is equal before and after a run shows the run wrote
+/// no record and no coverage page.
+pub(crate) fn commits(store: &Shared) -> usize {
+    let held = store.0.borrow();
+    held.keys().map(|key| held.commit_count(key)).sum()
+}
+
 pub(crate) fn holder(pair: Pair, cntlid: u16) -> Registrant {
     Registrant {
         cntlid,
@@ -3219,8 +3226,9 @@ fn report_two_is_judged_under_the_bumped_tenure() {
 /// A restart fences every coverage page under its new session before its capability returns, and carries the warm
 /// source its record names: a record naming a checkpoint yields the source under the volume record's layout, a record
 /// naming none yields no source and the tenure starts cold. A record whose page cap holds no page refuses `Coverage`
-/// with no flip, and the record keeps its bumped tenure. A record naming certified suffixes and no checkpoint refuses
-/// `SuffixOnly` at step 1 with no flip, no bump and no device command.
+/// at step 1 with no flip, no bump, no device command and no page write, and its recovery hint names the step-1
+/// tenure. A record naming certified suffixes and no checkpoint refuses `SuffixOnly` at step 1 with no flip, no bump
+/// and no device command.
 #[test]
 fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     use crate::failover::records::NamedCheckpoint;
@@ -3262,6 +3270,7 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         ..shard_record(2)
     };
     let store = store(narrow, volume_record());
+    let unwritten = commits(&store);
     let mut card = Card::new();
     let refused = restart()
         .run(&mut client(&store), &sample(), &mut card)
@@ -3278,11 +3287,11 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     );
     assert_eq!(
         refused.recovery,
-        Some(Target::of(&shard_record(3))),
-        "a fencing refusal holds with the bumped target"
+        Some(Target::of(&narrow)),
+        "the refusal holds at the step-1 tenure: no bump took an E"
     );
-    assert_eq!(card.log, FULL, "the device steps all ran");
-    assert_eq!(shard_now(&store).attempts, 3, "the bumped tenure stands");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(commits(&store), unwritten, "no bump and no page write");
     // A record whose certified suffix carries the retained set with no checkpoint refuses at step 1, so the cold path
     // never overwrites the suffix: no bump, no device command, no flip.
     let suffix_only = ShardRecord {
@@ -3306,6 +3315,33 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     );
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(shard_now(&held), suffix_only, "the record is unchanged");
+}
+
+/// A restart over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
+/// does not hold, refuses at step 1: no bump, no device command and no page write, with no flip and no recovery
+/// hint. The same checkpoint one slot lower is the warm source of
+/// `a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source`.
+#[test]
+fn a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_bump() {
+    let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
+    let outside = ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot: volume_record().layout.slots,
+            session,
+            capture: 3,
+            units: 2,
+        }),
+        cut: 5,
+        ..shard_record(2)
+    };
+    let store = store(outside, volume_record());
+    let unwritten = commits(&store);
+    let mut card = Card::new();
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(commits(&store), unwritten, "no bump and no page write");
+    let refused = result.expect_err("the layout holds no slot of that number");
+    assert_eq!((refused.flip, refused.recovery), (None, None));
 }
 
 /// ENDED-GRANTS-NOTHING at the restart: an ended or gone own entry under a shard record that names this host refuses

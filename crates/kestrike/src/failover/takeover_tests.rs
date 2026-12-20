@@ -3257,9 +3257,10 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
 }
 
 /// The takeover fences every coverage page under its new session before the capability returns, and carries the
-/// warm source the committed record names; a record whose page cap holds no page refuses `Coverage` after the CAS and
-/// every device step, with the own tenure as the recovery hint and no further command. A record naming certified
-/// suffixes and no checkpoint refuses `SuffixOnly` before the CAS and any device command.
+/// warm source the committed record names. A page that a newer session fenced refuses `Coverage` after the CAS and
+/// every device step, with the own tenure as the recovery hint and no further command. A record whose page cap holds
+/// no page refuses `Coverage` at step 1, before the CAS and any device command, with no recovery hint and no write.
+/// A record naming certified suffixes and no checkpoint refuses `SuffixOnly` before the CAS and any device command.
 #[test]
 fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refusal_names_the_own_tenure()
  {
@@ -3284,11 +3285,43 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     }
     let source = taken.warm().expect("the record names a checkpoint");
     assert_eq!(*source.layout(), with_c().layout);
+    // A fence above the takeover's own session stands on page 0, so the fencing refuses behind every device step.
+    let store = restart_tests::store(shard_record(), with_c());
+    let mut seed = client(&store);
+    let page = seed
+        .read::<crate::failover::records::CoveragePage>(crate::storage::store::Key::Page(
+            shard(),
+            0,
+        ))
+        .unwrap();
+    let fenced = crate::failover::records::CoveragePage {
+        fence: u64::MAX,
+        ..page.value().clone()
+    };
+    seed.replace(&page, fenced).unwrap();
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let refused = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (
+            Check::Coverage(crate::storage::page_coverage::FenceRefused::Fence(
+                crate::storage::page_coverage::Withdraw::NewerFence {
+                    page: 0,
+                    fence: u64::MAX
+                }
+            )),
+            Some(own_target())
+        )
+    );
+    assert_eq!(card.log, FULL, "every device step ran before the fencing");
     let narrow = ShardRecord {
         page_cap: std::num::NonZeroU32::MIN,
         ..shard_record()
     };
     let store = restart_tests::store(narrow, with_c());
+    let unwritten = restart_tests::commits(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let refused = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -3299,10 +3332,15 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
             Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
                 crate::storage::page_coverage::FencingRefusal::PageCap
             )),
-            Some(own_target())
+            None
         )
     );
-    assert_eq!(card.log, FULL, "every device step ran before the fencing");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::commits(&store),
+        unwritten,
+        "no compare-and-swap and no page write"
+    );
     // Certified suffixes with no checkpoint hold the retained set, so the takeover refuses before its CAS.
     let suffix_only = ShardRecord {
         checkpoint: None,
@@ -3317,6 +3355,34 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!((refused.check, refused.recovery), (Check::SuffixOnly, None));
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
+}
+
+/// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
+/// does not hold, refuses at step 1: no compare-and-swap, no device command and no page write, with no recovery
+/// hint, so the predecessor keeps its tenure and its reservation. The fixture's own checkpoint, one slot lower, is
+/// the warm source of the takeovers that complete.
+#[test]
+fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_compare_and_swap()
+ {
+    let outside = ShardRecord {
+        checkpoint: shard_record().checkpoint.map(|named| NamedCheckpoint {
+            slot: with_c().layout.slots,
+            ..named
+        }),
+        ..shard_record()
+    };
+    let store = restart_tests::store(outside, with_c());
+    let unwritten = restart_tests::commits(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let result = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::commits(&store),
+        unwritten,
+        "no compare-and-swap and no page write"
+    );
+    let refused = result.expect_err("the layout holds no slot of that number");
+    assert_eq!(refused.recovery, None);
 }
 
 /// C's live entry in `volume` set to `kind`.
