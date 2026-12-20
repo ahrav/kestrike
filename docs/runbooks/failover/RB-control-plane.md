@@ -169,7 +169,11 @@
   alone ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the command reads the
   directory file and the status key file as `{reconciler_user}`, neither of which it prints. It needs the sudo
   rule the Required access row names for it; where that rule is not at hand, leave the run out, and the step's
-  other reads stand without it. Before every `verdict` run, including the first and the one permitted retry,
+  other reads stand without it. Ahead of the run take its baseline: a document that counts for the identified
+  invocation, as step 1's rule for both steps counts one, with the reply of `systemctl show` ahead of it.
+  Wait for such a document, inside this step's timeout, before the run: a document read behind the run cannot
+  stand for the baseline, and a run made without one is recorded apart. Before every `verdict` run, including
+  the first and the one permitted retry,
   capture standard error separately from standard output in a fresh file readable only by the operator or omit
   that run if private capture is unavailable; for a configuration refusal in a form this tree's loader does
   not print, an unclassified diagnostic or an
@@ -435,7 +439,8 @@
   was not read, and whether a revision of the configuration common to the unit's start and the run was known
   or the run was recorded apart; for a describe call that failed with an access denial, the action, the error whole and, where
   the error names one, the principal; for a run of
-  `verdict`, the document read before it, its exit status, its duration where taken, and its first line or,
+  `verdict`, the baseline document read before it, or that the run was made without one and is recorded
+  apart, its exit status, its duration where taken, and its first line or,
   where it printed none, what it printed on standard error where that line is one this step names, a
   refusal of `{config}` in a form this tree's loader prints among them (one line, or for a refused command
   line that line and the usage); for a
