@@ -24,16 +24,17 @@ use crate::net::owner_tests::{
 };
 use crate::net::ownership::Shard;
 use crate::net::packet::{PacketPool, test_arena};
+use crate::net::put_tests::{Controls, Scoped, dropped_unrun};
 use crate::net::rules::Message;
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::device::sim::media;
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, sequence_storage_with_body,
+    Shape, SimControl, TestPlatform, arena, sequence_storage_with_body,
 };
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::volume_fixture::{MEDIA, prefix_layout};
-use crate::storage::{BufferArena, CacheVersion, EngineBudget, ServingAuthority, Storage};
+use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
     Driver, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request, SHAPE, STAND,
@@ -74,8 +75,8 @@ struct Cell<'m> {
 struct Owners<'m> {
     driver: Driver<'m, Mux<'m>>,
     cells: Vec<Cell<'m>>,
-    /// What each later owner starts over, the last first: a storage of its own and the arena of its volume.
-    homes: Vec<&'m (Storage<TestPlatform>, BufferArena<TestPlatform>)>,
+    /// What each later owner starts over, the last first: a storage of its own and the arena of its volume, as the builder's controls scope it.
+    homes: Vec<(&'m Storage<TestPlatform>, Scoped<'m>)>,
     routes: Arc<ShardRoutes>,
     /// The stranger's link, whose datagrams the transport attributes to no peer.
     stranger: Rc<RefCell<Net<'m>>>,
@@ -85,7 +86,7 @@ struct Owners<'m> {
     turn: u64,
 }
 
-/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for.
+/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for. Every owner's device is made through the builder's controls, so a device control that a body keeps past the builder holds no pending command.
 fn owners(
     seed: u64,
     slots: &[Slot<'_>],
@@ -113,6 +114,8 @@ fn owners(
             (storage, buffers)
         })
         .collect();
+    // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
+    let controls = Controls::default();
     let pools: Vec<_> = (0..endpoints)
         .map(|_| crate::net::owner_tests::pool())
         .collect();
@@ -179,7 +182,9 @@ fn owners(
     let scene = Owners {
         driver,
         cells,
-        homes: homes.iter().rev().collect(),
+        homes: (homes.iter().rev())
+            .map(|(storage, buffers)| (storage, controls.scope(buffers)))
+            .collect(),
         routes,
         stranger,
         launched: 0,
@@ -237,7 +242,7 @@ impl Owners<'_> {
         let (storage, buffers) = self.homes.pop().expect("a spare storage");
         let session = crate::storage::session_on(shard(number), generation, attempts);
         let authority = ServingAuthority::fixture_under(session).laid_out(prefix_layout(storage));
-        let device = Device::attached(storage, buffers, media(MEDIA), authority);
+        let device = buffers.device_attached(storage, media(MEDIA), authority);
         let nonce = fixed(0xA0 + self.launched);
         self.launched += 1;
         let cell = &mut self.cells[endpoint];
@@ -1462,6 +1467,61 @@ fn under_a_deposed_owners_flood_each_completion_reaches_its_own_request() {
             assert_eq!(ended.bytes(), object, "get {at} read another object");
         }
     });
+}
+
+/// A device control kept past the builder of a scene of several owners holds no pending command, for an owner launched first and for one launched in a killed owner's place, behind a body that returns and behind one that unwinds. Slot 1's owner is launched first. Slot 0's owner is launched, killed and launched again under a higher tenure, and the driver opens a session with that replacement. A put of each slot is then in flight until a write of it is pending at its owner's device, where the owner stops taking turns, so the write stays unexecuted; the body keeps both devices' controls there and ends. A pending command names memory of the scene's arenas, which the builder unmaps as it ends, so the builder drops every launched device's pending commands first, without running them: each kept control holds none, its device is gone, and it has logged no event since. A builder that keeps no registry of the devices its launches make leaves both writes pending at the kept controls.
+#[test]
+fn a_control_kept_past_a_scene_of_several_owners_holds_no_pending_command() {
+    for unwinds in [false, true] {
+        let mut kept = Vec::new();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owners(0xC0E0, &two_slots(), 2, 3, |mut scene| {
+                scene.launch(1, (SHARDS[1], 1, 0));
+                scene.launch(0, (SHARDS[0], 1, 0));
+                scene.until(4_000, "both owners serve", |scene| {
+                    scene.serves(0) && scene.serves(1)
+                });
+                scene.kill(0);
+                scene.launch(0, (SHARDS[0], 2, 0));
+                let now = scene.now();
+                scene.driver.lose_session(now);
+                scene.until(400, "the replacement's READY", |scene| {
+                    scene.rows()[0].session.activations == 2
+                });
+                let object = payload(20_000, 7);
+                for first in [100, 101] {
+                    let _flying = scene.submit(key(first), put_of(1, &object), &object, 400_000);
+                }
+                // A round's tick runs ahead of the owner's poll, so a write that poll hands the device is pending behind the round, and it stays so once the owner takes no further turn.
+                for at in 0..2 {
+                    scene.until(200, "a write pending at the owner's device", |scene| {
+                        let control = scene.cells[at].control.as_ref();
+                        control.is_some_and(|control| control.pending() > 0)
+                    });
+                    scene.cells[at].silent = true;
+                }
+                kept.extend(scene.cells.iter().map(|cell| {
+                    let control = cell.control.clone().expect("an owner stands");
+                    assert!(
+                        control.pending() > 0,
+                        "no write is pending at a kept device"
+                    );
+                    let logged = control.logged();
+                    (control, logged)
+                }));
+                if unwinds {
+                    panic!("a body that unwinds with a command pending at each device");
+                }
+            });
+        }));
+        assert_eq!(
+            ended.is_err(),
+            unwinds,
+            "the body unwound through its builder exactly where it panics"
+        );
+        assert_eq!(kept.len(), 2, "the body kept both controls");
+        kept.iter().for_each(dropped_unrun);
+    }
 }
 
 /// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.

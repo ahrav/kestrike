@@ -608,6 +608,17 @@ mod scope {
             self.registered(Device::over(storage, self.arena, media))
         }
 
+        /// [`Device::attached`] over the arena under `authority`, its control
+        /// registered.
+        pub(crate) fn device_attached<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            media: Media,
+            authority: ServingAuthority,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::attached(storage, self.arena, media, authority))
+        }
+
         /// [`warm_device`] over the arena, its control registered where the
         /// load builds a device.
         pub(crate) fn device_warm<'s>(
