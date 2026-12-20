@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::red_green::tree::blob_id;
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use sha1::Sha1;
 
 use crate::hit_gate::{LIMIT, headroom, ran as ran_help, sized};
+use crate::paths::tests::Scratch;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
@@ -38,10 +38,10 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory under the scratch root. On drop, it attempts to unlink each file
+/// `Stage` owns a directory under the scratch root. On drop, it attempts to unlink each file
 /// named in [`WRITTEN`], then attempts to remove the subdirectory `-run` and the directory. Any
 /// remaining entry keeps its directory in place.
-struct Scratch(PathBuf);
+struct Stage(PathBuf);
 
 const WRITTEN: [&str; 14] = [
     "demangler",
@@ -60,12 +60,11 @@ const WRITTEN: [&str; 14] = [
     "control.err",
 ];
 
-impl Scratch {
+impl Stage {
     fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("scan-barriers-", &root).expect("the scratch directory is made"))
+        // The helper checks the parent and makes the directory and gives its path up to `Stage`,
+        // so `Stage`'s drop alone decides what is removed.
+        Self(Scratch::within(scratch_root(), "scan-barriers").released())
     }
 
     fn arg(&self, name: &str) -> String {
@@ -77,7 +76,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Stage {
     fn drop(&mut self) {
         for name in WRITTEN {
             let _ = fs::remove_file(self.0.join(name));
@@ -89,7 +88,7 @@ impl Drop for Scratch {
 
 #[test]
 fn a_dropped_scratch_keeps_an_unexpected_directory_and_its_contents() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let top = scratch.0.clone();
     fs::write(top.join("report.json"), "{}").expect("the written file is made");
     fs::create_dir(top.join("sentinel")).expect("the sentinel directory is made");
@@ -101,7 +100,7 @@ fn a_dropped_scratch_keeps_an_unexpected_directory_and_its_contents() {
     fs::remove_dir(top.join("sentinel")).expect("the sentinel directory is removed");
     fs::remove_dir(&top).expect("the scratch directory is removed");
     assert_eq!((kept.ok(), written), (Some(b"kept".to_vec()), false));
-    let control = Scratch::new();
+    let control = Stage::new();
     let top = control.0.clone();
     fs::write(top.join("report.json"), "{}").expect("the written file is made");
     drop(control);
@@ -112,7 +111,7 @@ fn a_dropped_scratch_keeps_an_unexpected_directory_and_its_contents() {
 /// `prefix` (as `env --ignore-signal=CHLD`) ahead of the binary where it is not empty, and with
 /// `RECORD` naming the file the stand-in writes. It returns the exit code and both streams.
 fn ran(
-    scratch: &Scratch,
+    scratch: &Stage,
     prefix: &[&str],
     env: &[(&str, &str)],
     args: &[&str],
@@ -163,7 +162,7 @@ const STAND_IN: &str = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s' \
 
 #[test]
 fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let none: &[(&str, &str)] = &[];
     executable(&scratch.0.join("demangler"), STAND_IN);
     let (code, out, _) = ran(&scratch, &[], none, &["-h"]);
@@ -305,7 +304,7 @@ fn judge_prints_the_recorded_document_for_each_recorded_extents_record() {
     assert_eq!(rows.len(), 7);
     let none: &[(&str, &str)] = &[];
     for row in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let extents = member(row, "extents");
         let text = match extents {
             Value::String(text) => text.to_str().expect("a recorded text").to_owned(),
@@ -343,7 +342,7 @@ fn judge_reads_a_dash_path_attached_to_its_option_and_refuses_it_as_the_next_wor
                 if document.get("credited") == Some(&Value::Bool(true)))
         })
         .expect("a recorded row is credited");
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     DirBuilder::new()
         .mode(0o700)
         .create(scratch.0.join("-run"))
@@ -377,7 +376,7 @@ fn judge_reads_a_dash_path_attached_to_its_option_and_refuses_it_as_the_next_wor
 
 #[test]
 fn select_writes_a_non_ascii_path_as_its_bytes_whatever_the_encoding_names() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let executable_path = scratch.0.join("kestrike-\u{e9}");
     fs::write(&executable_path, b"MZ").expect("the executable is written");
     let quoted = json::text(&Value::String(Text::from_os(executable_path.as_os_str())));
@@ -410,7 +409,7 @@ fn select_writes_a_non_ascii_path_as_its_bytes_whatever_the_encoding_names() {
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     headroom();
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let limited = scratch.0.join("limited");
     let (status, err) = ran_help(
         "scan-barriers",
@@ -442,7 +441,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
 /// arm starts with SIGCHLD at its default action and prints the limits with exit 0.
 #[test]
 fn a_start_with_sigchld_ignored_is_refused() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let none: &[(&str, &str)] = &[];
     let (code, out, err) = ran(
         &scratch,

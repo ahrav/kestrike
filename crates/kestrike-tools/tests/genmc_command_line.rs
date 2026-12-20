@@ -28,7 +28,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::genmc_declaration::Scratch;
+use crate::genmc_declaration::Stage;
 use crate::restart::bounded;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -241,7 +241,7 @@ fn listing(top: &Path) -> BTreeMap<String, Entry> {
 }
 
 struct Tree {
-    scratch: Scratch,
+    scratch: Stage,
     name: String,
 }
 
@@ -313,7 +313,7 @@ fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
 /// `made` creates a scratch checkout with the files of the head's `top` under the row's `edits`, where
 /// `null` leaves a file out, and the launcher, which `bash` reads at mode 0644.
 fn made(head: &Object, row: &Object) -> Result<Tree, String> {
-    let scratch = Scratch::new("command-line");
+    let scratch = Stage::new("command-line");
     let name = scratch
         .path()
         .to_str()
@@ -825,7 +825,7 @@ fn stand_in(mode: u64) -> Value {
 
 #[test]
 fn a_plain_row_file_refuses_replacement_and_keeps_its_bytes_and_mode() {
-    let scratch = Scratch::new("command-line");
+    let scratch = Stage::new("command-line");
     let path = scratch.path().join("bin/plain");
     assert_eq!(place(&path, &stand_in(0o644), "placed"), Ok(()));
     assert_eq!(
@@ -844,7 +844,7 @@ fn a_plain_row_file_refuses_replacement_and_keeps_its_bytes_and_mode() {
 
 #[test]
 fn an_executable_row_file_replaces_its_leaf_and_runs_the_new_text() {
-    let scratch = Scratch::new("command-line");
+    let scratch = Stage::new("command-line");
     let spec = stand_in(0o755);
     let held = |path: &Path| {
         let mode = fs::symlink_metadata(path)
