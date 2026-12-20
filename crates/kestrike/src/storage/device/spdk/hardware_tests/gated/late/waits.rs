@@ -19,7 +19,9 @@ use serde_json::json;
 
 use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{Var, own_euid, pinned, state_held, stated_as};
-use super::super::super::cell::exercise::{Exercise, last_start, opening, record_name, reserved};
+use super::super::super::cell::exercise::{
+    Exercise, last_start, opening, record_name, reserved, serial_held,
+};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, tagged};
 use super::super::super::cell::owner::FORM;
@@ -100,15 +102,21 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
 /// reads and writes through the returned base stays in the directory it took, whatever the configured path
 /// names later; the hold lasts as long as the returned file.
 ///
+/// `held` holds the directory it took to the identity record that stands in it, as [`serial_held`] reads it
+/// through the hold: a record of the run, the cycle, the device and the byte count of `base`, beside which a
+/// mappings record, where one stands, names the same device. So a command reads no record of another device's
+/// directory that states the same run and cycle.
+///
 /// # Errors
 ///
-/// The refusal of [`state_held`].
+/// The refusal of [`state_held`] and of [`serial_held`], an absent identity record among them.
 fn held(base: &Base, owner: u32) -> Result<(std::fs::File, Base), String> {
     let hold = state_held(&base.state, owner)?;
     let within = Base {
         state: pinned(&hold),
         ..base.clone()
     };
+    serial_held(&within.state, &within)?;
     Ok((hold, within))
 }
 
@@ -152,7 +160,8 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// the record, whatever it names outstanding, and waits for no terminal, so that the kill, a later command, can
 /// land inside the delay; nothing ties the record's counts to the instant of the signal.
 ///
-/// It exits 2 where the state directory cannot be held, where it lacks the entries `settle` reserves of its
+/// It exits 2 where [`held`] refuses the state directory, which cannot be held or holds no identity record of
+/// the command's run, cycle, device and byte count, where it lacks the entries `settle` reserves of its
 /// scan, where it or the last start's armed record cannot be read, where that start was not armed with `late`
 /// and, in the form `settled`, where the delay's record is refused. In either form it exits 1 where the cell's
 /// clock is unreadable, where the last start's open record names no session, where the ask cannot be placed or
@@ -269,7 +278,8 @@ pub(crate) fn quiet_command(var: Var<'_>) -> i32 {
 /// reading it returned at. It holds the state directory once for `owner` and reads the delay's record through
 /// that hold; its limit runs from the cell's clock as it reads behind the hold, ahead of the record's read.
 ///
-/// It exits 2 where the state directory cannot be held and where the delay's record is refused, 1 where the
+/// It exits 2 where [`held`] refuses the state directory, which cannot be held or holds no identity record of
+/// the command's run, cycle, device and byte count, and where the delay's record is refused, 1 where the
 /// cell's clock or the wall clock is unreadable, where the awaited reading lies behind the command's limit and
 /// where the line cannot be written, and 0 behind the line.
 pub(crate) fn quieting(

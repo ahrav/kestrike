@@ -2146,6 +2146,94 @@ fn quiet_reads_the_delay_s_record_of_the_directory_it_took_where_the_path_names_
     std::fs::rename(&moved, dir).unwrap();
 }
 
+/// The replacement identity preserves the fixture's run and cycle and uses the serial from `sample(None)`.
+fn identified(cycle: &Cycle, namespace: &str, bytes: u64) {
+    use super::super::cell::record::{IDENTITY, identity};
+    let serial = crate::bind::mappings_tests::sample(None)
+        .nvme
+        .unwrap()
+        .serial;
+    let stated = super::super::cell::inputs::Base {
+        bytes,
+        ..cycle.base().clone()
+    };
+    let record = identity(&stated, &serial, namespace);
+    state::publish(cycle.dir(), IDENTITY, record.as_bytes()).unwrap();
+}
+
+#[test]
+fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_record_of_another_device_or_byte_count()
+ {
+    let (device, bytes) = ("nvme1n1", 1_u64 << 30);
+    let identities = [
+        (device, bytes, true),
+        ("nvme2n1", bytes, false),
+        (device, 2 * bytes, false),
+    ];
+    let commands = [
+        ("SETTLED", Some(Form::Settled)),
+        ("ASKED", Some(Form::Killed)),
+        ("QUIET", None),
+    ];
+    for (namespace, count, same) in identities {
+        for (tag, form) in commands {
+            let cycle = Cycle::new();
+            let (dir, base) = (cycle.dir(), cycle.base());
+            assert_eq!(
+                (base.device.as_path(), base.bytes),
+                (Path::new("/dev/nvme1n1"), bytes),
+                "the device and the byte count that the cycle's commands name"
+            );
+            cycle.started(1, &late(TIMEOUT_US));
+            opened(&cycle, 1, SESSION);
+            let end_us = STATED_US + 2_000_000;
+            delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+            identified(&cycle, namespace, count);
+            let entries = || {
+                let names = std::fs::read_dir(dir).unwrap();
+                let names = names.map(|entry| entry.unwrap().file_name());
+                names.collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = entries();
+            let owner = Answering::of(dir, &[0]);
+            // The scripted wall clock reads the instant `quiet` awaits: `end_us` plus 300 ms of latency.
+            let waited = scripted(
+                &owner,
+                &[end_us + 300_000],
+                1_000,
+                |waiting, out| match form {
+                    Some(form) => settling(base, own_euid(), form, waiting, out),
+                    None => quieting(base, own_euid(), waiting, out),
+                },
+            );
+            let lodged = ["ask", "settle"].map(|kind| dir.join(record_name(kind, 1)).exists());
+            let stated = format!("{tag} over the identity of {namespace} and {count} bytes");
+            if same {
+                assert_eq!(
+                    (waited.exit, waited.out.starts_with(&format!("\n{tag} "))),
+                    (0, true),
+                    "{stated}: the directory of the command's own device and byte count is taken: {}",
+                    waited.out
+                );
+                assert_eq!(lodged, [form.is_some(); 2], "{stated}");
+                continue;
+            }
+            assert_eq!(
+                (waited.exit, waited.out.as_str()),
+                (2, ""),
+                "{stated}: a directory of another identity is refused with no line of success"
+            );
+            assert_eq!(
+                (lodged, owner.answered.get(), entries() == before),
+                ([false; 2], 0, true),
+                "{stated}: no ask and no settle record is placed, and the directory holds the entries it \
+                 held ahead of the command: {:?}",
+                entries()
+            );
+        }
+    }
+}
+
 /// The interrupted start of a cycle behind `late`: start 1 with its owner's `record` and the record of the
 /// `settle` that ran behind it, of the form and the ask `settled` names.
 fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrupted {
