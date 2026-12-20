@@ -301,12 +301,10 @@ impl Writer {
                 |(at, status)| at == now && ControllerEvent::of_status(status).is_some();
             write.end.is_some_and(at_meeting)
         };
-        let events = self
-            .writes
-            .iter()
-            .enumerate()
-            .filter(|(_, write)| event(write));
-        let events: Vec<usize> = events.map(|(place, _)| place).collect();
+        let events = self.writes.iter().enumerate();
+        let events = events
+            .filter(|(_, write)| event(write))
+            .map(|(place, _)| place);
         let flying = self.units.iter().flatten().map(|(_, write)| *write);
         let flying: Vec<usize> = flying.chain(ended).chain(events).collect();
         for write in &flying {
@@ -543,9 +541,10 @@ impl Serialize for Writer {
 impl Writer {
     /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
     /// disable, then, as in flight at the disable, each write the stop ended. The disable is the meeting of the
-    /// restart's form, and its count is taken from the stop alone. `at` is the time read ahead of the stop's call,
-    /// so the disable was written no sooner, and the terminals the stop's first poll delivered ended no later than
-    /// that poll.
+    /// restart's form, and its count is taken from the stop alone: the writes the stop ended and, by the rule
+    /// of the fence's meeting, each write that a controller's event ended in the stop's first poll. `at` is the
+    /// time read ahead of the stop's call, so the disable was written no sooner, and the terminals the stop's
+    /// first poll delivered ended no later than that poll.
     ///
     /// # Errors
     ///

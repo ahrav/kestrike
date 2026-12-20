@@ -43,8 +43,8 @@ const FILL: u8 = b'.';
 /// child helper's each start a case alone on one test thread. Every start that lacks `--exact`, lacks
 /// `--test-threads=1` as one word, names no case or names two, or gives an argument outside the set is
 /// refused with the arguments it gave: another count, the count as a word of its own, a count that
-/// `RUST_TEST_THREADS` or libtest's default would give, an option the check does not know, whose value libtest
-/// would take from the next word, and a `--`.
+/// `RUST_TEST_THREADS` or libtest's default would give, an option the check does not know, beside a name or
+/// in a name's place, whose value libtest would take from the next word, and a `--`.
 #[test]
 fn a_start_is_alone_only_with_exact_one_name_and_one_test_thread_and_no_other_argument() {
     let start =
@@ -100,6 +100,13 @@ fn a_start_is_alone_only_with_exact_one_name_and_one_test_thread_and_no_other_ar
         &["--test-threads=1", "--skip", "--exact", "a::case"],
         &["--exact", "a::case", "--", "--test-threads=1"],
         &["--exact", "a::case", "--test-threads=1", "--color=never"],
+        // One option the check does not know, in the name's place: libtest would run every ignored case.
+        &["--exact", "--test-threads=1", "--ignored", "--color=never"],
+        &["--exact", "--test-threads=1", "--ignored", "-q"],
+        &["--exact", "--test-threads=1", "--ignored", "--"],
+        &["--exact", "--test-threads=1", "--skip=a::case"],
+        // Behind `--skip` libtest reads the count as a filter: no case is named and no count is selected.
+        &["--ignored", "--exact", "--skip", "--test-threads=1"],
     ];
     for words in refused {
         let refusal = alone(&start(words)).expect_err("a start outside the set is refused");
@@ -157,9 +164,9 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
     };
     for case in ["holder", "issuer", "restart"] {
         let named = [(CASE, case)];
-        let alone = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], &id, &named);
+        let lone = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], &id, &named);
         assert_eq!(
-            ended(alone, ""),
+            ended(lone, ""),
             (false, true),
             "{case}: alone on one test thread passes the check"
         );

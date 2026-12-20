@@ -12,13 +12,14 @@
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
 //! `restart_form` holds the restart's form.
 
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
-use super::super::{AbortOnUnwind, CONFIG, Refused, arena_on, attach_as, bound, stop_released};
+use super::super::{
+    AbortOnUnwind, CONFIG, Refused, arena_on, attach_as, bound, diagnose, stop_released,
+};
 use super::issue::issuing;
 use super::pace::Wall;
 use super::record::standard_output;
@@ -163,8 +164,8 @@ const START: [&str; 5] = [
 ];
 
 /// Whether `arguments`, libtest's own, start one case alone in its process on one test thread: `--exact` and
-/// `--test-threads=1` each given, one argument beside the words of [`START`], which is then the case's name,
-/// and nothing else.
+/// `--test-threads=1` each given, one argument beside the words of [`START`] that opens with no dash, which is
+/// then the case's name, and nothing else.
 ///
 /// Beside more than one test thread libtest's own thread writes to descriptor 1 while a case runs, its notice
 /// of a case that has run for a minute. Neither the side's latch nor the signal mask of the case's thread
@@ -172,8 +173,9 @@ const START: [&str; 5] = [
 /// in its process is `--exact` with one name: the environment initializes once in a process, and no other
 /// case of the run stands beside this one. The set of words is closed, since libtest gives an option that
 /// takes a value the next word whatever it opens with: behind `--skip`, a `--test-threads=1` is a filter and
-/// selects no count. So any other argument is refused and none is read as libtest would read it: an option
-/// this check does not know, `--test-threads` with its count as a word of its own, a count taken from
+/// selects no count. So a passing start holds words of the set and one bare word, which libtest reads as this
+/// check does, and any other argument is refused: an option this check does not know, beside a name or in a
+/// name's place, `--test-threads` with its count as a word of its own, a count taken from
 /// `RUST_TEST_THREADS` alone, and a second name.
 ///
 /// # Errors
@@ -181,10 +183,11 @@ const START: [&str; 5] = [
 /// In words, with the arguments the start gave.
 pub(super) fn alone(arguments: &[String]) -> Result<(), String> {
     let given = |word: &str| arguments.iter().any(|argument| argument == word);
-    let names = arguments
+    let mut others = arguments
         .iter()
         .filter(|argument| !START.contains(&argument.as_str()));
-    if given("--exact") && given("--test-threads=1") && names.count() == 1 {
+    let named = others.next().is_some_and(|name| !name.starts_with('-')) && others.next().is_none();
+    if given("--exact") && given("--test-threads=1") && named {
         return Ok(());
     }
     Err(format!(
@@ -237,10 +240,7 @@ pub(super) fn holder() {
     };
     let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
     let watchdog = connect::stop_table(table, registration, left).unwrap();
-    if let Some(refused) = refused {
-        // Behind the proven stop, and dropped where standard error refuses it too.
-        let _ = writeln!(std::io::stderr(), "{refused}");
-    }
+    say_refused(refused);
     finish(env, &watchdog, guard, clean);
 }
 
@@ -279,10 +279,13 @@ pub(super) fn issuer() {
     finish(env, &watchdog, guard, clean);
 }
 
-/// Says the line a side's record refused on standard error, behind the case's proven stop; it is dropped where
-/// standard error refuses it too.
+/// Says the line a side's record refused on standard error, behind the case's proven stop or ahead of its park
+/// where the restart form's stop stayed unproven, through the stop's bounded writer: the line is given up
+/// where standard error refuses it too or does not take it within the bound of a line. The holder's and the
+/// issuer's case say it under their stop's watchdog, whose deadline a line with no bound could outlast, and a
+/// line with no bound ahead of a park could hold the case from it.
 fn say_refused(refused: Option<String>) {
     if let Some(refused) = refused {
-        let _ = writeln!(std::io::stderr(), "{refused}");
+        diagnose(format_args!("{refused}"));
     }
 }

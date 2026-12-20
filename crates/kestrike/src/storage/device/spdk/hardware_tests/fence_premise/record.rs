@@ -49,7 +49,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::cell::tools::hex;
-use super::LINE_BOUND;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
 use super::stamp::Form;
@@ -126,6 +125,11 @@ fn written(taken: Taken<'_>, line: &impl Serialize) -> std::io::Result<()> {
 struct Ahead<'a> {
     ahead_of_stop: &'a Trial,
 }
+
+/// The bound of one line that a case hands an output: two seconds, a working value until the measurement
+/// adopts another. An output that neither takes a line nor refuses it within the bound counts as one that
+/// refused.
+pub(in super::super) const LINE_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
 /// holds and writes a line at a time. Each line goes to the descriptor through the soak's bounded line writer,

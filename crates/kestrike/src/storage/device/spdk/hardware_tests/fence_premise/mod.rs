@@ -48,8 +48,9 @@
 //! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
-//! from a thread of its own, which no latch of the side covers, and the check reads no argument it does not
-//! know as libtest would. The case reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
+//! know, so a start that passes reads to libtest as it reads to the check. The case reads `KESTRIKE_MAPPINGS`
+//! and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
@@ -182,10 +183,7 @@ pub(super) mod tap;
 mod tests;
 mod writer;
 
-/// The bound of one line that a case hands an output: two seconds, a working value until the measurement
-/// adopts another. An output that neither takes a line nor refuses it within the bound counts as one that
-/// refused.
-pub(super) const LINE_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) use record::LINE_BOUND;
 
 /// The other keys' form's writer.
 #[test]

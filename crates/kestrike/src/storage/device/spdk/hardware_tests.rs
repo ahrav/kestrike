@@ -160,7 +160,8 @@ const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos()
 /// commands and its proof an unwind would end the process, and a write with no bound would hold it, with the
 /// commands outstanding. Behind the first line that standard error did not take, the calling thread writes no
 /// further diagnostic, of this stop or of a later one, so a standard error that takes nothing costs the thread
-/// one bound. The stop routine, the outstanding-stop witness and the stop print through this one writer. With
+/// one bound. The stop routine, the outstanding-stop witness and the stop print through this one writer, and
+/// so does a case of the fence premise that says, behind its stop, the line its record refused. With
 /// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
 /// order of the calls.
 #[cfg(test)]
