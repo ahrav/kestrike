@@ -5,8 +5,10 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use sha2::{Digest as _, Sha256};
@@ -1627,49 +1629,109 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
 /// that holds a descriptor table of its own, apart from the one its process's first thread
 /// holds, publishes the bytes it wrote.
 ///
-/// The case rejects a link through the descriptors of the process's first thread, where the
-/// file's number is free or names another file.
+/// The test's thread, in the process's shared table, holds the record's directory at one
+/// number and a decoy file of that directory at a greater one. The thread apart takes a copy
+/// of the table, fills every free number below the decoy's and gives up its copies of the
+/// two, so the publication's directory and file take exactly those two numbers in its own
+/// table, where the shared table holds the directory and the decoy.
+///
+/// The case rejects a link through the descriptors of the process's first thread, which
+/// links the decoy at the record's path: the record then holds the decoy's bytes, and the
+/// decoy two names.
 #[test]
 fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     let desk = Desk::new();
     let path = desk.path("record.json");
+    let decoy = desk.put("decoy.json", "decoy");
+    // Other cases open and close files in the shared table meanwhile, so the order of two
+    // numbers is tried again where it comes out reversed.
+    let held = (0..64).find_map(|_| {
+        let directory = File::open(desk.path("")).expect("the directory opens");
+        let other = File::open(&decoy).expect("the decoy opens");
+        (directory.as_raw_fd() < other.as_raw_fd()).then_some((directory, other))
+    });
+    let (directory, other) = held.expect("the directory stands at the lesser number");
+    let numbers = [directory.as_raw_fd(), other.as_raw_fd()];
     let to = path.clone();
     let apart = std::thread::spawn(move || {
         // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
         // copy of the descriptor table, which ends with the thread.
         let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
         assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+        let mut filled = Vec::new();
+        loop {
+            let null = File::open("/dev/null").expect("the null device opens");
+            if null.as_raw_fd() > numbers[1] {
+                break;
+            }
+            filled.push(null);
+        }
+        for number in numbers {
+            // SAFETY: `close` takes a descriptor's number. This thread's table holds at
+            // `number` its copy of a descriptor of the test's thread, which no value of this
+            // thread owns, and the close leaves the shared table's descriptor open.
+            let closed = unsafe { libc::close(number) };
+            assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+        }
         let whole = |file: &mut File| file.write_all(b"{\"form\": 2}\n");
-        created(&to, whole, File::sync_all)
+        let linked = created(&to, whole, File::sync_all);
+        drop(filled);
+        linked
     });
     let linked = apart.join().expect("the thread ends");
     assert_eq!(linked, Ok(()));
     let record = fs::read_to_string(&path).expect("the record stands");
     assert_eq!(record, "{\"form\": 2}\n");
+    let names = other.metadata().expect("the decoy's status reads").nlink();
+    let bytes = fs::read_to_string(&decoy).expect("the decoy reads");
+    assert_eq!(
+        (names, bytes.as_str()),
+        (1, "decoy"),
+        "the decoy is as it was"
+    );
+    drop(directory);
 }
 
 /// A record's path whose directory holds no entry is refused with the system's text of the
-/// directory's open, and a path that names a directory, by a slash at its end or by `..`, is
-/// refused as one: neither leaves an entry.
+/// directory's open, as an empty path is; a path that names a directory, by a slash, a `.`
+/// or a `..` at its end, is refused as one. None leaves an entry. A name that ends in a dot
+/// and a name that begins with one are names of files, and each is published.
 ///
-/// The case rejects a publication that takes the last name of a path behind a slash as the
-/// record's name.
+/// The case rejects a publication that takes the last name of a path behind a slash or a
+/// `.` as the record's name, and one that refuses a path by its last byte.
 #[test]
 fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     let desk = Desk::new();
     let whole = |file: &mut File| file.write_all(b"{}\n");
-    let absent = created(&desk.path("absent/record.json"), whole, File::sync_all);
-    let absent = absent.expect_err("the directory holds no entry");
     let unopened = "the record is not written: No such file or directory (os error 2)";
-    assert!(absent.ends_with(unopened), "{absent}");
-    for name in ["record.json/", "..", "record.json/.."] {
-        let refused = created(&desk.path(name), whole, File::sync_all);
+    for path in [desk.path("absent/record.json"), PathBuf::new()] {
+        let absent = created(&path, whole, File::sync_all);
+        let absent = absent.expect_err("the path names no directory that opens");
+        assert!(absent.ends_with(unopened), "{path:?}: {absent}");
+    }
+    let ended = [
+        "record.json/",
+        "record.json/.",
+        "record.json/./",
+        ".",
+        "..",
+        "record.json/..",
+    ];
+    let ended = ended.into_iter().map(|name| desk.path(name));
+    for path in ended.chain([".", ".."].map(PathBuf::from)) {
+        let refused = created(&path, whole, File::sync_all);
         let refused = refused.expect_err("the path names a directory");
         let directory = "the record is not written: is a directory";
-        assert!(refused.ends_with(directory), "{name}: {refused}");
+        assert!(refused.ends_with(directory), "{path:?}: {refused}");
     }
     let entry = fs::symlink_metadata(desk.path("record.json")).expect_err("no entry is made");
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    for name in ["record.", ".record.json"] {
+        let path = desk.path(name);
+        created(&path, whole, File::sync_all).expect("the path names a file");
+        let record = fs::read_to_string(&path).expect("the record stands");
+        assert_eq!(record, "{}\n", "{name}");
+    }
 }
 
 /// One file behind both of a run's streams: it takes bytes until it holds its room of them

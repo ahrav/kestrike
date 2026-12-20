@@ -183,7 +183,8 @@ in the directory that was opened, also where its name is given to another direct
 Where the
 write or its sync fails no entry is made, and where an entry stands at FILE when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
-path at any point. A FILE that names a directory, by a slash at its end or by .., is refused.
+path at any point. A FILE that names a directory, by a slash, a . or a .. at its end, is
+refused.
 FILE's directory must stand on a file system that takes a file with no name
 (an open with O_TMPFILE), and the host must mount /proc, under whose thread-self/fd the command
 names the held directory and the open file by the calling thread's descriptors; where either
@@ -532,9 +533,9 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 ///
 /// # Errors
 ///
-/// The path with the cause: a path that names a directory, a directory that does not open or
-/// takes no file with no name, a failed `write` or `synced`, or a link that is refused, an
-/// entry that stands at `path` among its causes.
+/// The path with the cause: an empty path, a path that names a directory, a directory that
+/// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
+/// is refused, an entry that stands at `path` among its causes.
 fn created(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -544,10 +545,19 @@ fn created(
     // A path of one name lies in the working directory.
     let directory = path.parent().filter(|above| !above.as_os_str().is_empty());
     let directory = directory.unwrap_or(Path::new("."));
-    // A path that ends in a slash or in `..` names a directory and no file of one.
+    // The record's name is the path's last name only where the path's bytes end with it: a
+    // path that ends in a slash, in `.` or in `..` names a directory and no file of one, and
+    // an empty path names nothing, which the system's words for it say.
+    let whole = path.as_os_str().as_bytes();
     let name = path.file_name().map(OsStrExt::as_bytes);
-    let name = name.filter(|_| !path.as_os_str().as_bytes().ends_with(b"/"));
-    let name = name.ok_or_else(|| unwritten(io::ErrorKind::IsADirectory.into()))?;
+    let name = name.filter(|name| whole.ends_with(name));
+    let named = match whole.is_empty() {
+        true => io::Error::from_raw_os_error(libc::ENOENT),
+        false => io::ErrorKind::IsADirectory.into(),
+    };
+    let Some(name) = name else {
+        return Err(unwritten(named));
+    };
     let mut held = OpenOptions::new();
     held.read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY);
