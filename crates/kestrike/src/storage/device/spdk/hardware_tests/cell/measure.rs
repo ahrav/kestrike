@@ -2152,6 +2152,7 @@ pub(crate) fn release(
     .map_err(ReleaseReadError::reason)
 }
 
+/// `sealed_by` publishes the run's record through `publish` and returns the end that the run reports. Where the publication fails, that end reads exit 1 with no measure, a null verdict and the error's kind under `unsynced`, and `sealed_by` publishes the amended record in the first one's place, or calls `retire` where the amended publication fails too. Two refusals of the first publication take no second one. Behind a staging conflict ([`state::foreign_staging`]) it calls `retire`. Behind a replaced publication ([`state::replaced`]), where another writer's entry stands at the record's name, it writes nothing over that entry and calls no `retire`, so the entry keeps its inode and its bytes.
 pub(crate) fn sealed_by(
     mut ended: Ended,
     mut publish: impl FnMut(&[u8]) -> io::Result<()>,
@@ -2167,9 +2168,11 @@ pub(crate) fn sealed_by(
     ended.record["measures"] = 0.into();
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    if state::replaced(&error) {
+        return ended;
+    }
     let amended = format!("{}\n", ended.record);
-    let foreign = state::foreign_staging(&error) || state::replaced(&error);
-    if foreign || publish(amended.as_bytes()).is_err() {
+    if state::foreign_staging(&error) || publish(amended.as_bytes()).is_err() {
         retire();
     }
     ended

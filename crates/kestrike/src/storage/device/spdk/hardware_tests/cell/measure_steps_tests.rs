@@ -711,9 +711,13 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
             };
             let refused = sealed_by(end.clone(), planting, retire);
             assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
-            assert_eq!(state::read(dir, "record").unwrap(), None, "{row}");
-            let staged = std::fs::read(&staging).ok();
+            // A staging conflict retires the record at its name, and a replaced publication leaves the entry
+            // that stands there.
             let kept = at == RecordStep::FileSync;
+            let record = std::fs::read(dir.join("record")).ok();
+            let left = (!kept).then_some(&b"another writer's file"[..]);
+            assert_eq!(record.as_deref(), left, "{row}");
+            let staged = std::fs::read(&staging).ok();
             assert_eq!(
                 staged.as_deref() == Some(&b"another writer's file"[..]),
                 kept,
@@ -734,6 +738,103 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end, true).exit, 1);
     assert!(entry.symlink_metadata().is_err());
+}
+
+/// An end of exit 0 for the seal's cases: a candidate run that judged no row.
+fn passing_end(scratch: &Scratch) -> super::record::Ended {
+    let mut candidate = inputs(scratch.path());
+    candidate.class = "candidate".to_owned();
+    let none = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended(
+        (&candidate, "made"),
+        Ok(&whole(scratch)),
+        released(),
+        none,
+        provenance(),
+    );
+    assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
+    end
+}
+
+/// Behind a first publication that a staging conflict refused, the seal publishes no second time and retires
+/// the record at its name: an earlier record there is removed, and the entry at the staging name stays as it
+/// stood. The end reads exit 1 with `unsynced`.
+#[test]
+fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    state::publish(&held.anchored(), "record", b"an earlier record\n").unwrap();
+    let staging = dir.join("record.tmp");
+    std::fs::create_dir(&staging).unwrap();
+    let conflict = identity_of(&staging);
+    let calls = Cell::new(0);
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        state::publish(dir, "record", line)
+    };
+    let retire = || {
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), refused.exit),
+        (1, 1),
+        "one publication, and the end reads exit 1"
+    );
+    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    assert_eq!(
+        state::read(dir, "record").unwrap(),
+        None,
+        "the retirement removed the record at its name"
+    );
+    assert!(staging.is_dir(), "the entry at the staging name stays");
+    assert_eq!(identity_of(&staging), conflict, "by its inode");
+}
+
+/// Behind a first publication that another writer's entry replaced at the record's name, the seal writes
+/// nothing over that entry and retires nothing: the entry keeps its inode and its bytes. The end reads exit 1
+/// with `unsynced`.
+#[test]
+fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    let named = dir.join("record");
+    let other = b"another writer's record\n";
+    // Another writer puts its file at the record's name behind the seal's rename, at the directory sync.
+    let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
+    let mut observe = Some(observe);
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        let observe = observe.take().expect("one publication");
+        let publish = || state::publish(dir, "record", line);
+        super::owner_tests::scripted(vec![], observe, publish).0
+    };
+    let retire = || {
+        retired.set(true);
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), retired.get(), refused.exit),
+        (1, false, 1),
+        "one publication and no retirement, and the end reads exit 1"
+    );
+    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    let planted = planted
+        .get()
+        .expect("the other writer's file took the name");
+    assert_eq!(
+        (identity_of(&named), std::fs::read(&named).unwrap()),
+        (planted, other.to_vec()),
+        "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
 }
 
 #[test]
