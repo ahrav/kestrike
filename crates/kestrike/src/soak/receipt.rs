@@ -28,7 +28,7 @@ use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock, Place,
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 
@@ -469,17 +469,18 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 /// error, including `NotFound`, for listed state records and listed entries in scanned directories.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| match directory
-        .target_metadata(name)
-    {
-        Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
-        Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
+    let same = |directory: &HeldDirectory, mount: u64, shown: &Path, name: &OsStr, listed: bool| {
+        match scanned_entry(directory, mount, name) {
+            Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
+            Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
+        }
     };
     let state = state.directory();
+    let above = state.place().map_err(state_lookup)?.mount;
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, shown, OsStr::new(&staged), false)? {
+            if same(state, above, shown, OsStr::new(&staged), false)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
@@ -502,7 +503,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         .cloned()
         .collect();
     for name in names {
-        if listed_record(name.as_bytes()) && same(state, shown, &name, true)? {
+        if listed_record(name.as_bytes()) && same(state, above, shown, &name, true)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
@@ -511,12 +512,15 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     }
     let scan = |directory: &HeldDirectory, spelling: &OsStr| {
         let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
+        let mount = (directory.place())
+            .map_err(|error| spelled_lookup(spelling, error))?
+            .mount;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
         }
         for name in names {
-            if same(directory, &shown.join(spelling), &name, true)? {
+            if same(directory, mount, &shown.join(spelling), &name, true)? {
                 return Err(format!(
                     "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
                     spelling.to_string_lossy(),
@@ -539,14 +543,34 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     Ok(Some(store))
 }
 
+const MOUNTED: &str = "a mount point stands at this entry";
+
+/// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
+/// entry's own, or its target's when the entry is a symbolic link. `mount` is the mount ID of `directory`.
+///
+/// # Errors
+///
+/// `scanned_entry` returns an error with the text [`MOUNTED`] when the opened entry's mount ID differs from
+/// `mount`. It propagates the errors of the open, of [`Place::of`] and of the metadata reads.
+fn scanned_entry(directory: &HeldDirectory, mount: u64, name: &OsStr) -> io::Result<Metadata> {
+    let entry = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+    if Place::of(&entry)?.mount != mount {
+        return Err(io::Error::other(MOUNTED));
+    }
+    let own = entry.metadata()?;
+    if own.file_type().is_symlink() {
+        return directory.target_metadata(name);
+    }
+    Ok(own)
+}
+
 /// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed.
 /// When `alias` returns `None`, `still_store` requires the store directory entry to be absent.
 fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(), String> {
     let standing = store(state.directory()).map_err(store_lookup)?;
     let listed = match (scanned, standing) {
         (Some(scanned), Some(standing)) => {
-            let standing = standing.metadata().map_err(store_lookup)?;
-            scanned.is(&standing).map_err(store_lookup)?
+            scanned.place().map_err(store_lookup)? == standing.place().map_err(store_lookup)?
         }
         (None, None) => true,
         _ => false,
@@ -563,11 +587,12 @@ fn held(store: &Hold) -> Result<Option<Metadata>, String> {
     store.metadata().map_err(|error| store_lookup(bare(error)))
 }
 
-/// `still_held` requires the store directory that `alias` listed to be the directory `store` holds, by device and
-/// inode. When `store` holds no directory, `still_held` requires `alias` to have returned `None`.
+/// `still_held` requires the store directory that `alias` listed and the directory `store` holds to have equal
+/// [`Place`] values. When `store` holds no directory, `still_held` requires `alias` to have returned `None`.
 fn still_held(store: &Hold, scanned: Option<&HeldDirectory>) -> Result<(), String> {
-    let listed = match (scanned, held(store)?) {
-        (Some(scanned), Some(held)) => scanned.is(&held).map_err(store_lookup)?,
+    let held = (store.place()).map_err(|error| store_lookup(bare(error)))?;
+    let listed = match (scanned, held) {
+        (Some(scanned), Some(held)) => scanned.place().map_err(store_lookup)? == held,
         (None, None) => true,
         _ => false,
     };

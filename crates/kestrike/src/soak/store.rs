@@ -161,8 +161,20 @@ impl Hold {
     /// `metadata` reconstructs a stored open error from its OS code when available and from its `ErrorKind`
     /// otherwise. A descriptor metadata read propagates its own error.
     pub(super) fn metadata(&self) -> io::Result<Option<Metadata>> {
+        self.read(|dir| dir.0.metadata())
+    }
+
+    /// # Errors
+    ///
+    /// `place` reconstructs a stored open error from its OS code when available and from its `ErrorKind` otherwise.
+    /// For a held directory, `place` propagates errors from [`Place::of`].
+    pub(super) fn place(&self) -> io::Result<Option<Place>> {
+        self.read(|dir| Place::of(&dir.0))
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&HeldDir) -> io::Result<T>) -> io::Result<Option<T>> {
         match &self.0 {
-            Ok(Some(dir)) => dir.0.metadata().map(Some),
+            Ok(Some(dir)) => read(dir).map(Some),
             Ok(None) => Ok(None),
             Err(error) => Err(match error.raw_os_error() {
                 Some(code) => io::Error::from_raw_os_error(code),

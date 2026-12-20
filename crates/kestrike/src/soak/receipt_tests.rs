@@ -3484,3 +3484,174 @@ fn a_stage_that_every_attempt_interrupts_is_refused_once_its_retries_are_spent_a
          of the receipt's name)"
     );
 }
+
+const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
+const MOUNT_STOP: Duration = Duration::from_secs(10);
+const OPENED: i32 = 40;
+const REFUSED: i32 = 41;
+const NO_LOCK: i32 = 42;
+const UNBOUND: i32 = 43;
+const ONE_MOUNT: i32 = 44;
+
+/// The forked copy returns [`REFUSED`] even if writing the refusal text to `note` fails.
+fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
+    match open_receipt(receipt, lock) {
+        Ok(_) => OPENED,
+        Err(text) => {
+            let _written = fs::write(note, text);
+            REFUSED
+        }
+    }
+}
+
+fn covered_open(state: &Path, receipt: &Path, cover: Option<(&Path, &Path)>, note: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if let Some((cover, over)) = cover
+        && let Err(code) = mount_code(cover, over, c"", libc::MS_BIND)
+    {
+        return code;
+    }
+    match Held::acquire(state) {
+        Ok(lock) => noted_open(receipt, &lock, note),
+        Err(_) => NO_LOCK,
+    }
+}
+
+/// A dedicated child isolates the fork from the test runner.
+#[test]
+fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
+    use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
+    use crate::bind::fixture::{not_run, run_body};
+    use std::os::unix::fs::DirBuilderExt;
+    run_body(
+        "soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let mut seen = Vec::new();
+            let mut expected = Vec::new();
+            for mounted in [false, true] {
+                let state = state("receipt-covered-record");
+                let store = state.join(STORE_DIR);
+                fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+                let shard = store.join("shard-1");
+                fs::write(&shard, b"a shard record").unwrap();
+                let outside = state.with_extension("receipts");
+                fs::create_dir(&outside).unwrap();
+                let (receipt, cover, note) = (
+                    outside.join("receipt"),
+                    outside.join("cover"),
+                    outside.join("note"),
+                );
+                fs::hard_link(&shard, &receipt).unwrap();
+                fs::write(&cover, b"a covering file").unwrap();
+                let over = mounted.then_some((cover.as_path(), shard.as_path()));
+                let code = in_a_copy_by(until, || covered_open(&state, &receipt, over, &note));
+                let refusal = fs::read_to_string(&note).ok();
+                let kept = fs::read(&shard).unwrap();
+                fs::remove_dir_all(&outside).unwrap();
+                remove(&state);
+                seen.push((mounted, code, refusal, kept));
+                let text = if mounted {
+                    format!(
+                        "receipt: {}: a mount point stands at this entry",
+                        shard.display()
+                    )
+                } else {
+                    "KESTRIKE_SOAK_RECEIPT names the soak-store/shard-1 record".to_owned()
+                };
+                expected.push((mounted, REFUSED, Some(text), b"a shard record".to_vec()));
+            }
+            if seen.iter().any(|(_, code, ..)| *code == NO_MOUNT) {
+                not_run("this host refuses a mount in a user and mount namespace");
+                return;
+            }
+            assert_eq!(
+                seen, expected,
+                "(a file is mounted over the record, the copy's exit code, the refusal, the record's bytes)"
+            );
+        },
+    );
+}
+
+fn bound_open(state: &Path, receipt: &Path, behind_the_scan: bool, note: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    let Ok(lock) = Held::acquire(state) else {
+        return NO_LOCK;
+    };
+    let store = state.join(STORE_DIR);
+    let bound = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (into, over) = (bound.clone(), store.clone());
+    let bind: Box<dyn FnOnce()> =
+        Box::new(move || into.set(Some(mount_code(&over, &over, c"", libc::MS_BIND))));
+    if behind_the_scan {
+        BEHIND_ALIAS.set(Some(bind));
+    } else {
+        BEHIND_PARENT.set(Some(bind));
+    }
+    let code = noted_open(receipt, &lock, note);
+    match bound.get() {
+        None => return UNBOUND,
+        Some(Err(code)) => return code,
+        Some(Ok(())) => {}
+    }
+    let named = HeldDirectory::open(&store).and_then(|named| named.place());
+    let above = lock.directory().place();
+    match (named, above) {
+        (Ok(named), Ok(above)) if named.mount != above.mount => code,
+        _ => ONE_MOUNT,
+    }
+}
+
+#[test]
+fn a_store_bound_over_itself_behind_the_first_open_or_behind_the_scan_refuses_the_receipt() {
+    use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
+    use crate::bind::fixture::{not_run, run_body};
+    use std::os::unix::fs::DirBuilderExt;
+    run_body(
+        "soak::receipt::tests::a_store_bound_over_itself_behind_the_first_open_or_behind_the_scan_refuses_the_receipt",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let mut seen = Vec::new();
+            for behind_the_scan in [false, true] {
+                let state = state("receipt-store-bound");
+                let store = state.join(STORE_DIR);
+                fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+                fs::write(store.join("shard-1"), b"a shard record").unwrap();
+                let outside = state.with_extension("receipts");
+                fs::create_dir(&outside).unwrap();
+                let (receipt, note) = (outside.join("receipt"), outside.join("note"));
+                fs::write(&receipt, b"an earlier receipt").unwrap();
+                let code = in_a_copy_by(until, || {
+                    bound_open(&state, &receipt, behind_the_scan, &note)
+                });
+                let refusal = fs::read_to_string(&note).ok();
+                let kept = fs::read(&receipt).unwrap();
+                fs::remove_dir_all(&outside).unwrap();
+                remove(&state);
+                seen.push((behind_the_scan, code, refusal, kept));
+            }
+            if seen.iter().any(|(_, code, ..)| *code == NO_MOUNT) {
+                not_run("this host refuses a mount in a user and mount namespace");
+                return;
+            }
+            let kept = b"an earlier receipt".to_vec();
+            assert_eq!(
+                seen,
+                [
+                    (false, REFUSED, Some(held_otherwise()), kept.clone()),
+                    (true, REFUSED, Some(store_moved()), kept),
+                ],
+                "(the store is bound over itself behind the alias scan, in place of behind the run's first open; \
+                 the copy's exit code; the refusal; the receipt's bytes)"
+            );
+        },
+    );
+}
