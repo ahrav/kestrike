@@ -644,7 +644,9 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// a line or behind a carriage return inside one; where the line's value is no 64 lowercase
 /// hexadecimal digits, a digest with a carriage return and more text behind it, one of 65
 /// digits and one with the letter `g` among them; where the record holds a byte that is no
-/// UTF-8 beside its line; where the record is a FIFO, which is read by no byte: a writer waits
+/// UTF-8 beside its line; where the record is longer than 1 MiB, the most the build takes of
+/// one, which a record of exactly that many bytes shows read; where the record is a FIFO, which
+/// is read by no byte: a writer waits
 /// there to hand a reader the record's text, which a reader that read the FIFO would give as the
 /// digest; where the printed prefix is no UTF-8, names
 /// another directory, is a relative path to the install or is empty, which would name the root;
@@ -740,6 +742,17 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         assert_eq!(stated(&held, &printed, &libdir), None, "{row}");
     }
     assert_eq!(record_directory(b"\n", "/lib"), None, "no prefix");
+    // A record of the bound's bytes, 1 MiB, is read, and one of a byte more gives no digest: the line
+    // stands at the record's head, and a last line of other text fills it to its length.
+    const BOUND: usize = 1 << 20;
+    let filled = |bytes: usize| {
+        let rest = "#".repeat(bytes - held.len() - 1);
+        std::format!("{held}{rest}\n")
+    };
+    let whole = stated(&filled(BOUND), printed.as_bytes(), &libdir);
+    assert_eq!(whole, applied, "a record of the bound's bytes");
+    let longer = stated(&filled(BOUND + 1), printed.as_bytes(), &libdir);
+    assert_eq!(longer, None, "a record of a byte above the bound");
     // A byte that is no UTF-8 behind the record's lines: the record is not read as text.
     let bytes = [held.as_bytes(), b"\xff\n"].concat();
     std::fs::write(&record, bytes).unwrap();

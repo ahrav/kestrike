@@ -42,6 +42,9 @@ const RECORD_DIRECTORY: &str = "/share/spdk-sys";
 /// The name of an install's library directory under its prefix, with the
 /// slash ahead of it, as the controlled build installs it.
 const LIB: &str = "/lib";
+/// The most bytes of an install's build record that [`install_patches`]
+/// takes, 1 MiB: the controlled build writes about ten kilobytes.
+const RECORD_BYTES_MAX: usize = 1 << 20;
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -132,14 +135,25 @@ pub fn record_directory(printed: &[u8], libdir: &str) -> Option<String> {
 /// ahead of it dropped, so a carriage return elsewhere stays in its line.
 /// `None` is an install that gives no digest: one without the record, which
 /// no controlled build made, a record that is no regular file or is not
-/// read, one that holds no such line or several, and a line of another
-/// value.
+/// read, one of more than [`RECORD_BYTES_MAX`] bytes, one that holds no such
+/// line or several, and a line of another value. The function reads no more
+/// of a record than that bound and one byte, into one buffer of that size.
 pub fn install_patches(directory: &str) -> Option<String> {
+    use io::Read as _;
     let record = std::format!("{directory}/build.txt");
     if !fs::metadata(&record).is_ok_and(|entry| entry.is_file()) {
         return None;
     }
-    let record = fs::read_to_string(record).ok()?;
+    // The byte above the bound tells a longer record from one of the bound's bytes.
+    let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
+    let mut opened = fs::File::open(record)
+        .ok()?
+        .take(RECORD_BYTES_MAX as u64 + 1);
+    opened.read_to_end(&mut bytes).ok()?;
+    if bytes.len() > RECORD_BYTES_MAX {
+        return None;
+    }
+    let record = String::from_utf8(bytes).ok()?;
     let mut stated = record
         .lines()
         .filter_map(|line| line.strip_prefix(LINEAGE[1]));
