@@ -588,3 +588,42 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
         ConfigError::StatusKey(FileError::Shared)
     ));
 }
+
+/// The load's order, by the one check each load names: the configuration's own values, the directory file, the
+/// zone's values, the status key file, then the zone's name. Each fault is added to the faults of the checks
+/// behind it, so each line shows its check ahead of every check a later line of this case names. The load holds
+/// the directory file to no directory admitted before it: a file relisted at one `version`, which a running loop
+/// refuses by succession, passes, and the load still names the status key file.
+#[test]
+fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
+    let scratch = Scratch::new("order");
+    let widen = |name: &str, mode: u32| {
+        let path = scratch.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
+    let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
+    assert_eq!(named(&path), "configuration field \"name\": invalid value");
+    widen("status.key", 0o640);
+    assert_eq!(named(&path), format!("status key file: {shared}"));
+    scratch.directory(|directory| directory["zone_hold"] = json!(true));
+    assert_eq!(named(&path), format!("status key file: {shared}"));
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+    });
+    widen("status.key", 0o640);
+    assert_eq!(named(&path), "zone configuration refused: Zero(TickUs)");
+    widen("directory.json", 0o640);
+    assert_eq!(named(&path), format!("directory file: {shared}"));
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+        config["table"] = json!("x");
+    });
+    widen("status.key", 0o640);
+    widen("directory.json", 0o640);
+    assert_eq!(named(&path), "configuration field \"table\": invalid value");
+}

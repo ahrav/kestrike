@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -131,7 +131,7 @@
   authorizes no repair: this step repairs nothing and leaves the unit running, and its Deviation says where
   the line goes. Where the unit's own journal or documents show that its loop refuses the directory file,
   step 1's directory branch and step 3's repair for a running unit apply, with their approval and target proof
-  as they stand. An exit 1 whose line reads
+  as they stand, beside the routing of the run's line. An exit 1 whose line reads
   `kestrike-reconciler: the boot clock: ...` is a boot clock that failed to read. `sudo` exits 1 as well where it
   refuses the command or cannot start it, with a line of its own: that run did not start. Behind a complete
   first line each listed volume has a line
@@ -191,11 +191,21 @@
   configuration than the unit's: escalate on the unit's documents and record the run apart. A run that prints no
   first line and exits 2 or 1 made no volume read: keep its line of standard error, change nothing and leave the
   unit running. A failed clock goes to `{escalation_owner}` with the line. An exit 2 goes by the file and the
-  check its line names, and the run's refusal alone authorizes none of step 3's repairs. Where the unit's own
-  journal prints a line `directory file {directory_file}: ...` at each tick, or its documents read `Unobserved`
-  with source `Directory` or `Succession`, the unit shows the refusal as well: step 1's directory branch
-  applies, with step 3's repair for a running unit, its approval and its target proof. Where the unit shows
-  none, route the run's line. A refused command line and a refused `{config}` (`configuration file: ...`,
+  check its line names, and the run's refusal alone authorizes none of step 3's repairs. A run checks
+  `{config}`, then the directory file, then the zone's values, then the status key file, then the zone's name,
+  and names the first check that fails and no other (`fn load` in `crates/kestrike-reconciler/src/config.rs`).
+  The unit's loop also holds each reread of the directory file to the directory it last admitted
+  (`fn admit` in `failover/zone_loop/observe.rs`), and a run holds it to none. So the unit can refuse by
+  succession a directory file that a run accepts, and a run can refuse a status key file or a `{config}` that
+  changed after the unit read it at its start. A `status key file: ...` line and a line on `{config}` are
+  therefore routed by their own file in every case, as the sentences below say, whatever the unit shows of its
+  directory file: where the unit refuses its directory file as well, step 1's directory branch applies beside
+  that routing and not in its place. For a run whose line reads `directory file: ...`: where the unit's own
+  journal prints a line `directory file {directory_file}: ...` at each tick, or its documents read
+  `Unobserved` with source `Directory` or `Succession`, the unit shows the refusal as well, and step 1's
+  directory branch applies, with step 3's repair for a running unit, its approval and its target proof;
+  where the unit shows none, route the run's line. A refused command line and a refused `{config}`
+  (`configuration file: ...`,
   `configuration field ...` or `zone configuration refused: ...`) go to `{escalation_owner}` with the line; a
   `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
   well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). For a
