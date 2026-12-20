@@ -16,6 +16,7 @@ use super::cap;
 use super::run::{GET_RETRIES, MARKS, Run, Stage, numbered};
 use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
+use crate::measure::judge::Line;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
@@ -158,8 +159,11 @@ the large row its size, from the workload file given, and the record's workload_
 file's digest, which the samples file does not attest.
 A file of either form in which a latency row counts more than 33,554,432 samples is refused,
 whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
-and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
-most 4,096, a line's bytes counted without its line feed.
+and the samples file at most 8 GiB. Of a driver's file each line that holds an object, its
+first line and the opening and closing lines of its phases among them, which hold a client's
+names, holds at most 65,536 bytes and each row at most 4,096; of the hit gate's file the first
+line holds at most 65,536 bytes and every other line at most 4,096. A line's bytes are counted
+without its line feed.
 --samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
 hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
 another SHA-256 is refused by its path, with both digests in the refusal, directly behind the
@@ -433,28 +437,25 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     }
     let out = verdict.text();
     let notes = verdict.notes().iter().cloned();
-    let notes = notes.chain(retried(&run, workload.kind(), &out));
+    let notes = notes.chain(retried(&run, verdict.lines()));
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
     Ok((membered(&out, &run.members, run.mark), notes))
 }
 
-/// The notes of a run on the client's retries: one for each latency line of `out`, the lines
-/// the command prints of the kind `kind`, from a driver's file, and none from the hit gate's.
+/// The notes of a run on the client's retries: one for each latency line among `lines`, the
+/// lines the command prints, from a driver's file, and none from the hit gate's.
 /// Each names its row and the steady phase, which every latency row stands on, and states how
 /// far the client's counter [`GET_RETRIES`] rose over that phase, or the word `unknown` where
 /// the phase's two lines do not give the rise: a reading is missing, as in a file of the
 /// earlier form, or the later one is the lower.
-fn retried(run: &Run, kind: &str, out: &str) -> Vec<String> {
+fn retried(run: &Run, lines: &[Line]) -> Vec<String> {
     let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
     let Some(steady) = steady else {
         return Vec::new();
     };
     let rise = steady.get_retries();
     let rise = rise.map_or("is unknown".to_owned(), |rise| format!("is {rise}"));
-    let printed = |row: &&&str| {
-        let target = format!("\"target\": \"{kind}.{row}\", ");
-        out.lines().any(|line| line.contains(&target))
-    };
+    let printed = |row: &&&str| lines.iter().any(|line| line.name() == **row);
     // The first five rows are the latency rows, each over requests of the steady phase.
     let latency = rows::ROWS[..5].iter().filter(printed);
     latency

@@ -1,7 +1,9 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens and the mark its lines carry; and six
+//! in the file's order, with the phases the file opens, each with what its two lines state of
+//! the client's counters, and the mark its lines carry; and seven
 //! helpers, the least and the
-//! most count of requests in flight that a file's stamps leave open, the text of a quotient in
+//! most count of requests in flight that a file's stamps leave open, the rise of a count
+//! between a phase's two bounds, the text of a quotient in
 //! thousandths, which a phase's mean count in flight is written as, the ends of two turns
 //! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
 

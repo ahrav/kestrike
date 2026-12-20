@@ -1891,4 +1891,6 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     assert_eq!(held(&record, &["rates"]), rates);
     let means = r#"{"load": null, "saturation": 3.88}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
+    // A phase of no span has no figure ahead of its cap either, and never a figure of 0.
+    assert_eq!(held(&record, &["throughput", "load", "uncapped"]), "null");
 }

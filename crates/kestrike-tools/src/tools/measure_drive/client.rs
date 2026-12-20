@@ -63,7 +63,10 @@ pub enum Bound {
 ///
 /// `handle` holds the client's own counters, each under the name the client gives it, as
 /// [`Client::members`] names the header's members. A counter the client does not have is
-/// absent from the map and never present as 0.
+/// absent from the map and never present as 0. A client that counts the GETs it sent again
+/// where a retry fell due names that counter `fetch.get_retries`: the reader of a driver's
+/// file states its rise over the steady phase beside each latency line, and reads no other
+/// name.
 ///
 /// `poll` names the thread that turns the client's poll, which decides whose count of the
 /// poll's turns the phase line states as [`POLL_TURNS`].
@@ -112,7 +115,9 @@ pub trait Client {
     /// Runs one client turn and appends to `decided` each request the turn decided.
     fn poll(&mut self, decided: &mut Vec<Decided>);
 
-    /// The names and whole numbers that the samples header holds as the run's members.
+    /// The names and whole numbers that the samples header holds as the run's members. No
+    /// member is named [`POLL_TURNS`]: that count belongs to a phase's bound, and the reader of
+    /// a driver's file refuses a header that names it.
     fn members(&self) -> BTreeMap<String, u64>;
 
     /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with

@@ -1,6 +1,7 @@
 //! The caps of the two throughput rows, against figures worked by hand from the rule's text:
 //! the kind's four classes at the kind's sustained rate, the same mix at another rate, another
-//! mix, a rate that carries less than one byte of body, and a product outside 128 bits.
+//! mix and an object of a whole count of payloads, a rate that carries less than one byte of
+//! body, and a product outside 128 bits.
 
 use super::{Caps, caps};
 use crate::measure::workload::Workload;
@@ -63,26 +64,38 @@ fn the_caps_follow_the_sustained_rate_each_rounded_down_by_itself() {
 }
 
 /// The caps follow the workload file's mix. Three classes of 8,192, 15,743 and 8,076 bytes with
-/// 48, 48 and 0 of metadata at the weights 2, 1 and 1, and a fourth class at the weight 0,
-/// which no request draws: the mix holds 2 * 8,192 + 15,743 + 8,076 = 40,203 body bytes; a
-/// hit costs 2 * (8,240 + 2 * 234) + (15,791 + 2 * 234) + (8,076 + 234) = 41,985 bytes and a
-/// fill four header datagrams more, 42,921. At the kind's rate the caps are
-/// 468,750,000 * 40,203 / 41,985 = 448,854,501 and 468,750,000 * 40,203 / 42,921 =
-/// 439,066,104. A rule that counted a class of no weight, or each class once whatever its
-/// weight, gives another figure.
+/// 48, 48 and 0 of metadata at the weights 3, 1 and 1, and a fourth class at the weight 0,
+/// which no request draws: the mix holds 3 * 8,192 + 15,743 + 8,076 = 48,395 body bytes in
+/// five objects; a hit costs 3 * (8,240 + 2 * 234) + (15,791 + 2 * 234) + (8,076 + 234) =
+/// 50,693 bytes and a fill five header datagrams more, 51,863. At the kind's rate the caps are
+/// 468,750,000 * 48,395 / 50,693 = 447,500,764 and 468,750,000 * 48,395 / 51,863 =
+/// 437,405,399. A rule that counted a class of no weight, each class once whatever its
+/// weight, or a fill's further datagram once a class and not once an object, gives another
+/// figure.
+///
+/// An object whose bytes are a whole count of the greatest payload takes that count of DATA
+/// datagrams and not one more: one class of 8,192 bytes with no metadata is one datagram, a
+/// hit of 8,426 bytes on the wire and a fill of 8,660. At 67,408 bits a second, 8,426 bytes a
+/// second, the caps are 8,192 and 8,426 * 8,192 / 8,660 = 7,970.
 #[test]
 fn the_caps_follow_the_weights_of_the_workload_file_s_classes() {
     let sizes = [
         "[8192, 15743, 241011, 8076]",
         "[48, 48, 48, 0]",
-        "[2, 1, 0, 1]",
+        "[3, 1, 0, 1]",
     ];
     let mix = workload(sizes, 241_011);
     let expected = Caps {
-        hit: 448_854_501,
-        fill: 439_066_104,
+        hit: 447_500_764,
+        fill: 437_405_399,
     };
     assert_eq!(caps(&mix, 3_750_000_000), Some(expected));
+    let whole = workload(["[8192]", "[0]", "[1]"], 8_192);
+    let expected = Caps {
+        hit: 8_192,
+        fill: 7_970,
+    };
+    assert_eq!(caps(&whole, 67_408), Some(expected));
 }
 
 /// A workload file's sizes are bounded by 64 bits alone, so a mix can hold more body bytes than

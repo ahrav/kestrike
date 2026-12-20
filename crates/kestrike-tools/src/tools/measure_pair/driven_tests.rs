@@ -195,6 +195,40 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         let other = counted().replace(from, to);
         assert_eq!(read(other.as_bytes()).as_ref(), Ok(&expected), "{to}");
     }
+    // A phase line holds the names a client gives, so it is held to the bound of a line that
+    // holds an object and not to a row's: a line of 300 counters, past a row's bound, reads
+    // with each of them, and one past the object's bound is refused at its line.
+    let many = |count: usize| {
+        let named: Vec<String> = (0..count)
+            .map(|at| format!("\"counter.{at}\":{at}"))
+            .collect();
+        let line = format!("{{\"phase\":\"load\",\"begin_us\":0,{NONE}}}\n");
+        let wide = line.replace(
+            "\"handle_counters\":{}",
+            &format!("\"handle_counters\":{{{}}}", named.join(",")),
+        );
+        assert_eq!(counted().matches(&line).count(), 1);
+        (counted().replace(&line, &wide), wide.len())
+    };
+    let (wide, length) = many(300);
+    assert!(
+        length > LINE_MAX_BYTES && length < HEADER_MAX_BYTES,
+        "{length}"
+    );
+    let wide = read(wide.as_bytes()).expect("a phase line past a row's bound reads");
+    let named = &wide.spans[0]
+        .counters
+        .as_ref()
+        .expect("the load states counters")[0]
+        .handle;
+    assert_eq!(
+        (named.len(), &named[299]),
+        (300, &("counter.299".to_owned(), 299))
+    );
+    let (past, length) = many(5_000);
+    assert!(length > HEADER_MAX_BYTES, "{length}");
+    let refusal = format!("line 2: is longer than {HEADER_MAX_BYTES} bytes");
+    assert_eq!(read(past.as_bytes()), Err(refusal));
     let unreported = fixture().replace(",1,1,130]", ",1,1,null]");
     assert_eq!(fixture().matches(",1,1,130]").count(), 1);
     assert_eq!(read(unreported.as_bytes()), read(fixture().as_bytes()));

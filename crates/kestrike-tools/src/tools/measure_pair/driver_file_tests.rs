@@ -196,8 +196,8 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
 /// reading and difference; the read-back's answers 4 and 5 enter no member. Each latency
 /// line's note states a rise of 10 GET retries over the steady phase, the answer 3 less the
 /// answer 2. Each of the eight lines states the runtime's count of its poll's turns and not
-/// the driver's count of its own. A writer that set a count in another place, a reader that
-/// took the answers of other bounds and a driver that asked inside a phase fail here.
+/// the driver's count of its own. A writer that set a count in another place and a reader that
+/// took the answers of other bounds fail here.
 #[test]
 fn a_client_s_answers_at_each_bound_reach_the_record_and_the_notes_through_the_driver() {
     let (_, tape) = taped();

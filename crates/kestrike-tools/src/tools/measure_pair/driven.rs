@@ -66,8 +66,10 @@
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
 //! order, each once. The value starts at the line's first byte and ends directly ahead of the
 //! line feed: white space between its tokens is taken, and white space around it is refused.
-//! Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and every other line at
-//! most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
+//! A line that holds an object, line 1 and each opening and closing line of a phase among
+//! them, holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed, since it holds the
+//! names a client gives, and a row at most [`LINE_MAX_BYTES`]; a longer line is refused before
+//! it is parsed.
 //!
 //! Held here: every stamp and count is a whole number; a GET ends as `hit`, `miss`, `refused` or
 //! `error` and a fill as `acked`, `refused` or `error`; `intended_us <= attempted_us <= start_us
@@ -124,7 +126,8 @@ const READ_BACK: &str = "read_back";
 /// turns the client's poll, read at the line's bound.
 const POLL_TURNS: &str = "poll_turns";
 
-/// The most bytes of line 1, which holds the run's members, ahead of its line feed.
+/// The most bytes of a line that holds an object, ahead of its line feed: line 1, which holds
+/// the run's members, and a phase's opening and closing line, which hold the client's counters.
 pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
 
 /// One row of a phase.
@@ -353,8 +356,11 @@ fn value(line: &[u8], number: usize) -> Result<Value, String> {
     let refuse = |what: String| format!("line {number}: {what}");
     let body = line.strip_suffix(b"\n");
     let body = body.ok_or_else(|| refuse("ends with no line feed".to_owned()))?;
-    let limit = match number {
-        1 => HEADER_MAX_BYTES,
+    // A line that opens an object holds a client's names and is few in a file; a row is one of
+    // many and holds numbers alone.
+    let limit = match body.first() {
+        Some(b'{') => HEADER_MAX_BYTES,
+        _ if number == 1 => HEADER_MAX_BYTES,
         _ => LINE_MAX_BYTES,
     };
     if body.len() > limit {

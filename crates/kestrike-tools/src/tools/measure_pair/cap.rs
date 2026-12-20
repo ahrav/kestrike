@@ -45,9 +45,10 @@ pub struct Caps {
 }
 
 /// The caps of `workload`'s mix at the sustained rate `bits_per_second`, as the module derives
-/// them, and `None` where a product of the derivation does not stand in 128 bits: a workload
-/// file's weights sum to at most 2^32 and its sizes are bounded, so only a rate near the top of
-/// its 64 bits beside the greatest mix leaves the range.
+/// them, and `None` where the rate times the mix's body bytes, `sum(weight * body)`, does not
+/// stand in 128 bits. A workload file bounds a size by 64 bits and its weights' sum by 2^32,
+/// so a mix can hold up to 2^96 body bytes, and beside such a mix a rate from 2^32 bits a
+/// second on leaves the range.
 pub fn caps(workload: &Workload, bits_per_second: u64) -> Option<Caps> {
     let classes = workload.object_bytes().iter();
     let classes = classes

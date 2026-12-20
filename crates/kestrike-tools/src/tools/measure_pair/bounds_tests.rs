@@ -8,7 +8,8 @@
 use std::fs;
 
 use super::super::super::fixtures::{
-    CLASS, Desk, SUSTAINED, WIDE, driver, earlier, gate, held, noted, recorded, retried, rows, text,
+    CLASS, Desk, SUSTAINED, WIDE, WORKLOAD, driver, earlier, gate, held, noted, recorded, retried,
+    rows, text,
 };
 use super::super::super::rows::ROWS;
 use super::{figures, kind_rows, targets};
@@ -53,6 +54,9 @@ fn the_record_holds_each_phase_s_two_readings_of_the_port_and_each_count_s_diffe
     };
     let named = |name: &str| members.iter().any(|(key, _)| *key == name);
     assert!(!named("handle_counters") && !named("read_back") && !named("poll_turns"));
+    let unread = "\"the owner's port is not read in a driven run: an owner reports no counters to \
+                  a client, and the members of the run's order stand for the owner's side\"";
+    assert_eq!(held(&record, &["owner_port"]), unread);
 
     let (load, steady, saturation) = (
         rows(&driver, "load"),
@@ -214,7 +218,8 @@ fn line_of(out: &str, row: &str) -> [f64; 3] {
 /// the rate.
 ///
 /// The caps follow the rate: at twice the kind's rate they are 909,730,466 and 906,714,058,
-/// and the fill line prints the second.
+/// and the fill line prints the second; at 8,000,000 bits a second they are 970,379 and
+/// 967,161, under every figure of both lines, and both lines print their caps.
 #[test]
 fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_figure_in_the_record()
 {
@@ -235,26 +240,46 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
     let stated = throughput(120_895_207_799, 121_297_395_470);
     assert_eq!(held(&record, &["throughput"]), stated);
 
-    for (rate, hit_cap, fill_cap) in [
+    // A rate whose hit cap stands between the hit line's value and its high, with both caps by
+    // the rule's two wire costs of the kind's mix, 281,356 and 282,292 bytes for 273,022 of
+    // body.
+    assert!(hit[0] < hit[2], "{hit:?}");
+    let between = (hit[0] as u128 + hit[2] as u128) / 2;
+    let split = between * 8 * 281_356 / 273_022 + 8;
+    let by_rule = |wire: u128| (split * 273_022 / (8 * wire)) as u64;
+    let split_rate = split.to_string();
+    let rates = [
         (CLASS, 454_865_233u64, 453_357_029u64),
         ("7500000000", 909_730_466, 906_714_058),
-    ] {
+        ("8000000", 970_379, 967_161),
+        (split_rate.as_str(), by_rule(281_356), by_rule(282_292)),
+    ];
+    // The four rates put a cap in each of its three places against a line: above the line's
+    // high, where the line prints as it does uncapped; between its value and its high, where
+    // the high alone prints the cap; and under its value, where the value and the high print
+    // the cap and the low the lesser of itself and the cap.
+    assert!(
+        hit[2] < 454_865_233.0 && fill[0] > 453_357_029.0,
+        "{hit:?} {fill:?}"
+    );
+    assert!(hit[1] > 970_379.0, "{hit:?}");
+    let (under, over) = (
+        hit[0] < by_rule(281_356) as f64,
+        hit[2] > by_rule(281_356) as f64,
+    );
+    assert!(under && over, "{hit:?} beside {}", by_rule(281_356));
+    for (rate, hit_cap, fill_cap) in rates {
         let path = desk.path(&format!("capped-{rate}.json"));
         let words = [SUSTAINED, rate, "--record", path.to_str().expect("UTF-8")];
         let ended = desk.lines(&driver, &words);
         assert_eq!((ended.code, &ended.err), (0, &wide.err), "{rate}");
         let (hit_cap, fill_cap) = (hit_cap as f64, fill_cap as f64);
-        assert!(hit[2] < hit_cap && fill[0] > fill_cap, "{hit:?} {fill:?}");
-        assert_eq!(
-            line_of(&ended.out, ROWS[5]),
-            hit,
-            "{rate}: a figure under its cap"
-        );
-        let capped = [fill_cap, fill[1].min(fill_cap), fill_cap];
+        let capped = |line: [f64; 3], cap: f64| line.map(|figure| figure.min(cap));
+        assert_eq!(line_of(&ended.out, ROWS[5]), capped(hit, hit_cap), "{rate}");
         assert_eq!(
             line_of(&ended.out, ROWS[6]),
-            capped,
-            "{rate}: a figure above its cap"
+            capped(fill, fill_cap),
+            "{rate}"
         );
         let latency = |out: &str| out.lines().take(5).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(latency(&ended.out), latency(&wide.out), "{rate}");
@@ -271,7 +296,8 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
 /// stands ahead of every refusal of the file's content. Beside the hit gate's file, whose form
 /// holds no throughput row, the flag is taken and changes no line, no note and no byte of the
 /// record. A value of the flag that is no whole number above 0 is a usage fault at exit 2, and
-/// so is the flag given twice.
+/// so is the flag given twice. A rate whose product with the mix's body bytes leaves 128 bits
+/// gives no cap, and the file is refused.
 #[test]
 fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_takes_the_flag() {
     let desk = Desk::new();
@@ -334,6 +360,43 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
     assert_eq!((twice.code, twice.out.as_str()), (2, ""));
     let repeats = "measure-pair: \"--sustained-bits-per-second\" repeats\n";
     assert!(twice.err[0].starts_with(repeats), "{:?}", twice.err);
+
+    // A workload file bounds a size by 64 bits alone: beside a mix of two objects of the
+    // greatest size, the greatest rate times the mix's body bytes does not stand in 128 bits.
+    // The command refuses the file by name, prints no line and creates no record.
+    let greatest = u64::MAX.to_string();
+    let sizes = [
+        ("[8192, 15743, 241011, 8076]", format!("[{greatest}]")),
+        ("[48, 48, 48, 0]", "[0]".to_owned()),
+        ("[1, 1, 1, 1]", "[2]".to_owned()),
+        (
+            "\"large_object_bytes\": 241011",
+            format!("\"large_object_bytes\": {greatest}"),
+        ),
+    ];
+    let mix = sizes.iter().fold(WORKLOAD.to_owned(), |text, (from, to)| {
+        stating(&text, from, to)
+    });
+    let desk = Desk::new();
+    desk.put("workload.json", &mix);
+    let words = [
+        SUSTAINED,
+        greatest.as_str(),
+        "--record",
+        record.to_str().expect("UTF-8"),
+    ];
+    let ended = desk.lines(&driver(), &words);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let unbounded = format!(
+        "measure-pair: {:?}: the cap of {greatest} bits a second over the workload's mix does \
+         not stand in 128 bits",
+        desk.path("samples.jsonl")
+    );
+    assert_eq!(ended.err, [unbounded]);
+    assert!(
+        fs::symlink_metadata(&record).is_err(),
+        "a refused input creates no record"
+    );
 }
 
 /// The count of the poll's turns belongs to a phase's bound: a driver's file whose header's
