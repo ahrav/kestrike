@@ -1378,7 +1378,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
         assert_eq!(
             bumped,
             parked.is_some(),
-            "fresh {parked:?}: a coverage refusal that parks follows the acknowledged bump, so its park waits \
+            "fresh {parked:?}: a fence refusal that parks follows the acknowledged bump, so its park waits \
              as the restart role the record names"
         );
         assert!(matches!(device, Release::Driver(_)));
@@ -1427,8 +1427,8 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
 /// A fresh first acquisition over a record whose page cap lies one byte below the encoded empty page ends through
 /// `recover` parked on the sequence's `PageCap` check with its bump read as not acknowledged, where the fence's
 /// refusals that park read it acknowledged (`each_coverage_page_refusal_ends_both_sequences_in_its_one_exit`): the
-/// client sends no write, no host-local record is laid, no command reaches the device and the record stays at
-/// `E = 0`, so the park waits in the fresh role the record names.
+/// client sends its two record reads and no write, no host-local record is laid, no command reaches the device and
+/// the record stays at `E = 0`.
 #[test]
 fn a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump() {
     let narrow = ShardRecord {
@@ -1456,16 +1456,14 @@ fn a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump() {
     let (exit, device) = ended(recovery);
     assert_eq!(exit, Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)));
     assert!(exit.parks());
-    assert!(
-        !bumped,
-        "the refusal stands ahead of the bump, so its park waits as the fresh role the record names"
-    );
+    assert!(!bumped, "the refusal stands ahead of the bump");
     assert!(matches!(device, Release::Unconnected));
     assert!(commands(&registry).is_empty());
     assert!(log.borrow().is_empty(), "no host-local record");
-    assert!(
-        requests.iter().all(|(write, _)| !write),
-        "no write: {requests:?}"
+    assert_eq!(
+        requests,
+        reads_of(inputs().holder().volume),
+        "the two record reads and no write"
     );
     assert_eq!(fresh_tests::shard_now(&store), narrow);
 }

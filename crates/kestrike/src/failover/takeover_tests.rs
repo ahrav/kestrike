@@ -3319,9 +3319,8 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     let refused = path
         .run(&mut client(&store), &stored_c(), &mut card)
         .unwrap_err();
-    assert!(matches!(path.next(&refused), Next::Stop));
     assert_eq!(
-        (refused.check, refused.recovery),
+        (refused.check.clone(), refused.recovery),
         (
             Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
                 crate::storage::page_coverage::FencingRefusal::PageCap
@@ -3329,6 +3328,7 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
             None
         )
     );
+    assert!(matches!(path.next(&refused), Next::Stop));
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(
         restart_tests::commits(&store),
@@ -3378,8 +3378,11 @@ fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_i
         "no compare-and-swap and no page write"
     );
     let refused = result.expect_err("the layout holds no slot of that number");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Named, None)
+    );
     assert!(matches!(path.next(&refused), Next::Stop));
-    assert_eq!((refused.check, refused.recovery), (Check::Named, None));
 }
 
 /// C's live entry in `volume` set to `kind`.
