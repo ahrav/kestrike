@@ -147,6 +147,12 @@ mod tests {
                 "{tag:#x}"
             );
         }
+        // A word summarizing several tags includes each and excludes a tag
+        // one of whose bits it lacks.
+        let word = summary_bits(0x0010) | summary_bits(0x1E00);
+        assert!(!excludes(word, 0x0010));
+        assert!(!excludes(word, 0x1E00));
+        assert!(excludes(word, 0x0020));
     }
 
     /// The 8,192 values of a tag's bits 3..16 select 8,192 different words:
