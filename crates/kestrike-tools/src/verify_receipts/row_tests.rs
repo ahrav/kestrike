@@ -18,6 +18,7 @@ use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
+use super::super::row_receipt::Outcome;
 use super::super::row_workspace::Workspace;
 use super::super::values::said;
 use super::{ARMS, Mutant, Run, asked, commit, live, reported, stated, unnamed};
@@ -126,10 +127,12 @@ fn an_unknown_or_ambiguous_target_is_refused() {
 
 /// Each lane whose records a row links through the pointer rule has one arm, so a row of the
 /// lane is judged by that lane's own judge and by no other. A job of another lane has none,
-/// and the command refuses it with no fallback judge.
+/// each keyed job among them, and the command refuses it with no fallback judge: an arm that
+/// came to serve a keyed job fails the case.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    for (job, arms) in [(WORKSPACE, 1), (QUINT, 1), ("loom", 0), ("", 0)] {
+    let served = [(WORKSPACE, 1), (QUINT, 1), ("", 0)];
+    for (job, arms) in served.into_iter().chain(KEYED.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
     }
@@ -465,7 +468,10 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
 /// exit, and the lane's receipt step, `receipt` under the module, saves its receipt beside
 /// them; no step of the judgment reads the record the judge names, so the case names one of
 /// no catalog. Whether the job and the module cover the record stays `credit`'s rule, which
-/// its own cases hold.
+/// its own cases hold. Each verdict is a tool failure, and no incomplete run, which gives the
+/// same two texts. The judgment is the read-only one: over a stored run whose directory is
+/// absent it fails and makes no directory, where a judgment that opens its evidence for
+/// writing makes one.
 #[test]
 fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     const MODEL: &str = "credit_model";
@@ -490,7 +496,7 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
         module: Some(module),
         selection: Selection::Record("a-record"),
     };
-    let verdict = |judge: &Judge<'_>| {
+    let judged_on = |judge: &Judge<'_>, stored: &Path| {
         let run = Run {
             top: &top,
             environ: &environ,
@@ -506,8 +512,14 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
             },
             reported: None,
         };
-        let verdict = live(&run, &Workspace, Some(evidence), &[], false);
-        let verdict = verdict.expect("the run is judged");
+        live(&run, &Workspace, Some(stored), &[], false)
+    };
+    let absent = evidence.join("absent");
+    assert!(judged_on(&judge(MODEL), &absent).is_err());
+    assert!(!absent.exists(), "the judgment made its evidence directory");
+    let verdict = |judge: &Judge<'_>| {
+        let verdict = judged_on(judge, evidence).expect("the run is judged");
+        assert!(verdict.outcome == Outcome::Failure, "{}", verdict.detail);
         format!("{}: {}", verdict.detail, verdict.said)
     };
     assert_eq!(
