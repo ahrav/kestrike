@@ -392,8 +392,6 @@ const ZONE_LOST: &[&str] = &[
 /// three of its reports with no entry (`producer-missing`).
 pub(crate) fn expected(config: &super::Config) -> Expected {
     use super::hosts::WaveCase;
-    use super::reconcile::Ending;
-    use super::volumes::Boundary;
     use Scenario::*;
     let (root, cap) = (config.root, config.shape.cap);
     let cap_below = config.shape.zones == 1 && u32::from(cap) < config.shape.shards;
@@ -420,31 +418,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
         ],
         LostAlone => &["hold-device", "shard-silent", "volume-lost"],
-        Replace(cell)
-            if matches!(
-                cell.boundary,
-                Boundary::CreateOpen | Boundary::CreateIssued | Boundary::CreateCreated
-            ) =>
-        {
-            LOST
-        }
+        Replace(cell) => replace_rows(cell),
         Correlated | CorrelatedLate => &[
             "hold-device",
             "owner-attach-ended",
             "replacement-held",
             "shard-blocked",
-            "shard-silent",
-            "volume-lost",
-        ],
-        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => &[
-            "hold-device",
-            "owner-attach-ended",
-            "volume-lost",
-            "volume-unnamed",
-        ],
-        Replace(_) => &[
-            "hold-device",
-            "owner-attach-ended",
             "shard-silent",
             "volume-lost",
         ],
@@ -589,6 +568,29 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
     };
     Expected::Rows(rows)
+}
+
+fn replace_rows(cell: super::volumes::ReplaceCell) -> &'static [&'static str] {
+    use super::reconcile::Ending::{Acknowledged, Committed, Lost};
+    use super::volumes::Boundary::{
+        AddSpare, CreateCreated, CreateIssued, CreateOpen, Flip, RecordAttach, Replacement,
+    };
+    const SILENT: &[&str] = &[
+        "hold-device",
+        "owner-attach-ended",
+        "shard-silent",
+        "volume-lost",
+    ];
+    match (cell.boundary, cell.ending) {
+        (CreateOpen | CreateIssued, _) | (CreateCreated | Replacement | RecordAttach, Lost) => {
+            SILENT
+        }
+        (CreateCreated | Replacement | RecordAttach, Acknowledged | Committed) => LOST,
+        (AddSpare, Acknowledged | Committed) => &["hold-device", "volume-lost"],
+        (AddSpare, Lost) => SILENT,
+        (Flip, Acknowledged | Committed) => &["hold-device", "volume-lost", "volume-unnamed"],
+        (Flip, Lost) => &["hold-device", "shard-silent", "volume-lost"],
+    }
 }
 
 /// The alarm rows each planned handoff fault cell fires on root 1. A cell whose drain resumes H0's tenure in place
