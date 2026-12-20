@@ -138,7 +138,8 @@ fn picks(root: u64) -> [Pick; 3] {
 }
 
 thread_local! {
-    /// The histories [`run`] started on this thread, which the table counts.
+    /// The histories [`run`] started on this thread: the table counts its own, and the test of the long-run roots
+    /// holds that it starts none.
     static RUNS: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -1180,16 +1181,18 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
     }
 }
 
-/// The long-run worker case's roots, its closing line and each root's picks, held with no history run. The roots are
-/// the pinned roots 17, 20 and 21 and then roots 1 to 16, 19 in that order, and the closing line counts them. The
-/// case's row in the test inventory holds one member a root: the root's line between its `held-write: ` and the
-/// colon behind its picks. Every word of a member follows from its root's picks save two device units, which a run
-/// alone reads. The test holds the number of neither: it takes the stage's first unit as the lowest checkpoint unit
-/// the members name, so a member's checkpoint unit must be the one its root's checkpoint write comes to, and the
-/// fill's unit as the one the first member names, which every member must then name. The pinned-roots case holds
-/// both numbers for its three roots, and the long-run lane for all nineteen.
+/// The long-run worker case's roots, its closing line and each root's picks, held with no history run: the test
+/// starts none, by the count of the histories started on its thread. The roots are the pinned roots 17, 20 and 21 and
+/// then roots 1 to 16, 19 in that order, and the closing line counts them. The case's row in the test inventory holds
+/// one member a root: the root's line between its `held-write: ` and the colon behind its picks. Every word of a
+/// member follows from its root and the root's picks save two device units, which a run alone reads. The test holds
+/// the number of neither: it takes the stage's first unit as the lowest checkpoint unit the members name, so a
+/// member's checkpoint unit must be the one its root's checkpoint write comes to, and the fill's unit as the one the
+/// first member names, which every member must then name. The pinned-roots case holds both numbers for its three
+/// roots, and the long-run lane for all nineteen.
 #[test]
 fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_line_counts_them() {
+    let before = RUNS.get();
     let roots = long_run_roots();
     let listed: Vec<u64> = [17, 20, 21].into_iter().chain(1..=16).collect();
     assert_eq!(roots, listed);
@@ -1222,4 +1225,5 @@ fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_li
         })
         .collect();
     assert_eq!(picked, members, "the members of the inventory's row");
+    assert_eq!(RUNS.get(), before, "the test starts no history");
 }
