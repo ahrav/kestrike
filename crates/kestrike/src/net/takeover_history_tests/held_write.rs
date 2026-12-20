@@ -1158,7 +1158,7 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
 /// unit from the member itself. The pinned-roots case holds both units for its three roots, and the long-run lane
 /// for all nineteen.
 #[test]
-fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
+fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_line_counts_them() {
     let roots = long_run_roots();
     let listed: Vec<u64> = [17, 20, 21].into_iter().chain(1..=16).collect();
     assert_eq!(roots, listed);
