@@ -63,7 +63,9 @@
 //!   refuses the fill `History` ahead of its acknowledgement, with nothing recorded or published and every claim
 //!   returned, and the last successor loads warm and serves every judged key. The same holds for each of two
 //!   tenures in a row that load the first tenure's checkpoint, and behind a store step that a foreign read makes
-//!   refuse. A removal and an invalidation at the refusing bound are not refused, and the fill then fits. Behind
+//!   refuse. It holds for a tenure whose load restores no entry: over a checkpoint of the wide fill alone, under a
+//!   reserve of 48 and so a unit capacity of 17, the tenure omits that entry, installs none and refuses a fill of
+//!   two units. A removal and an invalidation at the refusing bound are not refused, and the fill then fits. Behind
 //!   the store step of the tenure's own checkpoint the bound charges nothing. It charges until that step: a fill
 //!   of one unit behind a removal and the fill at the capacity is refused, and so is the fill attempted behind the
 //!   tenure's Publish and ahead of the step. An opening of the suffix over the record of that Publish returns the
@@ -3601,6 +3603,79 @@ fn a_fill_at_the_slot_count_is_refused_under_a_reserve_that_leaves_a_unit_capaci
         (47, 1),
         "the third tenure's load counts 48 units within the capacity of 63, omits the covered entry and installs \
          47"
+    );
+}
+
+/// A tenure whose load restores no entry refuses, ahead of its acknowledgement, a fill that would take a later
+/// load of its record past the unit capacity by the entries its conversion omitted: the install of a load that
+/// installs nothing still requires the tenure's suffix and hands its log the omitted units (REFUSE-BEFORE-ACK of
+/// `storage::recovery::suffix`).
+///
+/// The first tenure publishes a checkpoint of the wide fill alone, on the pool under a reserve of 48, so a unit
+/// capacity of 17. The second loads under a coverage that holds the wide key: its conversion omits the one entry
+/// of the record, its load installs none, and its warm state holds that entry's 16 units for its log. A fill of
+/// two units would have a later load count 2 + 16 units against the capacity of 17, so the tenure refuses it
+/// `History`: nothing is recorded or published, and the fill's claims return. A load that went from its hold to
+/// its publication with no install would leave the log unrequired and handed no unit, and the tenure would
+/// acknowledge the fill with no record. The third tenure omits the entry again, installs none and loads warm.
+#[test]
+fn a_successor_whose_load_restores_no_entry_refuses_a_fill_past_the_unit_capacity() {
+    let first = First {
+        wide: true,
+        ..First::default()
+    };
+    let second = Warm {
+        alone: Some(1),
+        grown: true,
+        ..Warm::default()
+    };
+    let covered = (&[WIDE_KEY][..], WIDE_KEY);
+    RESERVE.with(|reserve| reserve.set(48));
+    let seen = capacity_history((0, first), covered, [second, Warm::default()]);
+    RESERVE.with(|reserve| reserve.set(1));
+    assert_eq!(
+        (
+            seen.second.report.omitted,
+            seen.second.report.installed,
+            seen.second.charge
+        ),
+        (1, 0, Some(u64::from(WIDE))),
+        "the second tenure's conversion omits the one entry of the record, its load installs none, and its warm \
+         state holds that entry's {WIDE} units for its log"
+    );
+    assert_eq!(
+        (seen.second.published, seen.second.refusal),
+        (false, Some(FillPublishError::History)),
+        "the second tenure, whose load restored no entry, refuses a fill of two units ahead of its \
+         acknowledgement: two units in the membership and the omitted entry's {WIDE} against the capacity of 17"
+    );
+    assert_eq!(
+        seen.second.unserviced,
+        Some((0, 0)),
+        "the refused publication returned the fill's lease credits and its additional-key claim in the index under \
+         its own hold, ahead of any service of the fill tables"
+    );
+    assert_eq!(
+        (
+            seen.recorded,
+            seen.expected.as_slice(),
+            judge_landed(&seen),
+            seen.placed.is_none()
+        ),
+        (0, &[][..], None, true),
+        "the refused fill is neither recorded in the tenure's suffix, whose landed blocks hold no record, nor \
+         published in its pool"
+    );
+    assert_eq!(
+        seen.claims,
+        members_alone(0, 0),
+        "the refused fill returned every claim: the pool holds no member and no other claim"
+    );
+    judge_kept(&seen);
+    assert_eq!(
+        (seen.third.report.omitted, seen.third.report.installed),
+        (1, 0),
+        "the third tenure's conversion omits the wide entry again, and its load installs none"
     );
 }
 
