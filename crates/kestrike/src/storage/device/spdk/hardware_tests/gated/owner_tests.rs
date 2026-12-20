@@ -4745,6 +4745,45 @@ fn a_waiting_role_whose_clock_fails_behind_the_entry_reading_still_waits_with_it
     assert_eq!(reads.get(), 2, "the entry reading is the last one taken");
 }
 
+/// A record that names the host standby ends the gated tenure `Exit::Stopped` at its first view period. The
+/// incarnation runs a standby's wait, whose view period is the tenure's park, and the park stores the halt
+/// flag at every call: the wait ends at its first call with no role read of its own, as a refused open with
+/// no driver. The hook counts the park's calls and stores the caller's stop at the third, so a wait that its
+/// first view period did not end is cut there and fails on the count.
+#[test]
+fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_view_period() {
+    let setup = owner_setup();
+    let named = |record: &mut ShardRecord| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    seeded_for(&setup, named, true);
+    let stop: &'static AtomicBool = Box::leak(Box::default());
+    let parks = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&parks);
+    let counting = move || {
+        counted.set(counted.get() + 1);
+        stop.store(counted.get() >= 3, Ordering::Release);
+    };
+    super::owner::PARKING.with(|hook| *hook.borrow_mut() = Some(Box::new(counting)));
+    let run = Run {
+        stop: Some(stop),
+        ..Run::of(1)
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let before = store_records(&setup);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    super::owner::PARKING.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(parks.get(), 1, "one view period: {tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "Exit::Stopped", &Stopped::Clean)
+    );
+    assert_eq!(store_records(&setup), before, "the store's records");
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
 #[test]
 fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
     let arena = shape().arena(TestPlatform::heap(4096));
