@@ -326,10 +326,10 @@ row to [Rules held twice](#rules-held-twice).
    `tools`, so an intake record that names such a test waits for that reader's own change.
 5. Have the tool answer `-h` and `--help` with its help: exit 0, the help on standard output and an
    empty standard error. The cases of `crates/kestrike-tools/tests/first_words.rs` start each tool
-   with both words and name every tool that answers otherwise. In that file `UNANSWERED` lists the
-   tools that end both words with another status, each beside that status, and `STARTED` lists the
-   tools that take both words as arguments and begin their work. A change that gives a listed tool its
-   help removes the tool's row, and a new tool adds no row.
+   outside `STARTED` with both words and name every tool that answers otherwise. In that file
+   `UNANSWERED` lists the tools that end both words with another status, each beside that status, and
+   `STARTED` lists the tools that take both words as arguments and begin their work. A change that
+   gives a listed tool its help removes the tool's row, and a new tool adds no row.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
