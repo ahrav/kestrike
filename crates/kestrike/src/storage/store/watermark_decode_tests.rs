@@ -2,10 +2,10 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, SLOT, Watermark, sealed};
+use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::store::Version;
+use crate::storage::store::{Key, Version};
 
 /// The header's bytes before its padding: the magic, the format version and the slot count.
 const HEAD_FIELDS: usize = 4 + 2 + 4;
@@ -196,4 +196,26 @@ fn a_page_mark_whose_second_word_is_nonzero_under_a_resealed_digest_is_refused_w
             "a page's second word {word}"
         );
     }
+}
+
+#[test]
+fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_enters_no_encoding()
+{
+    let key = Key::Page(Shard::new(1).unwrap(), 4);
+    let mut watermark = Watermark::default();
+    let refused = watermark.observe(key, (Version::FIRST, (6, 1)));
+    let held = watermark.held(&key);
+    let loaded = Watermark::decode(&watermark.encode());
+    assert_eq!(
+        (refused, held, loaded),
+        (Err(Regression::Value(key)), None, Ok(Watermark::default())),
+        "the observation, the mark behind it, and the decode of the watermark's encoding"
+    );
+    let admitted = watermark.observe(key, (Version::FIRST, (6, 0)));
+    let loaded = Watermark::decode(&watermark.encode());
+    assert_eq!(
+        (admitted, loaded.as_ref()),
+        (Ok(true), Ok(&watermark)),
+        "control: the same key and version with a zero second word"
+    );
 }

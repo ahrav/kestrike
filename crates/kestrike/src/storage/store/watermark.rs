@@ -45,6 +45,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 pub enum Regression {
     /// The record's version or value fell below or reused its mark, the record of a held mark is absent, or a
     /// create or exact-version write of the record committed at a version other than the one it names.
+    /// [`Watermark::observe`] returns this variant for a page value with a nonzero second word.
     Value(Key),
     /// At the adopted checkpoint's generation, `Checkpoint` flags an older checkpoint or a different checkpoint with
     /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
@@ -198,6 +199,9 @@ impl Watermark {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
         };
+        if matches!(entry, Entry::Page(..)) && at.1.1 != 0 {
+            return Err(Regression::Value(key));
+        }
         self.check(key, at)?;
         let (version, value) = at;
         let held = self.marks.get(&entry);
@@ -452,6 +456,7 @@ fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
         Entry::Shard(shard) => (0, shard, 0),
         Entry::Page(shard, page) => (1, shard, page),
     };
+    debug_assert!(kind == 0 || mark.value.1 == 0, "a page mark's second word");
     let mut out = Vec::with_capacity(ENTRY);
     out.push(kind);
     out.extend(shard.get().to_be_bytes());
