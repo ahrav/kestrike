@@ -225,7 +225,7 @@ pub(crate) fn rows(fired: &[Fired]) -> BTreeSet<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Expected {
-    /// The exact set of rows the scenario's run fires.
+    /// The rows the scenario states. Its run is held to this set joined with the rows of [`IDLE`].
     Rows(&'static [&'static str]),
     /// The oracle holds no expected set for the run.
     NotJudged,
@@ -304,7 +304,7 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
 
 /// The rows every judged run fires beside its scenario's stated set. The fleet's clients read each shard in a
 /// burst and then leave it, so each judged scenario holds an owner whose served count stays flat for six reports
-/// of one tenure behind that tenure's first, and `owner-stalled`, which reads no count of reads offered, fires on
+/// of one tenure behind a baseline report, and `owner-stalled`, which reads no count of reads offered, fires on
 /// such an idle owner as it fires on a stalled one. [`judged`] joins these rows to every stated set, so a judged
 /// run that does not fire one of them fails by [`ALARM_SET`] with that row missing, as it does for any other row.
 pub(crate) const IDLE: &[&str] = &["owner-stalled"];

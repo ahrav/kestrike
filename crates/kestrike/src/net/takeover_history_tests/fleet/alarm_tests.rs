@@ -20,15 +20,15 @@ fn without(id: &str) -> serde_json::Value {
     catalog
 }
 
-/// A clean settle fires no row; a full census fires its census rows and the lost hosts' silence; the attach-closed
+/// A clean settle states no row; a full census fires its census rows and the lost hosts' silence; the attach-closed
 /// layout fires `attach-closed` with the self-suspicion three lost hosts bring. Each run's alarm verdict passes, and
 /// every status the oracle reads is one of the reconciler actors' ticks: the statuses sealed equal the loops' ticks,
 /// and no writer refused a tick. With `census-refused-full` or `attach-closed` removed from the evaluated catalog
 /// the oracle fails its scenario by `ALARM_SET` ("the fired alarm rows differ from the scenario's expected set"),
 /// naming the row missing; judged against the empty set under the shipped catalog the same run fails with every
 /// row of its set extra; and the clean run passes under a catalog without `host-silent`, a row it never fires.
-/// Every judged run also fires `owner-stalled` on its idle owners, which the oracle joins to each stated set
-/// ([`alarms::IDLE`]): the clean run fails under a catalog without that row, which reads it missing.
+/// Every judged run also fires `owner-stalled`, which the oracle joins to each stated set ([`alarms::IDLE`]): the
+/// clean run fails under a catalog without that row, which reads it missing.
 #[test]
 fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text() {
     let cases = [
@@ -70,7 +70,7 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
             assert_eq!(
                 idle,
                 Verdict::Fail(text, missing),
-                "{scenario:?} without the row its idle owners fire"
+                "{scenario:?} without the row every judged run fires"
             );
             continue;
         };
