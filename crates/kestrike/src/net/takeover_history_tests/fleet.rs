@@ -2862,8 +2862,10 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// A shard tenure qualifies when a host crash (`Fleet::lose_host`) or takeover (`Fleet::take_over`) ends its
-    /// bring-up before the client session opens.
+    /// Each tenure whose bring-up ended before its client session opened, by its host's crash
+    /// (`Fleet::lose_host`) or by a committed takeover that deposed it (`Fleet::take_over`). Such a tenure admitted
+    /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
+    /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
