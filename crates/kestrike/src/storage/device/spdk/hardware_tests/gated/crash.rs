@@ -230,9 +230,10 @@ fn answer(
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
 /// the flag `sent`; the word that orders the relay against the channel; and the first failed call, as
-/// [`Unreplied`] holds it. [`Relay`] raises `sent` at the call seam, behind the first whole write of a request
-/// and ahead of the wait for its reply. The fill raises `lost` on the watcher's thread where the watcher ended
-/// with an error, behind which no relay can follow.
+/// [`Unreplied`] holds it. [`Relay`] raises `sent` in the hook of the call seam: on a connection that runs the
+/// hook behind its write, as the cell's does, behind the first whole write of a request and ahead of the wait
+/// for its reply; on one whose seam is the provided body, ahead of the call. The fill raises `lost` on the
+/// watcher's thread where the watcher ended with an error, behind which no relay can follow.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
@@ -245,9 +246,11 @@ pub(super) struct Noted<C> {
 
 /// The word that orders a fill's relay against its channel and against the limit of its wait for the relay.
 /// It is open while the fill sends: the watcher then takes it by itself, ahead of its first write of a line.
-/// From the start of the fill's wait for the relay the watcher asks for it, and the fill grants what was asked
-/// ahead of a reading of its clock that stands inside the limit. A call that fails, and the fill behind its
-/// work and its wait, close a word that is not taken. Taken or closed, it stays so.
+/// From the start of the fill's wait for the relay the watcher asks for it, and the fill grants an ask that it
+/// found standing ahead of a reading of its clock inside the limit. An ask that the fill finds only behind its
+/// last such reading is refused, so the relay's limit can fall up to one period of the fill's reads short. A
+/// call that fails, and the fill behind its work and its wait, close a word that is not taken. Taken or
+/// closed, it stays so.
 struct Word(AtomicU8);
 
 /// The word while the fill sends, no line of the relay is written and nothing has ended it.
@@ -368,9 +371,9 @@ impl<C> Noted<C> {
 /// and ahead of the wait for its reply, so the flag is set while the first call awaits its reply, and a call
 /// that ends ahead of its write raises none. A connection that does not override the seam runs the hook ahead
 /// of its call, as the seam's provided body does. `Relay` records the first failed call with what its hook
-/// told: a call whose hook did not run wrote no request. A failed call closes the relay's word, at once behind
-/// its return, where the word is still open, so no line of the relay follows a failed call that came ahead of
-/// the watcher's take.
+/// told: a call whose hook did not run wrote no request. Behind a failed call's return `Relay` closes the
+/// relay's word where it is still open: a close that comes ahead of the watcher's take leaves no line of the
+/// relay, and a close that finds the word taken says nothing of when the channel failed.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -481,8 +484,8 @@ impl Drop for Ended<'_> {
 /// hook with `done`; the hook holds nothing unless a case installed one. It requires `sent` before reading a
 /// record or writing either line.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill was
-/// refused ahead of its first request, or its first request was not written whole, whatever record stands for
-/// its start.
+/// refused ahead of its first request, or, on a connection that runs the seam's hook behind its write, its
+/// first request was not written whole, whatever record stands for its start.
 ///
 /// # Errors
 ///
@@ -681,8 +684,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// It exits 2 for a state directory it cannot hold, where the standing fill exits 2, where the start history,
 /// the last start's armed record or its open record is refused, where `given` is not what the last start was
 /// armed with, and where `given` holds a held instant and the last start stands behind an earlier start of the
-/// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and, behind that relay,
-/// the fill sent every act or its first failed call is the cut, as [`cut`] reads it: the call ended with no
+/// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and either the fill
+/// sent every act or its first failed call is the cut, as [`cut`] reads it: the call ended with no
 /// reply or at its limit, as [`unanswered`] reads the call's error, and found the relay's word taken. It exits 1
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
 /// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
@@ -695,7 +698,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// ends behind the watcher's take and ahead of its writes.
 ///
 /// One word orders the relay against the channel ([`Word`]). The watcher holds it ahead of its first write of a
-/// line and writes no line where it is closed. A call that fails while the word is open closes it: the fill
+/// line and writes no line where it is closed. Behind a failed call's return the fill's relay closes a word
+/// that is still open: where that close comes ahead of the watcher's take, the fill
 /// exits 1, tells the call's error, and prints no line of the relay, whatever record stands. So a reader that
 /// acts on the `INSTANT` line acts on a fill of which no failed call had closed the word ahead of the watcher's
 /// take, and a kill that answers the line, from its write on, ends the fill 0: never 1 for the cut it was sent
@@ -704,18 +708,20 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// tells; where it wrote none, it lost no reply of the owner's, and the fill states that cut in one line of the
 /// error stream beside its exit 0.
 /// The same word holds the relay to the limit of the fill's wait for it. From the start of that wait the
-/// watcher asks for the word, and the fill grants it only where the ask stood ahead of a reading of the
-/// fill's clock that is inside the limit. Behind its work and its wait the fill closes a word that is not
-/// taken, on every path, ahead of the flag that ends the watcher. So a record that the watcher first reads
-/// behind the limit is not relayed, the fill then exits 1 with no line, and a fill that failed with no error
-/// of a call relays nothing behind its failure.
+/// watcher asks for the word, and the fill grants it only where it found the ask standing ahead of a reading
+/// of its clock that is inside the limit: an ask that lands behind the fill's last such finding is refused,
+/// so the relay's limit can fall up to one period of the fill's reads short. Behind its work and its wait the
+/// fill closes a word that is not taken, on every path that returns, ahead of the flag that ends the watcher.
+/// So a record that the watcher first reads behind the limit is not relayed, the fill then exits 1 with no
+/// line, and a fill that failed with no error of a call relays nothing behind that close: such a failure
+/// closes the word only there, so a take between the failure and the close still relays beside exit 1.
 /// An exit of 0 of `fill` is no witness of a kill: a fill that sent every act behind a relayed instant exits 0
 /// with no kill, and the cut is read from the channel's end and not from the owner's. The process cannot order
 /// the channel's end against its own read of it: a call that ended with no reply or at its limit, and whose
 /// error [`Relay`] notes behind the watcher's take, counts as the cut, also where the channel held that error
 /// ahead of the take.
-/// A fill that is refused ahead of its first request, and one whose first request is not written whole, prints
-/// neither line.
+/// A fill that is refused ahead of its first request, and one whose first request is not written whole on a
+/// connection that runs the seam's hook behind its write, as the cell's does, prints neither line.
 /// With none it exits as the standing fill, and 1 at once where the clock cannot be read, where an ask cannot be
 /// published and where the owner's record is refused or answers the ask under another session, and 1 at its
 /// limit where no record answers the ask inside it or the acts are not owed.
@@ -885,7 +891,8 @@ pub(super) fn filling_with<C: Call>(
             given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
         if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
             let limit_us = window(clock, base.limit_s).unwrap_or(0);
-            // From here a take is the fill's to grant: an ask that stood ahead of a reading inside the limit.
+            // From here a take is the fill's to grant: an ask that it found standing ahead of a reading inside
+            // the limit.
             word.wait();
             while !watcher.is_finished() {
                 let asked = word.asked();
