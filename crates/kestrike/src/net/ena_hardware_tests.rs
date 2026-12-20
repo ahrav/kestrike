@@ -28,9 +28,9 @@
 //! port's close, so the driver closes the function the environment probed
 //! at the process's exit. A start whose caller's check unwinds runs no
 //! release and leaves the port unclosed, which the driver closes at the
-//! exit as well. Each test process must then exit with status 0. The
-//! recovery test resets the device and runs only with
-//! `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! exit as well; that case registers only under an IOMMU. Each test process
+//! must then exit with status 0. The recovery test resets the device and
+//! runs only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -960,6 +960,31 @@ impl CallerStage<TestPlatform> for Unwinds {
     }
 }
 
+/// The configuration of the start whose caller's check unwinds: every
+/// role's, with a host that has no IOMMU refused. That case's process ends
+/// with its function configured and never stopped, and in no-IOMMU mode a
+/// process's exit is no proof that the function's DMA stopped, so the
+/// case's arena registers only under an IOMMU, as the arena of the warm
+/// cycle's process-kill rig does: on a host with no IOMMU the registration
+/// refuses, ahead of the port's attach.
+fn unwound_config() -> DataplaneConfig<'static> {
+    DataplaneConfig {
+        dma: DmaPolicy {
+            allow_no_iommu: false,
+        },
+        ..config(CLIENT_PORT, &[])
+    }
+}
+
+/// The case whose process exits with an unstopped function registers only
+/// under an IOMMU, and the two cases whose starts end in a release keep the
+/// no-IOMMU posture of the file's other cases.
+#[test]
+fn the_unwind_case_registers_only_under_an_iommu() {
+    assert!(!unwound_config().dma.allow_no_iommu);
+    assert!(config(CLIENT_PORT, &[]).dma.allow_no_iommu);
+}
+
 /// A start whose caller's check unwinds, on the device: the bring-up runs
 /// no release stage, so the port is dropped unclosed with its queues
 /// configured and never set up, and the test process then exits with its
@@ -973,6 +998,10 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// ends with status 0, beside one passed test, no descendant left running
 /// and the witnesses that the case's entry in the hardware manifest
 /// declares.
+/// The case starts from [`unwound_config`], so it runs to that exit only on
+/// a host with an IOMMU. On a host with none the start returns its
+/// registration's refusal, the case fails where it requires the panic, and
+/// it shows nothing of the exit.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
@@ -980,9 +1009,12 @@ fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
     let lock = &*lock;
     let mut caller = Unwinds::default();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        started(&config(CLIENT_PORT, &[]), &mappings, lock, &mut caller)
+        started(&unwound_config(), &mappings, lock, &mut caller)
     }));
-    let panic = unwound.expect_err("the check's panic leaves the call");
+    let panic = unwound.expect_err(
+        "the check's panic leaves the call; a start that returns, as one refused at its \
+         registration on a host with no IOMMU, shows nothing of the exit",
+    );
     let text = panic.downcast_ref::<&str>().copied();
     assert_eq!(text, Some("the caller's check unwinds"));
     assert_eq!(
