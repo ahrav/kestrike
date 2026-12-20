@@ -2241,19 +2241,40 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert_eq!(store_files(&setup.state), before);
 }
 
-/// The scripted run's steps for [`attach_and_drive`]. Attach `k` takes `grants[k]`, the namespace's queue entries and
-/// largest transfer, and records its request; the second attach names `renamed` as its serial where that is set.
+/// The scripted run's steps for [`attach_and_drive`]. Attach `k` takes its queue entries and largest transfer from
+/// `grants[k]` and records the requested queue depth. Each attach after the first applies any configured `renamed`
+/// serial and `renumbered` nsid.
 /// Each build records its shape and keeps its storage's log.
 struct Steps {
     address: &'static str,
     grants: Vec<(u32, u32)>,
     renamed: Option<&'static str>,
+    renumbered: Option<u32>,
     lease_first: bool,
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
     builds: Vec<(AttachShape, Log)>,
     first: Log,
     seen_at_second: Option<(usize, bool)>,
+    watchdogs_at_second: Option<usize>,
+}
+
+/// Linux exposes only the first 15 bytes of the watchdog worker's name in `comm`.
+fn teardown_watchdogs(awaited: usize) -> usize {
+    let live = || {
+        (fs::read_dir("/proc/self/task").unwrap())
+            .filter_map(Result::ok)
+            .filter_map(|task| fs::read_to_string(task.path().join("comm")).ok())
+            .filter(|name| name.trim_end() == "teardown-watchd")
+            .count()
+    };
+    for _ in 0..200 {
+        if live() == awaited {
+            return awaited;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live()
 }
 
 impl Steps {
@@ -2262,12 +2283,14 @@ impl Steps {
             address,
             grants: grants.to_vec(),
             renamed: None,
+            renumbered: None,
             lease_first: false,
             leases: Vec::new(),
             requests: Vec::new(),
             builds: Vec::new(),
             first: first.clone(),
             seen_at_second: None,
+            watchdogs_at_second: None,
         }
     }
 }
@@ -2295,14 +2318,20 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
                 self.first.calls(Op::Unmap).len(),
                 scripted_attached(self.address),
             ));
+            self.watchdogs_at_second = Some(teardown_watchdogs(0));
         }
         let (entries, max_transfer) = self.grants.remove(0);
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
         disk.set_reservation_limits(reservation_limits());
         let mut facts = facts_for(1 << 30, max_transfer);
-        if let Some(serial) = self.renamed.filter(|_| !self.requests.is_empty()) {
-            facts.identity.serial = serial.to_owned();
+        if !self.requests.is_empty() {
+            if let Some(serial) = self.renamed {
+                facts.identity.serial = serial.to_owned();
+            }
+            if let Some(nsid) = self.renumbered {
+                facts.identity.nsid = nsid;
+            }
         }
         disk.set_facts(facts);
         self.requests.push(config.queue_depth);
@@ -2340,8 +2369,14 @@ fn attached_over(
     steps: &mut Steps,
     storage: Storage<TestPlatform>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
+    attached_from(steps, (storage, serving_arena()))
+}
+
+fn attached_from(
+    steps: &mut Steps,
+    (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
-    let arena = serving_arena();
     attach_and_drive(
         &env,
         (storage, arena),
@@ -2384,6 +2419,13 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
         Duration::from_secs(120),
         || {
             const ADDRESS: &str = "scripted:soak-two-attaches";
+            let armed = crate::storage::device::connect::teardown_watchdog().unwrap();
+            assert_eq!(
+                teardown_watchdogs(1),
+                1,
+                "premise: the listing shows an armed teardown watchdog"
+            );
+            drop(armed);
             let grant = (QUEUE_ENTRIES, 131_072);
             let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
             let outcome = attached_over(&mut steps, storage)
@@ -2395,6 +2437,11 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
             );
             assert_eq!(steps.requests, [16, 24]);
             assert_first_drained_before_the_second_attach(&steps);
+            assert_eq!(
+                steps.watchdogs_at_second,
+                Some(0),
+                "the first stop's teardown watchdog ended before the second attach"
+            );
             let [(shape, log)] = &steps.builds[..] else {
                 panic!("one rebuild: {:?}", steps.builds.len());
             };
@@ -2449,25 +2496,103 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
     assert!(!scripted_attached(ADDRESS));
 }
 
-#[test]
-fn a_second_attach_that_names_another_serial_ends_the_run_behind_the_proven_stop() {
-    const ADDRESS: &str = "scripted:soak-second-serial";
+fn a_second_attach_of_another_device_ends_the_run(
+    address: &'static str,
+    differ: impl FnOnce(&mut Steps),
+    words: &str,
+) {
     let grant = (QUEUE_ENTRIES, 131_072);
-    let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
-    steps.renamed = Some("vol0fffffffffffffff0");
+    let (storage, mut steps) = first_steps(address, &[grant, grant]);
+    differ(&mut steps);
     let outcome = attached_over(&mut steps, storage)
         .expect("the controller stopped, so the run hands its outcome back");
     let error = outcome.expect_err("a second attach of another device serves nothing");
-    assert!(
-        error.starts_with("identity: the second attach named Some((\"vol0fffffffffffffff0\", 1))"),
-        "{error}"
-    );
+    assert!(error.starts_with(words), "{error}");
     assert_eq!(steps.requests, [16, 24]);
     assert!(
         !scripted_device_commanded(),
         "the second driver took no command"
     );
     assert_unmapped_in_reverse(&steps.builds[0].1);
+    assert!(!scripted_attached(address));
+}
+
+#[test]
+fn a_second_attach_that_names_another_serial_ends_the_run_behind_the_proven_stop() {
+    a_second_attach_of_another_device_ends_the_run(
+        "scripted:soak-second-serial",
+        |steps| steps.renamed = Some("vol0fffffffffffffff0"),
+        "identity: the second attach named Some((\"vol0fffffffffffffff0\", 1))",
+    );
+}
+
+#[test]
+fn a_second_attach_that_names_another_nsid_ends_the_run_behind_the_proven_stop() {
+    let serial = facts_for(1 << 30, 131_072).identity.serial;
+    a_second_attach_of_another_device_ends_the_run(
+        "scripted:soak-second-nsid",
+        |steps| steps.renumbered = Some(2),
+        &format!(
+            "identity: the second attach named Some(({serial:?}, 2)) where the first named Some(({serial:?}, 1))"
+        ),
+    );
+}
+
+#[test]
+fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() {
+    for (address, again, words) in [
+        (
+            "scripted:soak-second-grant-above",
+            262_144,
+            "Departs { member: ReadCommands, held: 16, shape: 8 }",
+        ),
+        (
+            "scripted:soak-second-grant-below",
+            65_536,
+            "Departs { member: ReadBuffer, held: 131072, shape: 65536 }",
+        ),
+    ] {
+        let grants = [(QUEUE_ENTRIES, 131_072), (QUEUE_ENTRIES, again)];
+        let (storage, mut steps) = first_steps(address, &grants);
+        let outcome = attached_over(&mut steps, storage)
+            .expect("the controller stopped, so the run hands its outcome back");
+        let shape = selected(131_072);
+        assert_eq!(
+            outcome,
+            Err(format!("attach shape: {words} of {shape:?}")),
+            "a second grant of {again}"
+        );
+        assert_eq!(steps.requests, [16, 24]);
+        assert!(
+            !scripted_device_commanded(),
+            "a refused shape reaches the device with no command"
+        );
+        assert_first_drained_before_the_second_attach(&steps);
+        assert_unmapped_in_reverse(&steps.builds[0].1);
+        assert!(!scripted_attached(address));
+    }
+}
+
+#[test]
+fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behind_the_proven_stop()
+{
+    const ADDRESS: &str = "scripted:soak-header-fit-one-attach";
+    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 4096)]);
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "attach shape: HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}"
+        ))
+    );
+    assert_eq!(steps.requests, [16], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert!(
+        !scripted_device_commanded(),
+        "a refused shape reaches the device with no command"
+    );
+    assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
 }
 
@@ -2486,6 +2611,109 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
         steps.first.calls(Op::Unmap).is_empty(),
         "a failed stop leaves every storage mapping mapped"
     );
+}
+
+fn cleanup_refused_between_the_attaches(
+    address: &'static str,
+    (arena, storage): (Option<Fail>, Option<Fail>),
+) -> (String, Steps) {
+    let (platform, log) = logged_platform(storage);
+    let storage = soak_storage(&SMALL_BODIES, platform);
+    let (platform, _) = logged_platform(arena);
+    let arena = arena_with(
+        platform,
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+        &EBS,
+    )
+    .expect("the soak's arena");
+    let grant = (QUEUE_ENTRIES, 131_072);
+    let mut steps = Steps::new(address, &[grant, grant], &log);
+    let error = attached_from(&mut steps, (storage, arena))
+        .expect_err("a cleanup that failed between the attaches ends the run");
+    assert_eq!(steps.requests, [16], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert!(!scripted_attached(address));
+    (error, steps)
+}
+
+#[test]
+fn a_failed_release_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach() {
+    let (error, steps) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-release",
+        (Some(REFUSED_UNMAP), None),
+    );
+    assert!(error.starts_with("arena release retained "), "{error}");
+    assert_eq!(parts(&error).len(), 1, "{error}");
+    assert_unmapped_in_reverse(&steps.first);
+}
+
+#[test]
+fn a_failed_drain_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach() {
+    let (error, _) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-drain",
+        (None, Some(REFUSED_UNMAP)),
+    );
+    assert!(error.starts_with("finalize: "), "{error}");
+    assert!(error.contains("retained: 1"), "{error}");
+    assert_eq!(parts(&error).len(), 1, "{error}");
+}
+
+#[test]
+fn a_failed_release_and_a_failed_drain_between_the_attaches_join_arena_first() {
+    let (error, _) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-both",
+        (Some(REFUSED_UNMAP), Some(REFUSED_UNMAP)),
+    );
+    let parts = parts(&error);
+    assert_eq!(parts.len(), 2, "{error}");
+    assert!(parts[0].starts_with("arena release retained "), "{error}");
+    assert!(parts[1].starts_with("finalize: "), "{error}");
+}
+
+#[test]
+fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device_lock_holds_between()
+ {
+    use super::bound::{Shipped, spdk_for};
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::{DeviceClaim, Scripted, recorded_serving_attach};
+    let bdf = "0000:5c:1d.0";
+    let setup = recorded_serving_attach(bdf);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    let free = || DeviceClaim::acquire(&host, &nvme).is_ok();
+    let claim = DeviceClaim::acquire(&host, &nvme).unwrap();
+    assert!(!free(), "premise: the run's claim holds the device lock");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = Shipped::<Scripted> {
+        host: host.clone(),
+        lock: &setup.lock,
+        metadata: Some(Box::new(crate::bind::authority_tests::Placement)),
+        nvme: &nvme,
+        limits: Some(reservation_limits()),
+        claim: Some(claim),
+        policy: crate::native::DmaPolicy {
+            allow_no_iommu: true,
+        },
+        built: (&SMOKE, &SMOKE_BOUND, 0),
+        native: std::marker::PhantomData,
+    };
+    for request in [SPDK, spdk_for(&selected(131_072))] {
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, request)
+            .expect("the shipped attach under a share of the run's claim");
+        assert!(scripted_attached(bdf));
+        assert!(!free(), "the attached driver's device lock is held");
+        drop(stop(disk, registration, PATIENT.patience).expect("the proven stop"));
+        assert!(!scripted_attached(bdf));
+        assert!(
+            !free(),
+            "the run's claim holds the device lock behind the driver's detach"
+        );
+    }
+    drop(steps);
+    assert!(free(), "the steps' end released the device lock");
 }
 
 #[test]

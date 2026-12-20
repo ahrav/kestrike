@@ -22,8 +22,9 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
 use crate::storage::warm_sim::storage_changed;
 use crate::storage::{
-    AtomicsRefusal, AttachError, AttachShape, BufferArena, DeriveRefusal, Disk, EngineBudget,
-    MetadataOutcome, Operation, Readiness, ShapeMember, ShapeRefusal, Storage, TableError,
+    AtomicsRefusal, AttachError, AttachShape, BufferArena, DeriveRefusal, DeviceGeometryError,
+    Disk, EngineBudget, MetadataOutcome, Operation, Readiness, ShapeMember, ShapeRefusal, Storage,
+    TableError,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -318,6 +319,19 @@ fn a_grant_whose_buffer_is_below_the_record_chunk_is_refused_before_the_attach()
         chunk: CHUNK,
     };
     refused_before_the_attach(EBS, (16, 4096), refusal);
+}
+
+#[test]
+fn a_largest_transfer_below_one_unit_is_refused_as_the_geometry_s_ahead_of_the_header_fit() {
+    let registry = shared_table(Vec::new());
+    let (disk, _control) = device(&registry, 16, 4095);
+    let (storage, arena) = (storage_of(EBS), arena(262_144, 262_144));
+    assert_eq!(
+        HostGate::serving().admit(&storage, &arena, &disk, 16),
+        Err(ShapeRefusal::Table(TableError::Geometry(
+            DeviceGeometryError::ZeroMaxTransfer { max_transfer: 4095 }
+        )))
+    );
 }
 
 #[test]

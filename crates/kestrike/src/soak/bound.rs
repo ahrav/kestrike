@@ -576,7 +576,7 @@ pub fn soak_bound<W: Write>(
     // controller attached; the default disposition would end the process
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
     let _serving = Serving::start(bound.run);
-    let mut steps = Shipped {
+    let mut steps = Shipped::<crate::storage::device::Spdk> {
         host: Host::system(),
         lock: &lock,
         metadata: None,
@@ -585,6 +585,7 @@ pub fn soak_bound<W: Write>(
         claim,
         policy,
         built: (&config, &bound, core),
+        native: std::marker::PhantomData,
     };
     let (outcome, watchdog, arena) = attach_and_drive(
         &env,
@@ -615,18 +616,19 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
 }
 
-struct Shipped<'l, 'r> {
-    host: Host,
-    lock: &'l OwnerLock,
-    metadata: Option<crate::bind::Imds>,
-    nvme: &'r NvmeBinding,
-    limits: Option<ReservationLimits>,
-    claim: Option<DeviceClaim>,
-    policy: DmaPolicy,
-    built: (&'r SoakConfig, &'r BoundConfig, u32),
+pub(super) struct Shipped<'l, 'r, N> {
+    pub(super) host: Host,
+    pub(super) lock: &'l OwnerLock,
+    pub(super) metadata: Option<Box<dyn crate::bind::Metadata>>,
+    pub(super) nvme: &'r NvmeBinding,
+    pub(super) limits: Option<ReservationLimits>,
+    pub(super) claim: Option<DeviceClaim>,
+    pub(super) policy: DmaPolicy,
+    pub(super) built: (&'r SoakConfig, &'r BoundConfig, u32),
+    pub(super) native: std::marker::PhantomData<N>,
 }
 
-impl<'l> Attaching<'l, LinuxPlatform, crate::storage::device::Spdk> for Shipped<'l, '_> {
+impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     fn register<'a>(
         &mut self,
         env: &'a Environment,
@@ -640,13 +642,13 @@ impl<'l> Attaching<'l, LinuxPlatform, crate::storage::device::Spdk> for Shipped<
         &mut self,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-    ) -> Result<SpdkDisk<'l, crate::storage::device::Spdk>, String> {
+    ) -> Result<SpdkDisk<'l, N>, String> {
         if self.metadata.is_none() {
             let metadata = crate::bind::Imds::connect(60)
                 .map_err(|error| format!("instance metadata: {error}"))?;
-            self.metadata = Some(metadata);
+            self.metadata = Some(Box::new(metadata));
         }
-        let Some(metadata) = &self.metadata else {
+        let Some(metadata) = self.metadata.as_deref() else {
             return Err("instance metadata".to_owned());
         };
         let claim = (self.claim.as_ref())

@@ -107,6 +107,7 @@ mod stop_tests;
 #[cfg(test)]
 pub(crate) use attach_tests::{
     Live, bind_driver, grant_transfer, granted_transfer, on_detach, recorded_attach,
+    recorded_serving_attach,
 };
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
@@ -130,8 +131,8 @@ pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,
-    scripted_silent_over, scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_qpair_requests, scripted_silent, scripted_silent_over, scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

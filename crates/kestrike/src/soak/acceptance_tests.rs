@@ -435,6 +435,13 @@ fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then
             assert_eq!(ran.printed, Ok(()));
             let (text, _) = out.flushed.expect("the step flushed its output");
             assert_eq!(text, accepted_ebs(bdf));
+            assert_eq!(
+                crate::storage::device::scripted_qpair_requests(),
+                Some(16),
+                "the step attached once, at the request of 16"
+            );
+            let attaches = |call: &&Call| matches!(call, Call::Connect);
+            assert_eq!(ran.calls.iter().filter(attaches).count(), 1);
             assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);

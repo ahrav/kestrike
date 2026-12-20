@@ -901,6 +901,13 @@ pub(crate) fn granted_transfer() -> Option<u32> {
     SCRIPT.with_borrow(|script| script.facts.map(|facts| facts.max_transfer))
 }
 
+pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests::Setup {
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    setup
+}
+
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
