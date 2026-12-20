@@ -423,30 +423,35 @@ pub(crate) fn earlier(
     Ok(None)
 }
 
-/// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
-/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
-/// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
-/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
+/// `same_stream` holds the start that comes next in `dir` to what sized the tenure of the start it stands
+/// behind. It accepts `given` where [`earlier`] finds no such start, and where `given` and that start's armed
+/// record agree in the two things that size a tenure, as [`Given::refills`] reads them: whether the instant is
+/// `late`, which holds one round of `reuse`, and the stream's rounds, which are none where that start holds no
+/// armed record or the record of a held instant. An accepted start that was given an instant holds its armed
+/// record, since its owner's command lodges the record ahead of its tenure. A held word, a pace and a timeout
+/// size none, so a start given `late` behind a start armed with `late` is accepted whatever its timeout.
 ///
 /// # Errors
 ///
 /// `same_stream` returns the failure of the start history's scan, [`earlier`]'s error, [`Armed::read`]'s refusal
-/// of the earlier start's record, and for another stream a refusal that names the instant's and the rounds'
-/// variables, the earlier start and both streams.
+/// of the earlier start's record, and, for another stream or where one of the two starts alone has `late`, a
+/// refusal that names the instant's and the rounds' variables, the earlier start and what each was armed with.
 pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), String> {
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
         return Ok(());
     };
-    let armed = Armed::read(dir, base, before)?.and_then(|armed| armed.rounds);
-    let (armed, given) = (armed.unwrap_or(0), given.streamed());
+    let armed = Armed::read(dir, base, before)?.map_or((false, 0), |armed| {
+        (armed.instant == Instant::Late, armed.rounds.unwrap_or(0))
+    });
+    let given = (given.instant == Some(Instant::Late), given.streamed());
     if armed == given {
         return Ok(());
     }
-    let worded = |rounds: u64| match rounds {
-        0 => "no stream".to_owned(),
-        _ => format!("stream rounds {rounds}"),
+    let worded = |(late, rounds): (bool, u64)| match (late, rounds) {
+        (true, _) => "late".to_owned(),
+        (false, 0) => "no stream".to_owned(),
+        (false, rounds) => format!("stream rounds {rounds}"),
     };
     Err(format!(
         "{}, {}: start {before} of the cycle was armed with {}, and a start behind it takes the same: it is \

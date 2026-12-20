@@ -1353,7 +1353,8 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
 ///
 /// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
 /// refills or with the one round of `reuse` that `late` holds, and [`instants::same_stream`]'s, where the start
-/// stands behind an earlier start of its cycle that was armed with another stream.
+/// stands behind an earlier start of its cycle that was armed with another stream or of which one of the two
+/// alone has `late`.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,

@@ -3806,8 +3806,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 }
 
 #[test]
-fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
-{
+fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_differ_in_late_or_in_the_stream_s_rounds()
+ {
     use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
     use super::instants::{Given, Instant};
     let _words = composing(Composition::Cache { named: None });
@@ -3844,33 +3844,54 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         instant: Some(Instant::PayloadWrite),
         ..Given::default()
     };
-    let given = [Given::default(), held, stream(2), stream(3)];
+    let late = |timeout_us: u64| Given {
+        instant: Some(Instant::Late),
+        timeout_us: Some(timeout_us),
+        ..Given::default()
+    };
+    let given = [Given::default(), held, stream(2), stream(3), late(200_000)];
     let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
     cycle.started(1);
+    let fills = |cycle: &custody::Cycle, crash: &Given| {
+        let carried = super::commands::carried(&exercise(cycle), &digest, crash, None);
+        carried
+            .expect("premise: the sizing carries the crash by itself")
+            .fills
+    };
+    assert!(
+        fills(&cycle, &late(200_000)) > fills(&cycle, &Given::default()),
+        "premise: the round of late refills a key, so late sizes another tenure than no instant does"
+    );
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
-        "a start behind no open record takes any stream"
+        [true; 5],
+        "a start behind no open record takes any stream and late"
     );
     opened(&cycle, 1, Opened::Refused);
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
+        [true; 5],
         "a refused open is no earlier start"
     );
     cycle.started(2);
     opened(&cycle, 2, Opened::Cold);
     assert_eq!(
         admitted(&cycle),
-        [true, true, false, false],
-        "start 2 holds no armed record, so the start behind it takes no stream"
+        [true, true, false, false, false],
+        "start 2 holds no armed record, so the start behind it takes no stream and no late"
+    );
+    let refused = ahead(&cycle, &late(200_000)).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 2 of the cycle was armed with no stream, \
+         and a start behind it takes the same: it is given late"
     );
     cycle.started(3);
     opened(&cycle, 3, Opened::Cold);
     assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
     assert_eq!(
         admitted(&cycle),
-        [false, false, true, false],
+        [false, false, true, false, false],
         "start 3 was armed with a stream of 2 rounds"
     );
     let refused = ahead(&cycle, &stream(3)).unwrap_err();
@@ -3898,7 +3919,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         (Instant::PayloadWrite, None, None),
         "a held instant's armed record reads back with no stream"
     );
-    let behind_held = [true, true, false, false];
+    let behind_held = [true, true, false, false, false];
     assert_eq!(
         admitted(&cycle),
         behind_held,
@@ -3910,6 +3931,40 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         admitted(&cycle),
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
+    );
+    cycle.started(6);
+    opened(&cycle, 6, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
+    let behind_late = [false, false, false, false, true];
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "start 6 was armed with late, so the start behind it takes late and nothing else"
+    );
+    assert_eq!(
+        ahead(&cycle, &late(250_000)),
+        Ok(()),
+        "a timeout sizes nothing, so late behind late is admitted with another timeout"
+    );
+    let refused = ahead(&cycle, &Given::default()).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 6 of the cycle was armed with late, and a \
+         start behind it takes the same: it is given no stream"
+    );
+    let refused = ahead(&cycle, &stream(1)).unwrap_err();
+    assert!(
+        refused.ends_with(
+            "was armed with late, and a start behind it takes the same: it is given stream rounds 1"
+        ),
+        "a stream of one round refills as late does and is still another start: {refused}"
+    );
+    cycle.started(7);
+    opened(&cycle, 7, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "the start behind a refused open stands behind the last accepted one, start 6"
     );
 }
 
