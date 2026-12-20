@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -16,7 +16,7 @@
 | Verification | `holds.operator` in `status.json` reads the value set. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it (step 1), in `{evidence_store}`. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. |
 
 ## What the code does
 
@@ -61,12 +61,33 @@ hold.
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
   is still the run that set it by that rule: where another run changed the flag since, the hold now read is an
-  inherited hold, whatever this run recorded earlier. A run leaves an
+  inherited hold, whatever this run recorded earlier.
+  A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
+  Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
+  the `version` it read and that it relies on the hold from that read on. The same run records its end there
+  only at its completion or its rollback, not when step 1 ends and the run continues.
+  A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
   and the two persons of this step agree to clear it. The reason is accounted for where the evidence of the run
   that set the hold names the reason and the event that reason names has ended, by a record or a reading that
   this run names in its Evidence. A reason that no evidence names is not accounted for, and its hold stays set
-  under step 2's reviews. Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
+  under step 2's reviews.
+  Ahead of any clear, of a run's own hold or of an inherited one, and under the same lock, the two persons of
+  this step read the Evidence of every other run that recorded this hold as relied on since the change that set
+  it. A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
+  rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
+  hold and replaces none of it. Three recorded dispositions end a relying run's claim: its completion, its
+  rollback, and its abandonment, which is a record in that run's own Evidence, made by the persons whom that
+  run's runbook names for its decisions, that the run will not go on and that no step of it is in flight. A run
+  so recorded goes on no further: work taken up again is a new run, which reads the hold under the lock by this
+  Action. A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
+  under it. A recorded stop that names no point of resumption is none of the three either: only the three
+  records end a claim. Where Evidence since the change that set the hold cannot be read, or a record leaves it
+  unknown whether a run relies on the hold or has recorded one of the three, the hold stays set. A review's
+  timeout alone shows neither an end nor a pause: where the review interval of step 2 passes with no further
+  record of the relying run, the hold stays set and the question goes to the escalation owner that this runbook
+  names, who decides nothing new by this text.
+  Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
@@ -80,6 +101,10 @@ hold.
   restored leaves nothing to return. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
+  Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
+  clear comes first: the hold stays set while that read finds a run that has recorded neither completion nor
+  rollback, nor its abandonment. A run that relies on an inherited hold records its rollback as its end, in its
+  Evidence under this step.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
@@ -90,6 +115,9 @@ hold.
   attempted edit. A run that sets the hold records its
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
+  A run that relies on an inherited hold records here that it relies on the hold from its read on, with the
+  `version` it read, and later its end: its completion or its rollback. An abandonment of that run is recorded
+  here as well, as the Action states it.
 
 ### Step 2: Watch what waits
 
