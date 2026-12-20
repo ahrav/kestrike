@@ -332,7 +332,7 @@ fn state_after(start: &Held, acked: &[Mutation], prefix: usize) -> Held {
     held
 }
 
-fn copied_store(store: &Shared) -> Shared {
+pub(in crate::host::duties) fn copied_store(store: &Shared) -> Shared {
     Shared(Rc::new(RefCell::new(store.0.borrow().clone())))
 }
 
@@ -403,7 +403,7 @@ fn image_of(media: &Media, ranges: &[(u64, u64)]) -> Vec<u8> {
         .collect()
 }
 
-fn copied_media(media: &Media) -> Media {
+pub(in crate::host::duties) fn copied_media(media: &Media) -> Media {
     Rc::new(RefCell::new(media.borrow().clone()))
 }
 
