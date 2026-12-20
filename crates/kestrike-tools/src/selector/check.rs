@@ -785,7 +785,7 @@ fn members(value: Option<&Value>) -> Option<Vec<(&Text, &Value)>> {
     }
 }
 
-fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
+pub(super) fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
     members(at(value, path)).unwrap_or_default()
 }
 
@@ -2500,7 +2500,10 @@ impl TestPrefixes {
 struct Routing {
     problems: Vec<Text>,
     prefixes: TestPrefixes,
-    /// The tests the workspace job's records cite.
+    /// The tests the workspace job's records cite, through a record's tests or a control, less
+    /// each one that a required target of another ordinary crate lists: the candidates of the
+    /// routing to the kernel crate's targets. A member is no test that is known to exist or to
+    /// build.
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
     declared: Vec<Text>,
@@ -3238,8 +3241,9 @@ impl Split {
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix and with no prefix a returner returns.
     /// - Each `library` prefix starts a test in `named` that the library target builds.
-    /// - The workspace job's records cite a test the dedicated target builds, and the target's
-    ///   `tests` in the committed inventory list every such cited test.
+    /// - The workspace job's records cite a test whose name the routing gives to the dedicated
+    ///   target, and the target's `tests` in the committed inventory list every such cited test.
+    ///   A cited test that a required target of another ordinary crate lists takes no part.
     fn routing(
         &self,
         loaded: &Loaded,
@@ -3576,11 +3580,22 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
+/// `cited` returns the tests the workspace job's records cite, less each one that a required target
+/// of another crate than the kernel's lists: such a test is that crate's, whatever its name starts
+/// with, and takes no part in the routing to the kernel crate's targets. The set holds routing
+/// candidates: it reads the catalog and the committed inventory, and no source.
 fn cited(loaded: &Loaded) -> BTreeSet<Text> {
+    let elsewhere: BTreeSet<Text> = entries(&loaded.committed, &["ordinary"])
+        .into_iter()
+        .filter(|(krate, _)| **krate != "kestrike")
+        .flat_map(|(_, entry)| entries(entry, &["required"]))
+        .flat_map(|(_, witnesses)| text_list(at(witnesses, &["tests"])))
+        .collect();
     records(loaded)
         .iter()
         .filter(|record| at(record, &["job"]).and_then(string).as_deref() == Some("workspace"))
         .flat_map(cited_tests)
+        .filter(|test| !elsewhere.contains(test))
         .collect()
 }
 
