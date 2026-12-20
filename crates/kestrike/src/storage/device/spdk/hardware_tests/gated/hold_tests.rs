@@ -2369,8 +2369,9 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_b
 /// holds the record's file, as where an operator kept it by a hard link, so the cut refuses it, and the
 /// unlink of the record's name fails. No entry then stands at the mark's name and the whole trip record
 /// stands, so a reader takes it: the owner has parked. Where another writer's entry stands at the
-/// mark's name when the removal is reached, the removal leaves it, the owner does not park, and the
-/// whole trip record that the failed withdrawal left is refused by a reader beside that entry.
+/// mark's name when the removal is reached, the removal leaves it and the owner does not park. The
+/// withdrawal there moved the trip record's file from its name ahead of the unlink that failed, so no
+/// record stands at that name and a reader takes none; the file is whole under its other names.
 #[test]
 fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_removal_gives() {
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2424,10 +2425,10 @@ fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_re
         assert!(kept.is_err(), "{row:?}: the write is kept");
         let failed = reached.iter().filter(|(_, outcome)| *outcome == Some(eio));
         let failed: Vec<_> = failed.map(|(step, _)| *step).collect();
-        let whole = Trip::parse(&std::fs::read_to_string(dir.join(TRIP)).unwrap());
+        let whole = Trip::parse(&std::fs::read_to_string(dir.join("kept")).unwrap());
         assert!(
             whole.is_some(),
-            "{row:?}: premise: the trip record stands whole"
+            "{row:?}: premise: the trip record's file stands whole"
         );
         let (taken, parks) = (Trip::standing(&dir), case.stands().2);
         match row {
@@ -2450,9 +2451,76 @@ fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_re
                 );
                 assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
                 assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
-                let refused = taken.expect_err("beside the entry at the mark's name");
-                assert!(refused.contains("is not confirmed"), "{refused}");
+                assert_eq!(taken, Ok(None), "no record stands at its name");
             }
+        }
+        case.stopped();
+    }
+}
+
+/// The withdrawal of a trip record acts on the file its hold published, and on no other. Behind a
+/// publish that returned, the removal's unlink of the mark it moved aside fails, and another writer's
+/// file has taken the mark's name: the owner does not park, and withdraws. Where another writer's file
+/// has taken the trip record's name as well, that file stays as it was, and no step of a removal is
+/// reached for it. Where the name still holds the published file, the withdrawal cuts it to no byte
+/// ahead of the removal: with the removal's unlink failed behind the step that moved the file from its
+/// name, the file stands at the name it was moved to with no byte, and no entry stands at the record's
+/// name.
+#[test]
+fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let (eio, unlink) = (Scripted::Errno(libc::EIO), RecordStep::Unlink);
+    let other = b"another writer's\n";
+    for foreign in [true, false] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
+        let placed = Cell::new(false);
+        // The unlinks are the removal's of the mark it moved aside and the withdrawal's of the trip
+        // record's file it moved aside.
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(unlink, eio), (unlink, eio)],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                // At the removal's unlink the mark has left its name, which another writer's file
+                // takes; in the first row another writer's file takes the trip record's name too.
+                if step == unlink && !placed.replace(true) {
+                    std::fs::write(&mark, other).unwrap();
+                    if foreign {
+                        std::fs::remove_file(&trip).unwrap();
+                        std::fs::write(&trip, other).unwrap();
+                    }
+                }
+            }),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "foreign {foreign}: the write is kept");
+        assert_eq!(
+            case.stands(),
+            (true, false, 0),
+            "foreign {foreign}: no park"
+        );
+        assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
+        let unlinks = reached.iter().filter(|(step, _)| *step == unlink);
+        let entry = std::fs::symlink_metadata(dir.join(TRIP)).map_err(|error| error.kind());
+        if foreign {
+            let stays = std::fs::read(dir.join(TRIP)).unwrap();
+            assert_eq!(stays, other, "the other writer's file stays as it was");
+            assert_eq!(unlinks.count(), 1, "no removal of that file: {reached:?}");
+        } else {
+            assert_eq!(unlinks.count(), 2, "premise: {reached:?}");
+            assert_eq!(
+                entry.err(),
+                Some(io::ErrorKind::NotFound),
+                "no entry at the name"
+            );
+            let moved = dir.join(format!("{TRIP}.{}.aside", std::process::id()));
+            let left = std::fs::metadata(&moved).map(|file| file.len());
+            assert_eq!(left.ok(), Some(0), "the published file, cut to no byte");
         }
         case.stopped();
     }

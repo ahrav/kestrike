@@ -440,8 +440,9 @@ ahead of the steps that can fail, and a trip record beside no mark is one a read
 seen at the name the owner parks, so that a record a reader takes has a park behind it, and says so in a
 line it writes at once. Beside an entry at the name, which holds the trip record out of every reader, the
 owner does not park, ends 1, and says in such a line that `cell-trip` and `cell-trip-pending` must both
-be removed; it withdraws the trip record there as behind a publish that failed: it cuts the entry to no
-byte and removes its name.
+be removed. Ahead of that line it withdraws the trip record its publish installed: it cuts that file to
+no byte while the record's name still holds it at one link, and removes the name where the name still
+holds it. An entry of another writer at the record's name stays as it is.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (2), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
