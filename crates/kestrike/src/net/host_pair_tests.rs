@@ -146,6 +146,8 @@ const SESSION: u64 = 0x4b36;
 /// Payload bytes of the storage's volume; the fixture adds its metadata prefix, [`HARDWARE_METADATA_UNITS`] units for the hardware storage.
 const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
+/// The engine budget of the volume attach in the owner's start.
+const ATTACH_BUDGET: usize = 1 << 24;
 /// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
@@ -205,6 +207,68 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
         "write share {} covers {} peers, the Owner::start put check",
         volume.write_share(),
         PRINCIPALS.len()
+    );
+}
+
+/// No room that the fixture's build accepts overruns the budget of the
+/// start's volume attach, so the build's refusal is the upper bound of the
+/// word `KESTRIKE_OWNER_KEYS`. The case finds the largest room the build
+/// accepts, by a bisection of at most 24 steps between the owner's four
+/// records and a room the build refuses, and requires that the build refuses
+/// the room one above it. It then attaches a volume over a storage of that
+/// largest room on a scripted disk, with the start's queue depth,
+/// reservations, tick and attach budget.
+#[test]
+fn the_largest_room_the_build_accepts_attaches_within_the_start_s_budget() {
+    let builds = |room: usize| std::panic::catch_unwind(|| drop(owner_storage(Some(room)))).is_ok();
+    let (mut accepted, mut refused) = (RECORDS.len(), 1usize << 24);
+    assert!(builds(accepted) && !builds(refused), "the bisection's ends");
+    while refused - accepted > 1 {
+        let room = accepted + (refused - accepted) / 2;
+        if builds(room) {
+            accepted = room;
+        } else {
+            refused = room;
+        }
+    }
+    assert!(
+        !builds(accepted + 1),
+        "the build refuses the room above {accepted}"
+    );
+    let config = BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &POOLS,
+    };
+    let arena = BufferArena::initialize(
+        &config.validate().unwrap(),
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+    )
+    .unwrap();
+    let storage = owner_storage(Some(accepted));
+    let disk = scripted_reserving(
+        "scripted:host-pair-largest-room",
+        SPDK.queue_depth,
+        reservations(),
+    );
+    let refusal = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture_limits(
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        ),
+        u16::try_from(SPDK.queue_depth).unwrap(),
+        TICK,
+        &mut EngineBudget::new(ATTACH_BUDGET),
+    )
+    .map_err(|(error, _)| error)
+    .err();
+    assert!(
+        refusal.is_none(),
+        "no room that the build accepts overruns the attach's budget, so the build's refusal is the word's upper bound: a volume over a storage of room {accepted}, the largest, attaches, and not {refusal:?}"
     );
 }
 
@@ -509,7 +573,7 @@ fn serve_the_volume<'e>(
         authority,
         u16::try_from(SPDK.queue_depth).unwrap(),
         TICK,
-        &mut EngineBudget::new(1 << 24),
+        &mut EngineBudget::new(ATTACH_BUDGET),
     )
     .map_err(|(error, _)| error)
     .unwrap();
