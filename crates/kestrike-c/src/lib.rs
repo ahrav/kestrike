@@ -4,16 +4,16 @@
 //! that link it or load it through `dlopen`. The library that ships is the
 //! one `cargo build --locked --release -p kestrike-c` builds, an invocation
 //! for this crate alone: a build of the whole workspace unifies features
-//! across its members and gives another artifact.
+//! across its members and can give another artifact.
 //!
 //! The library holds the cache crate and, through it, the native layer:
 //! every SPDK and DPDK archive the native build links whole, with the
 //! constructors that register the NVMe PCIe transport, the PCI bus, the ENA
 //! PMD and the ring mempool handlers. The cache crate links the native layer
-//! on 64-bit Linux alone, the target this library is built for; on another
-//! target the library holds no native layer and the crate's test targets
-//! hold no case. The crate's build script links the library with
-//! `-z nodelete`, so it stays mapped until its process exits.
+//! on 64-bit Linux alone, and the crate is built for that target alone: its
+//! build script links the library with `-z nodelete`, an option of ELF
+//! linkers, so that it stays mapped until its process exits. The crate's
+//! test targets hold no case on another target.
 //!
 //! [`kestrike_version`] is the one exported call.
 

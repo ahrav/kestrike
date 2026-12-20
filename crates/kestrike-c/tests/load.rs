@@ -7,8 +7,9 @@
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
 //! `readelf -d` and its symbol table through `nm`. The control case plants a
-//! defect for the constructors' check, for the dynamic section's check and
-//! for the probe's count of its map, and shows that each then fails.
+//! defect for the constructors' check, for the dynamic section's check, for
+//! the probe's count of its map and for the helper's reading of Cargo's
+//! artifact messages, and shows that each then fails.
 //!
 //! The cases run where the cache crate links the native layer, on 64-bit
 //! Linux, and need the native install, `cc`, `readelf` and `nm`. They have no
@@ -18,7 +19,8 @@
 mod shipped;
 
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 /// What a probe prints where it loaded the library, read 1 from the version
@@ -74,25 +76,51 @@ fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
     )
 }
 
+/// Claims a directory of the calling probe's own under the tests' temporary
+/// directory: the first name of this process's id and a count that one
+/// exclusive `create_dir` makes. Test processes that share a target
+/// directory, and the cases of one process, so neither run nor replace each
+/// other's probe, also where two of them hold one process id in two
+/// namespaces.
+fn own_dir() -> PathBuf {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
+    fs::create_dir_all(&scratch).expect("the probes' directory is made");
+    (0u32..)
+        .map(|attempt| scratch.join(format!("{}-{attempt}", process::id())))
+        .find(|claimed| match fs::create_dir(claimed) {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{} could not be made: {error}", claimed.display()),
+        })
+        .expect("one of the names is free")
+}
+
 /// Compiles the probe as `name` with `mode`'s words behind the common ones
 /// and returns what its run prints.
 ///
 /// The run path names the library's directory, so the loader finds the
 /// library there for a needed entry and for a `dlopen` by file name alike.
-/// The probe runs with an empty environment: Cargo gives a test process a
-/// library search path that holds the workspace's own builds, which the
-/// loader would search ahead of a run path. The binary's name ends in this
-/// process's id and a run that passes removes it, so test processes that
-/// share a target directory neither run nor replace each other's probe.
+/// The loader reads `:` and `$` in a run path as its own syntax, so a
+/// directory whose path holds either is refused. The probe runs with an
+/// empty environment: Cargo gives a test process a library search path that
+/// holds the workspace's own builds, which the loader would search ahead of
+/// a run path. The binary stands in a directory of this call's own
+/// ([`own_dir`]), which a run that passes removes.
 fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
     let directory = library.parent().expect("the library has a directory");
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
-    fs::create_dir_all(&scratch).expect("the probes' directory is made");
-    let binary = scratch.join(format!("{name}-{}", process::id()));
+    assert!(
+        directory
+            .to_str()
+            .is_some_and(|path| !path.contains([':', '$'])),
+        "{} is no run path the loader reads as one directory",
+        directory.display()
+    );
+    let own = own_dir();
+    let binary = own.join(name);
     output(
         Command::new("cc")
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/load/probe.c"))
+            .arg(shipped::crate_dir().join("tests/load/probe.c"))
             .arg("-o")
             .arg(&binary)
             .arg("-L")
@@ -102,7 +130,7 @@ fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
             .args(mode),
     );
     let printed = output(Command::new(&binary).env_clear());
-    fs::remove_file(&binary).expect("the probe is removed");
+    fs::remove_dir_all(&own).expect("the probe's directory is removed");
     printed
 }
 
@@ -119,12 +147,15 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
 }
 
 /// Checks that `symbols`, `nm`'s listing of an object, defines each of
-/// [`CONSTRUCTORS`] in its text, and names the first it lacks otherwise.
+/// [`CONSTRUCTORS`] in its text, as a line of an address, a type and that
+/// name alone, and names the first it lacks otherwise.
 fn constructors(symbols: &str) -> Result<(), String> {
     let defined = |name: &str| {
         symbols.lines().any(|line| {
             let mut fields = line.split_whitespace().skip(1);
-            matches!(fields.next(), Some("t" | "T")) && fields.next() == Some(name)
+            matches!(fields.next(), Some("t" | "T"))
+                && fields.next() == Some(name)
+                && fields.next().is_none()
         })
     };
     match CONSTRUCTORS.iter().find(|name| !defined(name)) {
@@ -163,15 +194,17 @@ mod library {
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// Three checks fail on their planted defects. The symbol listing of the
+    /// Four checks fail on their planted defects. The symbol listing of the
     /// shipped library passes the constructors' check, and the same listing
-    /// with the ENA constructor's line taken out fails it by that name. A
-    /// dynamic section with a text relocation, as an entry and as a flag,
-    /// and a needed shared library of each kind, DPDK and SPDK, gives those
-    /// four lines as foreign and leaves out its needed C library. A probe
-    /// whose own file name opens with either library prefix finds that name
-    /// in its map and prints a count other than 0 behind the version call's
-    /// answer.
+    /// with the ENA constructor's line taken out fails it by that name, also
+    /// where a line holds the name with a word behind it. A dynamic section
+    /// with a text relocation, as an entry and as a flag, and a needed
+    /// shared library of each kind, DPDK and SPDK, gives those four lines as
+    /// foreign and leaves out its needed C library. A probe whose own file
+    /// name opens with either library prefix finds that name in its map and
+    /// prints a count other than 0 behind the version call's answer. The
+    /// helper's reading of Cargo's artifact messages finds the library in a
+    /// message that names it and in no other.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let library = shipped::library();
@@ -182,10 +215,10 @@ mod library {
             .filter(|line| line.split_whitespace().last() != Some(ENA_CONSTRUCTOR))
             .flat_map(|line| [line, "\n"])
             .collect();
-        assert_eq!(
-            constructors(&without),
-            Err("the listing holds no constructor pciinitfn_net_ena".to_owned())
-        );
+        let refused = Err("the listing holds no constructor pciinitfn_net_ena".to_owned());
+        assert_eq!(constructors(&without), refused);
+        let trailed = format!("{without}0000000000000000 t {ENA_CONSTRUCTOR} helper\n");
+        assert_eq!(constructors(&trailed), refused);
 
         let foreign = [
             " 0x0000000000000016 (TEXTREL)            0x0",
@@ -207,5 +240,19 @@ mod library {
                 "a probe whose file name opens with `{opening}` printed {named:?}"
             );
         }
+
+        let named = format!(
+            "{{\"reason\":\"compiler-artifact\",\"filenames\":[\"{}\"]}}",
+            library.display()
+        );
+        assert!(shipped::names(&named, library));
+        assert!(!shipped::names(
+            &named.replace("compiler-artifact", "build-finished"),
+            library
+        ));
+        assert!(!shipped::names(
+            "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
+            library
+        ));
     }
 }

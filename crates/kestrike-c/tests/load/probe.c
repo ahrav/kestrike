@@ -2,8 +2,10 @@
 /*
  * The load test's probe. It calls kestrike_version and prints two lines,
  * `version <answer>` and `mapped <count>`, where the count is the number of
- * places its own map, /proc/self/maps, names `librte_` or `libspdk_`: 0
- * exactly where the process maps no shared SPDK or DPDK library.
+ * places its own map, /proc/self/maps, holds `librte_` or `libspdk_`. It is
+ * 0 where no path of the map holds either, and so where the process maps no
+ * shared SPDK or DPDK library; a path that holds one in a directory's name
+ * counts as well, and an object counts once for each line that names it.
  *
  * Compiled as it stands, the probe is linked against the library, which the
  * loader maps at program start. Compiled with PROBE_DLOPEN defined, it names
