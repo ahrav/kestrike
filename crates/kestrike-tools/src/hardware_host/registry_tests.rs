@@ -1,4 +1,5 @@
-//! Each case lays a scratch checkout from the fixtures of `registry_recorded.json` and holds
+//! The case `each_recorded_row_holds_outside_the_stated_differences` lays a scratch checkout from
+//! the fixtures of `registry_recorded.json` for each recorded row and holds
 //! [`registry_rows`] to the row's recorded result. The document's `recorded` member names the commit
 //! whose registry check gave the rows, the blob of each file that check loaded there, and the
 //! recorder's program whole; [`recording`] checks that member against the pins of the recording.
