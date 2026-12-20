@@ -3436,16 +3436,17 @@
       "id": "binder-atomic-record-publication",
       "property": "binder-atomic-record-publication",
       "transition": "Mappings::write under a scripted outcome at each filesystem step",
-      "invariant": "every reader observation of the record path holds the complete old record until the rename makes its call and the complete next record afterwards, even when the directory open or sync then fails; a failure between the staging file's creation and the rename removes the staging file the write created, a short write changes exactly its returned prefix as the next write is reached, a stale staging file is replaced, a failed stale unlink leaves the exclusive create to refuse, and a success leaves the record alone in its directory",
+      "invariant": "every reader observation of the record path holds the complete old record until the rename makes its call and the complete next record afterwards, even when the directory open or sync then fails; the write links its synced unnamed file at the staging name and removes no staging entry it did not make: an entry standing at the staging name refuses the write by name and keeps its bytes, a failure before or at the link leaves no staging entry, a failure at the rename removes the staging file the write linked, and a refused unnamed open names its cause and makes no entry; a short write changes exactly its returned prefix as the next write is reached, and a success leaves the record alone in its directory",
       "job": "workspace",
       "tests": [
         "bind::fault_tests::a_fault_free_publication_syncs_the_file_before_its_rename",
-        "bind::fault_tests::a_stale_staging_file_is_replaced_by_the_next_publication",
-        "bind::fault_tests::a_failed_stale_staging_unlink_leaves_the_exclusive_create_to_refuse",
+        "bind::fault_tests::a_standing_staging_entry_refuses_the_publication_and_stays",
+        "bind::fault_tests::a_refused_unnamed_open_names_its_cause_and_leaves_no_entry",
         "bind::fault_tests::a_failed_staging_create_keeps_the_old_record",
         "bind::fault_tests::a_failed_record_write_keeps_the_old_record_and_an_interrupted_one_retries",
         "bind::fault_tests::a_short_record_write_changes_exactly_its_returned_prefix",
         "bind::fault_tests::a_failed_staging_sync_keeps_the_old_record",
+        "bind::fault_tests::a_failed_staging_link_keeps_the_old_record",
         "bind::fault_tests::a_failed_rename_keeps_the_old_record",
         "bind::fault_tests::a_failed_directory_open_after_the_rename_keeps_the_next_record",
         "bind::fault_tests::a_failed_directory_sync_after_the_rename_keeps_the_next_record",
@@ -3455,9 +3456,13 @@
         {
           "test": "bind::fault_tests::negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record",
           "violation": "the path read at Write"
+        },
+        {
+          "test": "bind::fault_tests::negative_control_a_writer_that_unlinks_the_staging_name_first_removes_a_standing_entry",
+          "violation": "the write over a standing staging entry succeeded"
         }
       ],
-      "reference": "raw path, staging-path and directory-listing bytes read by an observer at every step, against a fault-free write of the same record to another path"
+      "reference": "raw path, staging-path, unnamed-file and directory-listing bytes read by an observer at every step, against a fault-free write of the same record to another path"
     },
     {
       "id": "binder-fault-situations-reached-filesystem",
@@ -4154,7 +4159,7 @@
       "id": "cancelled-command-keeps-custody-native",
       "property": "EBS4-E-07",
       "transition": "a read whose one command the simulated device holds across the read's deadline: the tick before the deadline, the deadline's tick, a read attempt that is refused there, two later ticks with the command held, the command's release and four further rounds; then a further read cancelled before its deadline with its command held, and that command's release",
-      "invariant": "At timeout and after two later rounds with the command held, one read record is live and one buffer is quarantined, a second read at timeout cannot get the operation slot, and after release and four rounds the record and quarantine are gone without a second Done; a read cancelled before its deadline with its command held has one command counted as abandoned, one live read record and one quarantined read-response buffer at its Cancelled Done, and behind that command's release and four rounds the record and the buffer are returned with no further Done in those rounds; the volume's quarantine count is two at both samples; buffer identity and custody between the samples are unread.",
+      "invariant": "At timeout and after two later rounds with the command held, one read record is live and one buffer is quarantined, a second read at timeout cannot get the operation slot, and after release and four rounds the record and quarantine are gone without a second Done; a read cancelled before its deadline with its command held has, directly ahead of the cancel, one live read record, no command counted as abandoned and no quarantined read-response buffer, with the volume's quarantine count at one; it has one command counted as abandoned, one live read record and one quarantined read-response buffer directly behind the cancel, ahead of the step that delivers its Cancelled Done, and again at that Done, and behind that command's release and four rounds the record and the buffer are returned with no further Done in those rounds; the volume's quarantine count is two at the three samples behind the cancel; buffer identity and custody between the samples are unread.",
       "job": "workspace",
       "tests": [
         "storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal"
@@ -4165,7 +4170,7 @@
           "violation": "at the deadline"
         }
       ],
-      "reference": "the test's own custody reading at each sample: the volume's quarantine and timeout counts, the command table's abandoned count, the read-response pool's quarantined and free counts and whether a read's record is live; for the read cancelled before its deadline the test reads the same custody at its Done and after its command's release and four rounds, with the volume's quarantine count at two; the record miri-cancelled-command-keeps-custody runs the same test under the interpreter"
+      "reference": "the test's own custody reading at each sample: the volume's quarantine and timeout counts, the command table's abandoned count, the read-response pool's quarantined and free counts and whether a read's record is live; for the read cancelled before its deadline the test reads the same custody directly ahead of the cancel, with the volume's quarantine count at one, then directly behind the cancel, ahead of the step that delivers its Done, at its Done and after its command's release and four rounds, with the volume's quarantine count at two; the record miri-cancelled-command-keeps-custody runs the same test under the interpreter"
     },
     {
       "id": "capture-counter-triggers-and-handles",
@@ -8188,8 +8193,8 @@
     {
       "id": "fills-write-every-extent-and-publish-only-complete-objects",
       "property": "ebs-cache-n-02, ebs-cache-n-06, ebs-cache-n-13",
-      "transition": "a fill of an object of several extents: promise and placement, each extent's record streamed with its header after its payload, write terminals including a failed write at the first, middle or final extent and duplicate completions, publication, and fills sharing the volume's write share",
-      "invariant": "a fill counts every unit of every extent of its object from its reservation on, before its first receive and in the write set that receive begins; a multi-extent PUT publishes once and reads back its exact bytes by lease and by lookup; a failed write at any extent publishes nothing, leaves the incumbent current with its bytes, and returns every unit once the fill ends; duplicate completions of the first write never stand in for a missing final write, so publication refuses Incomplete; every fill's writes hold at most the write share, depth minus the read, metadata and reservation shares, and each metadata slot no metadata command claims, a read still submits at saturation, a staged metadata command takes its slot back at a write's terminal, and an aborted fill's outstanding writes keep their share until their terminals; a volume without a sequence arena refuses a multi-extent fill MultipleExtents; a fill's progress counts its outstanding write commands, so at an extent boundary two short segments in flight count as two, as the volume counts them",
+      "transition": "a fill of an object of several extents: promise and placement, each extent's record streamed with its header after its payload, write terminals including a failed write at the first, middle or final extent and duplicate completions, publication, and fills sharing the volume's write share, the metadata slot no metadata command claims and the read slots an idle volume of the ebs kind lends, with a read admitted behind them, on the simulated device for every kind: the ebs kind, the nvme kind, the hdd kind and an st1 volume, which the bind records as hdd",
+      "invariant": "a fill counts every unit of every extent of its object from its reservation on, before its first receive and in the write set that receive begins; a multi-extent PUT publishes once and reads back its exact bytes by lease and by lookup; a failed write at any extent publishes nothing, leaves the incumbent current with its bytes, and returns every unit once the fill ends; duplicate completions of the first write never stand in for a missing final write, so publication refuses Incomplete; a fill's write submits only while the writes hold fewer slots than the write share, depth minus the read, metadata and reservation shares, each metadata slot no metadata command claims and, on a volume of the ebs kind while no read operation is live and no metadata cell is staged or outstanding, every free read slot but one, so an idle ebs volume's writes hold at most the depth less the reservation share and one slot and a read's first command still finds the read slot kept back free at saturation; a read's admission or a staged metadata command lowers that room for later writes while the writes already in lent or claimed slots keep them to their terminals, a staged metadata command can submit only while the writes and the outstanding metadata commands hold fewer slots than the write and metadata shares, beside the metadata step's submit quota, authority, outstanding-command limit, recovery I/O share and the table's and the device queue's acceptance, and an aborted fill's outstanding writes keep their slots until their terminals; a volume without a sequence arena refuses a multi-extent fill MultipleExtents; a fill's progress counts its outstanding write commands, so at an extent boundary two short segments in flight count as two, as the volume counts them; a volume of the nvme or hdd kind, an st1 volume among them, lends no read slot, so its writes hold at most the write share and the unclaimed metadata slots; a fill write in a lent read slot that ends written publishes and reads back exactly, one that ends torn publishes nothing and leaves the incumbent current, and one corrupted under a success status publishes and its read ends ChunkMismatch after the verified chunks ahead of the damage",
       "job": "workspace",
       "tests": [
         "storage::sequence_write_tests::a_fill_counts_every_unit_of_its_object_from_its_reservation",
@@ -8200,7 +8205,15 @@
         "storage::sequence_write_tests::a_volume_without_an_arena_refuses_a_multi_extent_fill",
         "storage::sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary",
         "storage::volume::volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back",
-        "storage::volume::volume_tests::a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal"
+        "storage::volume::volume_tests::a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal",
+        "storage::volume::write_room_read_share_tests::writes_take_every_idle_read_slot_but_one_and_a_live_read_ends_the_lending",
+        "storage::volume::write_room_read_share_tests::a_live_read_between_commands_keeps_the_room_to_the_write_and_metadata_shares",
+        "storage::volume::write_room_read_share_tests::a_failed_write_in_a_lent_slot_fails_its_set_and_returns_the_slot",
+        "storage::volume::write_room_read_share_tests::one_claimed_metadata_slot_of_two_ends_the_lending",
+        "storage::volume::write_room_read_share_tests::the_ebs_kind_alone_lends_its_idle_read_slots_and_an_st1_volume_keeps_them",
+        "storage::sequence_write_tests::a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row",
+        "storage::device::acceptance_tests::form_over_writes_the_kind_s_read_share_into_the_facts_it_returns",
+        "storage::device::spdk::reach_tests::an_attached_nvme_or_hdd_hands_the_volume_the_kept_read_share_of_its_recorded_kind"
       ],
       "controls": [],
       "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count"
@@ -10441,7 +10454,7 @@
           "violation": "release at 9: Released 0 false, recorded Held 0 false"
         }
       ],
-      "reference": "13 committed traces, 165 steps, each trace naming the sha256 of the model's text; at each step the replay compares the action the trace's label names with the event's and the era word, both pin words, the certified word and the pass cursor with the model's state, a nonzero model era e being production era ERA_TERMINAL - 3 + e, and at each step that runs a call of the module it compares the call's return and the outcome derived from it with the trace's event; an observation, a removal and a reuse run no call, so their recorded outcomes, an observation's Visible or Gone among them, are read from the trace and held to no code; of the model's stamp the replay reads the value it passes to releasable; the twenty-one listed pairs are init and, at this head, every choice of the model's step, eleven, with each of its outcomes; the test reads no line of the model's step: a change of the model's text fails the replay at the digest first, and once the traces are written again for the changed model, a choice added to the model that no trace takes would not fail the comparison of the reached pairs with the list; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's copies, visible, anchored, released and reused are not compared"
+      "reference": "13 committed traces, 165 steps, each trace naming the sha256 of the model's text; at each step the replay compares the action the trace's label names with the event's and the era word, both pin words, the certified word and the pass cursor with the model's state, a nonzero model era e being production era ERA_TERMINAL - 3 + e, and at each step that runs a call of the module it compares the call's return and the outcome derived from it with the trace's event; an observation, a removal and a reuse run no call, so their recorded outcomes, an observation's Visible or Gone among them, are read from the trace and held to no code; of the model's stamp the replay reads the value it passes to releasable; the twenty-one listed pairs are init and, at this head, every choice of the model's step, eleven, with each of its outcomes; the test checks the model's text, comments included, for exactly one occurrence of the substring actionstep after whitespace removal and for a whole line equal to the pinned step line, which names the eleven choices and no outcome: if that check passes, replay rejects a trace with a stale model digest before replaying any state; once the traces are written again for the changed model, the pair comparison alone would still pass if they reach exactly the listed pairs, even if they never take an added choice or never produce an added outcome of a choice they do take; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's copies, visible, anchored, released and reused are not compared"
     },
     {
       "id": "group-guard-still-names-the-device-group",
@@ -13740,7 +13753,7 @@
       "id": "miri-cancelled-command-keeps-custody",
       "property": "EBS4-E-07",
       "transition": "a deadline or cancel over an accepted command",
-      "invariant": "the command ends once and its record and buffer stay held until the real terminal",
+      "invariant": "each read delivers one Done in the rounds observed; one read record is live and one read-response buffer is quarantined after the timeout round and after the two later rounds for the timed-out read, and immediately after cancel and after the Done round for the explicitly cancelled read; after each hold's release and four rounds the census shows its record-held flag clear and no quarantined read-response buffer, and those four rounds deliver no event",
       "job": "miri",
       "tests": [
         "storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal"
@@ -16449,7 +16462,7 @@
     {
       "id": "q1-handshake-reachable-actions-and-outcomes",
       "property": "ef-12-witness",
-      "transition": "every action and handler outcome of the Q1 model",
+      "transition": "every action of the Q1 model and each handler outcome it reaches",
       "invariant": "each action and outcome the safety and progress checks rely on is reachable at the instance's constants: activation, replacement, displacement, stale and mismatched refusals, pending displacement, spent CONFIRM repeats, loss, duplication, reboot and re-key",
       "job": "quint",
       "tests": [
@@ -16463,7 +16476,7 @@
         "reach-witnessConfirmRepeat",
         "reach-witnessConfirmStale",
         "reach-witnessReadyRepeat",
-        "reach-witnessReadyStale",
+        "reach-witnessReadyBehindRepeat",
         "reach-witnessClientActivation",
         "reach-witnessReadyMismatch",
         "reach-witnessOwnerData",
@@ -16492,14 +16505,15 @@
     {
       "id": "q1-sessions-replay-the-recorded-handshake-traces",
       "property": "ef-12-handshake-eventual-activation",
-      "transition": "the committed Q1 ITF fixtures, a clean activation, a stale older-boot HELLO that displaces the pending handshake, a re-key after a CONFIRM repeat and a reopen beside the active session, replayed action by action against Sessions",
+      "transition": "the committed Q1 ITF fixtures, a clean activation, a stale older-boot HELLO that displaces the pending handshake, a re-key after a CONFIRM repeat, a reopen beside the active session and a READY that activates behind a repeat of its CONFIRM, replayed action by action against Sessions",
       "invariant": "every recorded action executes against the owner's and the clients' session tables, and after every action the projected pending and active handshakes, issued epochs, floors, displaced nonce, client counters, frames in flight and the step's verdict equal the trace's state; the displacement trace mismatches the CONFIRM and its two repeats and activates after the fresh HELLO, and the re-key ends the CONFIRM repeats with the pending handshake",
       "job": "workspace",
       "tests": [
         "net::q1_replay_tests::the_clean_activation_fixture_replays",
         "net::q1_replay_tests::the_pending_displacement_fixture_replays",
         "net::q1_replay_tests::the_repeat_then_rekey_fixture_replays",
-        "net::q1_replay_tests::the_reopen_window_fixture_replays"
+        "net::q1_replay_tests::the_reopen_window_fixture_replays",
+        "net::q1_replay_tests::the_ready_behind_repeat_fixture_replays"
       ],
       "controls": [
         {
@@ -16880,7 +16894,7 @@
           "violation": "state at 2:"
         }
       ],
-      "reference": "11 committed traces, 156 steps, each trace naming the sha256 of the model's text; at each step the replay compares the action the trace's label names with the event's, the call's return and the outcome derived from it with the trace's event, and the era report, both registration records' pins, the slot's state, incarnation and count and, while the slot is retired, its stamp, the pass cursor and Storage::outstanding with the model's state; the publication step runs neither WritableFill::publish nor the index's insertion; the fifteen listed pairs are init and, at this head, every choice of the model's step, eight, with each of its outcomes; the test reads no line of the model's step: a change of the model's text fails the replay at the digest first, and once the traces are written again for the changed model, a choice added to the model that no trace takes would not fail the comparison of the reached pairs with the list; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs one call at a time and covers the order of whole calls; the model's watch, returns and published are not compared"
+      "reference": "11 committed traces, 156 steps, each trace naming the sha256 of the model's text; at each step the replay compares the action the trace's label names with the event's, the call's return and the outcome derived from it with the trace's event, and the era report, both registration records' pins, the slot's state, incarnation and count and, while the slot is retired, its stamp, the pass cursor and Storage::outstanding with the model's state; the publication step runs neither WritableFill::publish nor the index's insertion; the fifteen listed pairs are init and, at this head, every choice of the model's step, eight, with each of its outcomes; the test checks the model's text, comments included, for exactly one occurrence of the substring actionstep after whitespace removal and for a whole line equal to the pinned step line, which names the eight choices and no outcome: if that check passes, replay rejects a trace with a stale model digest before replaying any state; once the traces are written again for the changed model, the pair comparison alone would still pass if they reach exactly the listed pairs, even if they never take an added choice or never produce an added outcome of a choice they do take; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs one call at a time and covers the order of whole calls; the model's watch, returns and published are not compared"
     },
     {
       "id": "reclamation-progresses-under-quiet-traffic-and-fragmentation",
@@ -24464,8 +24478,8 @@
     {
       "id": "tick-cursor-moves-only-on-a-call-that-serves",
       "property": "u10-tick-every-live-ready-read-is-served-within-bounded-roomy-calls",
-      "transition": "each poll_storage call on a volume whose output alternates between one spare slot and exactly two, with continuous short reads reissued on the slot that completes, a read past its deadline, waiting reads under a one-slot read share, and a lost volume; and each poll_storage call with output room on a volume whose live reads have their commands held at the device, beside a due periodic Report that the serving clock defers over a driver with reservation limits, and beside a staged metadata command whose submit an expired serving window blocks; each read or grant_read call that falls between an owner turn's terminals and its tick while another read waits for a command of the read share; and each tick that finds every command of the read share held while a read waits; and each poll_terminals call with two spare output slots that finds every command of the read share held while a read waits with no mark, ahead of the read or grant_read call of that owner turn; and each command freed under a one-command read share while a read admitted into each freed slot below a marked waiting read waits behind it, with the tick cursor at the same slot at every call whose share has room",
-      "invariant": "a call with fewer than two spare output slots pushes no event, applies no terminal and leaves the cursor; a call with room and nothing to do leaves the cursor; a call that serves advances it by one, the call after a proven stop with a live read included; so every ready read delivers a Done within read_ops calls with room, a read past its deadline ends TimedOut within that bound, every waiting read submits within read_ops calls with room in slot order from the waiting cursor, stopping at the first submit refused as full, and every live read of a lost volume ends Lost within ceil(live / (room - 1)) calls with room, live calls at two spare slots; a read whose submit found every command of the read share held or waited behind a read that waits for the share, or which joined the waiting set in a tick that made no submit of it, waits for the share until a submit of it finds the share with room, and while such a read waits, a read's first submit and a grant's submit join the waiting set and submit nothing in their own call, and a kept grant's next command and a hand-off's command ahead join it in the tick's scan, so a command a terminal freed goes to the first waiting read from the waiting cursor in the waiting pass of that call, or of the owner turn's tick when poll_terminals applied the terminal, ahead of no read that waits for the share; the waiting pass starts at the waiting cursor, which moves to the slot after each read the pass submits and stays on every other outcome and every other call, so a waiting read is attempted within read_ops - 1 waiting submits of other reads wherever the tick cursor stands; a waiting read whose own submit found the share with room delays no first submit, no grant, and in the tick's scan no kept grant's next command and no hand-off's command ahead, until a tick, or a poll_terminals call with two spare output slots, finds every command of the share held, which makes every waiting read wait for the share before the call takes a terminal from the table, so later reads pass such a read only until the share is next full",
+      "transition": "each poll_storage call on a volume whose output alternates between one spare slot and exactly two, with continuous short reads reissued on the slot that completes, a read past its deadline, waiting reads under a one-slot read share, and a lost volume; and each poll_storage call with output room on a volume whose live reads have their commands held at the device, beside a due periodic Report that the serving clock defers over a driver with reservation limits, and beside a staged metadata command whose submit an expired serving window blocks; each read or grant_read call that falls between an owner turn's terminals and its tick while another read waits for a command of the read share; and each tick that finds every command of the read share held while a read waits; and each poll_terminals call with two spare output slots that finds every command of the read share held while a read waits with no mark, ahead of the read or grant_read call of that owner turn; and each command freed under a one-command read share while a read admitted into each freed slot below a marked waiting read waits behind it, with the tick cursor at the same slot at every call whose share has room; and each read admitted behind writes that fill an idle volume's room, read slots it lent included, and that the device's gray delay holds, three at once and a newcomer each turn, beside a staged metadata command",
+      "invariant": "a call with fewer than two spare output slots pushes no event, applies no terminal and leaves the cursor; a call with room and nothing to do leaves the cursor; a call that serves advances it by one, the call after a proven stop with a live read included; so every ready read delivers a Done within read_ops calls with room, a read past its deadline ends TimedOut within that bound, every waiting read submits within read_ops calls with room in slot order from the waiting cursor, stopping at the first submit refused as full, while each such call frees a command of the read share and the table and the device accept its waiting submits, and every live read of a lost volume ends Lost within ceil(live / (room - 1)) calls with room, live calls at two spare slots; a read whose submit found every command of the read share held, each read slot that writes above the write and metadata shares borrowed counted as held, or waited behind a read that waits for the share, or which joined the waiting set in a tick that made no submit of it, waits for the share until a submit of it finds the share with room, and while such a read waits, a read's first submit and a grant's submit join the waiting set and submit nothing in their own call, and a kept grant's next command and a hand-off's command ahead join it in the tick's scan, so a command a terminal freed goes to the first waiting read from the waiting cursor in the waiting pass of that call, or of the owner turn's tick when poll_terminals applied the terminal, ahead of no read that waits for the share; the waiting pass starts at the waiting cursor, which moves to the slot after each read the pass submits and stays on every other outcome and every other call, so a waiting read is attempted within read_ops - 1 waiting submits of other reads wherever the tick cursor stands; a waiting read whose own submit found the share with room delays no first submit, no grant, and in the tick's scan no kept grant's next command and no hand-off's command ahead, until a tick, or a poll_terminals call with two spare output slots, finds every command of the share held, which makes every waiting read wait for the share before the call takes a terminal from the table, so later reads pass such a read only until the share is next full",
       "job": "workspace",
       "tests": [
         "storage::volume::cursor_tests::alternating_output_room_serves_each_slot_within_read_ops_calls_with_room",
@@ -24500,7 +24514,10 @@
         "storage::volume::read_share_tests::a_deferred_kept_grant_submits_in_its_call_when_the_share_has_room_for_both",
         "storage::volume::volume_tests::the_waiting_set_keeps_its_share_subset_under_every_operation",
         "storage::sequence_read_tests::a_read_waiting_for_its_locator_defers_no_newcomer",
-        "storage::volume::waiting_cursor_tests::a_marked_waiting_read_takes_a_command_while_replacement_reads_enter_lower_slots"
+        "storage::volume::waiting_cursor_tests::a_marked_waiting_read_takes_a_command_while_replacement_reads_enter_lower_slots",
+        "storage::volume::write_room_read_share_tests::a_terminals_call_marks_a_read_that_waits_unmarked_while_lent_writes_fill_the_share",
+        "storage::volume::write_room_read_share_tests::a_waiting_read_takes_the_read_slot_a_lent_write_terminal_frees",
+        "storage::volume::write_room_read_share_tests::reads_behind_delayed_lent_writes_take_the_kept_slot_in_arrival_order"
       ],
       "controls": [
         {
