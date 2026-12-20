@@ -161,7 +161,7 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "a3e7c984446ab385b5a159cf2774a1b8c161417423680f0e97f090e400d0a15f";
+const REGISTRY_SHA256: &str = "c5fad8f865ae1bf6fff74021915b21d2a62ea33e176dec111d3446ca9ca669fd";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
         "quint/tenure_check.py",
@@ -181,7 +181,7 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "b30974d0008761135bb06b9846a52cfd06d1fbcc",
+    "3b6f8af00d66ec2405c75cf30cc39e636c949bf0",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
@@ -521,7 +521,7 @@ fn invocation(
     base: &str,
     over: &str,
     blobs: &[(String, String)],
-    again: &Again,
+    agains: &[Again],
     registry: &str,
     sha256: &str,
 ) -> String {
@@ -530,16 +530,23 @@ fn invocation(
         .iter()
         .map(|(path, blob)| format!("{path} {blob}"))
         .collect();
-    let restored: Vec<&str> = again
-        .blobs
+    let laid: Vec<String> = agains
         .iter()
-        .map(|(path, _)| path.as_str())
-        .filter(|path| !again.changed.iter().any(|changed| changed == path))
+        .enumerate()
+        .map(|(at, again)| laid(at, again))
         .collect();
-    let again_pinned: Vec<String> = again
-        .blobs
+    let again_pinned: Vec<String> = agains
         .iter()
-        .map(|(path, blob)| format!("{path} {blob}"))
+        .enumerate()
+        .map(|(at, again)| {
+            let pinned: Vec<String> = (again.blobs.iter())
+                .map(|(path, blob)| format!("{path} {blob}"))
+                .collect();
+            format!(
+                "the blob again[{at}].blobs names for each path: {}",
+                pinned.join(", ")
+            )
+        })
         .collect();
     let (model, model_blob) = LOSS_MODEL;
     let (check, check_blob) = LOSS_CHECK;
@@ -552,11 +559,8 @@ fn invocation(
          crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
          program's is the lines of \
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
-         feed behind it. Then `git restore --source {second} --worktree -- {restored}` for the \
-         paths of again.paths outside again.changed, `git add --intent-to-add -- {added}` for the \
-         paths of again.added, for each path of again.changed the text of the blob again.blobs \
-         names written at that path from the lines of its document, each with a line feed behind \
-         it: {programs}. Then the loss family's files, which the head's note states: {model} and \
+         feed behind it. Then, for each entry of again in its order, {laid}. Then the loss \
+         family's files, which the head's note states: {model} and \
          each of the {count} traces of {traces} written as the commit that holds these rows holds \
          them, and at {check} the base's text with the declarations of \
          crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the registry of \
@@ -564,11 +568,11 @@ fn invocation(
          without the name and the entry of capture-replay. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths, for each path of again.paths outside \
-         again.added, for {model}, for {check} and for each of the {count} traces of {traces}, \
-         the line ` A PATH` for each path of again.added, and no other line; `git hash-object \
-         PATH` gives the blob over.blobs names for each path: {pinned}, the blob again.blobs \
-         names for each path: {again_pinned}, and for the loss family's two: {model} \
+         {registry}, for each path of over.paths, for each path of each entry's paths outside \
+         its added, for {model}, for {check} and for each of the {count} traces of {traces}, \
+         the line ` A PATH` for each path of each entry's added, and no other line; `git \
+         hash-object PATH` gives the blob over.blobs names for each path: {pinned}, \
+         {again_pinned}, and for the loss family's two: {model} \
          {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
@@ -581,16 +585,41 @@ fn invocation(
          those two entries to normalization.",
         paths = paths.join(" "),
         pinned = pinned.join(", "),
-        second = again.commit,
-        restored = restored.join(" "),
-        added = again.added.join(" "),
-        programs = AGAIN_PROGRAMS
-            .iter()
-            .map(|(path, document, _)| format!("{path} from {document}"))
-            .collect::<Vec<_>>()
-            .join(", "),
+        laid = laid.join("; then "),
         again_pinned = again_pinned.join(", "),
     )
+}
+
+fn laid(at: usize, again: &Again) -> String {
+    let restored: Vec<&str> = (again.blobs.iter())
+        .map(|(path, _)| path.as_str())
+        .filter(|path| !again.changed.iter().any(|changed| changed == path))
+        .collect();
+    let mut text = format!(
+        "`git restore --source {} --worktree -- {}` for the paths of again[{at}].paths outside \
+         again[{at}].changed",
+        again.commit,
+        restored.join(" ")
+    );
+    if !again.added.is_empty() {
+        text.push_str(&format!(
+            ", `git add --intent-to-add -- {}` for the paths of again[{at}].added",
+            again.added.join(" ")
+        ));
+    }
+    if !again.changed.is_empty() {
+        let programs: Vec<String> = (AGAIN_PROGRAMS.iter())
+            .filter(|(path, _, _)| again.changed.iter().any(|changed| changed == path))
+            .map(|(path, document, _)| format!("{path} from {document}"))
+            .collect();
+        text.push_str(&format!(
+            ", for each path of again[{at}].changed the text of the blob again[{at}].blobs names \
+             written at that path from the lines of its document, each with a line feed behind it: \
+             {}",
+            programs.join(", ")
+        ));
+    }
+    text
 }
 
 struct Again {
@@ -624,53 +653,74 @@ fn program_blob(path: &str, document: &str) -> Result<String, String> {
     Ok(blob)
 }
 
-fn again_of(head: &Object) -> Result<Again, String> {
-    let of = "the head's again";
-    let again = object_of(member(head, "again", "the head")?, of)?;
-    if again.len() != 5 {
-        return Err("the head's again holds other members than its five".into());
+fn agains_of(head: &Object) -> Result<Vec<Again>, String> {
+    let items = items_of(member(head, "again", "the head")?, "the head's again")?;
+    if items.is_empty() {
+        return Err("the head's again lists no entry".into());
     }
-    let commit = text_of(member(again, "commit", of)?, "again.commit")?;
-    let paths = texts_of(member(again, "paths", of)?, "again.paths")?;
-    let blobs = pairs_of(member(again, "blobs", of)?, "again.blobs")?;
-    if !blobs.iter().map(|(path, _)| path).eq(&paths) {
-        return Err("again.blobs names other paths than again.paths".into());
+    let mut agains: Vec<Again> = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let of = format!("again[{at}]");
+        let of = of.as_str();
+        let again = object_of(item, of)?;
+        if again.len() != 5 {
+            return Err(format!("{of} holds other members than its five"));
+        }
+        let commit = text_of(member(again, "commit", of)?, of)?;
+        let paths = texts_of(member(again, "paths", of)?, of)?;
+        let blobs = pairs_of(member(again, "blobs", of)?, of)?;
+        if !blobs.iter().map(|(path, _)| path).eq(&paths) {
+            return Err(format!("{of}.blobs names other paths than {of}.paths"));
+        }
+        let changed = texts_of(member(again, "changed", of)?, of)?;
+        let added = texts_of(member(again, "added", of)?, of)?;
+        if let Some(path) = changed
+            .iter()
+            .chain(&added)
+            .find(|path| !paths.contains(path))
+        {
+            return Err(format!("{of} names {path}, which {of}.paths does not list"));
+        }
+        if let Some(path) = (paths.iter()).find(|path| {
+            agains
+                .iter()
+                .any(|earlier| earlier.blobs.iter().any(|(held, _)| held == *path))
+        }) {
+            return Err(format!(
+                "{of} names {path}, which an earlier entry of again names"
+            ));
+        }
+        agains.push(Again {
+            commit,
+            blobs,
+            changed,
+            added,
+        });
     }
-    let changed = texts_of(member(again, "changed", of)?, "again.changed")?;
-    let added = texts_of(member(again, "added", of)?, "again.added")?;
-    if let Some(path) = changed
-        .iter()
-        .chain(&added)
-        .find(|path| !paths.contains(path))
-    {
-        return Err(format!(
-            "again names {path}, which again.paths does not list"
-        ));
-    }
+    let changed: Vec<&str> = (agains.iter())
+        .flat_map(|again| again.changed.iter().map(String::as_str))
+        .collect();
     if !changed
         .iter()
-        .map(String::as_str)
+        .copied()
         .eq(AGAIN_PROGRAMS.iter().map(|(path, _, _)| *path))
     {
-        return Err("again.changed names other paths than the overlay's programs".into());
+        return Err("the entries of again change other paths than the overlay's programs".into());
     }
     for (program, _, document) in AGAIN_PROGRAMS {
-        let named = blobs
-            .iter()
+        let (at, again) = (agains.iter().enumerate())
+            .find(|(_, again)| again.changed.iter().any(|path| path == program))
+            .expect("an entry changes each program");
+        let named = (again.blobs.iter())
             .find(|(path, _)| path == program)
             .map(|(_, blob)| blob.clone());
         if named != Some(program_blob(program, document)?) {
             return Err(format!(
-                "again.blobs names another blob of {program} than its document's lines"
+                "again[{at}].blobs names another blob of {program} than its document's lines"
             ));
         }
     }
-    Ok(Again {
-        commit,
-        blobs,
-        changed,
-        added,
-    })
+    Ok(agains)
 }
 
 /// `overlay` validates the head's `over` and `command` against its commit, program, registry,
@@ -738,12 +788,12 @@ fn overlay(head: &Object, sweep: &Object) -> Result<(), String> {
     if program.contains("\"again\"") {
         return Err("the program writes a member again".into());
     }
-    let again = again_of(head)?;
+    let agains = agains_of(head)?;
     if hexdigest(program.as_bytes()) != PROGRAM {
         return Err("the program is another text than the one the command starts".into());
     }
     let command = text_of(member(head, "command", "the head")?, "the command")?;
-    if command != invocation(&base, &second, &blobs, &again, &path, &sha256) {
+    if command != invocation(&base, &second, &blobs, &agains, &path, &sha256) {
         return Err(
             "the head's command is not the invocation its commit, over and registry give".into(),
         );
@@ -1150,7 +1200,6 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
             .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
             .texts;
         let directory = path.join(&case.name);
-        make(&directory);
         let mut texts: Vec<(&str, &str)> = listed
             .iter()
             .map(|(file, text)| (file.as_str(), text.as_str()))
@@ -1166,6 +1215,21 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
         let links = pairs(own("links", &case.name));
         let without = own("without", &case.name)
             .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
+        let leaf = |name: &str| file_name(name) && !name.contains('\0');
+        assert!(leaf(&case.name), "invalid case name");
+        assert!(
+            texts.iter().all(|(name, _)| leaf(name)),
+            "invalid case input name"
+        );
+        assert!(
+            links.iter().all(|(name, _)| leaf(name)),
+            "invalid case link name"
+        );
+        assert!(
+            without.iter().all(|name| leaf(name)),
+            "invalid omitted input name"
+        );
+        make(&directory);
         for (file, text) in texts {
             if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
                 symlink(target, directory.join(file)).expect("the link is made");
@@ -2939,6 +3003,16 @@ fn nested<'a>(head: &'a mut Object, key: &str) -> &'a mut Object {
     }
 }
 
+fn again_at(head: &mut Object, at: usize) -> &mut Object {
+    match head.get_mut("again") {
+        Some(Value::Array(entries)) => match entries.get_mut(at) {
+            Some(Value::Object(entry)) => entry,
+            _ => panic!("the head's again holds no entry {at}"),
+        },
+        _ => panic!("the head's again is no list"),
+    }
+}
+
 #[test]
 fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused() {
     let text = text();
@@ -2985,15 +3059,15 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
         invoked
     );
     assert_eq!(
-        refused(sweep, &|head| nested(head, "again")
+        refused(sweep, &|head| again_at(head, 0)
             .insert("commit", word(&other))),
         invoked
     );
     for program in ["quint/tenure_check.py", "quint/tenure_fixtures.py"] {
         assert_eq!(
-            refused(sweep, &|head| nested(nested(head, "again"), "blobs")
+            refused(sweep, &|head| nested(again_at(head, 0), "blobs")
                 .insert(program, word(&other))),
-            format!("again.blobs names another blob of {program} than its document's lines"),
+            format!("again[0].blobs names another blob of {program} than its document's lines"),
             "{program}"
         );
     }
@@ -3289,6 +3363,31 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
         &format!("the checkout's runner lists no case {unlisted}")
     );
     assert!(!path.join(unlisted).exists());
+}
+
+#[test]
+fn a_case_input_name_that_is_no_file_name_makes_no_directory_and_no_file() {
+    let document = recorded();
+    let case = &document.fixture.cases[0];
+    let made = Scratch::within(scratch_root(), "judge-quint-cases");
+    let path = made.0.join("cases");
+    let mut texts = Object::new();
+    texts.insert("../escaped", Value::String("text".into()));
+    let mut own = Object::new();
+    own.insert(case.name.as_str(), Value::Object(texts));
+    let mut entry = Object::new();
+    let shard = u64::try_from(case.shard).expect("a shard is a small count");
+    entry.insert("select", Value::Integer(shard.into()));
+    entry.insert("texts", Value::Object(own));
+    let fixture = &document.fixture;
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cases(&path, &entry, fixture);
+    }));
+    let panicked = ended.expect_err("a name that is no file name fails");
+    let said = panicked.downcast_ref::<&str>().copied();
+    assert_eq!(said, Some("invalid case input name"));
+    assert!(!path.join(&case.name).exists());
+    assert!(!path.join("escaped").exists());
 }
 
 #[test]
@@ -3602,5 +3701,81 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                 found.join("\n")
             );
         },
+    );
+}
+
+#[test]
+fn the_head_s_again_reads_as_a_list_of_two_entries_in_the_order_the_command_lays_them() {
+    let text = text();
+    let Ok(Value::Object(whole)) = json::parse_unique(&text) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Object(head)) = whole.get("recorded") else {
+        panic!("the document holds no head");
+    };
+    let agains = agains_of(head).expect("the head's again reads");
+    let commits: Vec<&str> = agains.iter().map(|again| again.commit.as_str()).collect();
+    assert_eq!(
+        commits,
+        [
+            "238fcde27c5899b05b180f89d83d75b48062ef71",
+            "9febb7aa2ecd9e00231b0082aac2084d9712fc8c"
+        ]
+    );
+    assert_eq!(
+        agains[1].blobs.len(),
+        98,
+        "the standbys model and its 97 traces"
+    );
+    assert_eq!(
+        agains[1].blobs[0],
+        (
+            "quint/standbys.qnt".to_string(),
+            "afcb412e26ca04a8aad86b0e643da45ff9ff9b35".to_string()
+        )
+    );
+    let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
+    for at in 0..2 {
+        assert!(
+            stated.contains(&format!(
+                "for the paths of again[{at}].paths outside again[{at}].changed"
+            )),
+            "{at}"
+        );
+    }
+    let sweep = swept().expect("the sweep recording holds its over");
+    let refused = |change: &dyn Fn(&mut Object)| {
+        let mut head = head.clone();
+        change(&mut head);
+        overlay(&head, sweep).expect_err("a changed head is refused")
+    };
+    let entries = |head: &Object| match head.get("again") {
+        Some(Value::Array(entries)) => entries.clone(),
+        _ => panic!("the head's again is no list"),
+    };
+    let first = entries(head)[0].clone();
+    assert_eq!(
+        refused(&|head| head.insert("again", first.clone())),
+        "the head's again is no array"
+    );
+    assert_eq!(
+        refused(&|head| head.insert("again", Value::Array(Vec::new()))),
+        "the head's again lists no entry"
+    );
+    let second = entries(head)[1].clone();
+    assert_eq!(
+        refused(&|head| head.insert(
+            "again",
+            Value::Array(vec![first.clone(), second.clone(), second.clone()])
+        )),
+        "again[2] names quint/standbys.qnt, which an earlier entry of again names"
+    );
+    assert_eq!(
+        refused(&|head| head.insert("again", Value::Array(vec![second.clone(), first.clone()]))),
+        "the head's command is not the invocation its commit, over and registry give"
+    );
+    assert_eq!(
+        refused(&|head| head.insert("again", Value::Array(vec![first.clone()]))),
+        "the head's command is not the invocation its commit, over and registry give"
     );
 }

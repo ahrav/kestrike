@@ -150,6 +150,7 @@ pub(crate) fn catalog() -> Vec<Entry> {
         Entry::new("false-suspicion", Config::false_suspicion(1)),
         Entry::new("owner-pause", Config::owner_pause(1)),
         Entry::new("owner-isolation", Config::owner_isolation(1)),
+        Entry::new("supervised-kill", Config::supervised_kill(1)),
         Entry::new("reenroll", Config::reenroll(1)),
         Entry::new("slot-moved", Config::slot_moved(1)),
         Entry::new("standby-loss", Config::standby_loss(1)),
