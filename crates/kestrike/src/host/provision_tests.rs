@@ -1729,3 +1729,45 @@ fn an_earlier_configuration_keeps_its_key_file_across_a_later_publication() {
         Err(KeysError::Ring(KeyError::Unknown { principal: 12 }))
     );
 }
+
+/// REMOVES-RECORDS-ALONE: a regular file with a second name under the staging name of a file the provision is
+/// about to write ends it ahead of its first write. Both names keep the file, and no file is written.
+#[test]
+fn a_staging_file_with_a_second_name_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let second = rig.files.path("second");
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, b"a file with two names").unwrap();
+    fs::hard_link(&staged, &second).unwrap();
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(ended, Err(Unprovisioned::Staged(File::HostKey)));
+    assert_eq!(rig.entries(), before, "nothing is written");
+    assert_eq!(fs::read(&second).unwrap(), b"a file with two names");
+}
+
+/// REMOVES-RECORDS-ALONE: a failed sync of the state directory behind the removal of a stale staging file ends
+/// the provision with `Unremoved`, the staging file unlinked and none of the three files written.
+#[test]
+fn a_failed_sync_behind_a_stale_staging_file_s_removal_ends_the_provision_unremoved() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, b"a staging file a write left").unwrap();
+    let outcomes = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, _) = scripted_run(&outcomes, |_| {}, written);
+    assert!(
+        matches!(ended, Err(Unprovisioned::Unremoved(File::HostKey, _))),
+        "{ended:?}"
+    );
+    assert!(!staged.exists(), "the staging file is unlinked");
+    assert_eq!(
+        provision.stand(&lock),
+        [Some(false); 3],
+        "no file is written"
+    );
+}
