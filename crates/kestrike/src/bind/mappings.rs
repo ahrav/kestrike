@@ -983,7 +983,9 @@ impl Mappings {
             act();
         }
         let renamed = match directory.links(&staging, &file) {
-            Ok(true) => step(RecordStep::Rename, || publication(directory, &staging, name)),
+            Ok(true) => step(RecordStep::Rename, || {
+                publication(directory, &staging, name)
+            }),
             Ok(false) => Err(Unconfirmed::Staging.error()),
             Err(error) => Err(error),
         };
