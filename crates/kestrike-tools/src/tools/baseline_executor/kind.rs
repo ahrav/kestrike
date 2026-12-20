@@ -9,7 +9,8 @@ pub(super) struct Kind<'a> {
     /// The commit whose tree the baseline's executor is built from.
     pub(super) start: &'a str,
     /// The directory of the kind's module. The overlay lays each file `head` holds under it over the
-    /// start tree.
+    /// start tree. The start commit holds nothing at this path: the module is new behind it, so the
+    /// overlay makes the directory itself and refuses a start tree in which an entry stands there.
     pub(super) module: &'a str,
     /// Two file names of the module: the file whose calls of the cell differ between the two trees,
     /// and the file that holds its form for the start commit's cell. The overlay copies the second
