@@ -692,6 +692,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
+    /// The inspection's attach under `within`, the phase's deadline and the place of the lock's share. `claim` is
+    /// the claim the caller took ahead of its environment, where it took one: the attach then connects under that
+    /// lock; with none it takes the device lock itself.
     pub(crate) fn inspect_within(
         host: &Host,
         lock: &'l OwnerLock,
@@ -699,14 +702,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (provenance, nvme): (Provenance<'_>, &NvmeBinding),
         limits: ReservationLimits,
-        within: Within<'_>,
+        (within, claim): (Within<'_>, Option<DeviceClaim>),
     ) -> Result<Inspected<'l, N>, SpdkAttachError> {
         let read = Checked::Read {
             instance: provenance.instance,
             boot: provenance.boot,
             nvme,
         };
-        let claimed = (Some(limits), None, Some(within));
+        let claimed = (Some(limits), claim, Some(within));
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
@@ -835,6 +838,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// the host reads at the entry's address to the recorded pair and refuses another, or none, with
     /// `Identity(IdentityPart::Pci)`: the connect resets the function, so a device that took the recorded
     /// address is refused before it is touched. The checks of the controller's identity behind the connect stay.
+    ///
+    /// The environment a registration borrows was initialized over the recorded address ahead of this call, so
+    /// that sentence holds for a caller that took its [`DeviceClaim`] ahead of its environment and passes it
+    /// here: the bound soak, the acceptance step, and a caller's stage of the bring-up that claims. For a caller
+    /// that claims nothing ahead of its environment, the lock taken here and the look under it stand ahead of the
+    /// connect alone.
     fn connect_entry(
         host: &Host,
         _lock: &'l OwnerLock,
@@ -959,17 +968,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// current for the host, and the connect's options carry both host identifiers zero. The returned driver holds
     /// no authority and no pair, and withholds every read and write.
     ///
-    /// The attach stands ahead of the tenure's admission, so it connects only under a claim that holds the
-    /// function to the instance the entry's bind bound ([`DeviceClaim::bound`]): `mark` is the mark that bind
-    /// recorded. The mappings file's format holds no mark, so an entry read from it carries none and is refused.
+    /// The attach stands ahead of the tenure's admission, so it connects only under `claim`, the claim that holds
+    /// the function to the instance the entry's bind bound ([`BoundClaim::acquire`]). Its caller took that claim
+    /// ahead of the environment's initialization, so the device lock is held from the looks at the PCI pair and
+    /// at the mark through the connect.
     ///
     /// # Errors
     ///
-    /// `Identity(IdentityPart::Record)` for an inventory with no device entry,
+    /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-    /// reservations and `Identity(IdentityPart::Unmarked)` for an entry with no mark, all ahead of every lock and
-    /// native call; the refusals of the device lock; `Identity(IdentityPart::Instance)` for a function that shows
-    /// another mark or none, ahead of every native call; then the refusals of [`connect_locked`].
+    /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them
+    /// `Authority(AdmissionError::Binding)` for a claim of another address or of another lock directory.
     ///
     /// [`connect_locked`]: Self::connect_locked
     pub(super) fn attach_withheld(
@@ -977,21 +986,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (inventory, mark): (&crate::bind::Mappings, Option<crate::bind::InstanceMark>),
-        limits: ReservationLimits,
+        inventory: &crate::bind::Mappings,
+        (limits, claim): (ReservationLimits, BoundClaim),
     ) -> Result<Self, SpdkAttachError> {
         let nvme =
             (inventory.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
         if !reserves(nvme.kind, nvme.pci) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let claim = DeviceClaim::bound(host, nvme, mark)?;
         let read = Checked::Read {
             instance: &inventory.instance,
             boot: &inventory.boot,
             nvme,
         };
-        let claimed = (Some(limits), Some(claim), None);
+        let claimed = (Some(limits), Some(claim.0), None);
         let mut disk = Self::connect_locked(host, lock, registration, config, read, claimed)?;
         disk.medium_withheld = true;
         Ok(disk)
@@ -1136,7 +1144,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
-/// Callers acquire a `DeviceClaim` before work that requires the PCI address's lock.
+/// The claim of a recorded device ahead of every access to it: the host-wide lock of its PCI address, under which
+/// the PCI pair the host reads at that address read as the recorded pair. A caller takes the claim ahead of the
+/// environment's initialization, which is given the recorded address, and passes it into its attach, so one lock
+/// spans the look, the environment's stage and the connect, and a device that took the recorded address is
+/// refused before it is touched. The claims of this tree's roads are the bound soak's and the acceptance step's,
+/// ahead of their environments, and the claim a caller's stage of the bring-up takes (`CallerStage::claim`). A
+/// road that claims nothing ahead of its environment gives the address to the environment with no look ahead of
+/// it, and its attach then looks ahead of its connect alone.
+///
+/// The lock is no pin of the function: a function replaced behind the look is seen by the attach's own look
+/// ahead of its connect, which holds the pair once more under the same lock.
 pub struct DeviceClaim {
     dir: std::path::PathBuf,
     bdf: String,
@@ -1144,41 +1162,58 @@ pub struct DeviceClaim {
 }
 
 impl DeviceClaim {
+    /// Takes the device lock of `nvme`'s address and holds the live PCI pair to the recorded one under it.
+    ///
+    /// # Errors
+    ///
+    /// The lock's refusal; `Identity(IdentityPart::Pci)` with the pair the host read, or none, where it is not
+    /// the recorded pair, with the lock released.
     pub fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
         let dir = host.under_root(Path::new(DEVICE_LOCKS));
-        DeviceLock::acquire(&dir, &nvme.bdf)
-            .map(|lock| Self {
-                dir,
-                bdf: nvme.bdf.clone(),
-                lock,
-            })
-            .map_err(SpdkAttachError::of_device_lock)
+        let lock = DeviceLock::acquire(&dir, &nvme.bdf).map_err(SpdkAttachError::of_device_lock)?;
+        let live = host.pci_id(&nvme.bdf);
+        if live != Some(nvme.pci) {
+            return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
+        }
+        Ok(Self {
+            dir,
+            bdf: nvme.bdf.clone(),
+            lock,
+        })
     }
+}
 
-    /// The claim of an attach that stands ahead of its tenure's admission: [`acquire`](Self::acquire) and, under
-    /// the lock it took, the continuity of the function at the recorded address with the instance the entry's
-    /// bind bound. Such an attach resets the function before any record of the tenure has passed, and the PCI
-    /// pair names a controller model alone, so another volume of that model at the address would be reset ahead
-    /// of the serial's check behind the connect. `mark` is the mark the bind recorded of the instance it bound;
-    /// the host shows the mark of the function that stands at the address now, with no access to the function.
+/// The claim of an attach that stands ahead of its tenure's admission: a [`DeviceClaim`] under whose lock the
+/// function at the recorded address was also held to the instance the entry's bind bound. Such an attach resets
+/// the function before any record of the tenure has passed, and the PCI pair names a controller model alone, so
+/// another volume of that model at the address would be reset ahead of the serial's check behind the connect.
+/// The withheld attach takes no other claim.
+#[cfg(any(test, kestrike_lab))]
+pub struct BoundClaim(DeviceClaim);
+
+#[cfg(any(test, kestrike_lab))]
+impl BoundClaim {
+    /// [`DeviceClaim::acquire`] and, under the lock it took, the continuity of the function with the bound
+    /// instance. `mark` is the mark the entry's bind recorded of the instance it bound; the host shows the mark
+    /// of the function that stands at the address now, with no access to the function. The mappings file's
+    /// format holds no mark, so an entry read from it carries none.
     ///
     /// # Errors
     ///
     /// `Identity(IdentityPart::Unmarked)` for an entry with no mark, ahead of the lock; the refusals of
-    /// [`acquire`](Self::acquire); `Identity(IdentityPart::Instance)` where the host shows another mark or none,
+    /// [`DeviceClaim::acquire`]; `Identity(IdentityPart::Instance)` where the host shows another mark or none,
     /// with the lock released.
-    #[cfg(any(test, kestrike_lab))]
-    pub(super) fn bound(
+    pub fn acquire(
         host: &Host,
         nvme: &NvmeBinding,
         mark: Option<crate::bind::InstanceMark>,
     ) -> Result<Self, SpdkAttachError> {
         let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
-        let claim = Self::acquire(host, nvme)?;
+        let claim = DeviceClaim::acquire(host, nvme)?;
         if host.instance_mark(&nvme.bdf) != Some(recorded) {
             return Err(SpdkAttachError::Identity(IdentityPart::Instance));
         }
-        Ok(claim)
+        Ok(Self(claim))
     }
 }
 

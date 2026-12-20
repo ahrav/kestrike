@@ -3440,6 +3440,8 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
         bdf: "0000:ab:1f.6".into(),
         ..session.clone()
     };
+    // The claim holds the pair the host shows at its address, so the other address shows a function too.
+    bind_driver(&host, &other.bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(&host, &other).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
@@ -3488,6 +3490,8 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    // The claim holds the pair its own host shows at the address.
+    bind_driver(elsewhere.host(), bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();

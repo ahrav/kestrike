@@ -492,7 +492,7 @@ fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
 /// - RESCAP, the namespace's reservation capabilities: a driver that fences by reservations rests on the
 ///   reservation types the namespace takes and on whether a reservation persists through a power loss.
 ///
-/// The fields no longer held are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
+/// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
 /// neither the acceptance, the driver's limits nor the persistence profile reads, so bytes that differ in those
 /// alone answer `true`. A snapshot that did not decode has no facts to hold: it is held byte for byte. The
 /// comparison reads the bytes in place and allocates nothing.

@@ -23,7 +23,9 @@
 //!   instance is shown: the entry carries the mark of the instance its bind bound, and under the device lock the
 //!   host shows that mark for the function at the recorded address, read with no access to the function. An
 //!   entry with no mark, and a function that shows another mark or none, are refused ahead of every probe,
-//!   reset and connect. The mappings file's format holds no mark and no host reads one, so an entry read from the
+//!   reset and connect. The caller's stage takes that claim, with the look at the PCI pair, ahead of the
+//!   environment's initialization, which is given the recorded address, and the attach connects under the same
+//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark and no host reads one, so an entry read from the
 //!   file is refused on every host: the withheld attach connects once a bind records the mark, and what a mark
 //!   is and what proves it across a hot replacement is that bind's to settle. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
@@ -85,11 +87,9 @@
 use std::time::{Duration, Instant};
 
 use super::connect::{ConnectError, Connected, StopUnproven, Unready, proven};
-use super::disk::{InstallRefusal, SpdkAttachError, SpdkConfig, SpdkDisk};
+use super::disk::{BoundClaim, InstallRefusal, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::{Native, Spdk};
-use crate::bind::{
-    AttachAuthority, Host, InstanceMark, Mappings, Metadata, NvmeBinding, OwnerLock,
-};
+use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
@@ -123,32 +123,31 @@ impl<N: Native> std::fmt::Debug for Pending<'_, N> {
 
 impl<'l, N: Native> Pending<'l, N> {
     /// The withheld attach (WITHHELD): connects the controller of the device entry `inventory` read from the
-    /// locked mappings file, which the caller's start checked for the running host, under `lock` and the entry's
-    /// device lock, and leases it from `registration`. `mark` is the mark of the bound instance that the entry's
-    /// bind recorded, which the attach holds the function at the recorded address to ahead of its connect; an
-    /// entry read from a mappings file carries none. `limits` are the reservation limits the caller's sequence
-    /// holds; the attach validates them against the queue and submits no reservation command. The handle keeps
-    /// `host` and `lock` for its install, so the install reads the state directory the attach read.
+    /// locked mappings file, which the caller's start checked for the running host, under `lock` and under
+    /// `claim`, and leases it from `registration`. `claim` is the entry's bound claim ([`BoundClaim::acquire`]),
+    /// which the caller took ahead of the environment `registration` borrows: under its device lock the PCI pair
+    /// and the mark of the function at the recorded address read as the recorded ones, and the attach connects
+    /// under that same lock. `limits` are the reservation limits the caller's sequence holds; the attach
+    /// validates them against the queue and submits no reservation command. The handle keeps `host` and `lock`
+    /// for its install, so the install reads the state directory the attach read.
     ///
     /// # Errors
     ///
-    /// `Identity(IdentityPart::Record)` for an inventory that records no device entry,
+    /// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-    /// reservations and `Identity(IdentityPart::Unmarked)` for an entry with no mark, all ahead of every lock and
-    /// native call; the refusals of the device lock; `Identity(IdentityPart::Instance)` for a function that shows
-    /// another mark than the entry's or none, ahead of every native call; then the refusals of the standing
-    /// attach's connect for an inspection, in its order. A refusal whose rollback detach SPDK refused leaves the
-    /// controller attached with its lease counted on `registration`, as [`SpdkAttachError`] describes.
+    /// reservations, both ahead of every native call; then the refusals of the standing attach's connect for an
+    /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address. A
+    /// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
+    /// `registration`, as [`SpdkAttachError`] describes.
     pub(crate) fn attach(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (inventory, mark): (&Mappings, Option<InstanceMark>),
-        limits: ReservationLimits,
+        inventory: &Mappings,
+        claimed: (ReservationLimits, BoundClaim),
     ) -> Result<Self, SpdkAttachError> {
-        let marked = (inventory, mark);
-        let disk = SpdkDisk::attach_withheld(host, lock, registration, config, marked, limits)?;
+        let disk = SpdkDisk::attach_withheld(host, lock, registration, config, inventory, claimed)?;
         let entry = (inventory.nvme.clone())
             .expect("the withheld attach connected for the inventory's device entry");
         Ok(Self {
@@ -424,16 +423,19 @@ impl<N: Native> Stopped<'_, N> {
 
 /// A lab build's withheld attach, as [`Pending::attach`] states it: the owner binary's stage calls it behind its
 /// registration and ahead of its records, and holds the handle until the sequence's connect installs an authority
-/// on it or the stage's stop ends it. `inventory` is read from the mappings file, whose format holds no mark of
-/// the bound instance, so the attach is given none and refuses: where continuity with the bound instance is not
+/// on it or the stage's stop ends it. `claim` is the bound claim of the inventory's device entry, which the stage
+/// takes ahead of the environment's initialization, at its claim of the bring-up ([`BoundClaim::acquire`]). The
+/// mappings file's format holds no mark of the bound instance, so that claim is refused for every entry read from
+/// the file, and no stage reaches this attach on such an entry: where continuity with the bound instance is not
 /// shown, the attach ahead of the tenure's admission is not made.
 ///
 /// # Errors
 ///
-/// `Identity(IdentityPart::Record)` for an inventory that records no device entry,
+/// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
 /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-/// reservations, and `Identity(IdentityPart::Unmarked)` for every other inventory, all ahead of every lock and
-/// native call.
+/// reservations, both ahead of every native call; then the refusals of an inspection's connect, in its order. A
+/// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
+/// `registration`, as [`SpdkAttachError`] describes.
 #[cfg(kestrike_lab)]
 pub fn lab_withheld_attach<'l>(
     host: &Host,
@@ -442,8 +444,9 @@ pub fn lab_withheld_attach<'l>(
     config: SpdkConfig,
     inventory: &Mappings,
     limits: ReservationLimits,
+    claim: BoundClaim,
 ) -> Result<LabPending<'l>, SpdkAttachError> {
-    Pending::attach(host, lock, registration, config, (inventory, None), limits)
+    Pending::attach(host, lock, registration, config, inventory, (limits, claim))
 }
 
 /// The handle [`lab_withheld_attach`] returns.

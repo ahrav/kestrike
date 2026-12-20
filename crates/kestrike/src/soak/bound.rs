@@ -504,6 +504,8 @@ pub(super) fn storage_indexed<P: Platform>(
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
+/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and its attach connects under that claim.
+///
 /// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
 /// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
@@ -527,6 +529,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
+    let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
         session,
         mut client,
@@ -577,7 +580,7 @@ pub fn soak_bound<W: Write>(
             &metadata,
             registration,
             SPDK,
-            (limits, &nvme, claim),
+            (limits, &nvme, Some(claim)),
         )
     })
     .map_err(|error| format!("attach: {error}"))?;
@@ -610,6 +613,26 @@ pub(super) fn composed<'c>(
 }
 
 pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
+
+/// The run's device claim, ahead of its environment: the claim the store's open took, or for a shared reach,
+/// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the PCI pair the host reads
+/// at the recorded address reads as the recorded pair, the environment's initialization is then given that
+/// address, and the run's attach connects under the same lock. A device that took the recorded address, or a lock
+/// held elsewhere, ends the run here, with no environment initialized.
+///
+/// # Errors
+///
+/// The claim's refusal, as the run's attach words it.
+pub(super) fn claimed(
+    host: &Host,
+    nvme: &NvmeBinding,
+    claim: Option<DeviceClaim>,
+) -> Result<DeviceClaim, String> {
+    match claim {
+        Some(claim) => Ok(claim),
+        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+    }
+}
 
 /// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
 /// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.

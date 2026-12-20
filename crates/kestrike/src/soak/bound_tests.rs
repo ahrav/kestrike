@@ -1973,6 +1973,59 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     drop(claim);
 }
 
+/// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
+/// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
+/// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
+/// ends with no environment initialized. With the recorded pair the claim is taken and holds the device lock,
+/// and a claim the store's open took is the run's as it stands.
+#[test]
+fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_environment() {
+    use super::bound::claimed;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::storage::IdentityPart;
+    use crate::storage::device::DeviceClaim;
+    let setup = Setup::new();
+    let host = setup.host().clone();
+    let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let function = host.pci(&nvme.bdf);
+    fs::create_dir_all(&function).unwrap();
+    let stamp = |pair: (u16, u16)| {
+        fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+        fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+    };
+    let other = (0x1d0f, 0x0011);
+    stamp(other);
+    let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
+    assert_eq!(
+        claimed(&host, &nvme, None).err(),
+        Some(format!("attach: {pair}"))
+    );
+    stamp(nvme.pci);
+    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the run holds the device lock from its claim"
+    );
+    let kept = claimed(&host, &nvme, Some(claim));
+    assert!(kept.is_ok(), "the open's claim is the run's");
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the same lock, still held"
+    );
+    drop(kept);
+    assert!(
+        DeviceClaim::acquire(&host, &nvme).is_ok(),
+        "the lock is free behind the claim's drop"
+    );
+}
+
 /// `receipted` must return the single-reach refusal before the callback can truncate an existing receipt.
 fn each_single_reach_row_ends_by_its_reach_code(
     context: &str,

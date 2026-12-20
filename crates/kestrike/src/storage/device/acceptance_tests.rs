@@ -2273,7 +2273,7 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
 
 /// What a running driver holds of the two Identify structures its attach captured: each fact the attach decodes
 /// and reads, NMIC bit 0, the torn-write fields and RESCAP, at the byte the NVMe specifications and the EBS
-/// vendor data give each, and nothing else. Later bytes that differ in one such field no longer hold; bytes that
+/// vendor data give each, and nothing else. Later bytes that differ in one such field do not hold; bytes that
 /// differ in an allocation count or in a field no reading takes still hold, so a refresh of the namespace's
 /// count of used blocks alone is no change of the device. A snapshot whose pages did not decode is held whole.
 #[test]

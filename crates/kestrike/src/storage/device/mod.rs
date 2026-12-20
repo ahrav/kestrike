@@ -207,6 +207,8 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
