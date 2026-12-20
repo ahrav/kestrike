@@ -231,9 +231,11 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   this step left stopped and that reads `active`, `activating` or `reloading` at that read was started behind
   this step's record: stop it again, `sudo systemctl stop kestrike-reconciler`, and record that read and that
   stop. The Rollback goes by the state recorded ahead of the first stop and not by this later read. This later
-  read is the last read of the Action in this run of step R1, and it shows a start only where the unit still
-  runs at it: a start behind the record whose unit has stopped again ahead of this read, and a start that lands
-  behind this read, are caught by no read of that Action and by no read of RB-control-plane step 3.
+  read is the last read of the Action in this run of step R1, and it shows a start only where this step left
+  the unit stopped and the unit reads `active`, `activating` or `reloading` at it: a start that lands between
+  the record and this read and leaves the unit in none of those states at the read, and a start that lands
+  behind this read, are caught by no read of that Action and by no read of RB-control-plane step 3 ahead of
+  that start.
 - **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
@@ -254,7 +256,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
-  of its second stop and the start time that the journal shows for the run that stop ended. Where this
+  of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was. That record ends the hold of this
   run of step R1, which [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units,
   and the hold of no other run of step R1: a unit that a record of another run of step R1 still holds stays
