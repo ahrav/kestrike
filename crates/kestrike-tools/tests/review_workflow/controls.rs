@@ -608,25 +608,26 @@ fn a_step_outside_the_committed_frame_is_refused() {
 
 /// One run reads one base for its diff. A compare by the ref's name and a second call of the reference
 /// endpoint each ask the code host for the tip again, a read of the tip through another endpoint is
-/// no read of the branch by its full name, and a body without the tip's file leaves the run's base
-/// unwritten. Each further line reads another commit as the base, the event's base commit or the
-/// default branch's commit at the event, or takes another way to the merge base than the compare; its
-/// row expects the refusal to name that line's refused text alone, also where the line starts with `#`,
-/// since such a line of the body can stand inside a quoted text that the shell expands. A comment
-/// above the next step that names such a text runs nothing, and the check accepts it.
+/// no read of the branch by its full name, and a body without the merge base's file leaves the format
+/// step no base to read. Each further line reads another commit as the base, the event's base commit
+/// or the default branch's commit at the event, or takes another way to the merge base than the
+/// compare; its row expects the refusal to name that line's refused text alone, also where the line
+/// starts with `#`, since such a line of the body can stand inside a quoted text that the shell
+/// expands. A comment above the next step that names such a text runs nothing, and the check accepts
+/// it.
 #[test]
 fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
     let once = "the body reads the tip of the base ref once and compares that id with the head";
     let read = "          base_tip=$(gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha)\n";
     let again = format!("{read}{read}");
-    let written = "          printf '%s\\n' \"$base_tip\" > \"$RUNNER_TEMP/review/base-tip\"\n";
+    let written = "          printf '%s\\n' \"$merge_base\" > \"$RUNNER_TEMP/review/merge-base\"\n";
     refuses(
         generated_diff,
         &[
             (&[("compare/$base_tip...", "compare/$BASE_REF...")], once),
             (&[(read, &again)], once),
             (&[("git/ref/heads/$BASE_REF", "branches/$BASE_REF")], once),
-            (&[(written, "")], "the body writes base-tip"),
+            (&[(written, "")], "the body writes merge-base"),
         ],
     );
     let other = "the body reads a base of the event or takes another way to the merge base";
@@ -662,7 +663,7 @@ fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
 /// letters, digits, `.`, `_`, `-` and `/`, ahead of its first read of the code host. A body without the
 /// refusal, one that refuses behind the tip's read, and one whose set of characters takes `#` are each
 /// refused. Without its `--`, git refuses a revision that is also the name of a file in the checkout,
-/// so each diff without it is refused, and so is a third diff that has none.
+/// so each diff without it is refused, and so is a fourth diff that has none.
 #[test]
 fn a_body_that_passes_any_name_to_the_endpoint_or_a_diff_without_its_separator_is_refused() {
     let named = "the body ends on a name of the base ref that the endpoint could read as more than a \
@@ -671,13 +672,14 @@ fn a_body_that_passes_any_name_to_the_endpoint_or_a_diff_without_its_separator_i
     let read = "          base_tip=$(gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha)\n";
     let behind = format!("{read}{refusal}");
     let separated = "each diff ends its revisions with `--`";
-    let patch =
-        "          git diff \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"\n";
-    let third = format!("{patch}          git diff \"$merge_base\" \"$HEAD_SHA\" > /dev/null\n");
+    let patch = "          git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"\n";
+    let fourth = format!(
+        "{patch}          git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" > /dev/null\n"
+    );
     refuses(
         generated_diff,
         &[
-            (&[(patch, &third)], separated),
+            (&[(patch, &fourth)], separated),
             (&[(refusal, "")], named),
             (&[(refusal, ""), (read, &behind)], named),
             (&[("[!A-Za-z0-9._/-]", "[!A-Za-z0-9._/#-]")], named),
@@ -687,6 +689,13 @@ fn a_body_that_passes_any_name_to_the_endpoint_or_a_diff_without_its_separator_i
                     "\"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diffstat\"",
                 )],
                 separated,
+            ),
+            (
+                &[(
+                    "\"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.files\"",
+                    "\"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.files\"",
+                )],
+                "the body lists the name of each changed file whole",
             ),
             (
                 &[(
@@ -702,7 +711,7 @@ fn a_body_that_passes_any_name_to_the_endpoint_or_a_diff_without_its_separator_i
 /// A body line that starts with `#` continues a quoted text where the quote opens on the line above,
 /// and the shell runs a command substitution in it. The place of the first read and the counts of
 /// the reads and of the diffs take the whole body, so a read ahead of the refusal, a third read and
-/// a third diff on such a line are each refused.
+/// a fourth diff on such a line are each refused.
 #[test]
 fn a_read_or_a_diff_on_a_hash_line_inside_a_quoted_text_is_counted() {
     let named = "the body ends on a name of the base ref that the endpoint could read as more than a \
@@ -712,18 +721,18 @@ fn a_read_or_a_diff_on_a_hash_line_inside_a_quoted_text_is_counted() {
     let quoted = |command: &str| format!("          note=\"\n          # $({command})\"\n");
     let read =
         quoted("gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha");
-    let diff = quoted("git diff \"$merge_base\" \"$HEAD_SHA\" | wc -l");
+    let diff = quoted("git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" | wc -l");
     let refusal = "          case \"$BASE_REF\" in\n";
     let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
     let ahead = format!("{read}{refusal}");
     let third_read = format!("{made}{read}");
-    let third_diff = format!("{made}{diff}");
+    let fourth_diff = format!("{made}{diff}");
     refuses(
         generated_diff,
         &[
             (&[(refusal, &ahead)], named),
             (&[(made, &third_read)], once),
-            (&[(made, &third_diff)], separated),
+            (&[(made, &fourth_diff)], separated),
         ],
     );
 }
@@ -733,8 +742,7 @@ fn a_read_or_a_diff_on_a_hash_line_inside_a_quoted_text_is_counted() {
 /// either text is refused by that text's own sentence.
 #[test]
 fn a_body_that_holds_the_text_option_or_a_test_of_the_diffs_size_is_refused() {
-    let patch =
-        "          git diff \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"\n";
+    let patch = "          git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"\n";
     let text = format!(
         "{patch}          git show --text \"$HEAD_SHA\" >> \"$RUNNER_TEMP/review/pr.diff\"\n"
     );
@@ -745,6 +753,103 @@ fn a_body_that_holds_the_text_option_or_a_test_of_the_diffs_size_is_refused() {
             (&[(patch, &text)], "the body holds `--text`"),
             (&[(patch, &sized)], "the body holds `test -s`"),
         ],
+    );
+}
+
+/// The shell passes over a failed command substitution in the word of a redirection, so a body that
+/// reads the path of git's info directory there goes on to its diffs behind a failed lookup. A body
+/// with the lookup in the word of the attributes' redirection and no assignment is refused, and so
+/// is one that keeps the assignment and reads the path a second time in that word.
+#[test]
+fn a_lookup_in_the_word_of_the_attributes_redirection_is_refused() {
+    let alone = "the body reads the path of git's info directory once, in an assignment of its own \
+                 ahead of the attributes' write";
+    let lookup = "          info=$(git rev-parse --git-path info)\n";
+    let word = "\"$info/attributes\"";
+    let inside = "\"$(git rev-parse --git-path info)/attributes\"";
+    refuses(
+        generated_diff,
+        &[
+            (&[(lookup, ""), (word, inside)], alone),
+            (&[(word, inside)], alone),
+        ],
+    );
+}
+
+/// The head's `.gitmodules` can set `ignore = all` for a path, and a diff without the option that
+/// outranks that setting leaves a moved gitlink out. Each of the three diffs without
+/// `--ignore-submodules=none` is refused. The stat shortens a long path, so a body without the list
+/// of the changed files, or with a second stat in the list's place, is refused as well.
+#[test]
+fn a_diff_that_follows_the_heads_submodule_settings_or_a_body_without_the_list_is_refused() {
+    let overridden = "each diff takes `--ignore-submodules=none`";
+    let listed = "the body lists the name of each changed file whole";
+    let list = "          git diff --ignore-submodules=none --name-only \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.files\"\n";
+    let rows: [Row; 5] = [
+        (
+            &[(
+                "git diff --ignore-submodules=none --stat ",
+                "git diff --stat ",
+            )],
+            overridden,
+        ),
+        (
+            &[(
+                "git diff --ignore-submodules=none --name-only ",
+                "git diff --name-only ",
+            )],
+            overridden,
+        ),
+        (
+            &[(
+                "git diff --ignore-submodules=none \"$merge_base\"",
+                "git diff \"$merge_base\"",
+            )],
+            overridden,
+        ),
+        (&[(list, "")], listed),
+        (
+            &[("--name-only \"$merge_base\"", "--stat \"$merge_base\"")],
+            listed,
+        ),
+    ];
+    refuses(generated_diff, &rows);
+}
+
+/// Behind a pull request's merge the base branch's tip holds the head, the merge base is the head
+/// and a diff from it is empty for a change that the run did not read. A body without the
+/// comparison of the merge base with the head is refused, and so are a body that compares behind
+/// its fetch and one whose comparison names the contained head and goes on.
+#[test]
+fn a_body_that_goes_on_where_the_merge_base_is_the_head_is_refused() {
+    let ended = "the body ends where the merge base is the head, ahead of its fetch";
+    let said = "the run has no change to review\" >&2\n";
+    let contained = format!(
+        "          if [ \"$merge_base\" = \"$HEAD_SHA\" ]; then\n            echo \"the base branch's tip holds the head, so the merge base is the head and {said}            exit 1\n          fi\n"
+    );
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let behind = format!("{made}{contained}");
+    let left = format!("{said}            exit 1\n");
+    refuses(
+        generated_diff,
+        &[
+            (&[(&contained, "")], ended),
+            (&[(&contained, ""), (made, &behind)], ended),
+            (&[(&left, said)], ended),
+        ],
+    );
+}
+
+/// rustfmt reads a file name that opens with a hyphen as an option unless `--` ends its own
+/// arguments ahead of the names.
+#[test]
+fn a_format_check_without_the_terminator_ahead_of_its_file_names_is_refused() {
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[("--edition 2024 -- > ", "--edition 2024 > ")],
+            "the body ends rustfmt's own arguments with `--`",
+        )],
     );
 }
 
@@ -963,7 +1068,7 @@ fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
 /// A comment line among a step's keys is text of the step, and the shell reads the body alone.
 #[test]
 fn a_required_command_in_a_comment_outside_the_body_is_refused() {
-    let diff = "git diff \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"";
+    let diff = "git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" -- > \"$RUNNER_TEMP/review/pr.diff\"";
     let no_diff = format!("true\n\n      # {diff}");
     refuses(
         generated_diff,
@@ -1056,8 +1161,8 @@ fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
         generated_diff,
         &[(
             &[(
-                "          git diff \"$merge_base\" \"$HEAD_SHA\" -- > ",
-                "          # git diff \"$merge_base\" \"$HEAD_SHA\" -- > ",
+                "          git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" -- > ",
+                "          # git diff --ignore-submodules=none \"$merge_base\" \"$HEAD_SHA\" -- > ",
             )],
             "the body diffs the merge base against the head",
         )],

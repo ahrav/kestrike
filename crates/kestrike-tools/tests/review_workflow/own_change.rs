@@ -278,9 +278,10 @@ fn written(repository: &Repository, directory: &Path, args: &[&str]) -> String {
 /// that commit and the diff holds the head's own file alone; from the event's base commit the diff
 /// would hold `landed.txt` as well. For the head that merged nothing the merge base with the tip is
 /// the one with the event's base commit, and the stat and the patch are the ones git gives from it.
-/// Each arm first holds the files that the stat and the patch name, then the stat and the patch byte
-/// for byte to git's own diff in the history from the arm's merge base, so a patch of headers alone
-/// is refused, and then each id file to its id and one line feed. The last arm is [`moved_gitlink`].
+/// Each arm first holds the files that the stat and the patch name and the list of the changed files,
+/// then the stat and the patch byte for byte to git's own diff in the history from the arm's merge
+/// base, so a patch of headers alone is refused, and then the merge base's file to its id and one
+/// line feed. The last arm is [`moved_gitlink`].
 #[test]
 fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_base() {
     own_change_under(scratch_root());
@@ -319,6 +320,11 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             [own(), own()],
             "the files of the stat and of the patch for {arm}"
         );
+        assert_eq!(
+            review.held("pr.files"),
+            "head.txt\n",
+            "the list of the changed files for {arm}"
+        );
         for (file, options) in [
             ("pr.diffstat", &["diff", "--stat"][..]),
             ("pr.diff", &["diff"][..]),
@@ -331,9 +337,9 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             );
         }
         assert_eq!(
-            [review.held("base-tip"), review.held("merge-base")],
-            [format!("{}\n", history.tip), format!("{base}\n")],
-            "the tip of the base branch and the merge base, for {arm}"
+            review.held("merge-base"),
+            format!("{base}\n"),
+            "the merge base, for {arm}"
         );
     }
     made.push(moved_gitlink(root, &history));

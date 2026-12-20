@@ -618,9 +618,9 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "4f8e14520422c79e0000ee80e3676704c72bd26ddfc9c85bf396b7db8ef04d8c";
+const DIFF_BODY: &str = "54ffdb0b5dd85423a89856e97299952319187d014866145c414c02555af76db7";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
-const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const FORMAT_BODY: &str = "8ee784155778463b27f05c7b19e131c83a68da2ff3578410cbd7351b190d4341";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "02e5a844d3f0b0d482a75bc425a1d5488009221071401570edc70a9577d0aceb";
+const PROMPT: &str = "8146cf1a4ed7aca0ec60bd7bd18409cccc7e8c403f96a12f0ceb4b45c8c7af44";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -672,7 +672,11 @@ fn held_prompt(workflow: &Workflow) {
 /// workflow diffs the merge base against the event's head with git and fails on a failed command. The
 /// event's base commit can lag the base branch, so the step reads that branch's tip once, by the
 /// branch's full name, and every base of the run's diff descends from that one id: the compare takes
-/// the merge base from it, and the step writes both ids under the review directory.
+/// the merge base from it, and the step writes the merge base under the review directory, where the
+/// format step reads it. Where the merge base is the head, the tip holds the head and the step ends
+/// ahead of its fetch. The step reads the path of git's info directory in an assignment of its own,
+/// whose failure ends it, and writes the stat, the list of the changed files and the patch, each
+/// with `--ignore-submodules=none` and each with `--` behind its revisions.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
     generated_diff(&Workflow::read());
@@ -705,10 +709,9 @@ fn generated_diff(workflow: &Workflow) {
         body.contains(tip) && body.contains(compare) && raw.matches("gh api").count() == 2,
         "the body reads the tip of the base ref once and compares that id with the head: {raw}"
     );
-    for (id, file) in [("base_tip", "base-tip"), ("merge_base", "merge-base")] {
-        let written = format!(r#"printf '%s\n' "${id}" > "$RUNNER_TEMP/review/{file}""#);
-        assert!(body.contains(&written), "the body writes {file}: {body}");
-    }
+    // The format step reads the merge base from its file.
+    let written = r#"printf '%s\n' "$merge_base" > "$RUNNER_TEMP/review/merge-base""#;
+    assert!(body.contains(written), "the body writes merge-base: {body}");
     // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
     // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
     // base.
@@ -727,32 +730,62 @@ fn generated_diff(workflow: &Workflow) {
         named.is_empty(),
         "the body reads a base of the event or takes another way to the merge base: {named:?}"
     );
+    // Behind a pull request's merge the base branch's tip holds the head, the merge base is the head
+    // and a diff from it is empty for a change that the run did not read.
+    let contained = "          if [ \"$merge_base\" = \"$HEAD_SHA\" ]; then\n            echo \"the base branch's tip holds the head, so the merge base is the head and the run has no change to review\" >&2\n            exit 1\n          fi\n";
+    let ended = raw.find(contained);
+    assert!(
+        ended.is_some() && ended < raw.find("git fetch --depth=1 origin \"$merge_base\""),
+        "the body ends where the merge base is the head, ahead of its fetch: {raw}"
+    );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
-    // An empty diff is a valid input, so the step's exit status alone judges it.
-    let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
-    assert!(compiled(attributes).is_match(&body), "{body}");
-    let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" -- > "\$RUNNER_TEMP/review/pr\.diff""#;
+    // The shell passes over a failed command substitution in the word of a redirection, so the body
+    // reads the directory's path in an assignment of its own, whose failure ends the step.
+    let lookup = "          info=$(git rev-parse --git-path info)\n          printf '* !diff\\n' > \"$info/attributes\"\n";
     assert!(
-        compiled(diff).is_match(&body),
+        raw.contains(lookup) && raw.matches("git rev-parse").count() == 1,
+        "the body reads the path of git's info directory once, in an assignment of its own ahead \
+         of the attributes' write: {raw}"
+    );
+    // The head's `.gitmodules` can set `ignore = all` for a path, and git then leaves a moved gitlink
+    // out of a diff unless the command line overrides the setting.
+    let diffs = raw.matches("git diff ").count();
+    assert!(
+        diffs == raw.matches("git diff --ignore-submodules=none ").count(),
+        "each diff takes `--ignore-submodules=none`: {raw}"
+    );
+    // An empty diff from a merge base other than the head is a valid input, so the step's exit
+    // status alone judges it.
+    let patch = r#"git diff --ignore-submodules=none "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diff""#;
+    assert!(
+        body.contains(patch),
         "the body diffs the merge base against the head: {body}"
+    );
+    // git shortens a long path in the stat, so the list of the changed files is a diff of its own.
+    let list = r#"git diff --ignore-submodules=none --name-only "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.files""#;
+    assert!(
+        body.contains(list),
+        "the body lists the name of each changed file whole: {body}"
     );
     // Without `--` git refuses a revision that is also the name of a file in the checkout, and the
     // step would end with no diff.
-    let stat =
-        r#"git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
+    let stat = r#"git diff --ignore-submodules=none --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
     assert!(
-        body.contains(stat) && raw.matches("git diff ").count() == 2,
+        body.contains(stat) && diffs == 3,
         "each diff ends its revisions with `--`: {raw}"
     );
     assert!(body.contains("set -euo pipefail"));
     assert!(!raw.contains("--text"), "the body holds `--text`: {raw}");
     assert!(!raw.contains("test -s"), "the body holds `test -s`: {raw}");
-    assert!(
-        workflow
-            .prompt
-            .contains(&format!("{RUNNER_TEMP}/review/pr.diff"))
-    );
+    for file in ["pr.diff", "pr.files", "pr.diffstat"] {
+        assert!(
+            workflow
+                .prompt
+                .contains(&format!("`{RUNNER_TEMP}/review/{file}`")),
+            "the prompt names {file}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -802,14 +835,17 @@ fn joined(call: &children::Call) -> Vec<u8> {
 }
 
 /// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
-/// body's order.
+/// body's order: the fetch, the lookup of the info directory, and the stat, the list and the patch,
+/// each with the option that outranks the head's submodule settings.
 #[cfg(target_os = "linux")]
 fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
+    const OVERRIDE: &str = "--ignore-submodules=none";
     let calls = [
         vec!["fetch", "--depth=1", "origin", merge_base],
         vec!["rev-parse", "--git-path", "info"],
-        vec!["diff", "--stat", merge_base, head, "--"],
-        vec!["diff", merge_base, head, "--"],
+        vec!["diff", OVERRIDE, "--stat", merge_base, head, "--"],
+        vec!["diff", OVERRIDE, "--name-only", merge_base, head, "--"],
+        vec!["diff", OVERRIDE, merge_base, head, "--"],
     ];
     calls
         .into_iter()
@@ -944,21 +980,23 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
 
-    let diff = r#"git diff "$merge_base" "$HEAD_SHA" -- > "#;
+    let diff = r#"git diff --ignore-submodules=none "$merge_base" "$HEAD_SHA" -- > "#;
     let quoting = format!("# {diff}/dev/null\n{body}");
     let live = quoting.split('\n').filter(|line| line.starts_with(diff));
     assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
     let made: Vec<String> = quoting
         .split('\n')
         .map(|line| match line.strip_prefix(diff) {
-            Some(rest) => format!(r#"git diff "$base_tip" "$HEAD_SHA" -- > {rest}"#),
+            Some(rest) => {
+                format!(r#"git diff --ignore-submodules=none "$base_tip" "$HEAD_SHA" -- > {rest}"#)
+            }
             None => line.to_owned(),
         })
         .collect();
     let (other, transcript) = fetch(&made.join("\n"), token);
     assert_eq!(other.code, Some(0), "{}", other.stderr);
     let mut moved = expected;
-    moved[3][1] = BASE_TIP.to_owned();
+    moved[4][2] = BASE_TIP.to_owned();
     assert_eq!(
         recorded(&transcript.complete()),
         moved,
@@ -1039,7 +1077,7 @@ fn left(body: &str) -> End {
 /// so the first row's expectations fail on a body that swallows the status of the read.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_step() {
+fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step() {
     use children::{BASE_TIP, MERGE_BASE};
     let body = diff_body(&Workflow::read());
     let [tip, compare] = diff_requests();
@@ -1583,6 +1621,12 @@ fn rustfmt_alone(workflow: &Workflow) {
         body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
         "the body runs rustfmt with the pinned toolchain: {body}"
     );
+    // rustfmt reads a name that opens with a hyphen as an option unless `--` ends its own arguments,
+    // and `xargs` puts the changed files' names behind the command's last word.
+    assert!(
+        body.contains(r#"rustfmt --check --edition 2024 -- > "$RUNNER_TEMP/review/rustfmt.txt""#),
+        "the body ends rustfmt's own arguments with `--`: {body}"
+    );
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
     assert!(body.contains("git diff -z --name-only"));
     assert!(body.contains("xargs -0"));
@@ -1650,17 +1694,33 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
-    let refused = "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same \
-                   file that exists at the head commit and names the deleted line.";
-    assert!(workflow.prompt.contains(refused), "{}", workflow.prompt);
+    // It can refuse a line at the head for the same cause, a file can have no line at the head, and
+    // a file can have no line that takes an anchor: each refusal has a stated place for its finding.
+    let refused = [
+        "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
+         that exists at the head commit and names the deleted line.",
+        "Where an anchor on a line that exists at the head commit is refused, the finding takes the \
+         same fallback: it anchors to the nearest line of the same file that takes an anchor and \
+         names its own line.",
+        "Where the file has no line at the head commit, as a deleted file has none, the finding \
+         goes into the summary of step 5 with the file and the deleted line, and so does a finding \
+         for which no line of its file takes an anchor, with the file and its own line.",
+    ];
+    let rule = refused.join(" ");
+    assert!(workflow.prompt.contains(&rule), "{}", workflow.prompt);
 }
 
-/// The action restores configuration paths including `.claude/**`, `.mcp.json` and `CLAUDE.md` from the
-/// base branch and keeps the pull request's copies under `.claude-pr/`.
+/// The action restores its configuration paths from the base branch and keeps the pull request's
+/// copies under `.claude-pr/`. The prompt names each of the eight paths that the action's source
+/// lists at the commit the workflow pins, so a reader of the checkout knows which files are the base
+/// branch's and where a line of such a file at the head stands.
 #[test]
 fn prompt_points_at_the_pr_copies_of_restored_configuration() {
     let workflow = Workflow::read();
-    assert!(workflow.prompt.contains(".claude-pr/"));
+    let restored = "except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, \
+                    `CLAUDE.md`, `CLAUDE.local.md` and `.husky/` come from the base branch; the PR's \
+                    versions of those paths, when it changes them, are under `.claude-pr/`.";
+    assert!(workflow.prompt.contains(restored), "{}", workflow.prompt);
 }
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and
