@@ -2294,7 +2294,17 @@ impl Drop for Bound {
 impl Scripted {
     /// A start from `config` on the public start's own path over the process's scripted stages, with the transport the public start's rig names where that rig was built.
     fn public(&self, config: Config) -> (Result<Runtime, StartError>, Option<Wire>) {
-        let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        let gate = Arc::clone(&self.gate);
+        self.public_with(config, move || Box::new(move |_| gate.pass()))
+    }
+
+    /// [`public`](Self::public) with `between` as the maker of what the polling thread runs between two turns.
+    fn public_with(
+        &self,
+        config: Config,
+        between: impl FnOnce() -> Box<dyn FnMut(u64)> + Send + 'static,
+    ) -> (Result<Runtime, StartError>, Option<Wire>) {
+        let reached = Arc::clone(&self.reached);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
         let named = Arc::new(Mutex::new(None));
@@ -2303,7 +2313,7 @@ impl Scripted {
             reached.fetch_add(1, Ordering::SeqCst);
             script.sized.set(Some(sized));
             *noted.lock().unwrap() = Some(wire);
-            Box::new(move |_| gate.pass())
+            between()
         });
         let named = *named.lock().unwrap();
         (started, named)
@@ -2362,6 +2372,49 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// A runtime on the public start's own path whose polling thread unwinds between two turns, joined: the body's hook panics once the start has returned, and the stop resumes that panic on its caller behind the thread's join.
+fn unwound(scene: &Scripted, bound: &Bound) {
+    let hit = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&hit);
+    let between = move || -> Box<dyn FnMut(u64)> {
+        Box::new(move |_| {
+            noted.store(true, Ordering::SeqCst);
+            panic!("the case's body unwinds between two turns");
+        })
+    };
+    let runtime = scene.public_with(bound.config(), between).0;
+    let runtime = runtime.expect("the start comes up ahead of its first turn");
+    let began = Instant::now();
+    while !hit.load(Ordering::SeqCst) {
+        assert!(began.elapsed() < PROMPT, "the polling thread turns once");
+        thread::yield_now();
+    }
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.stop()));
+    assert!(
+        stopped.is_err(),
+        "the stop resumes the polling thread's panic"
+    );
+}
+
+/// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
+///
+/// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("unwound");
+    unwound(&Scripted::new(), &bound);
+    assert!(
+        bound.held(),
+        "the lock stays with the process behind the thread's unwind"
+    );
 }
 
 /// The rig the public start itself builds, over the process's native stages, keeps the environment's native log for its caller and writes none of it to standard error: the environment's stage replays that log on the polling thread, under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so a starter that holds the stream's lock, or a reader that has stopped reading, would hold the start. The rig names the port's own transport and holds its mappings' lock, as the same steps over the scripted stages do.
