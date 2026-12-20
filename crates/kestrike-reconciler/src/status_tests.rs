@@ -17,7 +17,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, document, line, name, publish};
+use super::{BLOCKED_SHOWN, Context, JSON, SEALED, document, line, name, publish};
 use crate::fixture::Scratch;
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
@@ -495,7 +495,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=6 states=Enrolling:1,NoCandidate:1,Replacing:1,Unobserved:3 \
-         blockers=CensusFull:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host complete=instances,store \
+         blockers=CensusFull:1 blocked=- census=2 cap=4 inflight=1 holds=warm_up,zone_host \
+         complete=instances,store \
          client=Admitted"
     );
     let mut empty = status;
@@ -507,7 +508,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     empty.complete = Completeness::default();
     assert_eq!(
         line(&empty, &context(StoreAlarm::Log)),
-        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread holds=- complete=- \
+        "tick=5 zone=1 shards=0 states=- blockers=- blocked=- census=- cap=4 inflight=unread holds=- \
+         complete=- \
          client=ClientWithdrawn(Log)"
     );
 }
@@ -533,9 +535,82 @@ fn the_line_counts_each_blocker_and_names_every_hold_and_source() {
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=4 states=NoCandidate:2,OwnerUnknown:1,Protected:1 \
-         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host,operator \
+         blockers=CensusFull:2,OwnerNotReady:1 blocked=- census=2 cap=4 inflight=1 \
+         holds=warm_up,zone_host,operator \
          complete=reports,instances,volumes,store client=Admitted"
     );
+}
+
+fn blocked_field(status: &ZoneStatus, context: &Context) -> String {
+    let line = line(status, context);
+    let field = line
+        .split(' ')
+        .find_map(|field| field.strip_prefix("blocked="));
+    field
+        .expect("the line holds one `blocked` field")
+        .to_owned()
+}
+
+/// `blocked` lists shard numbers in row order for rows whose corresponding `context.classes` entry is
+/// `Class::Blocked`.
+#[test]
+fn the_line_lists_the_shards_whose_class_in_the_context_reads_blocked() {
+    let mut status = status();
+    status.shards = vec![
+        row(9, ShardState::Protected, None),
+        row(2, ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired)),
+        row(7, ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired)),
+        row(4, ShardState::StandbyUnknown, None),
+    ];
+    let classes = [Class::Blocked, Class::Silent, Class::Blocked, Class::Silent];
+    let context = Context {
+        classes: &classes,
+        ..context(StoreAlarm::Clear)
+    };
+    assert_eq!(blocked_field(&status, &context), "9,7");
+    let printed = document(&status, &context);
+    let listed: Vec<String> = (printed["shards"].as_array().unwrap().iter())
+        .filter(|row| row["class"] == json!("Blocked"))
+        .map(|row| row["shard"].to_string())
+        .collect();
+    assert_eq!(blocked_field(&status, &context), listed.join(","));
+}
+
+/// `blocked` lists up to `BLOCKED_SHOWN` shard numbers and appends `+<count>` when `count` additional blocked rows
+/// remain.
+#[test]
+fn the_line_bounds_its_blocked_shards_and_counts_the_rest() {
+    let mut status = status();
+    for (rows, rest) in [
+        (BLOCKED_SHOWN, None),
+        (BLOCKED_SHOWN + 1, Some(1)),
+        (4_000, Some(4_000 - BLOCKED_SHOWN)),
+    ] {
+        status.shards = (1..=rows as u32)
+            .map(|shard| {
+                row(
+                    shard,
+                    ShardState::VolumeImpaired,
+                    Some(Blocker::VolumeImpaired),
+                )
+            })
+            .collect();
+        let classes = vec![Class::Blocked; rows];
+        let context = Context {
+            classes: &classes,
+            ..context(StoreAlarm::Clear)
+        };
+        let numbers: Vec<String> = (1..=BLOCKED_SHOWN).map(|shard| shard.to_string()).collect();
+        let expected = match rest {
+            None => numbers.join(","),
+            Some(rest) => format!("{},+{rest}", numbers.join(",")),
+        };
+        assert_eq!(
+            blocked_field(&status, &context),
+            expected,
+            "{rows} blocked rows"
+        );
+    }
 }
 
 /// Each state's name is its variant's name as `ZoneStatus` spells it, the leading identifier of its `Debug` form.

@@ -364,7 +364,25 @@ The third line selects rows of class `Blocked` with their document's `format`, `
 `observed_at_us`; below format 4 its list is empty. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
-A second read can meet the next tick's document.
+A second read can meet the next tick's document. To take the list, the rows and the identity from one read, keep
+the read in a file of your own and run `jq` on that file:
+
+```sh
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json > status.read.json
+jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}' status.read.json
+jq '.shards[] | select(.shard == <shard>)' status.read.json
+```
+
+Each status line of the journal carries `blocked=`: the numbers of the shards its tick counted in class `Blocked`,
+the first 16 and then `+<count>` for the rest, or `-` for none
+([the reconciler guide](../../agents/reconciler.md#status-output)). `status.json` holds the latest tick alone, so
+for a tick that a later one replaced, the journal's line is what names its blocked shards:
+
+```sh
+journalctl -u kestrike-reconciler --since '{since}' | grep ' blocked=' | grep -v ' blocked=- '
+```
+
+A line that holds no `blocked` field comes from a build before the field and names no shard.
 
 The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`

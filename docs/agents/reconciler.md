@@ -320,11 +320,18 @@ second name.
 Each tick replaces two files in the state directory, each by a rename,
 and then prints one line of `key=value` fields: `tick`, `zone`,
 `shards`, `states` and `blockers` (each name with its shard count, or
-`-`), `census` (`-` when unread), `cap`, `inflight` (`unread` when the
+`-`), `blocked` (the numbers of the shards whose class the tick counted
+as `Blocked`, in the order of the document's rows: the first 16, then one
+item `+<count>` for the rest, or `-` for none), `census` (`-` when
+unread), `cap`, `inflight` (`unread` when the
 census was unread), `holds` (the holds that apply),
 `complete` (the sources that answered in full) and `client` (`Admitted`,
 or `ClientWithdrawn(<alarm>)`). A line reports that its tick's publish
-completed; it is no handle on the files. The two paths always hold the
+completed; it is no handle on the files. The unit's journal keeps the
+lines of earlier ticks, and `status.json` holds the latest tick alone, so
+a line's `blocked` field is the record of which shards its tick counted
+as `Blocked` once a later tick has replaced the document. The two paths
+always hold the
 latest tick's files, so a later tick can replace either file before a
 reader opens it. A reader that pairs the two requires the document's
 `tick` to equal the sealed zone part's `tick` and its `observed_at_us` to

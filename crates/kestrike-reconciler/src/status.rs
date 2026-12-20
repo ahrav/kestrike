@@ -274,10 +274,25 @@ fn set(flags: &[(&str, bool)]) -> String {
     )
 }
 
+pub const BLOCKED_SHOWN: usize = 16;
+
+/// `blocked` lists shard numbers in row order, using `context.classes` to select `Class::Blocked` rows. The list
+/// holds at most [`BLOCKED_SHOWN`] numbers, then one item `+<count>` for the remaining rows.
+fn blocked(status: &ZoneStatus, context: &Context) -> String {
+    let shards: Vec<u32> = (status.shards.iter().zip(context.classes))
+        .filter(|(_, class)| **class == Class::Blocked)
+        .map(|(row, _)| row.shard.get())
+        .collect();
+    let rest = shards.len().saturating_sub(BLOCKED_SHOWN);
+    let shown = shards.iter().take(BLOCKED_SHOWN).map(u32::to_string);
+    listed(shown.chain((rest > 0).then(|| format!("+{rest}"))))
+}
+
 /// The status line of `status` in `context`: the tick, the zone, each state and blocker with its shard count, the
 /// census, the cap, the in-flight count, the holds that apply, the complete sources and the store client, as
 /// `key=value` fields. An unread census prints `-`, and an absent in-flight count prints `unread`, since the loop
 /// counts in-flight slots only over a census it read.
+/// The `blocked` field lists the shard numbers of the tick's `Class::Blocked` rows ([`blocked`]).
 pub fn line(status: &ZoneStatus, context: &Context) -> String {
     let zone = context.zone;
     let mut states: BTreeMap<&str, usize> = BTreeMap::new();
@@ -296,7 +311,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         _ => format!("{}({alarm:?})", client(alarm)),
     };
     format!(
-        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} holds={} complete={} client={store_client}",
+        "tick={} zone={zone} shards={} states={} blockers={} blocked={} census={} cap={} inflight={} holds={} complete={} client={store_client}",
         status.tick,
         status.shards.len(),
         listed(states.iter().map(|(name, count)| format!("{name}:{count}"))),
@@ -305,6 +320,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
                 .iter()
                 .map(|(name, count)| format!("{name}:{count}"))
         ),
+        blocked(status, context),
         status
             .census
             .map_or("-".to_owned(), |census| census.to_string()),
