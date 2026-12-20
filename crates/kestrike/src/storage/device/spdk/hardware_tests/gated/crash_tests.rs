@@ -1125,6 +1125,12 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         (0, &vec![key], skipping.read - 1, skipping.read - 1),
         "a key that misses stays as it is, and each other key gets a row behind its refill"
     );
+    let keys_of = |tried: &[(u64, u64)]| tried.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    assert_eq!(
+        (skipping.keys.clone(), skipping.read as usize),
+        (keys_of(&tried), tried.len()),
+        "the record lists each key the pass read, in the ledger's order"
+    );
     let read_then_refilled = |&(tried, _): &(u64, u64)| {
         let refill = (tried != key).then_some((Op::Fill, tried));
         [Some((Op::Get, tried)), refill].into_iter().flatten()
@@ -1201,12 +1207,21 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
          and the ledger grows by the refills ahead of it alone"
     );
     assert_eq!(
+        tally.keys,
+        keys_of(&tried[..=met]),
+        "the record of the pass that met other bytes lists its reads up to that key, which is its last"
+    );
+    assert_eq!(
         (other.0, verdict(&other.1)),
         (0, (false, json!("check:1"))),
         "a hit with other bytes in the reuse record"
     );
     let latest = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &latest);
+    let (acts, reported) = (&cycle.acts, || {
+        let text = state::read(dir, &record_name("check", 3)).unwrap();
+        serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+    });
     let (third, twice, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
@@ -1215,6 +1230,9 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let name = record_name("reuse", 2);
         state::publish(dir, &name, line(&skipping).as_bytes()).unwrap();
         let carried = check_with(exercise, None, 3);
+        // A standing failure beside that carried miss stays as it reads.
+        let stale = check_reading((exercise, acts), Standing::Covered, || ());
+        let stale = (stale, reported());
         // The same history where the record of start 1 counts no act as owed, and then as it stood.
         let mut unowed = record.clone();
         unowed.owed = 0;
@@ -1225,10 +1243,22 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let lost = check_with(exercise, Some(key), 3);
         std::fs::remove_file(dir.join(record_name("instant", 2))).unwrap();
         let unrecorded = check_with(exercise, None, 3);
-        (met, carried, served, lost, unrecorded)
+        (met, carried, stale, served, lost, unrecorded)
     });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
-    let (met, carried, served, lost, unrecorded) = twice;
+    let (met, carried, stale, served, lost, unrecorded) = twice;
+    let ((exit, out), report) = stale;
+    let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+    assert_eq!(
+        (
+            exit,
+            result["reason_code"].as_str(),
+            report.get("missed_carried")
+        ),
+        (0, Some("check:2"), None),
+        "a standing failure of rule 2 beside the carried miss stays as it reads, and the report states no \
+         carried miss: {report}"
+    );
     assert_eq!(
         (met.0, verdict(&met.1), &met.2["interruptions"]),
         (0, (false, json!("check:1")), &json!(2)),
@@ -2467,15 +2497,26 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         foreign.earlier = Some(3);
         state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
         let replaced = run(None);
+        // The hit of the earlier run at a key that is no filled key of the ledger, which no pass over that
+        // ledger reads: the reuse does not admit the record either.
+        let stood = met.2.as_deref().expect("the record of the hit");
+        let mut outside: Reused = serde_json::from_str(stood.trim_end()).unwrap();
+        (outside.keys, outside.other) = (vec![99], vec![99]);
+        state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
+        let unfilled = run(None);
         state::publish(dir, &name, b"{}\n").unwrap();
         let refused = run(None);
-        ([first, again, met, kept, replaced, refused], judged, key)
+        (
+            [first, again, met, kept, replaced, unfilled, refused],
+            judged,
+            key,
+        )
     });
     let tally = |record: &Option<String>| {
         let record = record.as_deref().expect("a reuse record");
         serde_json::from_str::<Reused>(record.trim_end()).unwrap()
     };
-    let [first, again, met, kept, replaced, refused] = runs;
+    let [first, again, met, kept, replaced, unfilled, refused] = runs;
     for (row, (exit, connected, record, grown)) in [("first", &first), ("second", &again)] {
         let tally = tally(record);
         assert_eq!(
@@ -2510,6 +2551,19 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         "a record of another interrupted start is no record of this reuse: the pass runs and replaces it"
     );
     assert_eq!(*grown as u64, rewritten.exact, "{rewritten:?}");
+    let (exit, connected, record, _) = &unfilled;
+    let rewritten = tally(record);
+    assert_eq!(
+        (
+            *exit,
+            *connected,
+            rewritten.other.len(),
+            rewritten.keys.contains(&99)
+        ),
+        (0, true, 0, false),
+        "a record whose hit lies at a key outside the ledger's filled keys is no record of a pass: the pass \
+         runs and replaces it"
+    );
     assert_eq!(
         refused,
         (2, false, Some("{}\n".to_owned()), 0),
@@ -3194,6 +3248,13 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         };
         let flight = |op: &str| json!({"op": op, "key": gone.key, "version": gone.version});
         let filling = held(rows, flight("fill"));
+        // The same act in an answer to an ask, which the reader refuses as it refuses it in a hold's record.
+        let mut answer = held_record(payload.word(), (1, 1), &[]);
+        (answer.instant, answer.ask) = (super::instants::ASKED.to_owned(), Some(1));
+        (answer.session, answer.acked, answer.owed) = (session, rows as u64, rows as u64);
+        answer.in_flight = serde_json::from_value(flight("get")).unwrap();
+        state::publish(dir, &record_name("instant", 1), line(&answer).as_bytes()).unwrap();
+        let answering = check_with(exercise, Some(gone.key), 2);
         let getting = held(rows, flight("get"));
         let made = Cell::new(false);
         let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -3204,7 +3265,14 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         let lost = held(rows + 1, Value::Null);
         let idle = held(rows, Value::Null);
         let flown = held(rows, flight("invalidate"));
-        (filling, getting, (reused, made.get()), lost, idle, flown)
+        (
+            filling,
+            [answering, getting],
+            (reused, made.get()),
+            lost,
+            idle,
+            flown,
+        )
     };
     let (checked, ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
     let (filling, getting, reused, lost, idle, flown) = checked;
@@ -3222,10 +3290,14 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         told.contains("states the fill of key") && told.contains("in flight"),
         "{report}"
     );
-    let (exit, result, report) = &getting;
-    let told = report["no_result"].as_str().unwrap_or_default();
-    assert_eq!((*exit, result), (1, &Value::Null), "{report}");
-    assert!(told.contains("states get in flight"), "{report}");
+    for (exit, result, report) in &getting {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!((*exit, result), (1, &Value::Null), "{report}");
+        assert!(
+            told.contains("states get in flight"),
+            "an answer's record and a hold's record that state a get in flight are refused alike: {report}"
+        );
+    }
     assert_eq!(
         reused,
         (2, false),
@@ -3290,7 +3362,7 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         (exit, tally.missed == [gone.key])
     };
-    let judged = |rows: usize, session: u64, _| {
+    let judged = |rows: usize, session: u64, gone: super::super::cell::pattern::Act| {
         let flown = (check(exercise), standing_check(exercise));
         // Only a start that was armed holds, so the armed record of start 1 stands beside the hold's record.
         let armed = Given {
@@ -3298,10 +3370,19 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
             ..Given::default()
         };
         Armed::lodged(dir, base, 1, &armed).unwrap();
-        stated(&recorded_by(rows, session));
-        (flown, check_with(exercise, None, 3))
+        let idle = recorded_by(rows, session);
+        stated(&idle);
+        let failing = check_with(exercise, None, 3);
+        // A hold's record of start 1 that states a fill in flight places no act of the pattern: the miss that
+        // start 2 recorded is judged by no later check.
+        let mut filling = idle;
+        let flight = json!({"op": "fill", "key": gone.key, "version": gone.version});
+        filling.in_flight = serde_json::from_value(flight).unwrap();
+        stated(&filling);
+        (flown, failing, check_with(exercise, None, 3))
     };
-    let (reused, ((flown, plain), (exit, result, report))) = behind_a_halt(&cycle, reused, judged);
+    let (reused, ((flown, plain), (exit, result, report), unplaced)) =
+        behind_a_halt(&cycle, reused, judged);
     assert_eq!(
         reused,
         (0, true),
@@ -3324,6 +3405,14 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
         (0, Some(false), &json!("check:missed-fill"), &json!(1)),
         "an idle hold's record of start 1 rules the invalidation out, and the same recorded miss fails: \
          {report}"
+    );
+    let (exit, result, report) = unplaced;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, told.contains("states the fill of key")),
+        (1, &Value::Null, true),
+        "a hold's record of start 1 with a fill in flight: the recorded miss is not judged, and the cycle is \
+         no result: {report}"
     );
 }
 
@@ -4009,7 +4098,11 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
     cycle.ended(2);
     let latest = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &latest);
-    let (third, (owed, unread, unowed, plain), _) =
+    let (acts, reported) = (&cycle.acts, || {
+        let text = state::read(dir, &record_name("check", 3)).unwrap();
+        serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+    });
+    let (third, (owed, unread, sides, unowed, plain), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
             let owed = check_with(exercise, None, 3);
             // The record of start 2 as one that names another interrupted start, which the admission refuses,
@@ -4022,13 +4115,85 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
                 check_with(exercise, None, 3)
             });
             state::publish(dir, &name, line(&tally).as_bytes()).unwrap();
+            // A standing failure beside the recorded miss stays as it reads.
+            let stale = check_reading((exercise, acts), Standing::Covered, || ());
+            let stale = (stale, reported());
+            // The ledger leaves its name behind the standing check: the recorded miss meets no ledger.
+            let ledger = dir.join(LEDGER);
+            let mut aside = dir.as_os_str().to_owned();
+            aside.push(".ledger");
+            let moved = || std::fs::rename(&ledger, &aside).unwrap();
+            let unopened = check_reading((exercise, acts), Standing::Holds, moved);
+            let unopened = (unopened, reported());
+            std::fs::rename(&aside, &ledger).unwrap();
+            // In place of the miss, a hit with other bytes at a key that is no filled key of the ledger, which
+            // no pass over that ledger reads: the record is refused and names no hit.
+            let mut outside = tally.clone();
+            outside.missed.clear();
+            (outside.other, outside.exact, outside.read) =
+                (vec![99], tally.exact + 1, tally.read + 1);
+            outside.keys.push(99);
+            state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
+            let outside = (check(exercise), standing_check(exercise));
+            state::publish(dir, &name, line(&tally).as_bytes()).unwrap();
             let record = Record::read(dir, base, 1).unwrap();
             let mut record = record.expect("the answer to the fill's ask");
+            // With no record of start 1, what the recovery owed is unknown: its own check were no result.
+            std::fs::remove_file(dir.join(record_name("instant", 1))).unwrap();
+            let unrecorded = check_with(exercise, None, 3);
             record.owed = 0;
             state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
-            (owed, unread, check(exercise), standing_check(exercise))
+            let sides = (stale, unopened, outside, unrecorded);
+            (
+                owed,
+                unread,
+                sides,
+                check(exercise),
+                standing_check(exercise),
+            )
         });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (stale, unopened, outside, unrecorded) = sides;
+    let ((exit, out), report) = stale;
+    let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+    assert_eq!(
+        (
+            exit,
+            result["reason_code"].as_str(),
+            report.get("refused"),
+            report.get("missed_carried")
+        ),
+        (0, Some("check:2"), None, None),
+        "a standing failure of rule 2 beside the recorded miss stays as it reads: the standing check's \
+         lines and its report: {report}"
+    );
+    let ((exit, out), report) = unopened;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            out.as_str(),
+            told.contains("the cycle holds no ledger")
+        ),
+        (1, "", true),
+        "a ledger that cannot be opened beside a reuse record that names a miss is a refusal: {report}"
+    );
+    assert_eq!(
+        outside.0, outside.1,
+        "a hit at a key outside the ledger's filled keys is refused where the check holds the ledger: the \
+         standing check's exit and its lines, byte for byte"
+    );
+    let (exit, result, report) = unrecorded;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            told.contains("left no record of what it owes")
+        ),
+        (1, &Value::Null, true),
+        "a recorded miss whose recovery's own check were no result is judged by no later check: {report}"
+    );
     let (exit, result, report) = owed;
     assert_eq!(
         (exit, result["ok"].as_bool(), &result["reason_code"]),
@@ -6439,62 +6604,77 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         let admitted = super::crash::admitted(&held, Some(record), Some(&filled));
         assert_eq!(admitted, Ok(Some(record)), "{row}");
     }
+    let counted = "keys read beside";
     let unwritten = [
         (
             counts(4, 3, &[7], &[3], 0),
             "a hit with other bytes that accounts for no read",
+            counted,
         ),
         (
             counts(0, 0, &[], &[3], 0),
             "a hit with other bytes behind no read",
+            counted,
         ),
         (
             counts(6, 3, &[7], &[3], 0),
             "a read beyond the one that met other bytes, at which a reuse ends",
+            counted,
         ),
         (
             counts(6, 3, &[7], &[3, 5], 0),
             "two keys with other bytes: a reuse ends at the first",
+            counted,
         ),
         (
             counts(3, 3, &[7], &[], 0),
             "fewer keys read than hit or missed",
+            counted,
         ),
         (
             counts(6, 3, &[7], &[], 0),
             "two keys read that neither hit nor missed",
+            counted,
         ),
         (
             counts(1, 0, &[7], &[], 1),
             "a range covered behind no exact hit",
+            "covered behind no hit with exact bytes",
         ),
         (
             counts(0, u64::MAX, &[7], &[], 0),
             "hits and misses whose sum passes u64 and wraps to the count of keys read",
+            counted,
         ),
         (
             counts(0, u64::MAX, &[], &[3], 0),
             "the same sum with the key of other bytes beside it",
+            counted,
         ),
         (
             pass(&[0, 8], 2, &[], &[], 0),
             "a key read that is no filled key of the ledger: a pass reads the filled keys alone",
+            "is no filled key of the ledger",
         ),
         (
             pass(&[0, 3, 0], 3, &[], &[], 0),
             "a key read twice: a pass reads each key once",
+            "as read twice",
         ),
         (
             pass(&[0, 3], 1, &[7], &[], 0),
             "a miss of a key that the pass did not read",
+            "outside its one read",
         ),
         (
             pass(&[0, 3], 0, &[3], &[3], 0),
             "one key that both missed and hit with other bytes",
+            "outside its one read",
         ),
         (
             pass(&[3, 0], 1, &[], &[3], 0),
             "a read behind the hit with other bytes, at which a pass ends",
+            "lists a read behind the hit",
         ),
         (
             {
@@ -6503,14 +6683,15 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
                 short
             },
             "fewer keys listed than counted as read",
+            "keys read and counts",
         ),
     ];
-    for (record, row) in &unwritten {
+    for (record, row, rule) in &unwritten {
         let refusal = super::crash::admitted(&held, Some(record), Some(&filled));
         let refusal = refusal.expect_err(row);
         assert!(
-            refusal.contains("which no reuse writes"),
-            "{row}: {refusal}"
+            refusal.contains("which no reuse writes") && refusal.contains(rule),
+            "{row}: the refusal of the row's own rule: {refusal}"
         );
     }
     let outside = pass(&[0, 8], 2, &[], &[], 0);
@@ -6624,7 +6805,7 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
         let refusal = super::crash::admitted(&held, Some(record), Some(&filled));
         let refusal = refusal.expect_err(row);
         assert!(
-            refusal.contains("which no reuse writes"),
+            refusal.contains("a pass ends at the refill that covers its last range"),
             "{row}: {refusal}"
         );
     }
@@ -9608,28 +9789,31 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
 
 /// `kill` makes the standing stop's comparison on the one read of the identity record that it chooses its path
 /// by, under the lifecycle lock: the mappings file's serial against that read. Each row runs that comparison
-/// itself over a mappings file in the state directory, with a live unit and a release that would answer. An
-/// identity record of another device than the mappings file records, and one that stands and does not read,
-/// each exit 2 ahead of any signal; the second row publishes an identity of another device behind that read,
-/// where a second read of the record would find it and signal the unit. The record the mappings file names
-/// kills as before, and a state directory with no identity record takes its own path as before.
+/// itself over a mappings file in the state directory, with a live unit and a release that notes the serial it
+/// is handed. An identity record of another device than the mappings file records, one that stands and does
+/// not read, and a mappings file that the stop of its kind refuses each exit 2 ahead of any signal; the second
+/// row publishes an identity of another device behind that read, where a second read of the record would find
+/// it and signal the unit. The fourth row publishes that identity behind a read of the record that the mappings
+/// file names: the kill releases the serial it read and compared, and no other. The record the mappings file
+/// names kills as before, and a state directory with no identity record takes its own path as before.
 #[test]
 fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_read_or_names_another_device_than_the_mappings_file()
  {
+    use super::super::cell::binding::Record as Mappings;
     let identity = super::super::cell::record::IDENTITY;
     let run = |plant: &dyn Fn(&Cycle), arriving: bool| {
         let cycle = Cycle::new();
         let (base, dir) = (cycle.base(), cycle.dir());
         let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
-        super::super::cell::binding::Record::sample().write(dir);
+        Mappings::sample().write(dir);
         plant(&cycle);
         let unit = super::super::cell::units::unit_name(base, 1);
         let (held, launched) = opened(dir);
         let units = Signalled(vec![unit], true, launched);
-        let (asked, mut out) = (Cell::new(false), Vec::new());
-        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
-            asked.set(true);
+        let (asked, mut out) = (RefCell::new(None), Vec::new());
+        let release = |serial: &str, _: u64, _: &mut Vec<u8>| {
+            *asked.borrow_mut() = Some(serial.to_owned());
             released_in(dir, Ok(()))
         };
         let own = || {
@@ -9642,13 +9826,18 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
         let custody = (Some(FIRST_BOOT), false);
         let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
         let killed = tagged(&String::from_utf8(out).unwrap(), "KILL").is_some();
-        (exit, killed, asked.get())
+        (exit, killed, asked.into_inner())
     };
     let foreign = |cycle: &Cycle| {
         let other = super::super::cell::record::identity(cycle.base(), OTHER_SERIAL, "nvme1n1");
         state::publish(cycle.dir(), identity, other.as_bytes()).unwrap();
     };
     let unread = |cycle: &Cycle| state::publish(cycle.dir(), identity, b"{").unwrap();
+    let refused = |cycle: &Cycle| {
+        Mappings::sample()
+            .restored_to("vfio-pci")
+            .write(cycle.dir());
+    };
     let absent = |cycle: &Cycle| {
         std::fs::remove_file(cycle.dir().join(identity)).unwrap();
         assert_eq!(
@@ -9657,23 +9846,31 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
             "the constant is the cell's answer for a state directory with no identity record"
         );
     };
+    let sample = crate::bind::mappings_tests::sample(None).nvme;
+    let serial = sample.map(|nvme| nvme.serial);
     assert_eq!(
         [
             run(&foreign, false),
             run(&unread, true),
+            run(&refused, false),
+            run(&|_| (), true),
             run(&|_| (), false),
             run(&absent, false),
         ],
         [
-            (2, false, false),
-            (2, false, false),
-            (0, true, true),
-            (1, true, false),
+            (2, false, None),
+            (2, false, None),
+            (2, false, None),
+            (0, true, serial.clone()),
+            (0, true, serial),
+            (1, true, None),
         ],
-        "an identity of another device than the mappings file records, and an identity that does not read \
-         while one of another device arrives behind that read: exit 2 with no signal and no release. The \
-         identity that the mappings file names: the kill as before. No identity record: the signal and a \
-         cut with no release, as before"
+        "an identity of another device than the mappings file records, an identity that does not read \
+         while one of another device arrives behind that read, and a mappings file of another original \
+         driver, which the stop of its kind refuses: exit 2 with no signal and no release. The identity \
+         that the mappings file names, with one of another device arriving behind the read and with \
+         none: the kill, and the release of the serial that was read and compared. No identity record: \
+         the signal and a cut with no release, as before"
     );
 }
 
@@ -9712,6 +9909,28 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
         (exit, told.map(|told| told["released"].clone()))
     };
     let own = format!("release: {UNPROVEN_STOP}");
+    // The refusal with the diagnostic of the bound node behind it, as the cell's settlement joins the two for a
+    // refused release whose block node does not return inside the limit.
+    let mut passed = || Some(u64::MAX);
+    let step = super::super::cell::commands::Settle::Refuse(own.clone());
+    let unasked = || unreachable!("a refused settlement asks for no release");
+    let (_, bound) = commands::settled_by(step, unasked, || None, (&mut passed, 0));
+    let bound = bound.expect_err("the settlement hands the refusal on");
+    assert!(
+        bound.starts_with(&format!("{own}; ")),
+        "the settlement's refusal with its diagnostic: {bound}"
+    );
+    // The release's word: each release of the cell hands the mark's refusal on behind it.
+    let worded = "marked(&state, &boot).map_err(|blocked| format!(\"release: {blocked}\"))";
+    let releases = [
+        include_str!("../cell/binding.rs"),
+        include_str!("../cell/binding_start.rs"),
+        include_str!("../cell/binding/kinds.rs"),
+    ];
+    assert!(
+        releases.iter().all(|source| source.contains(worded)),
+        "each release of the cell refuses under the stop mark in the mark's own words behind `release: `"
+    );
     let rows = [
         (
             own.clone(),
@@ -9719,7 +9938,7 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
             "the release's refusal under this boot's mark",
         ),
         (
-            format!("{own}; the volume's block node did not return inside the limit"),
+            bound,
             0,
             "that refusal with the diagnostic of the bound node behind it",
         ),
