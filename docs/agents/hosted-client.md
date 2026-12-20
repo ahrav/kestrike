@@ -551,7 +551,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 | 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
 
 - These are examples and no diagnosis. Each number groups causes a fresh put can clear with causes it cannot, and the number does not tell the caller which it faces.
-- The service bounds fresh puts by count or time. On status 3 it uses a version above those invalidated for the key and pauses between tries. If those tries reach the bound, it stops putting the key, serves from origin, and counts and reports the refusal.
+- The service bounds fresh puts by count or time. On status 3 a retry sends the same bytes under the same version, with a pause between tries. A higher version goes only with bytes read from a newer snapshot of the source, never with the bytes of the refused put ([A service's own reads of the origin](#a-services-own-reads-of-the-origin)). If those tries reach the bound, it stops putting the key, serves from origin, and counts and reports the refusal.
 - The service orders each fresh put for the key, a retry included, with the writes from all its writers. Neither the driver nor the handle keeps a refused BEGIN for another offer or resubmits a put on its own.
 - Status 26 (`PermissionDenied`) is the owner's status for a principal that may not change objects ([Permission](#permission-to-change-is-not-session-health)).
 - Status 27 (`AttemptExhausted`) is about a storage index shard, not about the named key. Once it comes, no key that the owner places on that index shard can start a new fill in that storage instance. Gets and invalidates still work.
