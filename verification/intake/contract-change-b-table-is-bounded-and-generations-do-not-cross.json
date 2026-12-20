@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-table-is-bounded-and-generations-do-not-cross",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record b-table-is-bounded-and-generations-do-not-cross is narrowed in its last sentence, on the reused entry at the table's last generation. It said that at the last generation, and there alone, the first ticket retires its entry and the second submit is refused. It says that below the last generation the table refuses none of the calls, and that at the last generation no second request stands on the entry at a higher generation. The harness of the reused entry asserts that much and no more: it allows the calls to be refused at the last generation and does not read which call is refused or that the entry is retired. The retirement of an entry whose last generation a ticket named, and the refusal of the submit behind it, stay held by the enumeration of six calls. No harness, no bound of the profile and no line of the table changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-table-holds-over-every-sequence-of-six-calls",
+    "reason": "The invariant of that record states the two clauses the narrowed sentence gives up: an entry whose last generation a ticket named takes no further request, and a refusal issues no ticket and changes no request and no generation; its walk reaches an entry retired at the last generation among its outcomes. The narrowed record names that record for them."
+  }
+}
