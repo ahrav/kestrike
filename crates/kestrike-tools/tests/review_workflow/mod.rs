@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "6e9146e71209e4bda6ad174d0423777c5c50dc263a0a44703faaac74f3f01517";
+const PROMPT: &str = "1457e4dc5430eb69fc8cc541b9539d16d9467e7b70ad104cd07bed2fb9aee24f";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -1751,8 +1751,9 @@ fn anchored(workflow: &Workflow) {
     // fallback, which is another line than the refused one. The summary takes a finding whose
     // left-side anchor is refused in a file with no line at the head, one whose head-side fallback
     // has no target, and one whose fallback anchor is refused as well, so no finding waits on a
-    // line that takes an anchor and no refusal has two places. A finding on an empty file that the
-    // diff adds or deletes goes into the summary with no inline call, and the summary gives each
+    // line that takes an anchor and no refusal has two places. A finding on a change that the diff
+    // shows with no line on either side, which is no finding in unchanged code and none on a file
+    // the diff leaves out, goes into the summary with no inline call, and the summary gives each
     // finding it takes the fields of an inline comment.
     let refused = [
         "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
@@ -1764,8 +1765,9 @@ fn anchored(workflow: &Workflow) {
          file has none, the finding goes into the summary of step 5.",
         "So does a finding whose refused first anchor is on a line at the head commit where the \
          file has no other changed line, and a finding whose fallback anchor is refused too.",
-        "A finding on an empty file that the diff adds or deletes, which has no line on either \
-         side of the diff, goes into that summary with no inline call.",
+        "A finding on a change that the diff shows with no line on either side, such as an empty \
+         file that the diff adds or deletes or a binary file, goes into that summary with no \
+         inline call.",
         "The summary gives each finding it takes this way its file, its own line where it has \
          one, named as a deleted line where it is one, and the severity, evidence, consequence \
          and smallest fix that an inline comment carries.",
