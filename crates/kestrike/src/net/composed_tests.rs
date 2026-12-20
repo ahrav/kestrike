@@ -628,40 +628,46 @@ fn a_get_through_the_mock_port_reads_back_exact_and_drains_after_the_device_retu
 }
 
 /// The DATA fragments of one stripe, stated here apart from the burst's own
-/// constant: a request's fragments leave from its own source port for this
-/// many, and from the next port for the fragments behind them.
+/// constant. A request's fragments leave from the source port of its wire
+/// slot for this many, and one port further for each stripe of this many
+/// behind them, modulo the owner's ports. The case below reaches the second
+/// stripe and no further.
 const STRIPE: u32 = 64;
 
-/// The DATA frames of request `id` among `chains`, each as the bridge
-/// carried it: its fragment index and its request's wire slot, from the
-/// frame's own header, and the offset of its UDP source port from the
-/// owner's base port, from the wire headers of the same chain.
-fn data_frames(chains: &[Vec<u8>], id: RequestId) -> Vec<(u32, u16, u16)> {
+/// The DATA frames among `chains`, the chains of a capture with no fault in
+/// which one GET transfers, each as the device accepted it: its request's
+/// wire ID and its fragment index, from the frame's own header, and the
+/// offset of its UDP source port from the owner's base port, from the wire
+/// headers of the same chain. Every chain holds a frame the codec reads, and
+/// a frame of another kind is passed over.
+fn data_frames(chains: &[Vec<u8>]) -> Vec<(u64, u32, u16)> {
     let data = |chain: &Vec<u8>| {
-        let frame = parse(Crc32c::detect(), &chain[FRAME_OVERHEAD..], false).ok()?;
+        let frame = parse(Crc32c::detect(), &chain[FRAME_OVERHEAD..], false)
+            .expect("every chain the device accepted holds a frame the codec reads");
         let header = frame.header();
         // The UDP header stands behind the Ethernet header's 14 bytes and the IPv4 header's 20, and opens with the source port.
         let port = u16::from_be_bytes([chain[34], chain[35]]);
-        let slot = (header.request >> 48) as u16;
-        let own = header.kind == Kind::Data && header.request == id.wire();
-        own.then(|| (header.index, slot, port - LOCAL.port))
+        (header.kind == Kind::Data).then(|| (header.request, header.index, port - LOCAL.port))
     };
     chains.iter().filter_map(data).collect()
 }
 
 /// A complete GET that crosses the stripe's boundary leaves its fragment 64
-/// from the next source port, through the real burst on the mock port. Two
-/// objects are published ahead of the transfer, one of exactly 64 fragments
-/// and one of one byte more, so the first GET ends at fragment index 63 and
-/// the second reaches index 64. Each is read whole through the composed
-/// owner, whose send path hands its own DATA datagrams to the burst. On every
-/// DATA frame the device accepted, the fragment index and the request's wire
-/// slot are read from the frame's header and the UDP source port from the
-/// same frame's wire headers: the first GET's frames carry each index from 0
-/// to 63 and all leave from the port of the request's slot; the second's
-/// carry each index from 0 to 64, the first 64 from that port and fragment 64
-/// from the next of the owner's four. Both GETs end `Complete` with every
-/// byte.
+/// one source port further than its request's own, through the real burst on
+/// the mock port. Two objects are published ahead of the transfer, one of
+/// exactly 64 fragments and one of one byte more, so the first GET ends at
+/// fragment index 63 and the second reaches index 64. Each is read whole
+/// through the composed owner, whose send path hands its own DATA datagrams
+/// to the burst. The first GET stays unretired while the second runs, so the
+/// crossing GET holds wire slot 1 and its ports differ from the base port's.
+///
+/// Every chain the device accepted while a GET transferred is read. Each
+/// DATA frame among them carries that GET's wire ID in its header, and its
+/// UDP source port is read from the same chain's wire headers: the first
+/// GET's frames carry each index from 0 to 63 and all leave from the base
+/// port, the port of wire slot 0; the second's carry each index from 0 to
+/// 64, the first 64 from the port of wire slot 1 and fragment 64 from the
+/// port behind it. Both GETs end `Complete` with every byte.
 ///
 /// The client receives over the simulated link, which carries no port, so
 /// this shows what leaves the owner and nothing of a receive path that sees
@@ -678,12 +684,21 @@ fn a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port() 
     let (short, long) = (payload(stripe, 41), payload(stripe + 1, 42));
     let objects = [(key(1), 0, &short[..]), (key(2), 0, &long[..])];
     let mut c = composed(&storage, &objects, |_| {});
-    for (name, object, last) in [(1, &short, STRIPE - 1), (2, &long, STRIPE)] {
+    // Each GET's object, its last fragment index and its wire slot, which among the owner's four ports is the offset its first stripe leaves from.
+    let gets = [(1, &short, STRIPE - 1, 0), (2, &long, STRIPE, 1)];
+    let mut complete = Vec::new();
+    for (name, object, last, slot) in gets {
         c.tap();
         let id = c
             .client
             .get(key(name), 0, 1 << 20, c.turn * 100, 30_000_000)
             .unwrap();
+        // The frames carry the GET's wire ID, which the client keeps apart from its table handle.
+        let wire = c
+            .client
+            .get_wire(id)
+            .expect("an admitted GET has a wire ID");
+        assert_eq!(RequestId::from_wire(wire).slot(), slot, "object {name}");
         let mut bytes = Vec::new();
         for _ in 0..20_000 {
             c.turn();
@@ -697,23 +712,21 @@ fn a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port() 
             bytes == *object,
             "the GET of object {name} returned every byte"
         );
-        let frames = data_frames(&c.tapped_chains(), id);
-        let slot = (id.wire() >> 48) as u16;
-        let (own, next) = (slot % LOCAL.ports, (slot + 1) % LOCAL.ports);
-        let mut indices: Vec<u32> = frames.iter().map(|(index, ..)| *index).collect();
+        let frames = data_frames(&c.tapped_chains());
+        let mut indices: Vec<u32> = frames.iter().map(|(_, index, _)| *index).collect();
         indices.sort_unstable();
         indices.dedup();
         assert_eq!(indices, (0..=last).collect::<Vec<_>>(), "object {name}");
-        for (index, wire_slot, port) in frames {
-            assert_eq!(wire_slot, slot, "fragment {index} of object {name}");
-            let expected = if index < STRIPE { own } else { next };
+        for (request, index, port) in frames {
+            assert_eq!(request, wire, "fragment {index} of object {name}");
+            let expected = if index < STRIPE { slot } else { slot + 1 };
             assert_eq!(port, expected, "fragment {index} of object {name}");
         }
-        assert_ne!(own, next, "the owner's ports tell the two stripes apart");
-        while !c.client.retire(id) {
-            c.turn();
-        }
-        c.turns(16);
+        // The GET stays unretired, so the next one takes the wire slot behind it.
+        complete.push((name, id));
+    }
+    for (name, id) in complete {
+        assert!(c.client.retire(id), "the GET of object {name} retires");
     }
 }
 
@@ -1119,6 +1132,11 @@ fn generated_orders_keep_every_listed_outcome() {
                     root,
                     "an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close",
                     an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close,
+                );
+                generated(
+                    root,
+                    "a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port",
+                    a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port,
                 );
             }
         },
