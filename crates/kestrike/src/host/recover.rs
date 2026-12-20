@@ -452,7 +452,7 @@ where
     if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
         fencer = match deviceless(fencer, "a single-reach sequence") {
             Ok(fencer) => fencer,
-            Err(ended) => return Recovery::Ended(ended),
+            Err(ended) => return Recovery::Ended(discarded(clock, ended)),
         };
     }
     match role {
@@ -536,7 +536,7 @@ where
                     let _ = fencer.release();
                     Recovery::Waits
                 }
-                Err(ended) => Recovery::Ended(ended),
+                Err(ended) => Recovery::Ended(discarded(clock, ended)),
             };
         }
     };

@@ -917,6 +917,27 @@ where
     C: FnOnce() -> Connected<Reserving>,
     R: HoldSource + HoldRecords,
 {
+    traced_recovery_on(
+        role,
+        store,
+        fencer,
+        (local, peers, refusals),
+        Box::new(ZeroClock),
+    )
+}
+
+/// [`traced_recovery`] whose tenure would read `serving` as its serving clock.
+pub(super) fn traced_recovery_on<'a, C, R>(
+    role: Role,
+    store: &Shared,
+    fencer: Fencer<'a, TestPlatform, Reserving, C>,
+    (local, peers, refusals): (&mut R, &[Peer], &mut Refusals),
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> (Recovery<'a, TestPlatform, Reserving>, Vec<(bool, Key)>)
+where
+    C: FnOnce() -> Connected<Reserving>,
+    R: HoldSource + HoldRecords,
+{
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
@@ -929,7 +950,7 @@ where
             refusals,
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (&mut RecoveryStatus::NO_ATTEMPT.clone(), 0),
     );
     (recovery, super::wait_tests::keyed(&recorder))
@@ -2346,5 +2367,85 @@ impl crate::storage::ServingClock for BitterClock {
 impl Drop for BitterClock {
     fn drop(&mut self) {
         std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+    }
+}
+
+/// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
+fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
+    match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    }
+}
+
+/// What a case of an unused serving clock reads of a recovery that ended with the table its fencer released: the
+/// exit, the cause and the refusal's class. The table, which still owns a command, ends through the proven stop.
+fn ended_with_its_table(
+    recovery: Recovery<'_, TestPlatform, Reserving>,
+    control: &SimControl,
+) -> (Exit, Option<super::cause::Cause>, Option<Class>) {
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the recovery did not end");
+    };
+    let super::recover::Ended {
+        exit,
+        device,
+        refusal,
+        cause,
+        ..
+    } = *ended;
+    let Release::Outstanding(table) = device else {
+        panic!("the fencer's table did not come back");
+    };
+    drop(stop(table, control));
+    (exit, cause, class_of(refusal))
+}
+
+/// A role that takes no fencer and is given one that had connected ends `Fault` with what that fencer released,
+/// and the serving clock it never used drops inside an unwind boundary behind that end: a waiting role, and a
+/// restart over a record of single reach. Where the clock's drop unwinds, no unwind leaves `recover`: the exit
+/// reads `Rerun(Unwound)`, the cause is the fault the quiet drop ends with, and the table that still owns its
+/// Report comes back for the proven stop, once, with no store request.
+#[test]
+fn a_connected_fencer_s_table_comes_back_where_the_unused_clock_s_drop_unwinds() {
+    use crate::failover::records::Reach;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let waiting = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let single = store(shard_record(4), with_c());
+    crate::failover::takeover::tests::rewrite(&single, |record| {
+        crate::failover::single_reach::tests::single(record, Reach::Attached)
+    });
+    let standby = Role::Standby {
+        target: Target::of(&fresh_tests::shard_record(1)),
+    };
+    for (role, records, taker) in [
+        (Role::Unnamed, &waiting, "a waiting role"),
+        (standby, &waiting, "a waiting role"),
+        (Role::Restart, &single, "a single-reach sequence"),
+    ] {
+        let [quiet, sour] = [false, true].map(|sours| {
+            let registry = shared_table(vec![registrant(own(), 1, true)]);
+            let (disk, control) = driver(&registry);
+            let mut fencer = fencer_of(disk, own(), &arena, &clock);
+            restart_seq::Device::start(&mut fencer).unwrap();
+            registry.borrow_mut().budget = Some(0);
+            restart_seq::Device::ready(&mut fencer).unwrap();
+            assert!(restart_seq::Device::report(&mut fencer).is_err());
+            let run = AssertUnwindSafe(|| {
+                let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+                traced_recovery_on(role, records, fencer, sources, serving_clock(sours))
+            });
+            let (recovery, calls) = catch_unwind(run).expect("no unwind leaves recover");
+            assert!(calls.is_empty(), "{role:?}: no store request");
+            ended_with_its_table(recovery, &control)
+        });
+        let fault = Exit::Fault(format!("{taker} took a fencer that had connected"));
+        assert_eq!(quiet, (fault.clone(), None, None), "{role:?}");
+        let unwound = Exit::Rerun(Rerun::Unwound);
+        let kept = Some(super::cause::Cause::Exit(fault));
+        assert_eq!(sour, (unwound, kept, None), "{role:?}: the exit alone");
     }
 }
