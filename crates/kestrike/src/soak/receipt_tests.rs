@@ -479,27 +479,43 @@ fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_
 }
 
 #[test]
-fn the_umask_is_read_from_one_field_of_a_tab_and_octal_digits_and_from_no_other_text() {
+fn the_umask_is_read_from_one_whole_line_of_a_tab_and_octal_digits_up_to_0777_and_from_no_other_text()
+ {
     let invalid = Err(std::io::ErrorKind::InvalidData);
-    let rows = [
-        ("Name:\tsoak\nUmask:\t0022\nState:\tR\n", Ok(0o022)),
-        ("Umask:\t0000\n", Ok(0)),
-        ("Umask:\t777\n", Ok(0o777)),
-        ("Umask:\t0027", Ok(0o027)),
-        ("Name:\tsoak\nState:\tR\n", invalid),
-        ("Umask:\t0022\nUmask:\t0022\n", invalid),
-        ("Umask:\t\n", invalid),
-        ("Umask: 0022\n", invalid),
-        ("Umask:\t0o22\n", invalid),
-        ("Umask:\t0028\n", invalid),
-        ("Umask:\t+022\n", invalid),
-        ("Umask:\t00022\n", invalid),
-        ("Umask:\t0022 \n", invalid),
-        (" Umask:\t0022\n", invalid),
-        ("", invalid),
+    let rows: [(&[u8], Result<u32, std::io::ErrorKind>); 23] = [
+        (b"Name:\tsoak\nUmask:\t0022\nState:\tR\n", Ok(0o022)),
+        (b"Umask:\t0000\n", Ok(0)),
+        (b"Umask:\t777\n", Ok(0o777)),
+        (b"Umask:\t0777\n", Ok(0o777)),
+        (b"Name:\t\xff\xfe\nUmask:\t0027\n", Ok(0o027)),
+        (b"Umask:\t1000\n", invalid),
+        (b"Umask:\t7777\n", invalid),
+        (b"Umask:\t0027", invalid),
+        (b"Umask:\t00", invalid),
+        (b"Name:\tsoak\nUmask:\t0022\nSta", invalid),
+        (b"Umask:\t0027\r\n", invalid),
+        (b"Umask:\t0027\0\n", invalid),
+        (b"Name:\tsoak\nState:\tR\n", invalid),
+        (b"Umask:\t0022\nUmask:\t0022\n", invalid),
+        (b"Umask:\t\n", invalid),
+        (b"Umask: 0022\n", invalid),
+        (b"Umask:\t0o22\n", invalid),
+        (b"Umask:\t0028\n", invalid),
+        (b"Umask:\t+022\n", invalid),
+        (b"Umask:\t00022\n", invalid),
+        (b"Umask:\t0022 \n", invalid),
+        (b" Umask:\t0022\n", invalid),
+        (b"", invalid),
     ];
-    let seen = rows.map(|(status, _)| (status, umask_of(status).map_err(|error| error.kind())));
-    assert_eq!(seen, rows, "(the status text, the umask read from it)");
+    let shown = |status: &[u8]| status.escape_ascii().to_string();
+    let seen = rows.map(|(status, _)| {
+        (
+            shown(status),
+            umask_of(status).map_err(|error| error.kind()),
+        )
+    });
+    let expected = rows.map(|(status, answer)| (shown(status), answer));
+    assert_eq!(seen, expected, "(the status text, the umask read from it)");
     let own = umask().map_err(|error| error.kind());
     assert!(
         own.is_ok_and(|mask| mask <= 0o777),
@@ -600,6 +616,13 @@ fn the_umask_s_read_takes_a_regular_file_within_its_byte_bound_and_retries_a_bou
             irregular(),
         ),
         ("no entry", Box::new(|_| {}), 0, 0, os(libc::ENOENT)),
+        (
+            "a status text whose name holds bytes outside UTF-8",
+            text(b"Name:\t\xff\xfe\nUmask:\t0027\n".to_vec()),
+            0,
+            0,
+            Ok(0o027),
+        ),
         (
             "a text whose open is interrupted once more than its retries",
             whole(),

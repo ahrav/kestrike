@@ -275,8 +275,8 @@ fn umask() -> io::Result<u32> {
 /// # Errors
 ///
 /// `umask_at` returns `InvalidInput` when the opened `source` is a directory or special file, and `InvalidData`
-/// when it holds more than [`UMASK_BYTES`] bytes or bytes outside UTF-8. It propagates the errors of the open,
-/// the metadata read, [`read_retried`] and [`umask_of`].
+/// when it holds more than [`UMASK_BYTES`] bytes. It propagates the errors of the open, the metadata read,
+/// [`read_retried`] and [`umask_of`].
 fn umask_at(source: &Path) -> io::Result<u32> {
     let (directory, name) = HeldDirectory::containing(source)?;
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -302,8 +302,6 @@ fn umask_at(source: &Path) -> io::Result<u32> {
             ));
         }
     }
-    let status = String::from_utf8(status)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     umask_of(&status)
 }
 
@@ -332,25 +330,37 @@ fn read_once(mut file: &File, block: &mut [u8]) -> io::Result<usize> {
     file.read(block)
 }
 
-/// `umask_of` parses the one `Umask:` field of a task's status text: a tab, then one to four octal digits.
+/// `umask_of` reads the one `Umask:` line of a task's status text: a tab, then one to four octal digits of a value
+/// up to `0o777`. It splits `status` at line feeds and accepts arbitrary bytes on every other line.
 ///
 /// # Errors
 ///
-/// `umask_of` returns `InvalidData` for a missing, repeated, or malformed `Umask:` field.
-fn umask_of(status: &str) -> io::Result<u32> {
-    let mut fields = status
-        .lines()
-        .filter_map(|line| line.strip_prefix("Umask:"));
+/// `umask_of` returns `InvalidData` for a text that ends outside a line feed, and for a missing, repeated or
+/// malformed `Umask:` line.
+fn umask_of(status: &[u8]) -> io::Result<u32> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let lines = status.strip_suffix(b"\n").ok_or_else(invalid)?;
+    let mut fields = lines
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Umask:"));
     let (Some(field), None) = (fields.next(), fields.next()) else {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(invalid());
     };
-    let digits = field.strip_prefix('\t').unwrap_or("");
-    let octal = (1..=4).contains(&digits.len())
-        && digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit));
-    if !octal {
-        return Err(io::ErrorKind::InvalidData.into());
+    let digits = field.strip_prefix(b"\t").ok_or_else(invalid)?;
+    if !(1..=4).contains(&digits.len()) {
+        return Err(invalid());
     }
-    u32::from_str_radix(digits, 8).map_err(|_| io::ErrorKind::InvalidData.into())
+    let mut mask = 0;
+    for digit in digits {
+        if !(b'0'..=b'7').contains(digit) {
+            return Err(invalid());
+        }
+        mask = mask << 3 | u32::from(digit - b'0');
+    }
+    if mask > 0o777 {
+        return Err(invalid());
+    }
+    Ok(mask)
 }
 
 /// `blocking` clears `O_NONBLOCK` from the open file description of `file`, which every duplicate of its
