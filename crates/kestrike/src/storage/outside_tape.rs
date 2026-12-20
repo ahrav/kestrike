@@ -41,6 +41,8 @@ pub(crate) struct Played {
     pub empty: u64,
     pub commands: u64,
     pub positionings: u64,
+    pub answered: u64,
+    pub most_bytes: u64,
     /// Ended requests in completion order, each paired with its tape index.
     pub ended: Vec<(usize, Ended)>,
     /// For each entry of `ended`, the time from the request's arrival to its first command's completion.
@@ -72,7 +74,7 @@ struct Sent {
 struct Disk {
     arm: Arm,
     sent: Vec<Sent>,
-    serving: Option<(f64, Sent, bool)>,
+    serving: Option<(f64, Sent, bool, bool)>,
     waiting: bool,
 }
 
@@ -113,6 +115,7 @@ impl Player<'_> {
                     bytes: held.iter().map(|command| command.bytes).sum(),
                     commands: (end - first) as u32,
                     positionings: 0,
+                    answered: 0,
                     wrote: held.iter().any(|command| command.write),
                 };
                 self.active[slot] = Some(Active {
@@ -180,19 +183,22 @@ impl Player<'_> {
 
     fn complete(&mut self, now: f64) {
         for arm in 0..self.disks.len() {
-            let ends = matches!(self.disks[arm].serving, Some((done, _, _)) if done <= now);
+            let ends = matches!(self.disks[arm].serving, Some((done, ..)) if done <= now);
             if !ends {
                 continue;
             }
-            let (done, sent, positioned) = self.disks[arm].serving.take().expect("a service");
+            let (done, sent, positioned, answered) =
+                self.disks[arm].serving.take().expect("a service");
             self.played.commands += 1;
             self.played.positionings += u64::from(positioned);
+            self.played.answered += u64::from(answered);
             self.played.served[arm] += 1;
             self.free[usize::from(sent.command.write)] += 1;
             let active = self.active[sent.slot].as_mut().expect("a sent request");
             active.out -= 1;
             active.left -= 1;
             active.tally.positionings += u32::from(positioned);
+            active.tally.answered += u32::from(answered);
             let first_us = *active.first_us.get_or_insert(done - active.began_us);
             if active.left == 0 {
                 let mut tally = active.tally;
@@ -227,19 +233,34 @@ impl Player<'_> {
                 if sent.arrive_us > now {
                     break;
                 }
+                let held = disk.arm.holds(sent.command);
                 let (positioning, begin) = match disk.arm.through(now, sent.command.start) {
+                    _ if held => (0.0, now),
                     Some(wait) => (wait, now),
-                    None => (disk.arm.positioning(leave, sent.command.start), leave),
+                    None => (
+                        disk.arm
+                            .positioning(disk.arm.leaves(leave), sent.command.start),
+                        leave,
+                    ),
                 };
                 if positioning < least {
                     (pick, least, from) = (at, positioning, begin);
                 }
             }
+            let awaited = (disk.sent.iter()).position(|sent| {
+                sent.arrive_us > now && disk.arm.awaits(sent.arrive_us, sent.command)
+            });
+            let mut start = now;
+            if let (true, Some(at)) = (least > 0.0, awaited) {
+                (pick, least, start) = (at, 0.0, disk.sent[at].arrive_us);
+            }
             let sent = disk.sent.remove(pick);
-            let begin = if least > 0.0 { from } else { now };
+            let begin = if least > 0.0 { from } else { start };
+            let answered = disk.arm.holds(sent.command);
             let (done, positioned) = disk.arm.serve(begin, sent.command);
             self.played.busy_us[arm] += done - now;
-            disk.serving = Some((done, sent, positioned));
+            self.played.most_bytes = self.played.most_bytes.max(disk.arm.most_bytes);
+            disk.serving = Some((done, sent, positioned, answered));
         }
     }
 
@@ -250,7 +271,7 @@ impl Player<'_> {
             false => None,
         };
         let disks = self.disks.iter().filter_map(|disk| match &disk.serving {
-            Some((done, _, _)) => Some(*done),
+            Some((done, ..)) => Some(*done),
             None => disk.sent.first().map(|sent| sent.arrive_us),
         });
         arrival.into_iter().chain(disks).min_by(f64::total_cmp)

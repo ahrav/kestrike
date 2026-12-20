@@ -3,9 +3,10 @@
 //! - A command's place is `start * stretch`. The head stands at the end of the last served command, and a command whose `start` equals that end takes its transfer alone.
 //! - In turns, the platter angle is the fractional part of `t / turn_us`, and the angle at `place` is the fractional part of `place / track_bytes`. Transferring `n` bytes takes `n / track_bytes` turns.
 //! - [`run`] issues one read or up to `fill` writes at a time per request. The disk holds at most `reads` read commands and `writes` write commands; the longest-waiting request gets the next available slot.
+//! - With `segments > 0`, [`Buffer`] holds up to `segments` spans. A read wholly within one span completes `buffer_us` after the disk accepts it and leaves the arm in place. A platter read extends any span ending at the read's start. The buffer retains `least_on` bytes before a seek and up to `skip` bytes while idle. A write's bytes join the buffer as a read's do.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::seeded::SplitMix64;
 
@@ -28,10 +29,27 @@ pub(crate) struct Terms {
     pub skip: f64,
     /// With `strict` set, a command at the last command's end that is positioned after that command ended waits for its first byte to come round.
     pub strict: bool,
+    /// The buffer holds up to `segments` spans; 0 disables buffering.
+    pub segments: usize,
+    /// The buffer's spans hold at most `buffer_bytes` bytes together.
+    pub buffer_bytes: u64,
+    /// A read the buffer holds completes `buffer_us` after the disk accepts it.
+    pub buffer_us: f64,
+    /// The arm stays for `least_on` bytes past a read's end before it seeks.
+    pub least_on: f64,
+    /// With `first_in` set, a buffered read leaves its span's stamp unchanged.
+    pub first_in: bool,
+    pub linger_us: f64,
 }
 
 /// [`SPAN`] covers the first 64 GiB of the device.
 pub(crate) const SPAN: f64 = 68_719_476_736.0;
+
+/// A span of the buffer holds at most [`SEGMENT`] bytes, the last it took.
+pub(crate) const SEGMENT: u64 = 1 << 20;
+
+/// The fitted disk uses [`REPEAT_US`] as the latency from disk acceptance to buffered-read completion.
+pub(crate) const REPEAT_US: f64 = 1e6 / 2_987.1 - 20.0;
 
 impl Terms {
     /// The model assigns 12,866 µs to a full-disk seek: 848 µs for settling and 12,018 µs for travel. When a command reaches an idle disk, the model delays arm departure by 300 µs.
@@ -48,6 +66,19 @@ impl Terms {
             idle_us: 300.0,
             skip: 0.0,
             strict: false,
+            segments: 0,
+            buffer_bytes: u64::MAX,
+            buffer_us: REPEAT_US,
+            least_on: 0.0,
+            first_in: false,
+            linger_us: 0.0,
+        }
+    }
+
+    pub(crate) const fn buffered(segments: usize) -> Self {
+        Self {
+            segments,
+            ..Self::fitted()
         }
     }
 }
@@ -65,12 +96,76 @@ impl Command {
     }
 }
 
+/// [`Buffer`] maps each span's start to its end and stamp, and each stamp to its span's start. Spans are disjoint, and a larger stamp marks a later use.
+#[derive(Debug, Default)]
+pub(crate) struct Buffer {
+    spans: BTreeMap<u64, (u64, u64)>,
+    used: BTreeMap<u64, u64>,
+    stamp: u64,
+    bytes: u64,
+}
+
+impl Buffer {
+    fn span(&self, from: u64, to: u64) -> Option<u64> {
+        let (&start, &(end, _)) = self.spans.range(..=from).next_back()?;
+        (to <= end).then_some(start)
+    }
+
+    fn take(&mut self, start: u64) -> Option<u64> {
+        let (end, stamp) = self.spans.remove(&start)?;
+        self.used.remove(&stamp);
+        self.bytes -= end - start;
+        Some(end)
+    }
+
+    fn put(&mut self, start: u64, end: u64) {
+        self.stamp += 1;
+        self.spans.insert(start, (end, self.stamp));
+        self.used.insert(self.stamp, start);
+        self.bytes += end - start;
+    }
+
+    fn touch(&mut self, start: u64) {
+        if let Some(end) = self.take(start) {
+            self.put(start, end);
+        }
+    }
+
+    fn meets(&self, from: u64, to: u64) -> Vec<u64> {
+        (self.spans.range(..=to).rev())
+            .take_while(|&(_, &(end, _))| end >= from)
+            .map(|(&start, _)| start)
+            .collect()
+    }
+
+    /// `keep` merges `from..to` with every span it overlaps or touches and retains at most [`SEGMENT`] bytes from the end of the union. It evicts the oldest spans first until at most `segments` spans and `most` bytes remain.
+    fn keep(&mut self, from: u64, to: u64, segments: usize, most: u64) {
+        let (mut first, mut last) = (from, to);
+        for start in self.meets(from, to) {
+            let end = self.take(start).expect("a span that meets");
+            (first, last) = (first.min(start), last.max(end));
+        }
+        self.put(first.max(last.saturating_sub(SEGMENT)), last);
+        while self.spans.len() > segments || self.bytes > most {
+            let Some((_, &oldest)) = self.used.iter().next() else {
+                break;
+            };
+            self.take(oldest);
+        }
+    }
+}
+
 pub(crate) struct Arm {
     terms: Terms,
     stretch: f64,
     /// `None` until the first command is served; the first command is positioned from place 0.
     head: Option<u64>,
     free_us: f64,
+    last_us: f64,
+    read_last: bool,
+    buffer: Buffer,
+    pub answered: u64,
+    pub most_bytes: u64,
 }
 
 impl Arm {
@@ -80,7 +175,17 @@ impl Arm {
             stretch,
             head: None,
             free_us: 0.0,
+            last_us: 0.0,
+            read_last: false,
+            buffer: Buffer::default(),
+            answered: 0,
+            most_bytes: 0,
         }
+    }
+
+    pub(crate) fn holds(&self, command: Command) -> bool {
+        let read = self.terms.segments > 0 && !command.write;
+        read && (self.buffer.span(command.start, command.end())).is_some()
     }
 
     /// When `skip > 0` and both `start` and the head's read-on position at `at_us` lie in the inclusive range from the last command's end through `skip` bytes beyond it, `through` returns the remaining wait in microseconds, or `Some(0.0)` if the head has already reached `start`.
@@ -93,6 +198,29 @@ impl Arm {
         }
         let reaches = self.free_us + gap / terms.track_bytes * terms.turn_us;
         Some((reaches - at_us).max(0.0))
+    }
+
+    fn stays(&self) -> f64 {
+        let on = match self.terms.segments > 0 {
+            true => self.terms.least_on / self.terms.track_bytes * self.terms.turn_us,
+            false => 0.0,
+        };
+        match self.read_last {
+            true => on.max(self.terms.linger_us),
+            false => 0.0,
+        }
+    }
+
+    pub(crate) fn awaits(&self, arrive_us: f64, command: Command) -> bool {
+        let follows = (self.head).is_some_and(|head| {
+            command.start >= head && (command.start - head) as f64 <= self.terms.skip
+        });
+        let read = self.read_last && !command.write;
+        read && follows && arrive_us <= self.free_us + self.terms.linger_us
+    }
+
+    pub(crate) fn leaves(&self, at_us: f64) -> f64 {
+        at_us.max(self.free_us + self.stays())
     }
 
     /// `positioning` returns the seek time plus rotational wait for `start`, measured from `at_us`. A request at the last command's end incurs zero positioning time; with `strict` set this holds for `at_us` at or before that command's end. A request covered by read-on incurs only the remaining read-on wait.
@@ -116,21 +244,59 @@ impl Arm {
     }
 
     pub(crate) fn serve(&mut self, at_us: f64, command: Command) -> (f64, bool) {
-        let begin = at_us.max(self.free_us);
+        let terms = self.terms;
+        if let (true, Some(held)) = (
+            self.holds(command),
+            self.buffer.span(command.start, command.end()),
+        ) {
+            if !terms.first_in {
+                self.buffer.touch(held);
+            }
+            self.last_us = at_us.max(self.last_us) + terms.buffer_us;
+            self.answered += 1;
+            return (self.last_us, false);
+        }
+        let mut begin = at_us.max(self.free_us);
         let positioned =
             self.head != Some(command.start) && self.through(begin, command.start).is_none();
-        let transfer = f64::from(command.bytes) / self.terms.track_bytes * self.terms.turn_us;
+        if positioned {
+            begin = self.leaves(begin);
+        }
+        if let (true, Some(head)) = (terms.segments > 0 && self.read_last, self.head) {
+            let passed = match positioned {
+                true => {
+                    let free = (begin - self.free_us) / terms.turn_us * terms.track_bytes;
+                    free.min(terms.skip.max(terms.least_on)).round() as u64
+                }
+                false => command.start.saturating_sub(head),
+            };
+            if passed > 0 {
+                self.keep(head, head + passed);
+            }
+        }
+        let transfer = f64::from(command.bytes) / terms.track_bytes * terms.turn_us;
         self.free_us = begin + self.positioning(begin, command.start) + transfer;
+        self.last_us = self.free_us;
         self.head = Some(command.end());
+        self.read_last = !command.write;
+        if terms.segments > 0 {
+            self.keep(command.start, command.end());
+        }
         (self.free_us, positioned)
     }
 
+    fn keep(&mut self, from: u64, to: u64) {
+        let terms = &self.terms;
+        (self.buffer).keep(from, to, terms.segments, terms.buffer_bytes);
+        self.most_bytes = self.most_bytes.max(self.buffer.bytes);
+    }
+
     pub(crate) fn serve_idle(&mut self, command: Command) -> (f64, bool) {
-        let idle = match self.head == Some(command.start) {
+        let idle = match self.head == Some(command.start) || self.holds(command) {
             true => 0.0,
             false => self.terms.idle_us,
         };
-        let before = self.free_us;
+        let before = self.last_us;
         let (done, positioned) = self.serve(before + idle, command);
         (done - before, positioned)
     }
@@ -150,6 +316,7 @@ pub(crate) struct Ended {
     pub bytes: u32,
     pub commands: u32,
     pub positionings: u32,
+    pub answered: u32,
     pub wrote: bool,
 }
 
@@ -159,6 +326,8 @@ pub(crate) struct Ran {
     pub idle: u64,
     pub commands: u64,
     pub positionings: u64,
+    pub answered: u64,
+    pub most_bytes: u64,
     pub ended: Vec<Ended>,
     pub waits: Vec<f64>,
 }
@@ -215,6 +384,7 @@ impl Loop<'_> {
                     .sum(),
                 commands: (end - first) as u32,
                 positionings: 0,
+                answered: 0,
                 wrote: self.commands[first..end]
                     .iter()
                     .any(|command| command.write),
@@ -313,13 +483,22 @@ pub(crate) fn run(
             if sent.arrive_us > now {
                 break;
             }
-            let positioning = arm.positioning(leave, sent.command.start);
+            let positioning = match arm.holds(sent.command) {
+                true => 0.0,
+                false => arm.positioning(arm.leaves(leave), sent.command.start),
+            };
             if positioning < least {
                 (pick, least) = (at, positioning);
             }
         }
+        let awaited = (state.sent.iter())
+            .position(|sent| sent.arrive_us > now && arm.awaits(sent.arrive_us, sent.command));
+        if let (true, Some(at)) = (least > 0.0, awaited) {
+            (pick, least, now) = (at, 0.0, state.sent[at].arrive_us);
+        }
         let sent = state.sent.remove(pick);
         let begin = if least > 0.0 { leave } else { now };
+        let answered = arm.holds(sent.command);
         let (done, positioned) = arm.serve(begin, sent.command);
         now = done;
         state.ran.commands += 1;
@@ -334,6 +513,7 @@ pub(crate) fn run(
         active.out -= 1;
         active.left -= 1;
         active.tally.positionings += u32::from(positioned);
+        active.tally.answered += u32::from(answered);
         if active.left == 0 {
             let mut tally = active.tally;
             tally.wait_us = done - active.began_us;
@@ -345,6 +525,7 @@ pub(crate) fn run(
         state.grant(done);
     }
     state.ran.seconds = now / 1e6;
+    (state.ran.answered, state.ran.most_bytes) = (arm.answered, arm.most_bytes);
     state.ran
 }
 
