@@ -2206,6 +2206,58 @@ fn held(launch: &mut Launch) -> io::Result<Launched> {
     launch.stdin(read).spawn()
 }
 
+/// Starts the launch's child and returns once every thread of it has
+/// ended, so the supervisor's first wait reaps it.
+fn exited(launch: &mut Launch) -> io::Result<Launched> {
+    let launched = launch.spawn()?;
+    exits(launched.id());
+    Ok(launched)
+}
+
+/// A term request goes through the child's process descriptor: a running
+/// child ends by `SIGTERM`. A supervisor whose first wait reaped its child
+/// makes no call, although the child's report still waits in its pipe:
+/// behind a filter that answers every signal through a descriptor with
+/// `EPERM`, its request reads `ESRCH`.
+#[test]
+fn a_term_request_ends_a_running_child_and_a_settled_supervisor_sends_none() {
+    let id =
+        "child::tests::a_term_request_ends_a_running_child_and_a_settled_supervisor_sends_none";
+    run(id, DEADLINE, || {
+        let until = Instant::now() + DEADLINE;
+        let mut running = control("stall");
+        while running
+            .next_report(until)
+            .is_some_and(|line| line != "stalling")
+        {}
+        running
+            .terminate()
+            .expect("a term request to a running child");
+        let outcome = running.finish(until);
+        let ended = matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGTERM,
+                ..
+            }
+        );
+        assert!(ended, "{outcome:?}");
+
+        let mut reaped = ExactChild::spawn_through(exited, CONTROL, &[(SCENARIO, "pass")])
+            .expect("premise: the control child starts");
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let told = std::iter::from_fn(|| reaped.next_report(until)).any(|line| line == "passing");
+        assert!(told, "premise: the reaped child's report waits in its pipe");
+        let refused = reaped.terminate().map_err(|error| error.raw_os_error());
+        assert_eq!(
+            refused,
+            Err(Some(libc::ESRCH)),
+            "a settled supervisor made the call"
+        );
+    });
+}
+
 #[test]
 fn a_wait_through_a_descriptor_leaves_the_exit_status() {
     let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();

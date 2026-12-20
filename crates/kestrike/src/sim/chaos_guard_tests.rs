@@ -427,7 +427,7 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 /// `predicate` must contain the tokens inside `cfg(..)` as slices of
 /// `source`. A `true` result means the predicate is false when the build
 /// disables both `test` and the `measure` feature.
-fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
+pub(crate) fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
     let each = |piece: &[&str]| excludes_non_test(source, piece);
     match predicate {
         ["test"] => true,
@@ -488,11 +488,12 @@ pub(crate) fn closing(tokens: &[&str], open: usize) -> usize {
 /// match arm's `=>` ends the lists its guard opened, and its
 /// value opens none. The flag is set for a range that reaches its block's
 /// end past an open `<`, which can hide the fields or arms after it. A
-/// `where` clause with two bounds, or a turbofish of two arguments in an
-/// arm's value, ends the range early, which reads test code as compiled;
-/// a test-only last parameter of a closure ends it after the closure's
-/// body.
-fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
+/// `where` clause ends the range at its first comma outside brackets and
+/// generic arguments, the one rustfmt writes behind a single bound
+/// included, and a turbofish of two arguments in an arm's value ends it
+/// at their comma: either reads test code as compiled. A test-only last
+/// parameter of a closure ends it after the closure's body.
+pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
     // Only `<` and `>` tokens are asked, and each is a slice of `source`.
     let before = |token: &str| {
         let at = token.as_ptr() as usize - source.as_ptr() as usize;

@@ -51,7 +51,7 @@ mod reach_tests;
 mod receipt;
 #[cfg(test)]
 mod scripted;
-mod store;
+pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 

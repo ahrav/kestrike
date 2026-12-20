@@ -26,6 +26,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
+//! reaches beside the gates' lab constructors.
 //!
 //! Invariants:
 //!
@@ -67,6 +69,8 @@ pub mod gate;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
+#[cfg(kestrike_lab)]
+pub mod lab;
 pub mod lane;
 pub mod link;
 pub mod recover;

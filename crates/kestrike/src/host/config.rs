@@ -29,7 +29,11 @@ use std::str::FromStr;
 use super::duties::{PeriodRefusal, Periods};
 use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
 use crate::failover::attachments::InstanceId;
+#[cfg(kestrike_lab)]
+use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::{Bounds, BoundsError};
+#[cfg(kestrike_lab)]
+use crate::failover::records::VolumeId;
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// The most bytes a configuration file or a principal key file holds.
@@ -570,6 +574,43 @@ impl Config {
             object_bytes,
             attachment,
         })
+    }
+
+    /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which
+    /// names the `attachment` of the configuration it is called on and no other record. That this value is the
+    /// loaded configuration, and not one built around another instance, the host's verified one among them,
+    /// is the caller's to hold: the listing's check compares the two.
+    #[cfg(kestrike_lab)]
+    pub fn listing(&self, volume: VolumeId) -> LabListing {
+        LabListing {
+            volume,
+            attachment: self.attachment,
+        }
+    }
+}
+
+/// The configured listing: the attachment records of one volume as the owner's configuration states them, one
+/// record of the configured instance ([`Config::attachment`]). It stands in for the listing a control plane
+/// gives, makes no call and never changes, so it reports no attachment the configuration does not name and no
+/// loss of the one it names: a run under it is no evidence that a control plane reports the loss of an
+/// attachment. Its check against the host's verified instance is the listing's check, where the listing is
+/// read.
+#[cfg(kestrike_lab)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabListing {
+    volume: VolumeId,
+    attachment: InstanceId,
+}
+
+#[cfg(kestrike_lab)]
+impl ControlPlane for LabListing {
+    /// The configured instance, as the one attachment record of the listing's own volume. A listing of another
+    /// volume is [`Unlisted`]: the configuration states nothing of it.
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        if *volume != self.volume {
+            return Err(Unlisted);
+        }
+        Ok(vec![self.attachment.as_str().to_owned()])
     }
 }
 

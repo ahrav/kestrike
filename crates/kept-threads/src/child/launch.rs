@@ -1781,6 +1781,17 @@ impl Launched {
     pub(super) fn kill(&self) -> io::Result<()> {
         send(self.descriptor.as_fd(), libc::SIGKILL)
     }
+
+    /// Sends `SIGTERM` to the process `descriptor` names, as [`Self::kill`]
+    /// sends `SIGKILL`.
+    ///
+    /// # Errors
+    ///
+    /// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
+    /// process.
+    pub(super) fn terminate(&self) -> io::Result<()> {
+        send(self.descriptor.as_fd(), libc::SIGTERM)
+    }
 }
 
 /// One argument slot of a raw system call: the machine word Linux reads
