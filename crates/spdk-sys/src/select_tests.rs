@@ -6,8 +6,9 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, install_patches,
-    matching, normalized, prefixes, record_directory, recorded, recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, agreed, bindings_only, digest_words, flags_line, include_root,
+    install_patches, matching, normalized, prefixes, record_directory, recorded,
+    recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -651,6 +652,10 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// digest; where the printed prefix is no UTF-8, names
 /// another directory, is a relative path to the install or is empty, which would name the root;
 /// and where the library directory the archives link from is another than the prefix and `/lib`.
+/// A record gives its `Archive: ` lines in its order, each ended by one line feed, and none where
+/// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
+/// SHA-256 of those lines and where the lane states no measure, and is withheld for another
+/// measure, for a measure of no bytes and for a record with no such line under any measure.
 #[test]
 fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -658,9 +663,10 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let tree = Tree::new("install-patches");
     let prefix = tree.0.to_str().unwrap();
     let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
-    let given = |printed: &[u8], libdir: &str| {
+    let read = |printed: &[u8], libdir: &str| {
         record_directory(printed, libdir).and_then(|directory| install_patches(&directory))
     };
+    let given = |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
     assert_eq!(
         given(printed.as_bytes(), &libdir),
         None,
@@ -681,6 +687,44 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     };
     let applied = Some(APPLIED.to_string());
     let texts = [written(&line), written(&line).replace('\n', "\r\n")];
+    // The record's `Archive: ` lines, each ended by one line feed, in the record's order.
+    let archive = std::format!("Archive: {INPUTS}  libspdk_nvme.a\n");
+    for text in &texts {
+        std::fs::write(&record, text).unwrap();
+        let archives = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        assert_eq!(archives.as_deref(), Some(archive.as_str()), "{text:?}");
+    }
+    let second = std::format!("Archive: {APPLIED}  librte_eal.a\n");
+    for (text, archives) in [
+        (
+            std::format!("{second}{}", texts[0]),
+            [second.as_str(), archive.as_str()].concat(),
+        ),
+        (std::format!("{line} Archive: x\n"), String::new()),
+    ] {
+        std::fs::write(&record, &text).unwrap();
+        let lines = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        assert_eq!(lines, Some(archives), "{text:?}");
+    }
+    // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
+    // record's `Archive: ` lines, and with no measure stated.
+    let handed = |archives, measured| agreed(APPLIED.to_string(), archives, measured);
+    for (archives, measured, agrees) in [
+        (Some(INPUTS), Some(INPUTS), true),
+        (Some(INPUTS), None, true),
+        (None, None, true),
+        (Some(INPUTS), Some(APPLIED), false),
+        (Some(INPUTS), Some(""), false),
+        (None, Some(INPUTS), false),
+        (None, Some(""), false),
+    ] {
+        let row = std::format!("{archives:?} under {measured:?}");
+        assert_eq!(
+            handed(archives, measured),
+            agrees.then(|| APPLIED.to_string()),
+            "{row}"
+        );
+    }
     for text in &texts {
         for printed in [
             printed.clone(),
@@ -787,26 +831,34 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 }
 
 /// The build script hands the library the digest of the build record of the install the build
-/// links, and no other digest. Over a copy of the host's install, the build script's lines, as
-/// Cargo keeps them beside its output directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value
-/// while the copy holds no record, also once `share` stands with no record directory in it and
-/// a changed `SPDK_SYS_ARCHIVES` reruns the script. The record's directory and a record, created
-/// then with no other input changed, rerun the script, and the lines hold the record's digest,
-/// which is no patch set of this tree. The lines hold no value again once the record's directory
-/// stands empty and a changed `SPDK_SYS_ARCHIVES` reruns the script. A record written into that
-/// directory then reruns the script with no other input changed, and the lines hold the record's
-/// digest. The library of that build holds the record's digest as `INSTALL_PATCHES`:
-/// the case of the constant passes inside it, where the install's digest and the commit's
-/// differ, and the nested run is held to that case's own passing line, since its status alone
-/// passes a filter that names no case. The record replaced by one of another digest, and then removed, each rerun the script
-/// the same way: the lines hold the new digest and then no value. With the archives moved under
-/// another name than `lib` and the metadata's library directory renamed with them, the record
-/// under the unchanged prefix gives no value: it is no record of the linked archives. A build
-/// script that handed the commit's digest in either place, read the record under the install's
-/// library directory or its include root, read it whatever library directory the archives link
-/// from, kept no digest or named no rerun input for the record, or none for an install whose
-/// `share` holds no record directory yet, and a library that read one of the two digests as the
-/// other, fail here.
+/// links, and no other digest, and only where the record describes the archives the lane
+/// measured. Each build states `SPDK_SYS_ARCHIVES`, as the lane does: the SHA-256 of the
+/// `Archive: ` lines it measured, here by `sha256sum` over the lines a record holds. Over a copy
+/// of the host's install, the build script's lines, as Cargo keeps them beside its output
+/// directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value while the copy holds no record, also
+/// once `share` stands with no record directory in it and a changed variable reruns the script.
+/// The record's directory and a record, created then with no other input changed, rerun the
+/// script, and the lines hold the record's digest, which is no patch set of this tree. The lines
+/// hold no value again once the record's directory stands empty and a changed variable reruns
+/// the script. A record written into that directory then reruns the script with no other input
+/// changed, and the lines hold the record's digest. The library of that build holds the record's
+/// digest as `INSTALL_PATCHES`: the case of the constant passes inside it, where the install's
+/// digest and the commit's differ, and the nested run is held to that case's own passing line,
+/// since its status alone passes a filter that names no case. The record replaced by one of
+/// another digest reruns the script the same way, and so does a record written again in its
+/// place under a directory that its user may search and not list, where Cargo reads the
+/// directory's own time alone. The record removed leaves the lines with no value. They hold no
+/// value either for a record whose `Archive: ` lines are other than the measured ones, for one
+/// that holds no such line, and for the copy's `lib` made a link to a second directory whose
+/// lines the variable states, the record under the prefix stating the prefix's own. With the
+/// archives moved under another name than `lib` and the metadata's library directory renamed
+/// with them, the record under the unchanged prefix, which states the measured lines, gives no
+/// value: it is no record of the linked archives. A build script that handed the commit's digest
+/// in either place, read the record under the install's library directory or its include root,
+/// read it whatever library directory the archives link from or whatever archives the lane
+/// measured, kept no digest or named no rerun input for the record, for the record's own file or
+/// for an install whose `share` holds no record directory yet, and a library that read one of
+/// the two digests as the other, fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
@@ -824,22 +876,36 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         assert!(lines.lines().any(|held| held == line), "{digest}: {lines}");
     };
+    // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
+    // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
+    let written = |patches: &str, archives: &str| {
+        std::format!("Source: SPDK a DPDK b\nPatches: {patches}\n{archives}")
+    };
+    let lines = |name: &str| {
+        std::format!("Archive: {REPLACED}  lib{name}_one.a\nArchive: {APPLIED}  lib{name}_two.a\n")
+    };
+    let measure = |archives: &str| {
+        let file = warm.tree.0.join("archive-lines");
+        std::fs::write(&file, archives).unwrap();
+        sha256(&file)
+    };
+    let (first, second) = (lines("first"), lines("second"));
+    let (measured, other) = (measure(&first), measure(&second));
     handed("no-directory", "");
     // `share` stands with no record directory in it at the script's run: the directory and a record are
     // then created with no other input changed.
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     let directory = record.parent().unwrap();
     std::fs::create_dir(directory.parent().unwrap()).unwrap();
-    handed("share", "");
+    handed(&measured, "");
     std::fs::create_dir(directory).unwrap();
-    let stated = std::format!("Source: SPDK a DPDK b\nPatches: {APPLIED}\n");
-    std::fs::write(&record, &stated).unwrap();
-    handed("share", APPLIED);
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    handed(&measured, APPLIED);
     std::fs::remove_file(&record).unwrap();
-    handed("directory", "");
-    std::fs::write(&record, &stated).unwrap();
-    handed("directory", APPLIED);
-    let constant = warm.cargo(&["test", CONSTANT, "--lib"], "directory", None);
+    handed(&other, "");
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
+    handed(&other, APPLIED);
+    let constant = warm.cargo(&["test", CONSTANT, "--lib"], &other, None);
     // The status alone would pass a run whose filter names no case.
     let passing = std::format!("test {CONSTANT} ... ok");
     assert!(
@@ -848,13 +914,35 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         constant.stdout,
         constant.stderr
     );
-    std::fs::write(&record, std::format!("Patches: {REPLACED}\n")).unwrap();
-    handed("directory", REPLACED);
+    std::fs::write(&record, written(REPLACED, &second)).unwrap();
+    handed(&other, REPLACED);
+    // The build's user may search the record's directory and not list it: Cargo then reads the
+    // directory's own time alone, and the record, written again in its place, is its own rerun input.
+    set_mode(directory, 0o111);
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
+    handed(&other, APPLIED);
+    set_mode(directory, 0o700);
     std::fs::remove_file(&record).unwrap();
-    handed("directory", "");
+    handed(&other, "");
+    // A record whose `Archive: ` lines are not the ones the lane measured, and one that holds none:
+    // neither describes the linked archives.
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    handed(&other, "");
+    std::fs::write(&record, written(APPLIED, "")).unwrap();
+    handed(&other, "");
+    // The prefix's `lib` a link to a second directory, whose archives the lane measured: the record
+    // under the prefix states the lines of the prefix's own build.
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    let linked = warm.tree.0.join("second");
+    std::fs::rename(&warm.lib, &linked).unwrap();
+    std::os::unix::fs::symlink(&linked, &warm.lib).unwrap();
+    handed(&other, "");
+    std::fs::remove_file(&warm.lib).unwrap();
+    std::fs::rename(&linked, &warm.lib).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
-    // the prefix as it was: the record stands under the prefix and is no record of the linked archives.
-    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
+    // is no record of the linked archives.
+    std::fs::write(&record, written(APPLIED, &second)).unwrap();
     let copy = warm.lib.parent().unwrap().to_str().unwrap();
     std::fs::rename(&warm.lib, warm.lib.with_file_name("archives")).unwrap();
     for entry in std::fs::read_dir(&warm.modules).unwrap() {
@@ -866,7 +954,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         );
         std::fs::write(&file, text).unwrap();
     }
-    handed("archives", "");
+    handed(&other, "");
 }
 
 /// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or

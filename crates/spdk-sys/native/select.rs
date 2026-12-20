@@ -45,6 +45,10 @@ const LIB: &str = "/lib";
 /// The most bytes of an install's build record that [`install_patches`]
 /// takes, 1 MiB: the controlled build writes about ten kilobytes.
 const RECORD_BYTES_MAX: usize = 1 << 20;
+/// Linux's `O_NONBLOCK` on x86-64 and AArch64, the architectures the crate's
+/// install records name: the standard library holds no constant for it, and
+/// the crate has no dependency that does.
+const O_NONBLOCK: i32 = 0o4000;
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -128,28 +132,63 @@ pub fn record_directory(printed: &[u8], libdir: &str) -> Option<String> {
     (libdir.strip_suffix(LIB) == Some(prefix)).then(|| std::format!("{prefix}{RECORD_DIRECTORY}"))
 }
 
-/// The digest of the patch set that the controlled build of an install
-/// applied: the value of the one line of `build.txt` in `directory`, the
-/// install's [`record_directory`], that opens with `Patches: `, 64 lowercase
-/// hexadecimal digits. A line ends at a line feed, with a carriage return
+/// The file of an install's build record in `directory`, the install's
+/// [`record_directory`].
+pub fn record_file(directory: &str) -> String {
+    std::format!("{directory}/build.txt")
+}
+
+/// Opens the regular file at `path` for reading, or gives `None` for an entry
+/// of another type. The path's type is read first, so a FIFO that stands
+/// there is never opened. The open does not wait, and the type is read again
+/// of the opened file, which the caller reads from: an entry exchanged for
+/// another behind the first read is neither waited on nor read unchecked.
+///
+/// # Errors
+///
+/// The system's error for a path whose type is not read or that is not
+/// opened.
+pub fn regular(path: &Path) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let mut options = fs::File::options();
+    let opened = options.read(true).custom_flags(O_NONBLOCK).open(path)?;
+    Ok(opened.metadata()?.is_file().then_some(opened))
+}
+
+/// What an install's build record states of the build that made it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// The digest of the patch set the controlled build applied: the value
+    /// of the record's one `Patches: ` line.
+    pub patches: String,
+    /// The record's `Archive: ` lines in its order, each ended by one line
+    /// feed: the checksums of the library archives the controlled build
+    /// installed. A record that holds no such line gives no byte.
+    pub archives: String,
+}
+
+/// What the build record of an install states, `build.txt` in `directory`,
+/// the install's [`record_directory`]: the digest of the patch set that the
+/// controlled build applied, the value of the record's one line that opens
+/// with `Patches: `, 64 lowercase
+/// hexadecimal digits, and its `Archive: ` lines. A line ends at a line feed, with a carriage return
 /// ahead of it dropped, so a carriage return elsewhere stays in its line.
 /// `None` is an install that gives no digest: one without the record, which
 /// no controlled build made, a record that is no regular file or is not
 /// read, one of more than [`RECORD_BYTES_MAX`] bytes, one that holds no such
 /// line or several, and a line of another value. The function reads no more
-/// of a record than that bound and one byte, into one buffer of that size.
-pub fn install_patches(directory: &str) -> Option<String> {
+/// of a record than that bound and one byte, into one buffer of that size,
+/// from the file [`regular`] opened.
+pub fn install_patches(directory: &str) -> Option<Recorded> {
     use io::Read as _;
-    let record = std::format!("{directory}/build.txt");
-    if !fs::metadata(&record).is_ok_and(|entry| entry.is_file()) {
-        return None;
-    }
+    let opened = regular(Path::new(&record_file(directory))).ok()??;
     // The byte above the bound tells a longer record from one of the bound's bytes.
     let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
-    let mut opened = fs::File::open(record)
-        .ok()?
-        .take(RECORD_BYTES_MAX as u64 + 1);
-    opened.read_to_end(&mut bytes).ok()?;
+    let mut bounded = opened.take(RECORD_BYTES_MAX as u64 + 1);
+    bounded.read_to_end(&mut bytes).ok()?;
     if bytes.len() > RECORD_BYTES_MAX {
         return None;
     }
@@ -161,7 +200,31 @@ pub fn install_patches(directory: &str) -> Option<String> {
     let digest = stated
         .next()
         .filter(|value| value.len() == 64 && value.bytes().all(digit))?;
-    stated.next().is_none().then(|| digest.to_string())
+    let measured = record
+        .lines()
+        .filter(|line| line.starts_with(MEASUREMENT[3]));
+    let archives = measured.map(|line| std::format!("{line}\n")).collect();
+    stated.next().is_none().then(|| Recorded {
+        patches: digest.to_string(),
+        archives,
+    })
+}
+
+/// The install's digest as the build hands it to the library: `patches`,
+/// the record's, where the record describes the archives the build links,
+/// and `None` where it does not. `measured` is the value of
+/// `SPDK_SYS_ARCHIVES`, by which the lane that starts the build states the
+/// SHA-256 of the `Archive: ` lines it measured of the install's library
+/// directory, and `archives` the SHA-256 of the record's own
+/// [`Recorded::archives`], `None` for a record that holds no such line. The
+/// two are held to one digest wherever the variable is set. With the
+/// variable unset nothing states the linked archives, and the record is
+/// bound to them by its place under the install's prefix alone.
+pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&str>) -> Option<String> {
+    match measured {
+        Some(measured) => (archives == Some(measured)).then_some(patches),
+        None => Some(patches),
+    }
 }
 
 /// The target line an install record holds for an install of `target`

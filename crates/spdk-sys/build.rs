@@ -21,11 +21,21 @@
 //! `Patches` line of the build record `native/install.sh build` wrote into
 //! the install, `share/spdk-sys/build.txt` under a prefix whose `lib` is the
 //! library directory the archives link from, and an install that gives none
-//! is no failure of the build. The build reruns when an entry of that
-//! record's directory changes. Where the install holds no such directory at
-//! the build's run and holds `share`, the build reruns when an entry of
-//! `share` changes, so it reads a record that is created later; an install
-//! that holds no `share` either names no such input. The commit's is
+//! is no failure of the build. The build names the record's directory and
+//! the record as rerun inputs, and Cargo reruns it for a named path whose
+//! modification time is newer than its last run: a record written, changed
+//! or removed is read at the next build, and one that keeps an older time,
+//! restored under it, exchanged by a rename for an older file or made
+//! unreadable, at the script's next rerun, which a new target directory
+//! brings. Where the install holds no such directory at
+//! the build's run and holds `share`, the build names `share`, so it reads a
+//! record that is created later; an install
+//! that holds no `share` either names no such input. The build hands the
+//! digest on only where the record describes the linked archives: where the
+//! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
+//! SHA-256 of the record's `Archive: ` lines is that value, and with the
+//! variable unset the record is bound to the archives by its place under the
+//! prefix alone. The commit's is
 //! taken of `native/patches` by the rule of the tool `native-install`, which
 //! gives that line, and has no absent form: the build fails, naming the
 //! path, where that directory or a patch in it cannot be read, where a
@@ -160,20 +170,44 @@ fn main() {
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
     );
-    // A missing path reruns the script on every build, so the script names a directory that stands: the
-    // record's directory, where a record that is written into it, changed or removed reruns the script,
-    // or, where the install holds none, `share` above it, so that a record created there later reruns
-    // the script. Cargo scans the named directory, with all it holds, at each build. The script names no
-    // directory above `share`: the prefix holds the archives' directory, and a change of that directory
-    // would rerun the checks of a warm build for an archive replaced by an older file.
-    let watched = record.as_deref().and_then(|directory| {
-        let mut inside = Path::new(directory).ancestors().take(2);
-        inside.find(|held| held.is_dir())
-    });
-    if let Some(directory) = watched {
-        println!("cargo::rerun-if-changed={}", directory.display());
+    // Cargo reruns the script for a named path whose modification time is newer than the script's
+    // last run, and on every build for a named path that is missing. So the script names what stands:
+    // the record's directory and, since a directory the build's user may search and not list shows
+    // Cargo its own time alone, the record in it; or, where the install holds no such directory,
+    // `share` above it, so that a record created there later reruns the script. Cargo scans a named
+    // directory, with all it holds, at each build. The script names no directory above `share`: the
+    // prefix holds the archives' directory, and a change of that directory would rerun the checks of
+    // a warm build for an archive replaced by an older file. A record that keeps an older time is
+    // read at the script's next rerun: one restored under its old time, one exchanged by a rename
+    // for an older file, and one made unreadable.
+    let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
+    match directory {
+        Some(directory) => {
+            println!("cargo::rerun-if-changed={directory}");
+            let file = select::record_file(directory);
+            if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
+                println!("cargo::rerun-if-changed={file}");
+            }
+        }
+        None => {
+            let share = record.as_deref().and_then(|held| Path::new(held).parent());
+            if let Some(share) = share.filter(|share| share.is_dir()) {
+                println!("cargo::rerun-if-changed={}", share.display());
+            }
+        }
     }
-    let installed = record.as_deref().and_then(select::install_patches);
+    // The record is read only where its directory stood at the check above, so no digest comes from
+    // a place Cargo was not told of. The lane's measure of the linked archives, where the lane
+    // states one, is held to the record's own `Archive: ` lines.
+    let measured =
+        env::var_os("SPDK_SYS_ARCHIVES").map(|value| value.to_string_lossy().into_owned());
+    let installed = directory
+        .and_then(select::install_patches)
+        .and_then(|recorded| {
+            let archives = recorded.archives.as_bytes();
+            let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
+            select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
+        });
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
         installed.unwrap_or_default()
@@ -300,12 +334,13 @@ fn commit_patches() -> String {
     let mut lines = String::new();
     for name in &names {
         let file = directory.join(name);
-        match fs::metadata(&file) {
-            Ok(entry) if entry.is_file() => {}
-            Ok(_) => unread(&file, &"the entry is no regular file"),
+        let mut patch = Vec::new();
+        let read = match select::regular(&file) {
+            Ok(Some(mut opened)) => opened.read_to_end(&mut patch),
+            Ok(None) => unread(&file, &"the entry is no regular file"),
             Err(error) => unread(&file, &error),
-        }
-        let patch = fs::read(&file).unwrap_or_else(|error| unread(&file, &error));
+        };
+        read.unwrap_or_else(|error| unread(&file, &error));
         let digest = sha256::hex(&patch);
         let _ = match name.contains(['\\', '\n']) {
             true => {

@@ -48,6 +48,10 @@
 //!
 //! `DPDK_DRIVERS` adds the ENA PMD to SPDK's default DPDK driver set, and the
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
+//! Install a manual build into a prefix that no controlled build wrote, or
+//! remove that build's `share/spdk-sys` ahead of the install: a manual
+//! install leaves a build record that stands there in place, and the build
+//! of this crate would read that record's patch set as the install's.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
@@ -209,13 +213,17 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// `Patches` line of the install's build record, `share/spdk-sys/build.txt`
 /// under its prefix, which `native/install.sh build` writes with the digest
 /// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
-/// the install gave none: an install without the record, which no controlled
-/// build made, the manual build above among them whatever patches it holds;
-/// a record of more than 1 MiB or without the one line of that form; an install whose printed
+/// the build found no usable record: no record under the install's prefix,
+/// as a manual build into a new prefix leaves it; a record of more than
+/// 1 MiB or without the one line of that form; a record whose `Archive: `
+/// lines are other than the ones the lane that started the build measured
+/// of the linked archives; an install whose printed
 /// prefix is empty or relative, or whose library directory is another than
 /// that prefix and `/lib`; and a bindings-only
-/// build, which reads no install. The build took the value as
-/// the record states it and compared it with nothing.
+/// build, which reads no install. A record states the build that wrote it:
+/// a manual install over a prefix that a controlled build made keeps that
+/// build's record, and the constant then states its patch set. The build
+/// compared the digest with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
     if stated.is_empty() {
