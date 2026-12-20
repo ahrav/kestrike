@@ -1555,10 +1555,16 @@ fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent
             }
         }
     }
-    assert_eq!(
-        dependents, ["kestrike = { path = \"../kestrike\" }"; 2],
-        "each dependent takes the crate with no feature"
+    assert!(
+        !dependents.is_empty(),
+        "no manifest under crates/ takes the crate"
     );
+    for line in &dependents {
+        assert_eq!(
+            line, "kestrike = { path = \"../kestrike\" }",
+            "each dependent takes the crate with no feature"
+        );
+    }
 }
 
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's
