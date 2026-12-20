@@ -16,6 +16,7 @@ use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
+    release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -190,8 +191,286 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
     // A second bind refuses while the first is recorded.
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
-        Err(BindError::AlreadyBound)
+        Err(BindError::AlreadyBound { .. })
     ));
+}
+
+/// A volume ID that the fixture's host lists no controller for.
+const UNLISTED: &str = "vol-0fedcba9876543210";
+
+/// Sets the modification time of the entry at `path`, a file, a directory or
+/// a FIFO, to a fixed past instant: a write of the entry in place would move
+/// its modification time off that instant.
+fn aged(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, SystemTime};
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    // An open for reading that does not wait returns at once for a FIFO with no writer.
+    let opened = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap();
+    opened.set_modified(past).unwrap();
+}
+
+/// What stands at `path`, following no link there: the entry's inode, its
+/// type and mode, its modification time and, for a regular file, its bytes.
+fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path).unwrap();
+    let bytes = entry.is_file().then(|| fs::read(path).unwrap());
+    (entry.ino(), entry.mode(), entry.modified().unwrap(), bytes)
+}
+
+/// A bind of a state directory that holds a mappings record refuses with
+/// `AlreadyBound`, and the refusal says what it shows: the state directory
+/// as the binder was given it, the volume the refused request named, and
+/// that the bind was not performed. The second binder names the state
+/// directory through a link, and its requests name the recorded volume,
+/// then a volume the host does not list, then the ENI alone: the text holds
+/// the link's path and what each request named, and nothing of the record.
+/// Each refusal leaves the record's file, its modification time and its
+/// bytes as they stood, and writes no driver file.
+#[test]
+fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_the_record() {
+    let fixture = Fixture::new(4096);
+    bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    aged(&record);
+    let written = standing(&record);
+    assert!(
+        written.3.is_some(),
+        "premise: the bind wrote a regular file"
+    );
+    let alias = fixture.root.join("run-alias");
+    symlink(fixture.state_dir(), &alias).unwrap();
+    let second = Binder {
+        state_dir: alias.clone(),
+        ..new_binder(&fixture)
+    };
+    for requested in [Some(VOLUME), Some(UNLISTED), None] {
+        let refusal = match requested {
+            Some(volume) => bind_volume(&second, volume, ALLOWLISTED),
+            None => bind_eni(&second, None, &FakeMetadata::new()),
+        }
+        .unwrap_err();
+        let of_volume = requested.map_or(String::new(), |volume| format!(" of volume {volume:?}"));
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {alias:?}; the requested bind{of_volume} \
+                 was not performed"
+            )
+        );
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == alias && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            standing(&record),
+            written,
+            "{requested:?}: the record's file, its modification time and its bytes"
+        );
+        assert!(
+            untouched(&second),
+            "{requested:?}: the refusal writes no driver file"
+        );
+    }
+}
+
+/// The refusal looks the record's name up and makes no check of the
+/// request, and the entry's content does not decide it: over an entry at
+/// that name that no reader takes as a record, it refuses a request of a
+/// volume the host does not list, ahead of that volume's resolution, and a
+/// request that names no device, ahead of the request's own check, as it
+/// refuses a request of an ENI alone whose peer list that check refuses.
+/// The entry stands as it stood: its inode, its mode, its modification
+/// time, set to a past instant ahead of the binds, and its bytes. The case
+/// does not watch the entry for a read.
+#[test]
+fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&fixture.state_dir());
+    fs::write(&record, "no record\n").unwrap();
+    aged(&record);
+    let planted = standing(&record);
+    let manifest = Fixture::manifest_of(&binder.host);
+    for (device, requested, of_volume) in [
+        (
+            Some(DeviceRequest::ebs(UNLISTED)),
+            Some(UNLISTED),
+            format!(" of volume {UNLISTED:?}"),
+        ),
+        (None, None, String::new()),
+    ] {
+        let request = BindRequest {
+            device,
+            eni: None,
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let refusal = binder.bind(&request).unwrap_err();
+        // The variant and its two fields, ahead of the text: another refusal that printed the same
+        // words would not pass.
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == fixture.state_dir()
+                        && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {:?}; the requested bind{of_volume} \
+                 was not performed",
+                fixture.state_dir()
+            )
+        );
+    }
+    // A request of an ENI alone whose peer list the request's own check refuses, empty or one longer
+    // than the key ring counts: the refusal by the entry comes first for it as well, and names no
+    // volume.
+    let metadata = FakeMetadata::new();
+    let crowded: Vec<Ipv4Addr> = (0..=u16::MAX as u32)
+        .map(|at| Ipv4Addr::from(0x0a00_0000 + at))
+        .collect();
+    for peers in [&[][..], &crowded[..]] {
+        let request = BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let refusal = binder.bind(&request).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume: None }
+                    if *state_dir == fixture.state_dir()
+            ),
+            "a peer list of {}: {refusal:?}",
+            peers.len()
+        );
+    }
+    assert_eq!(
+        standing(&record),
+        planted,
+        "the entry's file, its modification time and its bytes"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
+}
+
+/// The entry's type does not decide the refusal either, where it is no
+/// symbolic link: over a directory and over a FIFO at the record's name, a
+/// bind of a volume the host does not list refuses as `AlreadyBound`,
+/// ahead of that volume's resolution, with the state directory and that
+/// volume. Each entry stands as it stood, by its inode, its type and mode
+/// and its modification time, and no driver file is written. No writer
+/// holds the FIFO, so a bind that opened the entry to read it would wait at
+/// that open: each bind runs on a thread of its own, and the case fails
+/// where the refusal has not come within a minute. Ahead of that failure
+/// the case opens both ends of the FIFO, so that a bind which waits there
+/// returns and ends its fixture, which the cases beside this one wait for.
+/// A fixture's end removes its scratch tree, so the bind's thread sends its
+/// fixture back with its answer, and the tree stands until the entry has
+/// been read again.
+#[test]
+fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let limit = Duration::from_secs(60);
+    for fifo in [false, true] {
+        let fixture = Fixture::new(4096);
+        let state_dir = fixture.state_dir();
+        let record = mappings_path(&state_dir);
+        if fifo {
+            make_fifo(&record);
+        } else {
+            fs::create_dir(&record).unwrap();
+        }
+        aged(&record);
+        let planted = standing(&record);
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let binder = new_binder(&fixture);
+            let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED);
+            let _ = sent.send((refusal, untouched(&binder), fixture));
+        });
+        let (refusal, unwritten, _fixture) = match received.recv_timeout(limit) {
+            Ok(answered) => answered,
+            Err(RecvTimeoutError::Timeout) => {
+                let _reader = release(&record);
+                let writer = fs::File::options()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&record);
+                drop(writer);
+                let _ = received.recv_timeout(Duration::from_secs(10));
+                panic!("a FIFO: {fifo}: the bind did not return within {limit:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("a FIFO: {fifo}: the bind's thread ended with no answer")
+            }
+        };
+        assert!(
+            matches!(
+                &refusal,
+                Err(BindError::AlreadyBound { state_dir: named, requested_volume })
+                    if *named == state_dir && requested_volume.as_deref() == Some(UNLISTED)
+            ),
+            "a FIFO: {fifo}: {refusal:?}"
+        );
+        assert_eq!(standing(&record), planted, "a FIFO: {fifo}");
+        assert!(
+            unwritten,
+            "a FIFO: {fifo}: the refusal writes no driver file"
+        );
+    }
+}
+
+/// The lock's refusal comes ahead of the refusal by a standing entry: while
+/// another holder has the state directory's lock, a bind over an entry at
+/// the record's name refuses with the lock's `WouldBlock`, and not with
+/// `AlreadyBound`. Once the holder lets go, the same bind refuses by the
+/// entry, which stands as it stood. The case holds which refusal a caller
+/// gets; it does not show when the lookup of the name ran.
+#[test]
+fn a_bind_beside_a_held_owner_lock_refuses_by_the_lock_ahead_of_a_standing_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&fixture.state_dir());
+    fs::write(&record, "no record\n").unwrap();
+    let held = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::Lock(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "{refusal:?}"
+    );
+    drop(held);
+    let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::AlreadyBound { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
 }
 
 #[test]
@@ -985,9 +1264,21 @@ fn release_restores_the_eni_and_its_network_state() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    // A second bind of the ENI alone refuses, and its text names no volume.
+    let refusal = bind_eni(&binder, None, &FakeMetadata::new()).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "AlreadyBound: a mappings record exists in {:?}; the requested bind was not performed",
+            fixture.state_dir()
+        )
+    );
     assert!(matches!(
-        bind_eni(&binder, None, &FakeMetadata::new()),
-        Err(BindError::AlreadyBound)
+        refusal,
+        BindError::AlreadyBound {
+            requested_volume: None,
+            ..
+        }
     ));
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
@@ -1721,15 +2012,23 @@ fn record_changed(state_dir: &Path) -> String {
     format!("RecordChanged {{ state_dir: {state_dir:?} }}")
 }
 
+/// The bind runbook, from the crate's directory.
+const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
+
+/// The bind runbook's text with each run of whitespace as one space, so a
+/// quoted diagnostic matches across the runbook's line breaks.
+fn runbook_words() -> String {
+    let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
+    let text = fs::read_to_string(&runbook)
+        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The bind runbook's Deviation and rollback routes each quote the `kestrike-bind` diagnostic for
 /// `RecordChanged` once, using `<directory>` for `state_dir`.
 #[test]
 fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
-    let runbook = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/runbooks/failover/RB-bind-volume.md");
-    let text = fs::read_to_string(&runbook)
-        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = runbook_words();
     let refusal = BindError::RecordChanged {
         state_dir: "<directory>".into(),
     };
@@ -1743,8 +2042,35 @@ fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
             .each_ref()
             .map(|route| words.matches(route.as_str()).count()),
         [1, 1],
-        "(the Deviation's route, the rollback's route) each quote {printed} once in {}",
-        runbook.display()
+        "(the Deviation's route, the rollback's route) each quote {printed} once in {RUNBOOK}"
+    );
+}
+
+/// The bind runbook's Deviation quotes the `kestrike-bind` diagnostic for `AlreadyBound` whole once,
+/// using `<directory>` for `state_dir` and `<volume>` for `requested_volume`, and quotes its start, up to
+/// the directory, once more where it speaks of a client that holds the lock.
+#[test]
+fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
+    let words = runbook_words();
+    let refusal = BindError::AlreadyBound {
+        state_dir: "<directory>".into(),
+        requested_volume: Some("<volume>".to_owned()),
+    };
+    let printed = format!("`kestrike-bind: {refusal}`");
+    let start = printed
+        .split_once(" \"<directory>\"")
+        .map(|(start, _)| start)
+        .expect("the diagnostic names the directory");
+    let routes = [
+        format!("{printed}: the state directory holds a mappings record"),
+        format!("refuses with a line that starts {start}`"),
+    ];
+    assert_eq!(
+        routes
+            .each_ref()
+            .map(|route| words.matches(route.as_str()).count()),
+        [1, 1],
+        "(the compare's route, the client's route) each quote {printed} or its start once in {RUNBOOK}"
     );
 }
 
