@@ -186,7 +186,9 @@ file under such a name, as a staging name.
     the phase its authority holds, a waiting host publishes `Standby`, and no production caller publishes a
     `Starting` status, a parked one or a held final one. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
-    until a successor serves.
+    until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load
+    takes no status row, so the agent counts that end as held for host health only if it keeps a successor row
+    carrying the inherited `held` label and the row's phase is not `Serving`.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
   incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
   next start; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
