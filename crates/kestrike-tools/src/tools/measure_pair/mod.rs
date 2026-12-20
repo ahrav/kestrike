@@ -20,6 +20,13 @@
 //! A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
 //!
+//! Behind the notes of a driver's file that it takes, where the header states no debug build,
+//! the command prints on standard error the reading of `arrivals`, each line opened
+//! `measure-pair: observed: `: for each body size how its steady hits arrived, beside a
+//! request in flight, behind a short gap, idle or first, and how long its steady fills were
+//! first tried behind their misses' ends. The reading is an observation: no line, no note, no
+//! exit status and no record reads it.
+//!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
 //! `high`, and a line the text `measure::judge` writes, with the run's members as its last
@@ -41,6 +48,8 @@
 
 pub const NAME: &str = "measure-pair";
 
+#[cfg(target_os = "linux")]
+mod arrivals;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]

@@ -1,9 +1,11 @@
 //! The words of `measure-pair` and the one command `lines`.
 //!
-//! [`ended`] gives a run's exit status with the text of its two streams and writes neither, so
-//! a refused input holds no line by construction; [`run`] writes them. The one file [`ended`]
-//! writes is the record of `--record`, which it creates new once the input is taken, ahead of
-//! its return, so a second call with the same words meets the entry and is refused.
+//! [`observed`] gives a run's ending, its exit status with the text of its two streams, and
+//! beside it the lines of the run's observation, and writes none of them, so a refused input
+//! holds no line by construction; [`run`] writes them, the observation on standard error
+//! behind the ending's own lines. The one file [`observed`] writes is the record of
+//! `--record`, which it creates new once the input is taken, ahead of its return, so a second
+//! call with the same words meets the entry and is refused.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -13,7 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::run::numbered;
-use super::{NAME, driven, gate, record, rows, schedule};
+use super::{NAME, arrivals, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
@@ -57,6 +59,21 @@ whose header holds no member debug_assertions is refused, and the refusal names 
 A driver's header may state, as caller, how the driver takes the client's decisions, which a
 measuring driver states as polling: the command holds the member to a text and decides nothing
 on it, and a header without it is read.
+Behind the notes of a driver's file that the command takes, where the header states no debug
+build, standard error also holds an observation of the steady phase, each line opened
+measure-pair: observed: and none of them a note. For each body size among the steady hits one
+line gives the count of hits that arrived beside a request in flight, behind a gap shorter than
+250 microseconds with none in flight, idle behind 250 microseconds or more with none in flight,
+and first or with an unknown predecessor; the idle share of the arrivals whose form is known,
+rounded down to a thousandth; the median of end less start for each form; and the median, the
+99th percentile and the greatest of a start less its intended send. The rows are read in the
+order of their starts, and a request in flight is a GET that hit or a fill that was acknowledged
+or failed, from its start to its end: beside is read from requests and not from commands, so a
+large hit counts as holding between two of its commands, and one line says so. For each body
+size among the steady fills one line gives their count and the median, the 99th percentile and
+the greatest of a fill's first attempt less its miss's end, an interval that includes the work
+ahead of the offer and does not isolate the copy. The observation enters no target, no noise
+reading and no row's computation, and no line, note, exit status or record member reads it.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -192,8 +209,8 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
         return 2;
     }
-    let ended = ended(args);
-    for line in &ended.err {
+    let (ended, observed) = observed(args);
+    for line in ended.err.iter().chain(&observed) {
         let _ = writeln!(err, "{line}");
     }
     if ended.out.is_empty() {
@@ -209,16 +226,20 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     }
 }
 
-pub(super) fn ended(args: &[OsString]) -> Ended {
+/// The ending of a run and, apart from it, the lines of the observation of a driver's file,
+/// which stand on standard error behind the ending's own. A refused run holds none.
+pub(super) fn observed(args: &[OsString]) -> (Ended, Vec<String>) {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let (code, out, err) = match input::admit(os, arch, args, arguments) {
-        Err(reason) => (2, String::new(), vec![format!("{NAME}: {reason}\n{USAGE}")]),
-        Ok(asked) => match judged(&asked) {
-            Err(reason) => (1, String::new(), vec![format!("{NAME}: {reason}")]),
-            Ok((out, notes)) => (0, out, notes),
-        },
+    let refused = |code: u8, reason: String| {
+        let (out, err) = (String::new(), vec![reason]);
+        (Ended { code, out, err }, Vec::new())
     };
-    Ended { code, out, err }
+    match input::admit(os, arch, args, arguments) {
+        Err(reason) => refused(2, format!("{NAME}: {reason}\n{USAGE}")),
+        Ok(asked) => {
+            judged(&asked).unwrap_or_else(|reason| refused(1, format!("{NAME}: {reason}")))
+        }
+    }
 }
 
 /// The member of a `--member` word, `NAME=NUMBER` with a name and a whole number.
@@ -277,12 +298,13 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     })
 }
 
-/// The lines and the notes of `asked`, with its record created where it names one.
+/// The ending of `asked` at exit 0, its lines and its notes, and beside it the observation of
+/// a driver's file, with the record created where `asked` names one.
 ///
 /// # Errors
 ///
 /// The reason of an input refused or unread, or of a record not written.
-fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
+fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
@@ -351,9 +373,16 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
             file.sync_all()
         })?;
     }
-    let notes = verdict.notes().iter();
-    let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
-    Ok((membered(&verdict.text(), &run.members), notes))
+    let prefixed = |lines: &[String], what: &str| -> Vec<String> {
+        let lines = lines.iter();
+        lines.map(|line| format!("{NAME}: {what}{line}")).collect()
+    };
+    let ended = Ended {
+        code: 0,
+        out: membered(&verdict.text(), &run.members),
+        err: prefixed(verdict.notes(), ""),
+    };
+    Ok((ended, prefixed(&arrivals::observed(&run), "observed: ")))
 }
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The

@@ -9,11 +9,11 @@ use std::os::unix::ffi::OsStringExt;
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, held, latencies, member,
-    number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, ended, errored, flying, gate, gate_of, held, latencies,
+    member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{cleared, created, ended};
+use super::{cleared, created};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1731,7 +1731,7 @@ fn a_first_line_of_neither_form_prints_no_line() {
         "--samples".into(),
         desk.path("absent.jsonl").into(),
     ]);
-    let ended = super::ended(&args);
+    let ended = super::super::fixtures::ended(&args);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert!(ended.err[0].contains("absent.jsonl\""), "{:?}", ended.err);
     assert!(!ended.err[0].contains("line 1"), "{:?}", ended.err);
