@@ -18,7 +18,7 @@ use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
-use super::config::{Charged, Config, ConfigError, PrincipalKey};
+use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
@@ -84,6 +84,10 @@ struct Gate {
     uncertain: AtomicBool,
     /// The INVALIDATE frames the driver's transport handed to the link.
     invalidates: AtomicUsize,
+    /// The request datagrams the link took from the driver's sends: each whose first frame is a GET, a PUT BEGIN or an INVALIDATE.
+    requests: AtomicUsize,
+    /// The READY frames the driver's transport handed in from the link.
+    readies: AtomicUsize,
 }
 
 /// The owner's replies to one get, each by its kind and its index.
@@ -130,6 +134,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         let received = self.end.receive(pool, into, meta)?;
+        // A case's witness of the owner's READY: each READY frame among the datagrams the link handed in.
+        let ready = |lease: &&Option<PacketLease<'_>>| {
+            let header =
+                (lease.as_ref()).and_then(|lease| Message::decode(0, 0, 0, lease.bytes()).header);
+            header.is_some_and(|header| header.kind == Kind::Ready)
+        };
+        let readies = into[..received].iter().filter(ready).count();
+        self.gate.readies.fetch_add(readies, Ordering::SeqCst);
         if !self.gate.cuts() {
             return Ok(received);
         }
@@ -179,12 +191,21 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
                 "the link takes the frame"
             );
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
+            self.gate.requests.fetch_add(1, Ordering::SeqCst);
             self.poisoned = true;
             return Ok(0);
         }
         let taken = self.end.send(batch)?;
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
+        // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
+        let asks = |datagram: &&Outgoing<'_, '_>| {
+            let header = Message::decode(0, 0, 0, datagram.header).header;
+            let asks = |kind| matches!(kind, Kind::Get | Kind::PutBegin | Kind::Invalidate);
+            header.is_some_and(|header| asks(header.kind))
+        };
+        let requests = batch[..taken].iter().filter(asks).count();
+        self.gate.requests.fetch_add(requests, Ordering::SeqCst);
         // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
         let data = batch[..taken].iter().filter(|sent| carries_put_data(sent));
         (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
@@ -1597,6 +1618,94 @@ fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
     let runtime = link_up(None, &gate, Custody::RefusedTwice);
     let handle = runtime.handle();
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A runtime from `config` over the simulated link, once its owner's READY came in: the start awaited no session, so the case waits here until the driver's transport handed in a READY frame of the owner, and two passes of the polling thread more, so the turn whose poll took that READY has ended. Returns the runtime and the READY frames handed in by then.
+fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
+    let runtime = link_start(config, None, gate, Custody::Lent).expect("the link starts");
+    let began = Instant::now();
+    while gate.readies.load(Ordering::SeqCst) == 0 {
+        assert!(began.elapsed() < PROMPT, "the owner's READY comes in");
+        thread::sleep(Duration::from_micros(200));
+    }
+    gate.passed(2);
+    (runtime, gate.readies.load(Ordering::SeqCst))
+}
+
+/// The shard every owner of the fixtures announces in its READY, as the request driver's own scenes declare it for their one slot.
+fn announced() -> u32 {
+    crate::storage::store_tests::shard().get()
+}
+
+/// The declared shard is the READY's: the configuration declares, for its one slot, the shard the link's owner announces. Behind the owner's READY a put is published and a get reads its bytes, each by endpoint 0, and the link took request datagrams of the driver's. A runtime that hands its driver another number than the configuration declares leaves the owner under its slot's fault, and the put ends `OwnerUnavailable`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_owner_whose_ready_names_the_declared_shard_serves_a_put_and_a_get_of_the_hosted_client() {
+    let gate: Arc<Gate> = Arc::default();
+    let config = link_config();
+    let declared = Slot {
+        shard: announced(),
+        endpoints: vec![0],
+    };
+    assert_eq!(config.slots, [declared]);
+    let (runtime, readies) = link_heard(config, &gate);
+    let handle = runtime.handle();
+    let published = put(&handle, KEY, 1, b"declared", 0);
+    assert_eq!(
+        (published.outcome(), published.endpoint()),
+        (Outcome::Published, Some(0)),
+        "behind {readies} READY frames of an owner of the declared shard"
+    );
+    drop(published);
+    let read = fetched(&handle, KEY);
+    assert_eq!(
+        (read.outcome(), read.bytes(), read.endpoint()),
+        (Outcome::Complete, &b"declared"[..], Some(0))
+    );
+    drop(read);
+    assert!(
+        gate.requests.load(Ordering::SeqCst) >= 2,
+        "the put's BEGIN and the get left for the owner"
+    );
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// READY is a check for the hosted client: the configuration declares, for its one slot, the number above the shard the link's owner announces. The owner's READY comes in, and the owner is offered no request: a get and a put each end `OwnerUnavailable` with no status and no endpoint, as the request driver ends a request of a slot whose one endpoint holds the slot's fault, and the link took no GET, no PUT BEGIN and no INVALIDATE of the driver's. A runtime that takes its slot's shard from the owner's READY serves both.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_owner_whose_ready_names_another_shard_is_offered_no_request_of_the_hosted_client() {
+    let gate: Arc<Gate> = Arc::default();
+    let mut config = link_config();
+    config.slots[0].shard = announced() + 1;
+    let (runtime, readies) = link_heard(config, &gate);
+    let handle = runtime.handle();
+    let read = fetched(&handle, KEY);
+    assert_eq!(
+        (read.outcome(), read.status(), read.endpoint()),
+        (Outcome::OwnerUnavailable, None, None),
+        "a get behind {readies} READY frames of an owner of another shard than the slot declares"
+    );
+    drop(read);
+    let unsent = put(&handle, KEY, 1, b"undeclared", 0);
+    assert_eq!(
+        (unsent.outcome(), unsent.status(), unsent.endpoint()),
+        (Outcome::OwnerUnavailable, None, None),
+        "a put behind {readies} READY frames of an owner of another shard than the slot declares"
+    );
+    drop(unsent);
+    assert_eq!(
+        gate.requests.load(Ordering::SeqCst),
+        0,
+        "the owner under its slot's fault was sent a request, behind {readies} READY frames"
+    );
+    assert!(readies >= 1, "the owner's READY came in ahead of the get");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 

@@ -404,8 +404,8 @@ pub(crate) enum Step {
 }
 
 /// What a start's words give: the client's state directory, the mappings
-/// file, every field of the dataplane's configuration and the engine
-/// budget's limit.
+/// file, the shard its one slot declares, every field of the dataplane's
+/// configuration and the engine budget's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Start {
     pub state: PathBuf,

@@ -26,7 +26,7 @@ use super::bringup::{Native, ReleaseStage, Stage};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check,
+    Counts, Free, Given, Kind, Locked, START_WORDS, Slot, Start, Step, Stream, Streams, check,
     free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
@@ -389,6 +389,16 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(start.config(), bringup_tests::config());
     assert_eq!(start.state, state);
     assert_eq!(start.budget, 1 << 24);
+    // The word's number is the one slot's declared shard, over the program's one client.
+    assert_eq!(start.shard, 7);
+    let slots = start.hosted().slots;
+    assert_eq!(
+        slots,
+        [Slot {
+            shard: 7,
+            endpoints: vec![0]
+        }]
+    );
     assert_eq!(start_of("start-fail", state, UNROUTED).0, Kind::StartFail);
 
     let good = words("serve", state, ROUTED);
@@ -430,6 +440,10 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--mappings", "/var/lib/kestrike/client/mappings/"),
         ("--peer", "10.0.2.7"),
         ("--peer", "10.0.2:9000"),
+        ("--shard", "seven"),
+        ("--shard", "-1"),
+        // One more than a shard number holds.
+        ("--shard", "4294967296"),
         ("--pool", "packets:8x16384"),
         ("--pool", "read-response:8"),
         ("--page", "4K"),
@@ -3038,8 +3052,14 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 11] = [
+    let rows: [(&str, Words, &str, &str); 12] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+        (
+            "a shard number of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
+            "unstarted",
+            "Config(Slots)",
+        ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
