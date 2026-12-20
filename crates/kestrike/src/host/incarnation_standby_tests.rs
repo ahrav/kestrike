@@ -1150,6 +1150,42 @@ fn an_unwind_of_the_caller_s_code_inside_a_standby_s_wait_leaves_through_the_dri
     }
 }
 
+/// The driver drops a standby's uncalled vetting step inside an unwind boundary behind an unwind that leaves
+/// through `begin` as well. Beside a lookup of a peer's instance that unwinds inside the wait, a step whose
+/// drop unwinds is dropped once, uncalled, and the lookup's unwind leaves `incarnate` with its own payload:
+/// no connect ran, the shard record stands as it stood, and no device command ran. Where the step drops in
+/// the driver's frame as the lookup's unwind passes it, its drop is a second panic and the process aborts.
+#[test]
+fn an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_vetting_step_whose_drop_unwinds() {
+    let (world, link) = (World::standby(), Link::default());
+    let (before, witness) = (shard_now(&world.store), witness_of(&world.store));
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let connected = Rc::new(Cell::new(false));
+    let connects = Rc::clone(&connected);
+    let drive = Drive {
+        lookup_unwinds: true,
+        vet: capturing_step(&calls, &drops, true),
+        connecting: Box::new(move || connects.set(true)),
+        ..nominated(&mut deliver)
+    };
+    let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+    let Err(payload) = std::panic::catch_unwind(run) else {
+        panic!("the incarnation returned");
+    };
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the lookup unwound"),
+        "the lookup's unwind leaves with its own payload"
+    );
+    assert_eq!((calls.get(), drops.get()), (0, 1), "no call, and one drop");
+    assert_eq!(shard_now(&world.store), before, "the shard record stands");
+    assert!(!connected.get(), "no connect");
+    assert!(commands(&world.registry).is_empty());
+}
+
 /// A serving clock whose drop unwinds, as the authority of a tenure that is not brought up drops it.
 struct SourClock;
 

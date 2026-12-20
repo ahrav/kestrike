@@ -32,7 +32,9 @@
 //!   clock, the step that persists the local record, a store request of the wait's enrollment, and the lookup
 //!   of a peer's instance that a takeover asks. A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
-//!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported.
+//!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
+//!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
+//!   the unwind with its own payload.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
@@ -85,6 +87,7 @@
 use std::cell::Cell;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
@@ -1325,7 +1328,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// does an unwind of the caller's code inside a standby's wait, which the arm calls outside its unwind
 /// boundary and only while its fencer holds no disk ([`standby`]): `park` as the wait's view period,
 /// [`Composition::witness_us`], [`Composition::persist`], a store request of the wait's enrollment and the
-/// lookup of a peer's instance that a takeover asks. The client and the transport drop in the frame that
+/// lookup of a peer's instance that a takeover asks. The driver catches that unwind with its payload kept,
+/// drops the uncalled vetting step inside an unwind boundary and resumes the payload, so a step whose drop
+/// unwinds leaves the unwind as it is. The client and the transport drop in the frame that
 /// unwound, and no disk was connected.
 ///
 /// A role read that names the host standby waits in [`standby`], inside [`begin`]: `park` is the wait's view
@@ -1466,9 +1471,23 @@ where
             persist,
         };
         let gates = (gate, &standby);
-        let begun = begin(
-            gates, &announce, selecting, sources, device, clock, dated, waiting,
-        );
+        // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
+        // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds
+        // is a second panic and aborts the process. So the unwind is caught with its payload kept, the step is
+        // dropped inside the boundary of `unvetted`, and the same payload resumes: the unwind leaves as it is,
+        // and nothing reads what the phase borrowed behind it.
+        let begun = catch_unwind(AssertUnwindSafe(|| {
+            begin(
+                gates, &announce, selecting, sources, device, clock, dated, waiting,
+            )
+        }));
+        let begun = match begun {
+            Ok(begun) => begun,
+            Err(payload) => {
+                let _ = unvetted(&mut vet);
+                resume_unwind(payload)
+            }
+        };
         // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
         // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
         let burst = unvetted(&mut vet);
