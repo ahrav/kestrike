@@ -6,7 +6,8 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
-    EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId, VolumeRecord,
+    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
@@ -55,10 +56,27 @@ pub(crate) struct Faults {
     pub(crate) instances: bool,
     pub(crate) volumes: bool,
     pub(crate) attachments: bool,
+    pub(crate) unlisted: BTreeSet<VolumeId>,
     /// The replies of the next attach requests, in order; a request past the list attaches and is accepted.
     pub(crate) attach: VecDeque<AttachFault>,
     /// The replies of the next detach requests, in order; a request past the list detaches and is accepted.
     pub(crate) detach: VecDeque<DetachFault>,
+    /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
+    /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
+    pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
+    /// A callback the double runs once, behind its next attachment listing of the hook's volume.
+    pub(crate) listed: Option<ListingHook>,
+    /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
+    pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
+}
+
+/// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
+pub(crate) struct ListingHook(pub(crate) VolumeId, pub(crate) Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for ListingHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ListingHook").field(&self.0).finish()
+    }
 }
 
 /// A scripted detach reply: an unknown reply after a detach that `detached` says landed or did not, or an accepted
@@ -161,13 +179,36 @@ impl World {
 
     /// One attachment listing of `volume`, logged at the end of `log`.
     fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        let listed = self.listed_now(volume);
+        let due = matches!(&self.faults.listed, Some(ListingHook(at, _)) if *at == volume);
+        if let Some(ListingHook(_, then)) = self.faults.listed.take_if(|_| due) {
+            then();
+        }
+        listed
+    }
+
+    fn listed_now(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
-        if self.faults.attachments {
+        if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
         }
+        let scripted = self.faults.listings.get_mut(&volume);
+        if let Some(scripted) = scripted.and_then(VecDeque::pop_front) {
+            return Ok(scripted);
+        }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
+        let in_use = |listed: &ListedVolume| {
+            use crate::failover::zone_loop::evidence::ListedVolumeState::InUse;
+            listed.condition.state == InUse
+        };
+        // As the EC2 adapter lists it, a row `in-use` with no attachment record holds one unreadable entry.
         listed
-            .map(|listed| listed.attachments.clone())
+            .map(
+                |listed| match listed.attachments.is_empty() && in_use(listed) {
+                    true => vec![String::new()],
+                    false => listed.attachments.clone(),
+                },
+            )
             .ok_or(Unlisted)
     }
 
@@ -263,6 +304,13 @@ impl VolumeSource for World {
         match self.faults.volumes {
             true => Err(Unlisted),
             false => Ok(self.volumes.clone()),
+        }
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        match self.faults.volumes {
+            true => std::mem::take(&mut self.faults.sightings),
+            false => Vec::new(),
         }
     }
 }
@@ -380,6 +428,65 @@ impl World {
     pub(crate) fn detached(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
         self.record(Event::Detach(volume, instance));
         self.check_dropped(volume, instance);
+        self.detach_reply(volume, instance)
+    }
+
+    /// A `Displaced` witness marks a detach at a loss flip's fence.
+    pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
+        match witness {
+            Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
+            Witness::Ended(_) | Witness::Relisted(_) => {
+                self.check_dropped(witness.volume(), witness.instance());
+            }
+        }
+    }
+
+    /// With a store configured, `check_fenced` records a break if the stored state violates the loss-flip fence
+    /// invariant: a shard record names `volume` active and its receipt's created volume spare, under that receipt
+    /// unheld at the next generation, and an entry of `volume`'s record binds `instance`.
+    pub(crate) fn check_fenced(&mut self, volume: VolumeId, instance: InstanceId) {
+        use crate::failover::loss::{Phase, Receipt};
+        use crate::failover::records::ShardRecord;
+        let Some(store) = &self.store else {
+            return;
+        };
+        let held = store.0.borrow();
+        let current = |key: &Key| held.current(key).map(|item| item.value.clone());
+        let shards = (held.keys()).filter_map(|key| match key {
+            Key::Shard(shard) => Some(*shard),
+            _ => None,
+        });
+        let fenced = shards.into_iter().any(|shard| {
+            let record = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
+            let receipt = current(&Key::Replacement(shard)).and_then(|v| Receipt::decode(&v).ok());
+            let (Some(record), Some(receipt)) = (record, receipt) else {
+                return false;
+            };
+            let next = receipt.request.generation.get() == record.generation.get() + 1;
+            let named =
+                (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
+            record.active == volume && next && named && !receipt.held
+        });
+        let binds = |event: &AttachmentEvent| match event.instance {
+            Some(bound) => bound == instance,
+            None => {
+                let unbound = matches!(event.kind, EventKind::Attach | EventKind::Ended);
+                unbound && named(event.host, &instance)
+            }
+        };
+        let bound = current(&Key::Volume(volume))
+            .and_then(|value| VolumeRecord::decode(&value).ok())
+            .is_some_and(|held| held.events.iter().any(binds));
+        drop(held);
+        if !(fenced && bound) {
+            self.breaks.push(format!(
+                "fence detach of {} from {volume:?} outside a loss flip's fence",
+                instance.as_str()
+            ));
+        }
+    }
+
+    fn detach_reply(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
         match self.faults.detach.pop_front() {
             None => {
                 self.detach(volume, instance);
@@ -448,7 +555,10 @@ fn named(host: Host, instance: &InstanceId) -> bool {
 
 impl Attacher for World {
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
-        self.detached(witness.volume(), witness.instance())
+        let (volume, instance) = (witness.volume(), witness.instance());
+        self.record(Event::Detach(volume, instance));
+        self.check_detach(witness);
+        self.detach_reply(volume, instance)
     }
 
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {

@@ -4,9 +4,9 @@
 //! refuses a line that holds a lone surrogate. Otherwise the first matching rule, in this order, decides
 //! the line: a target header, a cancel or timeout marker, a case's outcome on its own line, a lone verdict
 //! while a case is started, a case's start, a line that does not start with `test result:`, and a summary
-//! line. The parser refuses a marker, a malformed summary and a summary whose status disagrees with its
-//! failed count, passes over a line that does not start with `test result:`, and stops at the first line
-//! it refuses.
+//! line; [`Line::read`] is that reading of one line. The parser refuses a marker, a malformed summary
+//! and a summary whose status disagrees with its failed count, passes over a line that does not start
+//! with `test result:`, and stops at the first line it refuses.
 //!
 //! A cancel or timeout marker is a line that starts with `##[error]` and holds `was canceled` or
 //! `timed out` behind it, a line that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` where `N` is
@@ -296,6 +296,60 @@ fn refused(reason: Text) -> Error {
     Error::Refused(Refusal::new(EXECUTION_MISMATCH, reason))
 }
 
+/// What one line of a run is to the parser: the first of its rules that holds for the line, less
+/// the white space at its ends, in the order of the variants.
+pub(crate) enum Line<'a> {
+    /// A target header, with the target it names.
+    Header(String),
+    /// A cancel or timeout marker.
+    Marker,
+    /// A case's outcome on its own line: the case's name and the word of its verdict.
+    Outcome(&'a str, &'a str),
+    /// A lone verdict behind a started case: the word of the verdict.
+    Verdict(&'a str),
+    /// A case's start: the case's name.
+    Start(&'a str),
+    /// A line that does not start with `test result:`, which the parser passes over.
+    Passed,
+    /// A line that starts with `test result:`, which the parser reads as a summary line.
+    Summary,
+}
+
+impl<'a> Line<'a> {
+    /// `read` is what `stripped` is to the parser, where `started` says whether a case is started
+    /// ahead of the line: a lone verdict is one only behind a started case. `stripped` is a line of
+    /// [`Text::splitlines`] less the white space at its ends, as [`Text::strip`] leaves it.
+    /// [`parse_summaries`] reads each line through this function, so a caller that reads a run's
+    /// lines through it names a case's lines as the parser does.
+    pub(crate) fn read(stripped: &'a str, started: bool) -> Self {
+        let group = |found: &Captures<'a>, at: usize| {
+            let group = found
+                .get(at)
+                .expect("the pattern's group takes part in each match");
+            group.as_str()
+        };
+        if let Some(header) = target_of(stripped) {
+            return Self::Header(header);
+        }
+        if INTERRUPTED.is_match(stripped) {
+            return Self::Marker;
+        }
+        if let Some(outcome) = OUTCOME.captures(stripped) {
+            return Self::Outcome(group(&outcome, 1), group(&outcome, 3));
+        }
+        if started && let Some(finished) = FINISHED.captures(stripped) {
+            return Self::Verdict(group(&finished, 1));
+        }
+        if let Some(begun) = STARTED.captures(stripped) {
+            return Self::Start(group(&begun, 1));
+        }
+        match stripped.starts_with("test result:") {
+            true => Self::Summary,
+            false => Self::Passed,
+        }
+    }
+}
+
 struct Parser {
     summaries: Vec<(String, Summary)>,
     /// The place in `summaries` of each target's entry.
@@ -308,43 +362,38 @@ struct Parser {
 }
 
 impl Parser {
-    /// `read` applies the first matching rule to `stripped`.
+    /// `read` applies to `stripped` the rule that [`Line::read`] names for it.
     fn read(&mut self, stripped: &Text) -> Result<(), Error> {
         let Some(line) = stripped.to_str() else {
             return Err(self.mismatch("lone surrogate", stripped));
         };
-        if let Some(header) = target_of(line) {
-            self.commit();
-            self.current = header;
-            return Ok(());
+        match Line::read(line, self.started.is_some()) {
+            Line::Header(header) => {
+                self.commit();
+                self.current = header;
+            }
+            Line::Marker => {
+                return Err(refused(text!(
+                    "cancel or timeout marker: ",
+                    stripped.repr()
+                )));
+            }
+            Line::Outcome(name, verdict) => {
+                self.commit();
+                self.record(name.to_owned(), Verdict::of(verdict));
+            }
+            Line::Verdict(verdict) => self.verdict = Some(Verdict::of(verdict)),
+            Line::Start(name) => {
+                self.commit();
+                self.started = Some(name.to_owned());
+            }
+            Line::Summary => {
+                self.commit();
+                return self.summary_line(stripped, line);
+            }
+            Line::Passed => {}
         }
-        if INTERRUPTED.is_match(line) {
-            return Err(refused(text!(
-                "cancel or timeout marker: ",
-                stripped.repr()
-            )));
-        }
-        if let Some(outcome) = OUTCOME.captures(line) {
-            self.commit();
-            self.record(outcome[1].to_owned(), Verdict::of(&outcome[3]));
-            return Ok(());
-        }
-        if self.started.is_some()
-            && let Some(finished) = FINISHED.captures(line)
-        {
-            self.verdict = Some(Verdict::of(&finished[1]));
-            return Ok(());
-        }
-        if let Some(begun) = STARTED.captures(line) {
-            self.commit();
-            self.started = Some(begun[1].to_owned());
-            return Ok(());
-        }
-        if !line.starts_with("test result:") {
-            return Ok(());
-        }
-        self.commit();
-        self.summary_line(stripped, line)
+        Ok(())
     }
 
     /// `summary_line` reads the failed count and checks the status before it reads the other counts.

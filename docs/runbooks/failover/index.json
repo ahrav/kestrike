@@ -2151,6 +2151,7 @@
    "alarms": [
     "budget-attempts",
     "budget-generation",
+    "budget-lsn",
     "enumeration-foreign",
     "registrant-foreign",
     "stale-serving",
