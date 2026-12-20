@@ -1254,7 +1254,7 @@ fn the_retry_step_answers_for_two_resumed_rows_as_their_states_in_admission_orde
 }
 
 /// The transfer of shard `at` to its recorded standby, as a controller's log holds it.
-fn logged_transfer(world: &World, id: u8, at: u32) -> Action {
+pub(super) fn logged_transfer(world: &World, id: u8, at: u32) -> Action {
     let record = &world.records[&shard(at)];
     let target = record
         .standby

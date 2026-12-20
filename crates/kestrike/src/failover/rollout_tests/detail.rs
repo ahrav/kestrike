@@ -1,7 +1,8 @@
 //! What a tick's outcome carries beside its decisions: the first fact behind a handoff the admission checks refuse
 //! `Busy`, the mark of a handoff answered from its receipt, and the tick's time.
 
-use super::rules::{gate_with, handoff, logged};
+use super::host_move::ownerless;
+use super::rules::{gate_with, handoff, logged, logged_transfer};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -10,8 +11,7 @@ use crate::failover::standbys::MAX_SLOTS;
 /// report, so the handoff of shard 2 carries the move under its identity, and the roll once the move has ended.
 #[test]
 fn a_handoff_whose_owner_stands_under_a_move_carries_that_move_ahead_of_its_report_s_roll() {
-    let mut world = World::new();
-    world.records.remove(&shard(4));
+    let mut world = ownerless();
     let mut gate = gate_with(2, 2);
     let id = MoveId::new([0x4D; 16]);
     let moving = Command::HostMove { host: host(4), id };
@@ -46,7 +46,7 @@ fn a_handoff_whose_owner_stands_under_a_move_carries_that_move_ahead_of_its_repo
 
 /// Host 1 owns shards 1 and 5, and its report lists the entry of shard 1 first. A handoff of shard 5 carries the
 /// first entry that shows an exit in progress or an active roll: the exit ahead of the roll on one entry, an exit
-/// that has ended as no exit, and the report's `fresh` flag as the view holds it.
+/// that has ended as no exit, and the report's `fresh` flag as the view holds it, beside an exit and beside a roll.
 #[test]
 fn a_handoff_whose_owner_reports_an_exit_or_a_roll_carries_the_first_such_entry_and_its_freshness()
 {
@@ -66,7 +66,7 @@ fn a_handoff_whose_owner_reports_an_exit_or_a_roll_carries_the_first_such_entry_
         exit: draining,
         fresh,
     };
-    let cases: [(&str, Spoil, Detail); 5] = [
+    let cases: [(&str, Spoil, Detail); 6] = [
         (
             "an active roll on shard 5 alone, the report's second entry",
             |world| world.entry(5).roll_active = Some(true),
@@ -103,6 +103,14 @@ fn a_handoff_whose_owner_reports_an_exit_or_a_roll_carries_the_first_such_entry_
                 world.hosts.get_mut(&host(1)).unwrap().fresh = false;
             },
             exiting(5, false),
+        ),
+        (
+            "an active roll on shard 5 in a report that is stale",
+            |world| {
+                world.entry(5).roll_active = Some(true);
+                world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+            },
+            roll(5, false),
         ),
     ];
     for (name, spoil, fact) in cases {
@@ -145,6 +153,29 @@ fn a_handoff_whose_owner_reports_the_exit_of_its_unreleased_action_carries_the_r
     assert_eq!(busy.details, [Some(reported)]);
 }
 
+/// A rebuilt gate holds two unreleased transfers: the earlier row moves shard 2 onto host 4, and the later row
+/// moves shard 1 off host 1. A handoff of shard 5 has host 1 as its owner and host 4 as its target, so one action
+/// stands on each. The checks read the owner host ahead of the target, so the handoff carries the later row, on
+/// host 1, and not the first row that holds either host.
+#[test]
+fn a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_owner_host_s() {
+    let mut world = World::new();
+    let mut gate = gate_with(2, 2);
+    let rows = [logged_transfer(&world, 7, 2), logged_transfer(&world, 8, 1)];
+    gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+    let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+    assert_eq!(held, [operation(7), operation(8)]);
+    world.later(1);
+    let command = handoff(&world, 5, 9);
+    let busy = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    let owner = Detail::Unreleased {
+        host: host(1),
+        id: operation(8),
+    };
+    assert_eq!(busy.details, [Some(owner)]);
+}
+
 /// A detail stands beside a handoff that the admission checks refuse `Busy` and beside a handoff answered from its
 /// receipt, and beside no other decision. A handoff whose target stands under a move is refused `HostMove` ahead
 /// of those checks, a copy of the standing `HostMove` is answered `Accepted` by the lookup, a `HostMove` refused
@@ -152,11 +183,6 @@ fn a_handoff_whose_owner_reports_the_exit_of_its_unreleased_action_carries_the_r
 /// is refused `Unknown` by the lookup.
 #[test]
 fn only_a_busy_handoff_and_a_receipt_carry_a_detail() {
-    let ownerless = || {
-        let mut world = World::new();
-        world.records.remove(&shard(4));
-        world
-    };
     let id = MoveId::new([0x4D; 16]);
     let moving = Command::HostMove { host: host(4), id };
     let mut world = ownerless();
@@ -216,7 +242,8 @@ fn three_copies_of_one_handoff_in_a_tick_read_one_admission_and_two_receipts() {
 
 /// The handoff of shard 1 is admitted at time 1,000 onto host 3, the standby its record names. Once the action is
 /// released, by its verification or by an `Abandon`, and the record names host 2 standby, a copy of the command
-/// still answers that action: the admission's time and target, marked a receipt, and nothing admitted.
+/// still answers that action: the admission's time and target, marked a receipt, with nothing admitted and the
+/// action still released.
 #[test]
 fn a_receipt_keeps_its_admission_s_time_and_target_once_the_action_is_verified_or_abandoned() {
     type Ending = fn(&mut Gate, &mut World, &Action);
@@ -248,7 +275,8 @@ fn a_receipt_keeps_its_admission_s_time_and_target_once_the_action_is_verified_o
         let target = ActionKind::Transfer { target: host(3) };
         assert_eq!((held.admitted_us, held.kind), (1_000, target), "{name}");
         assert_eq!(late.details, [Some(Detail::Receipt)], "{name}");
-        assert_eq!((late.now_us, late.admitted.len()), (1_040, 0), "{name}");
+        let left = (late.now_us, late.admitted.len(), gate.unreleased().count());
+        assert_eq!(left, (1_040, 0, 0), "{name}");
     }
 }
 
