@@ -797,8 +797,9 @@ pub(crate) struct Fired {
     pub(crate) severity: &'static str,
 }
 
-/// How the evaluator computes a counter's rise: within one reset identity, as the reference does, or as the plain
-/// difference of successive readings, a planted defect.
+/// How the evaluator reads a counter: within one reset identity, as the reference does, or across identities, a
+/// planted defect. The defect computes a `delta` row's rise as the plain difference of successive readings and
+/// counts a `flat` row's record against the last reading whatever its identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Deltas {
     ResetAware,
@@ -844,6 +845,9 @@ struct Series {
     previous: Option<u64>,
     /// A counter's rises, each with its record's time.
     rises: VecDeque<(u64, i128)>,
+    /// A `flat` run's reset identity and the highest reading among its records; `None` between runs, so the next
+    /// reading is a baseline.
+    flat: Option<(String, u64)>,
     /// `known` preserves each tenure's last known `entries.retention` account across later null readings.
     known: BTreeMap<String, Value>,
     damaged: BTreeSet<String>,
@@ -859,10 +863,12 @@ impl Series {
     }
 
     /// Ends the run and clears the latch, as a record outside the row's `where` filter or a record the condition
-    /// does not hold on does. A record the row's guard holds on leaves the series as it stands.
+    /// does not hold on does. A record the row's guard holds on leaves the series as it stands. A `flat` run loses
+    /// its baseline with it.
     fn end_run(&mut self) {
         self.run = 0;
         self.fired = false;
+        self.flat = None;
     }
 }
 
@@ -1126,6 +1132,33 @@ impl<'r> Rule<'r> {
         state.latch(met)
     }
 
+    /// Advances a `flat` condition by one record of its series. The run counts the consecutive records of one reset
+    /// identity whose reading shows no rise over the run's highest, and the row fires when the run first reaches
+    /// its window of reports. The first reading of an identity is the run's baseline and counts nothing, so the
+    /// records of a window span that many report periods. A reading above the run's highest ends the run and is
+    /// the baseline of the next one, as the first reading of another identity is. A record whose count or identity
+    /// is unavailable follows `missing`: under `breach` it counts as a record with no rise, and under `quiet` it
+    /// ends the run, so the next reading is a baseline.
+    fn flat(&self, state: &mut Series, record: &Value, scope: &Value, deltas: Deltas) -> bool {
+        let reading = field(record, scope, self.signal).and_then(Value::as_u64);
+        let identity = identity(record, scope, self.source, self.signal);
+        let (Some(reading), Some(identity)) = (reading, identity) else {
+            return self.run(state, self.breach);
+        };
+        let joins = |held: &String| *held == identity || deltas == Deltas::ResetBlind;
+        match state.flat.take() {
+            Some((held, highest)) if joins(&held) && reading <= highest => {
+                state.flat = Some((identity, highest));
+                self.run(state, true)
+            }
+            _ => {
+                state.end_run();
+                state.flat = Some((identity, reading));
+                false
+            }
+        }
+    }
+
     /// Drops the rises of a `us` window older than the window at `at_us`, and clears the latch when the rises left
     /// fall below the row's count, so a later burst fires again.
     fn expire(&self, state: &mut Series, at_us: u64) {
@@ -1262,8 +1295,9 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             }
             let state = series.entry(key.clone()).or_default();
             let starts = match rule.op {
-                "delta" if partial => continue,
+                "delta" | "flat" if partial => continue,
                 "delta" => rule.delta(state, record, scope, at_us, deltas),
+                "flat" => rule.flat(state, record, scope, deltas),
                 "above" => {
                     let over = rule.over(field(record, scope, rule.signal));
                     if partial && !over {
