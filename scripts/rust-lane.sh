@@ -953,7 +953,7 @@ same_features() {
 workspace() {
   local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
   local lab_case
-  local lab_doc lab_rustdoc passed
+  local lab_doc lab_rustdoc passed made
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -963,7 +963,13 @@ workspace() {
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
-  printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
+  # The lane records the commit of the tree it runs in as the last line of its pins, a file its receipt
+  # binds: `verify-receipts row` takes a stored run of this lane only where that line names the commit it
+  # judges. The receipt's own revision is the word the receipt step is given and binds no run to a tree. A
+  # tree whose commit Git cannot read records none, and such a run judges no row.
+  made=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
+    git rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || made=
+  printf '%s\n' "${PINS[@]}" ${made:+"- commit $made"} > "$EVIDENCE/pins.txt"
   step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   began=$SECONDS

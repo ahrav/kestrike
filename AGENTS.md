@@ -186,7 +186,11 @@ block device.
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-  lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+  lane's whole time. A stored run of the `workspace` lane is one that the
+  lane made at the judged commit: the lane writes the commit of the tree it
+  runs in into its `pins.txt`, as a line `- commit <id>`, and a stored run
+  that records another commit, or none, is exit 2, whatever revision its
+  saved receipt names. A scratch copy stands under `TMPDIR`, which names a
   directory that the caller alone controls: one that another user owns or
   can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
   lane run among them, stages the files of the admission's census under

@@ -32,7 +32,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
-    native install that HEAD's workflow states. HEAD holds the root manifest, the lock file,\n\
+    native install that HEAD's workflow states. A stored run of the workspace lane is held to\n\
+    HEAD by the line - commit ID that the lane writes into its pins.txt: a run that records\n\
+    another commit, or none, is exit 2. HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files, and for a row\n\
     of every lane each file that the admission reads for a checker job that a record of its\n\
     catalog names or that its workflow credits by profiles. The admission\n\

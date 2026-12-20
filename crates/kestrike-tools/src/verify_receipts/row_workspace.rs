@@ -153,6 +153,10 @@ const PROFILE: [(&str, &str); 3] = [
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
+/// The lane's file of pins in its evidence, and the opening of the line by which the lane's
+/// script records there the commit of the tree it runs in.
+const PINS: &str = "pins.txt";
+const MADE_AT: &str = "- commit ";
 /// The most lines of one stream that the arm hands to the reader of an expected failure text,
 /// which holds a text for each line, and the most bytes of the line that a report takes from
 /// the stream.
@@ -1452,6 +1456,40 @@ impl Arm for Workspace {
 
     fn entry(&self, _checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
         Ok(format!("{name} ... ok"))
+    }
+
+    /// A stored run of the lane records the commit of the tree it ran in as one line of its
+    /// `pins.txt`, [`MADE_AT`] and the commit's id, which the lane's script writes at its
+    /// start. The lane's receipt binds that file by its digest and holds its lines as the
+    /// tool's provenance, so the line is evidence of the lane's own and no word of the
+    /// receipt step. No other file that the receipt's derivation reads states a commit: the
+    /// arm compares this one with the judged commit.
+    ///
+    /// # Errors
+    ///
+    /// The evidence holds no `pins.txt` of UTF-8 text that [`read_once`] takes; its lines
+    /// record no commit, or more than one; or the one they record is another than `commit`.
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<(), Fault> {
+        let pins = String::from_utf8(read_once(evidence, PINS, STREAM_LIMIT)?);
+        let pins =
+            pins.map_err(|_| refusal(format!("the stored lane run's {PINS} is no UTF-8")))?;
+        let made: Vec<&str> = pins
+            .lines()
+            .filter_map(|line| line.strip_prefix(MADE_AT))
+            .collect();
+        match made[..] {
+            [made] if made == commit => Ok(()),
+            [made] => Err(refusal(format!(
+                "the stored lane run was made at the commit {made}, not at the judged commit {commit}: its {PINS} records the tree that the lane ran in, whatever revision its saved receipt names"
+            ))),
+            [] => Err(refusal(format!(
+                "the stored lane run records no commit: its {PINS} holds no line `{MADE_AT}<id>`, which the lane writes at its start, so nothing but its saved receipt names a commit for it"
+            ))),
+            _ => Err(refusal(format!(
+                "the stored lane run records {} commits in its {PINS}, where the lane writes one",
+                made.len()
+            ))),
+        }
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the

@@ -1069,7 +1069,9 @@ pub(super) struct Case {
     /// caller's own Git configuration, in the home directory, names a file of the receipts'
     /// directory as the target of Git's event trace. Under `xdg-trace` the configuration that
     /// names that target stands below the directory that the caller's `XDG_CONFIG_HOME`
-    /// names, where a Git child reads it under any home directory.
+    /// names, where a Git child reads it under any home directory. The stored run's pins
+    /// record the judged commit as the commit of the tree the lane ran in; under
+    /// `made-elsewhere` they record another commit, and under `unrecorded-commit` none.
     pub(super) standin: &'static str,
     /// The row the command names.
     pub(super) row: &'static str,
@@ -1546,6 +1548,20 @@ pub(super) fn ran(case: &Case) -> Ran {
         panic!("the recorded run holds its evidence");
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
+    // A run of the workspace lane records the commit of the tree it ran in as the last line
+    // of its pins, which its receipt binds: the judged commit, another commit under
+    // `made-elsewhere`, and none under `unrecorded-commit`.
+    let made = match case.standin {
+        "made-elsewhere" => Some(OTHER_REVISION),
+        "unrecorded-commit" => None,
+        _ => Some(head.as_str()),
+    };
+    if let Some(made) = made {
+        let pins = beneath(&work, "e/pins.txt", true);
+        let pins = fs::read_to_string(pins).expect("the recorded pins read");
+        let pins = format!("{pins}- commit {made}\n");
+        planted(&work, "e/pins.txt", Value::String(pins.as_str().into()));
+    }
     // The file outside the commit that a link of the judged commit leads to: the caller's own.
     if ["absolute-link", "leaving-link"].contains(&case.standin) {
         planted(&work, PART, Value::String(":\n".into()));
@@ -2297,6 +2313,13 @@ const CASES: &[Case] = &[
         shows: "no credit without a judgment: an incomplete receipt for a row whose record no catalog holds: the judge's record is looked up ahead of the live judgment, for every arm; exit 2 and no receipt",
         row: ABSENT, evidence: CANCELLED,
         said: "selects the record no-such-record, which the catalog lacks", ..REFUSED },
+    Case { name: "a stored lane run made at another commit, with a receipt that names the judged one",
+        shows: "one full commit: a credit for a run of another tree: the lane ran at another commit, as its own pins record, and its receipt step was given the judged commit, so the saved receipt and the receipt derived from the evidence name the judged commit alike; the arm holds the stored run to the commit that the lane recorded; exit 2 and no receipt",
+        standin: "made-elsewhere",
+        said: "the stored lane run was made at the commit 0123456789abcdef0123456789abcdef01234567, not at the judged commit {head}", ..REFUSED },
+    Case { name: "a stored lane run whose pins record no commit",
+        shows: "one full commit: a run that nothing of its own evidence holds to a commit judges no row: the saved receipt's revision is the word its receipt step was given; exit 2 and no receipt",
+        standin: "unrecorded-commit", said: "the stored lane run records no commit", ..REFUSED },
     Case { name: "a receipt of another revision",
         shows: "one full commit: the evidence's revision is not the head",
         revision: Some(OTHER_REVISION),

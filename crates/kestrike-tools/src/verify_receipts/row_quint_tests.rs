@@ -772,7 +772,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
     };
     let bound = |evidence: &Path| {
-        let bound = Quint.bound(evidence);
+        let bound = Quint.bound(COMMIT, evidence);
         bound.map_err(|refused| refused.reason().to_string())
     };
     let stopped = made("stopped");
@@ -862,7 +862,7 @@ fn a_join_s_entries_are_tested_by_their_kind_and_the_least_shard_with_no_results
         fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
     };
     let bound = |evidence: &Path| {
-        let bound = Quint.bound(evidence);
+        let bound = Quint.bound(COMMIT, evidence);
         bound.map_err(|refused| refused.reason().to_string())
     };
     let join = made("join");

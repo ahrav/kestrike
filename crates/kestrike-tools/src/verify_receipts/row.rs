@@ -7,7 +7,8 @@
 //! words. It reads one lane run's evidence, from the directory `EVIDENCE` names or from a run of
 //! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
 //! `credit` with the receipt the lane's receipt step saved there, and decides a record from
-//! `credit`'s refusals alone. A selection of exact tests it decides itself, behind those
+//! `credit`'s refusals alone. A stored run is one that the lane's own evidence holds to the
+//! judged commit, by [`Arm::bound`]. A selection of exact tests it decides itself, behind those
 //! refusals: each test has an `ok` outcome in the lane's receipt and under the judge's own
 //! target, which the lane's arm reads of the judged commit, by the names that the receipt's
 //! derivation reads from the run under each target.
@@ -206,15 +207,18 @@ pub(super) trait Arm {
         Vec::new()
     }
 
-    /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
-    /// its own, so that no receipt names the judged commit for a run that nothing holds to it.
+    /// `bound` refuses the stored lane run at `evidence` that nothing of the lane's own
+    /// evidence holds to `commit`, the judged one, so that no receipt names that commit for
+    /// a run made at another. The lane's saved receipt is no such thing: its revision is the
+    /// word that the receipt step was given, and the receipt that the command derives from
+    /// the evidence names the judged commit whatever tree the lane ran in. So each arm binds
+    /// a stored run by what its lane wrote. The workspace arm compares the commit that the
+    /// lane records among its pins, a file that the lane's receipt binds. The Quint arm
+    /// requires the results in which the lane's runner states its revision, and its lane's
+    /// judge compares that revision for a run of every ending.
     /// The command calls it behind the structural check of the evidence, so the tree it reads
     /// holds directories and regular files alone, within that check's count of entries.
-    /// The default refuses none: it stands for a lane whose judge holds a run of every ending
-    /// to the judged revision.
-    fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
-        Ok(())
-    }
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<(), Fault>;
 
     /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
     /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
@@ -730,7 +734,7 @@ fn live(
         // that holds a link or a special file, or more entries than the check walks, is
         // refused before the arm lists a directory of it or looks an entry up.
         open_evidence(evidence, false)?;
-        arm.bound(evidence)?;
+        arm.bound(run.commit, evidence)?;
         return judged_from(evidence);
     }
     arm.unstored()?;

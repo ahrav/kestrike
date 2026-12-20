@@ -263,3 +263,80 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         );
     }
 }
+
+/// The workspace lane records the commit of the tree it runs in as the last line of its pins,
+/// `- commit <id>`, by the two commands of its script that the case cuts out and runs. In a
+/// repository with one commit the line names that commit, as Git itself names it to the case,
+/// also under a caller's `GIT_DIR` that names a second repository with a commit of its own:
+/// a lane that records what the caller's variable names would hold a stored run to another
+/// tree's commit. In a directory that is no repository the pins hold their other lines and
+/// no such line, and the commands still end well, so a lane that cannot read its commit
+/// records none and does not stop.
+#[test]
+fn the_workspace_lane_records_the_commit_of_its_own_tree_as_the_last_line_of_its_pins() {
+    let script = lane_script();
+    let recorded = first(
+        "(?m)^  made=\\$\\(env [^\n]*\n[^\n]*\n  printf '%s\\\\n' \"\\$\\{PINS\\[@\\]\\}\" [^\n]*\n",
+        &script,
+    );
+    let lane = Lane::new();
+    let git = |directory: &str, words: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(lane.path(directory)).args(words);
+        git.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+        let ended = git.output().expect("git starts");
+        assert!(ended.status.success(), "{words:?}: {ended:?}");
+        String::from_utf8(ended.stdout).expect("git prints UTF-8")
+    };
+    let told = [
+        "-c",
+        "user.name=lane",
+        "-c",
+        "user.email=lane@example.invalid",
+    ];
+    for directory in ["tree", "other", "bare"] {
+        made(&lane.path(directory));
+    }
+    for directory in ["tree", "other"] {
+        git(directory, &["init", "-q", "--template="]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", directory];
+        git(directory, &[&told[..], &commit[..]].concat());
+    }
+    let head = |directory: &str| git(directory, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert_ne!(head("tree"), head("other"), "two commits");
+    let elsewhere = lane.path("other/.git");
+    for (directory, named, wanted) in [
+        (
+            "tree",
+            None,
+            format!("- rustc 1.99.0\n- commit {}\n", head("tree")),
+        ),
+        (
+            "tree",
+            Some(&elsewhere),
+            format!("- rustc 1.99.0\n- commit {}\n", head("tree")),
+        ),
+        ("bare", None, "- rustc 1.99.0\n".to_owned()),
+    ] {
+        let evidence = lane.path(&format!("evidence-{directory}-{}", named.is_some()));
+        made(&evidence);
+        let mut bash = lane.command("bash");
+        bash.args([
+            "-euo",
+            "pipefail",
+            "-c",
+            &format!("PINS=('- rustc 1.99.0')\nEVIDENCE=$1\n{}", &recorded[0]),
+            "bash",
+        ]);
+        bash.arg(&evidence).current_dir(lane.path(directory));
+        bash.env("GIT_CEILING_DIRECTORIES", lane.path(""));
+        match named {
+            Some(named) => bash.env("GIT_DIR", named),
+            None => bash.env_remove("GIT_DIR"),
+        };
+        let ran = lane.run_within(bash, Duration::from_secs(30));
+        assert_eq!(ran.code, Some(0), "{directory}: {ran:?}");
+        let pins = std::fs::read_to_string(evidence.join("pins.txt")).expect("the pins read");
+        assert_eq!(pins, wanted, "{directory} under {named:?}");
+    }
+}

@@ -1643,3 +1643,90 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
         assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
 }
+
+/// A stored run of the workspace lane is the judged commit's only where its own pins record
+/// that commit, once. The two ids are written here and are no reading of the arm's. The table
+/// rejects an arm that takes a run with no recorded commit, one that takes the first of two
+/// recorded commits, one that matches the id anywhere in a line, and one that follows a link
+/// at the pins' name.
+#[test]
+fn a_stored_run_is_bound_to_the_commit_that_its_pins_record_once() {
+    use super::super::row::Arm;
+    use super::Workspace;
+    let judged = "1111111111111111111111111111111111111111";
+    let other = "2222222222222222222222222222222222222222";
+    let scratch = Directory::new("row-made-at");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence is made");
+    let pins = evidence.join("pins.txt");
+    let refused = Workspace
+        .bound(judged, &evidence)
+        .expect_err("no pins stand");
+    assert!(
+        refused.reason().to_string().contains("pins.txt"),
+        "{}",
+        refused.reason()
+    );
+    for (name, text, wanted) in [
+        (
+            "the judged commit",
+            format!("- rustc 1.99.0\n- commit {judged}\n"),
+            None,
+        ),
+        (
+            "another commit",
+            format!("- rustc 1.99.0\n- commit {other}\n"),
+            Some(format!(
+                "was made at the commit {other}, not at the judged commit {judged}"
+            )),
+        ),
+        (
+            "no commit",
+            "- rustc 1.99.0\n".to_owned(),
+            Some("records no commit".to_owned()),
+        ),
+        (
+            "the judged commit behind another",
+            format!("- commit {other}\n- commit {judged}\n"),
+            Some("records 2 commits".to_owned()),
+        ),
+        (
+            "the judged commit twice",
+            format!("- commit {judged}\n- commit {judged}\n"),
+            Some("records 2 commits".to_owned()),
+        ),
+        (
+            "the judged commit in the line of a pin",
+            format!("- rustc 1.99.0 - commit {judged}\n"),
+            Some("records no commit".to_owned()),
+        ),
+        (
+            "a longer id that opens with the judged commit",
+            format!("- commit {judged}0\n"),
+            Some(format!("was made at the commit {judged}0")),
+        ),
+    ] {
+        fs::write(&pins, text).expect("the pins are written");
+        let bound = Workspace.bound(judged, &evidence);
+        match (bound, wanted) {
+            (Ok(()), None) => {}
+            (Err(refused), Some(wanted)) => {
+                let reason = refused.reason().to_string();
+                assert!(reason.contains(&wanted), "{name}: {reason}");
+            }
+            (bound, wanted) => panic!(
+                "{name}: {:?}, wanted {wanted:?}",
+                bound.map_err(|e| e.reason().to_string())
+            ),
+        }
+    }
+    let planted = scratch.0.join("planted.txt");
+    fs::write(&planted, format!("- commit {judged}\n")).expect("a file outside is written");
+    fs::remove_file(&pins).expect("the pins are removed");
+    std::os::unix::fs::symlink(&planted, &pins).expect("a link takes their place");
+    let refused = Workspace
+        .bound(judged, &evidence)
+        .expect_err("pins behind a link");
+    let reason = refused.reason().to_string();
+    assert!(reason.contains("pins.txt"), "{reason}");
+}
