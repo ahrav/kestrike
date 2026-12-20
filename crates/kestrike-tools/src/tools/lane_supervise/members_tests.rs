@@ -238,6 +238,40 @@ fn a_missing_record_counts_as_an_exit_where_the_second_group_call_names_no_membe
     }
 }
 
+/// Both entries hold the record of a running member. The group stand-in removes the record of
+/// the entry that the pass visits first and clears that ID at its second call, so the pass must
+/// go on to the other entry, whose record stays.
+#[test]
+fn a_missing_record_that_the_second_group_call_clears_leaves_the_pass_to_the_next_entry() {
+    for second in [Err(libc::ESRCH), Ok(9)] {
+        let root = planted();
+        for pid in [8, 9] {
+            record(&root.0, &pid.to_string(), &stat(pid, "left", 'S', 7, 1));
+        }
+        let (first, calls) = (Cell::new(None), Cell::new(0));
+        let group = |pid: u32| {
+            calls.set(calls.get() + 1);
+            match first.get() {
+                None => {
+                    first.set(Some(pid));
+                    fs::remove_file(root.0.join(pid.to_string()).join("stat"))
+                        .expect("the record is removed");
+                    Ok(7)
+                }
+                Some(gone) if gone == pid => second.map_err(io::Error::from_raw_os_error),
+                Some(_) => Ok(7),
+            }
+        };
+        let read = pass(&root.0, 4, 7, &group);
+        assert_eq!(
+            read.map_err(|error| error.to_string()),
+            Ok(true),
+            "{second:?}"
+        );
+        assert_eq!(calls.get(), 3, "{second:?}: the group calls");
+    }
+}
+
 #[test]
 fn a_missing_record_fails_a_pass_where_the_second_group_call_does_not_clear_the_id() {
     let root = unrecorded("9");
