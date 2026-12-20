@@ -6713,7 +6713,10 @@ fn a_catalog_that_cites_no_test_of_cell_unit_is_a_problem() {
     let scratch = Top::new();
     scratch.edit("verification/obligations.json", |catalog| {
         records(catalog).retain(|record| {
-            !json::indented_in_order(record).contains("::hardware_tests::gated::")
+            let text = json::indented_in_order(record);
+            ![BATCH_MODULE, CELL_MODULE, GATED_MODULE]
+                .iter()
+                .any(|module| text.contains(&format!("{module}::")))
         });
     });
     scratch.edit("scripts/test-inventory.json", |inventory| {
