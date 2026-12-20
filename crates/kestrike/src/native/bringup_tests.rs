@@ -1196,6 +1196,32 @@ pub(super) fn hosted_start(
     })
 }
 
+/// The hosted runtime's start from `config` on the public start's own path,
+/// [`hosted::runtime::public`], over the scripted stages of a process whose
+/// latch is `latch`: the rig takes the lock of the directory `config` names
+/// for its mappings and reads the inventory under it, as the public start
+/// does. `prepare` is [`hosted_start`]'s, and gets the transport that rig
+/// names beside the script; it runs only for a start whose rig was built.
+/// The driver is then lent the silent transport in that transport's place,
+/// since the scripted stages' port has no device behind it.
+pub(super) fn hosted_public_start(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script, hosted::runtime::Wire) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted::runtime::start_over(config, move |config| {
+        let process = Process::under(latch);
+        let platform = TestPlatform::heap(4096);
+        let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
+        let between = prepare(&process.script, rig.wire);
+        Ok(hosted::runtime::Rig {
+            wire: hosted::runtime::Wire::Silent,
+            between,
+            ..rig
+        })
+    })
+}
+
 fn ups(log: &[Step]) -> Vec<Stage> {
     let up = |step: &Step| match step {
         Step::Up(stage) => Some(*stage),

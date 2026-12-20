@@ -306,30 +306,23 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-impl Rig<bringup::Native, LinuxPlatform> {
-    /// The rig of the public start over the process's native stages: the parking supervisor, no observer, and the port's own transport lent to the driver.
-    pub(crate) fn public(stages: bringup::Native, mappings: Mappings, guard: OwnerLock) -> Self {
-        Self {
-            stages,
-            platform: LinuxPlatform,
-            supervisor: Arc::new(super::Parked),
-            mappings,
-            guard: Some(guard),
-            wire: Wire::Port,
-            observer: Box::new(()),
-            #[cfg(test)]
-            between: Box::new(|_| {}),
-            #[cfg(test)]
-            crossed: Box::new(|_, _| {}),
-        }
-    }
-}
-
-/// The process's native rig: the native stages, the parking supervisor, the lock of the mappings' directory and the mappings read under it. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold.
-fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
-    let mut stages = bringup::Native::default();
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+///
+/// # Errors
+///
+/// `Started` where the process's one environment is reserved or spent, and `Config`, naming `mappings`, where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
+pub(crate) fn public<S, P>(
+    config: &Config,
+    mut stages: S,
+    platform: P,
+    supervisor: Arc<dyn Supervisor>,
+) -> Result<Rig<S, P>, StartError>
+where
+    S: Stages<P>,
+    P: Platform,
+{
     // ONE START IN A PROCESS: the bring-up's own reservation answers; this one is given back as it drops, and the bring-up takes its own.
-    if Stages::<LinuxPlatform>::reserve(&mut stages).is_none() {
+    if stages.reserve().is_none() {
         return Err(StartError::Started);
     }
     let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
@@ -339,7 +332,30 @@ fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartE
     let mappings = guard
         .mappings()
         .map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
-    Ok(Rig::public(stages, mappings, guard))
+    Ok(Rig {
+        stages,
+        platform,
+        supervisor,
+        mappings,
+        guard: Some(guard),
+        wire: Wire::Port,
+        observer: Box::new(()),
+        #[cfg(test)]
+        between: Box::new(|_| {}),
+        #[cfg(test)]
+        crossed: Box::new(|_, _| {}),
+    })
+}
+
+/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor.
+fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
+    let supervisor = Arc::new(super::Parked);
+    public(
+        config,
+        bringup::Native::default(),
+        LinuxPlatform,
+        supervisor,
+    )
 }
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.

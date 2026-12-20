@@ -1851,7 +1851,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
 /// start admits a state directory and a mappings' directory only where no
 /// other user can write them or a directory above them, which a shared
 /// temporary directory does not give.
-fn private_scratch(name: &str) -> PathBuf {
+pub(super) fn private_scratch(name: &str) -> PathBuf {
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())

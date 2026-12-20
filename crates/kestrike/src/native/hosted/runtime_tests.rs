@@ -2,6 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -10,18 +11,20 @@ use std::time::{Duration, Instant};
 use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
-use super::super::bringup_tests::{self, hosted_start, process_latch};
+use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
+use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, PLANT, Parts, Plant, Polling, Rig, Runtime, Stage, StageRefusal, StartError, Wire,
+    Failure, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError, Wire,
     returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
+use crate::bind::fixture::Live;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
@@ -2185,21 +2188,105 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The public start lends the port: the one rig it builds over the process's native stages names the port's own transport, with the parking supervisor's place and the lock of its mappings' directory, and the silent transport is the other wire, which that rig does not name. The case builds the rig's value alone: it reserves no environment and calls no stage.
+/// One client's private directory for a start on the public start's own path: the directory a binding leaves, with the scripted process's inventory as its `mappings` file.
+struct Bound {
+    root: PathBuf,
+}
+
+impl Bound {
+    fn new(name: &str) -> Self {
+        let root = private_scratch(name);
+        let written = mappings(false).write(&root.join("mappings"));
+        written.expect("the case writes its own inventory");
+        Self { root }
+    }
+
+    /// The scripted stages' configuration, with this directory's `mappings` file as its mappings.
+    fn config(&self) -> Config {
+        let mut config = config();
+        config.mappings = self.root.join("mappings");
+        config
+    }
+
+    /// Whether another holder has the directory's lock.
+    fn held(&self) -> bool {
+        let taken = OwnerLock::acquire(&self.root).map(drop);
+        taken.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Scripted {
+    /// A start from `config` on the public start's own path over the process's scripted stages, with the transport the public start's rig names where that rig was built.
+    fn public(&self, config: Config) -> (Result<Runtime, StartError>, Option<Wire>) {
+        let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        let dataplane = config.dataplane.config();
+        let sized = (dataplane.receive, dataplane.reserve);
+        let named = Arc::new(Mutex::new(None));
+        let noted = Arc::clone(&named);
+        let started = hosted_public_start(config, self.latch, move |script, wire| {
+            reached.fetch_add(1, Ordering::SeqCst);
+            script.sized.set(Some(sized));
+            *noted.lock().unwrap() = Some(wire);
+            Box::new(move |_| gate.pass())
+        });
+        let named = *named.lock().unwrap();
+        (started, named)
+    }
+}
+
+/// The public start's own path, over the scripted stages: the rig it builds takes the lock of the mappings' directory, reads the inventory under that lock and names the port's own transport for its driver; the lock stays held while the dataplane is up and is given back behind a release that ran to its end. A lock another holder has, and a directory with no `mappings` file, each refuse the start as `Config` naming `mappings`, with no stage reached and the process's one start unspent, so the corrected start comes up in the same process.
+///
+/// The case rejects a public start that lends the silent transport, one that takes no lock or gives it up while its dataplane is up, one that keeps the lock behind a whole release, and one that answers a refused lock or an unreadable inventory as a stage or as a spent start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
-fn the_public_start_s_rig_lends_the_port_s_own_transport() {
-    let base = crate::bind::fixture::temp_base();
-    let directory = crate::scratch::own_dir(&base, "hosted-public-rig", 0o700);
-    let guard = OwnerLock::acquire(&directory).expect("the case's own directory");
-    let rig = Rig::public(bringup::Native::default(), mappings(false), guard);
-    assert_eq!(rig.wire, Wire::Port);
-    assert_ne!(Wire::Port, Wire::Silent);
-    assert!(
-        rig.guard.is_some(),
-        "the public start holds the lock itself"
+fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s_own_transport() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("public");
+    let scene = Scripted::new();
+    let refused = |started: Result<Runtime, StartError>, what: &str| match started.err() {
+        Some(StartError::Config(error)) => assert_eq!(error.field(), "mappings", "{what}"),
+        other => panic!("{what}: refused as the configuration's: {other:?}"),
+    };
+    let holder = OwnerLock::acquire(&bound.root).expect("the case's own directory");
+    refused(scene.public(bound.config()).0, "a lock another holder has");
+    drop(holder);
+    let mut absent = bound.config();
+    absent.mappings = bound.root.join("empty/mappings");
+    std::fs::create_dir(bound.root.join("empty")).expect("the case's own directory");
+    refused(scene.public(absent).0, "a directory with no mappings file");
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
     );
-    drop(rig);
-    let _ = std::fs::remove_dir_all(&directory);
+
+    let (runtime, wire) = scene.public(bound.config());
+    let runtime = runtime.expect("the corrected start comes up in the same process");
+    assert_eq!(wire, Some(Wire::Port), "the public start lends the port");
+    let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, bringup_tests::UP);
+    assert!(bound.held(), "the start holds its mappings' lock");
+    let second = scene.public(bound.config()).0.err();
+    assert_eq!(
+        second,
+        Some(StartError::Started),
+        "beside a running runtime"
+    );
+    let report = runtime.stop();
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    let release = report.release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    assert!(!bound.held(), "a whole release gives the lock back");
 }
 
 /// This thread's allowed CPUs, the value of `Cpus_allowed_list` in `/proc/thread-self/status`, or `unread`.
