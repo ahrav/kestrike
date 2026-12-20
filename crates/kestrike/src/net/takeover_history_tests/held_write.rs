@@ -776,20 +776,33 @@ fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
 }
 
+/// The long-run worker case's roots, in the order it runs them: the pinned roots and then roots 1 to 16.
+fn long_run_roots() -> Vec<u64> {
+    PINNED.into_iter().chain(1..=16).collect()
+}
+
+/// The long-run worker case's closing line, which counts its `roots` roots.
+fn closing_line(roots: usize) -> String {
+    format!(
+        "held-write: {} pinned roots and roots 1 to 16, {roots} roots, each as declared",
+        PINNED.len()
+    )
+}
+
 /// The long-run worker case's run: [`on_roots`] under the pinned roots and under roots 1 to 16, with a closing line
 /// that counts the roots.
 ///
 /// # Errors
 ///
 /// As [`on_roots`].
+#[allow(
+    dead_code,
+    reason = "its one caller, the simulation worker's case `held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16`, builds in the `sim_worker` target alone"
+)]
 pub(crate) fn pinned_and_discovery_roots() -> Result<Vec<String>, String> {
-    let roots: Vec<u64> = PINNED.into_iter().chain(1..=16).collect();
+    let roots = long_run_roots();
     let mut lines = on_roots(&roots)?;
-    lines.push(format!(
-        "held-write: {} pinned roots and roots 1 to 16, {} roots, each as declared",
-        PINNED.len(),
-        roots.len()
-    ));
+    lines.push(closing_line(roots.len()));
     Ok(lines)
 }
 
@@ -1127,28 +1140,42 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
     }
 }
 
-/// The long-run worker case's run names its 19 roots in order, the pinned roots 17, 20 and 21 and then roots 1 to 16,
-/// one line each, which are the members of the case's row in the test inventory, and ends with the closing line that
-/// counts them.
+/// The long-run worker case's roots, its closing line and each root's picks, held with no history run. The roots are
+/// the pinned roots 17, 20 and 21 and then roots 1 to 16, 19 in that order, and the closing line counts them. The
+/// members of the case's row in the test inventory are the roots' lines, less the head and the tail of each: every
+/// word of a member follows from its root's picks save the two device units, which a run alone reads and the
+/// pinned-roots case and the long-run lane hold.
 #[test]
 fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
-    let lines = pinned_and_discovery_roots().unwrap_or_else(|failed| panic!("{failed}"));
-    let (closing, roots) = lines.split_last().expect("a closing line");
-    let tail = ": Completed, Landed and Lost passed and the control failed by its rule";
-    assert_eq!(roots.len(), 19, "{roots:?}");
-    for (line, root) in roots.iter().zip([17, 20, 21].into_iter().chain(1..=16)) {
-        let head = format!("held-write: root {root}: ");
-        assert!(line.starts_with(&head) && line.ends_with(tail), "{line}");
-    }
-    // The inventory's row of the case holds each root's line, less its head and its tail, as a member: a pick that
-    // changes fails here, ahead of the lane.
-    let members = super::fleet::tests::inventory_members("long-run", "held-write-takeovers");
-    let picks: Vec<&str> = (roots.iter())
-        .filter_map(|line| line.strip_prefix("held-write: ")?.strip_suffix(tail))
-        .collect();
-    assert_eq!(picks, members, "the members of the inventory's row");
+    let roots = long_run_roots();
+    let listed: Vec<u64> = [17, 20, 21].into_iter().chain(1..=16).collect();
+    assert_eq!(roots, listed);
     assert_eq!(
-        closing,
+        closing_line(roots.len()),
         "held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared"
     );
+    let members = super::fleet::tests::inventory_members("long-run", "held-write-takeovers");
+    let picked: Vec<String> = (roots.iter().enumerate())
+        .map(|(at, root)| {
+            let [journal, checkpoint, payload] = picks(*root);
+            let blocks = journal.among(BLOCKS) + 1;
+            // The device unit the root's member names behind `kind`: the test takes it from the member and holds
+            // no unit.
+            let member = members.get(at).map_or("", String::as_str);
+            let unit = |kind: &str| {
+                let named = member.split_once(&format!("{kind} unit "));
+                named.and_then(|(_, unit)| unit.split(' ').next()).unwrap_or("")
+            };
+            format!(
+                "root {root}: journal block {blocks} of {blocks} rounds {}, checkpoint unit {} rounds {}, payload \
+                 unit {} rounds {}",
+                journal.rounds,
+                unit("checkpoint"),
+                checkpoint.rounds,
+                unit("payload"),
+                payload.rounds
+            )
+        })
+        .collect();
+    assert_eq!(picked, members, "the members of the inventory's row");
 }
