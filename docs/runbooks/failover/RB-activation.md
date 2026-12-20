@@ -1059,7 +1059,13 @@ file under such a name, as a staging name.
   declared error bound and drift rate and of a host's suspends, or the maintainers' recorded decision on them;
   the deployment revision or the change's code; or the hosts and the owner processes the deployment's
   configuration lists, the hosts of a zone's directory, short of `retired`, whose launch record shows an owner
-  process, or the hosts that the read independent of both lists shows. A same-host restart of an owner process
+  process, or the hosts that the read independent of both lists shows. So does a change of a time namespace
+  that this step compared: a compared link, the clock daemon's `ns/time` or the starter's
+  `ns/time_for_children`, that reads another value at the owner's start than it read at the probe's run; and
+  the owner's own `ns/time`, which the operator reads once the owner's process runs, beside the observation of
+  the owner reader's first reading, where it differs from the link recorded for the probe's shell. In either
+  case the three reads count as blocked and not passed, and the probe makes them again in the owner's time
+  namespace. A same-host restart of an owner process
   that the deploy gate admits under a `Start` or a `Rollback` of the release that step 11's record names, onto a
   build that this step's record holds for it so, is no change of an input of this rule. The owner reader's own
   observation for that build is owed as for the running one, and its mark stands, as for the build that runs at
@@ -1251,8 +1257,8 @@ file under such a name, as a staging name.
   contract and of each writing host's time source and leap-second policy, daemon executable with the error bound
   and the drift rate it declared, and owner executables; the three reads for each distinct set of reader inputs
   and contract, each with its result and its time against the daemon's start and against the start of the cache's
-  process; the `ns/time` link of the shell that started the probe and the link of each process it was compared
-  with, or the words that `/proc` holds no such entry or that a link could not be read; each owner reader's own reading behind its construction, for the build that runs and for each build
+  process; the `ns/time` link of the shell that started the probe, the link of each process it was compared
+  with and, once the owner's process runs, that process's own `ns/time` link, or the words that `/proc` holds no such entry or that a link could not be read; each owner reader's own reading behind its construction, for the build that runs and for each build
   its supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its
   earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be
   observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine order whose

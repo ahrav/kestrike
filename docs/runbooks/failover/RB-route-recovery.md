@@ -498,7 +498,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   the paths and the settings it took and one line for each read, and writes no file; the module text of
   `crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the reads of the links that
-  RB-activation step 12 names, `ns/time` and, for the process that starts the cache, `ns/time_for_children`; a link
+  RB-activation step 12 names: `ns/time` of the probe's shell and of the clock daemon and, where the cache's
+  process runs, that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
+  the process that starts the cache is the compared link only where the cache's process does not run yet; a link
   that cannot be read, and a run that is not shown to share the namespace, reads each read blocked. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
@@ -703,7 +705,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
   settings and access the probe used, the `ns/time` link of the shell that started the probe and the link of each
-  process it was compared with, or the words that `/proc` holds no such entry or that a link could not be read, each read with its time and its result, a blocked read included, the candidate
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or the words that `/proc` holds no such entry or that a link could not be read, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the
