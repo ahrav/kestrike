@@ -23,10 +23,11 @@
 //! write failed. A thread writes each diagnostic line, and the tool waits up to one second for the
 //! thread to finish.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -42,6 +43,7 @@ use crate::process::{self, Environment, Held, INTERRUPT};
 use crate::tools::lane_supervise::{
     READS, UNREAD, by_signal, code, live, pinned, read as state, reporting,
 };
+use crate::tools::pre_push_checks::statx;
 
 /// The tool sends the child the first signal of `STOPS` that it did not inherit as ignored.
 const STOPS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
@@ -659,7 +661,7 @@ fn swept(pid: u32, name: &str, deadline: Instant) -> bool {
 fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     let own = std::process::id();
     loop {
-        let read = whole(Path::new(MOUNTS)).and_then(|()| live(Path::new("/proc"), own, pid));
+        let read = scanned(Path::new("/proc"), Path::new(MOUNTS), own, pid);
         if matches!(read, Ok(false)) {
             return Ok(());
         }
@@ -676,63 +678,143 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 /// `TABLE` bounds the bytes of the mount table that [`whole`] reads.
 const TABLE: u64 = 1 << 20;
 
-/// `whole` accepts the mount table `table` where its last entry at `/proc` is of type `proc` and
-/// every `hidepid` option of that entry is `0`, `off`, `1` or `noaccess`. Under each of the four
-/// values the listing of `/proc` names every process of the PID namespace. With `hidepid=1` or
-/// `hidepid=noaccess`, `/proc` can list a PID even when the reader lacks permission to read
-/// `/proc/<pid>/stat`.
-fn whole(table: &Path) -> io::Result<()> {
-    let refused = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
+/// `scanned` returns [`live`]'s result for `root`.
+///
+/// # Errors
+///
+/// `scanned` propagates the errors of [`mounted`], [`whole`] and `live`.
+fn scanned(root: &Path, table: &Path, own: u32, leader: u32) -> io::Result<bool> {
+    whole(table, mounted(root)?)?;
+    live(root, own, leader)
+}
+
+fn mounted(root: &Path) -> io::Result<Option<u64>> {
+    let name = CString::new(root.as_os_str().as_bytes())?;
+    let found = statx(libc::AT_FDCWD, Some(&name), 0, libc::STATX_MNT_ID).map_err(|error| {
+        let text = format!("the mount of {}: {error}", root.display());
+        io::Error::new(error.kind(), text)
+    })?;
+    Ok((found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id))
+}
+
+/// `flags` holds per-mount options; `options` holds superblock options.
+struct Entry<'a> {
+    id: u64,
+    parent: u64,
+    point: &'a [u8],
+    flags: &'a [u8],
+    kind: &'a [u8],
+    source: &'a [u8],
+    options: &'a [u8],
+}
+
+impl<'a> Entry<'a> {
+    fn read(line: &'a [u8]) -> Option<Self> {
+        let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+        let id = |at: usize| {
+            let field = std::str::from_utf8(fields.get(at)?).ok()?;
+            let digits = field.bytes().all(|byte| byte.is_ascii_digit());
+            field.parse::<u64>().ok().filter(|_| digits)
+        };
+        let behind = 6 + fields.iter().skip(6).position(|field| *field == b"-")?;
+        Some(Self {
+            id: id(0)?,
+            parent: id(1)?,
+            point: fields.get(4)?,
+            flags: fields.get(5)?,
+            kind: fields.get(behind + 1)?,
+            source: fields.get(behind + 2)?,
+            options: fields.get(behind + 3)?,
+        })
+    }
+}
+
+/// `whole` validates `/proc` mount visibility before [`scanned`] calls [`live`].
+fn whole(table: &Path, mount: Option<u64>) -> io::Result<()> {
+    let refused = |reason: String| {
+        let text = format!("{}: {reason}", table.display());
+        io::Error::new(io::ErrorKind::InvalidData, text)
+    };
     let mut bytes = Vec::new();
     File::open(table)?.take(TABLE + 1).read_to_end(&mut bytes)?;
     if bytes.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
-        return Err(refused(format!(
-            "{} holds more than {TABLE} bytes",
-            table.display()
-        )));
+        return Err(refused(format!("the table holds more than {TABLE} bytes")));
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let mut last = None;
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        let at = fields.iter().skip(6).position(|field| *field == "-");
-        let entry = at.and_then(|at| {
-            Some((
-                *fields.get(4)?,
-                *fields.get(6 + at + 1)?,
-                *fields.get(6 + at + 3)?,
-            ))
-        });
-        let Some((point, kind, options)) = entry else {
-            return Err(refused(format!(
-                "{} holds a malformed entry: {line}",
-                table.display()
-            )));
+    let entry = visible(&bytes, mount).map_err(refused)?;
+    unhidden(&entry).map_err(refused)
+}
+
+/// With `mount = Some(id)`, `visible` selects the unique `/proc` entry with mount ID `id`.
+/// With `mount = None`, it selects the unique `/proc` entry that is the parent of no other
+/// `/proc` entry: a mount made or moved over `/proc` has the mount under it as its parent.
+fn visible(bytes: &[u8], mount: Option<u64>) -> Result<Entry<'_>, String> {
+    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    if lines.pop().is_some_and(|rest| !rest.is_empty()) {
+        return Err("the table ends inside an entry".to_owned());
+    }
+    let mut stack = Vec::new();
+    for line in lines {
+        let shown = String::from_utf8_lossy(line);
+        let Some(entry) = Entry::read(line) else {
+            return Err(format!("a malformed entry: {shown}"));
         };
-        if point == "/proc" {
-            last = Some((kind, options));
+        if entry.point != b"/proc" && !entry.point.starts_with(b"/proc/") {
+            continue;
+        }
+        let texts = [entry.point, entry.flags, entry.source, entry.options];
+        if texts.iter().any(|text| std::str::from_utf8(text).is_err()) {
+            return Err(format!(
+                "an entry at or under /proc that is no UTF-8 in its mount point, its source or its options: {shown}"
+            ));
+        }
+        if entry.point == b"/proc" {
+            stack.push(entry);
         }
     }
-    let Some((kind, options)) = last else {
-        return Err(refused(format!(
-            "{} names no mount at /proc",
-            table.display()
-        )));
+    let parents: Vec<u64> = stack.iter().map(|entry| entry.parent).collect();
+    let covered = |id: u64, at: usize| {
+        let mut others = parents.iter().enumerate().filter(|(other, _)| *other != at);
+        others.any(|(_, parent)| *parent == id)
     };
-    if kind != "proc" {
-        return Err(refused(format!("the mount at /proc is of type {kind}")));
+    let mut judged = stack
+        .into_iter()
+        .enumerate()
+        .filter(|(at, entry)| mount.map_or_else(|| !covered(entry.id, *at), |id| entry.id == id));
+    match (judged.next(), judged.next()) {
+        (Some((_, entry)), None) => Ok(entry),
+        (first, _) => {
+            let count = first.map_or("no entry", |_| "more than one entry");
+            let which = match mount {
+                Some(id) => format!("with the mount ID {id}"),
+                None => "that is the parent of no other entry at /proc".to_owned(),
+            };
+            Err(format!("{count} at /proc {which}"))
+        }
     }
-    let hiding = options.split(',').find(|option| {
+}
+
+/// Under each of the four accepted `hidepid` values the listing of `/proc` names every process
+/// of the PID namespace. With `hidepid=1` or `hidepid=noaccess`, `/proc` can list a PID even
+/// when the reader lacks permission to read `/proc/<pid>/stat`.
+fn unhidden(entry: &Entry<'_>) -> Result<(), String> {
+    if entry.kind != b"proc" {
+        let kind = String::from_utf8_lossy(entry.kind);
+        return Err(format!("the mount at /proc is of type {kind}"));
+    }
+    let hiding = entry.options.split(|byte| *byte == b',').find(|option| {
         option
-            .strip_prefix("hidepid=")
-            .is_some_and(|value| !matches!(value, "0" | "off" | "1" | "noaccess"))
+            .strip_prefix(b"hidepid=")
+            .is_some_and(|value| !matches!(value, b"0" | b"off" | b"1" | b"noaccess"))
     });
-    if let Some(option) = hiding {
-        return Err(refused(format!(
-            "the procfs at /proc is mounted with {option}, so its listing can omit a member"
-        )));
+    match hiding {
+        Some(option) => {
+            let option = String::from_utf8_lossy(option);
+            Err(format!(
+                "the procfs at /proc is mounted with {option}, so its listing can omit a member"
+            ))
+        }
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// `ended` waits until `descriptor` reports the child's end, and watches `stop` until `stop`
