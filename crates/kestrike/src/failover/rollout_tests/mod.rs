@@ -408,11 +408,7 @@ impl World {
         let (serving, bumps, kind) = match action.kind {
             ActionKind::Restart { .. } => (action.host, 1, None),
             ActionKind::Transfer { target } => {
-                let mut left = self.entries[&at];
-                left.role = None;
-                left.serving = None;
-                left.exit = exit(action.id, ExitStatus::Exited);
-                left.withdrawal = Some(Withdrawal::Planned);
+                let left = departed(self.entries[&at], action.id);
                 self.departed.push((action.host, left));
                 (target, 2, Some(RecoveryKind::Lineage))
             }
@@ -490,6 +486,18 @@ pub(crate) fn operation(byte: u8) -> ExitOperation {
 
 pub(crate) fn exit(operation: ExitOperation, status: ExitStatus) -> Option<Exit> {
     Some(Exit { operation, status })
+}
+
+/// The entry a transfer's outgoing owner reports once its tenure ended for the plan: `owned`, its serving entry,
+/// with no role and no serving state, the exit of `id` exited and the planned cause.
+pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
+    VolumeEntry {
+        role: None,
+        serving: None,
+        exit: exit(id, ExitStatus::Exited),
+        withdrawal: Some(Withdrawal::Planned),
+        ..owned
+    }
 }
 
 pub(crate) fn damaged() -> Option<Retention> {

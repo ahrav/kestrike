@@ -2114,7 +2114,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
     let (_, _, admitted) = action.shard;
-    let mut left = world.entries[&shard(1)];
+    let owned = world.entries[&shard(1)];
     world.hosts.get_mut(&host(1)).unwrap().fresh = false;
     world.later(1);
     served_by_target(&mut world, admitted, 2, Some(Lineage));
@@ -2124,11 +2124,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         (State::Verifying, None, 1)
     );
     world.later(20);
-    left.role = None;
-    left.serving = None;
-    left.exit = exit(action.id, ExitStatus::Exited);
-    left.withdrawal = Some(Withdrawal::Planned);
-    world.departed.push((host(1), left));
+    world.departed.push((host(1), departed(owned, action.id)));
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     served_by_target(&mut world, admitted, 3, Some(Restart));
     let second = tick(&mut gate, &mut world, Vec::new());
@@ -4009,22 +4005,31 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
     assert_eq!(admitted_pairs(&outcome), [(1, 5)]);
 }
 
-/// Each row completes the handoff of shard 1 under operation 7 and reads one tick past the window, where the record
-/// names the target at the count of its own bump behind a completed lineage recovery and a standby is enrolled
-/// again, so the owner's reported exit is the one reading the release waits on. The departed owner's entry of the
-/// shard holds the row's operation and label beside the row's cause. The last two rows put the planned cause on a
-/// second entry of the same report for the shard: behind the label's entry on another volume, and ahead of it on
-/// the record's volume, with the label's entry on the other. Each row runs twice: its first tick behind
-/// the admission reads the serving owner's entry with the request `received`, then `draining`. A label at or past
-/// the withdrawal releases the transfer only beside the planned cause on its own entry. Under any other cause,
-/// under none and under the planned cause of another entry the action keeps its slot, and no row halts the gate.
+/// Each row plays the handoff of shard 1 under operation 7 over three ticks behind its admission. The first reads
+/// the serving owner's entry with the request pending. The second reads the record the transfer's write leaves,
+/// which names the target one attempt above the admitted count while the target recovers and reports no kind: every
+/// row keeps its slot there and halts nothing. The third, past the window, reads the target at the count of its own
+/// bump behind a completed lineage recovery with a standby enrolled again, so the owner's reported exit is the one
+/// reading the release waits on. On the second and third ticks the departed owner's entry of the shard holds the
+/// row's operation and label beside the row's cause, with the authority state that cause leaves: withdrawn, with
+/// the flip requested beside a retirement trigger, and no state beside no cause. The report's decoder accepts each
+/// such entry. The last two rows put the planned cause on a second entry of the same report for the shard: behind
+/// the label's entry on another volume, where it tracks the request as draining, and ahead of it on the record's
+/// volume, where it tracks another operation's exit, with the label's entry on the other. Each row runs twice: its
+/// first tick reads the request `received`, then `draining`. A label at or past the withdrawal releases the
+/// transfer only beside the planned cause on its own entry. Under any other cause, under none and under the planned
+/// cause of another entry the action keeps its slot, and no row halts the gate.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
+    use crate::failover::report::RecoveryKind::Lineage;
     use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
     use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
-    let [ahead, behind] = [0, 1].map(Some);
+    // The planned entry of a row whose report holds two entries of the shard: its place among the two, and the
+    // exit it tracks.
+    let behind = Some((1, 7, Draining));
+    let ahead = Some((0, 9, Exited));
     let cases = [
         ("another operation's exit", 9, Exited, planned, None, 1),
         ("the request received", 7, Received, planned, None, 1),
@@ -4052,23 +4057,38 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
             world.later(1);
             world.entry(1).exit = exit(action.id, first);
             tick(&mut gate, &mut world, Vec::new());
-            world.later(20);
-            world.complete(&action);
-            let left = &mut world.departed[0].1;
-            (left.exit, left.withdrawal) = (exit(operation(id), status), cause);
-            if let Some(at) = beside {
-                let other = VolumeEntry {
-                    volume: volume("vol-0f"),
-                    ..*left
-                };
-                world.departed.push((host(1), other));
-                let entry = &mut world.departed[at].1;
-                (entry.exit, entry.withdrawal) = (None, planned);
+            world.later(1);
+            let owned = world.entries[&shard(1)];
+            let reported = |id, status, cause: Option<Withdrawal>| VolumeEntry {
+                role: None,
+                exit: exit(operation(id), status),
+                withdrawal: cause,
+                serving: cause.map(|_| Serving::Withdrawn),
+                flip: cause == report,
+                recovery: Recovery::UNAVAILABLE,
+                ..owned
+            };
+            let mut left = vec![reported(id, status, cause)];
+            if let Some((at, of, tracked)) = beside {
+                left.insert(at, reported(of, tracked, planned));
+                left[1].volume = volume("vol-0f");
             }
-            world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+            for entry in left {
+                assert_eq!(entry.encode().err(), None, "{name}");
+                world.departed.push((host(1), entry));
+            }
+            // The transfer's write leaves the record as a takeover's write does: the target named one attempt up
+            // with no standby. The target recovers there and reports no kind.
+            taken_over_by_target(&mut world);
+            let target = world.entry(1);
+            (target.serving, target.recovery.kind) = (Some(Serving::Recovering), None);
             tick(&mut gate, &mut world, Vec::new());
-            read.push((name, first, gate.unreleased().count(), gate.halt()));
-            expected.push((name, first, unreleased, None));
+            let written = (gate.unreleased().count(), gate.halt());
+            world.later(20);
+            served_by_target(&mut world, action.shard.2, 2, Some(Lineage));
+            tick(&mut gate, &mut world, Vec::new());
+            read.push((name, first, written, gate.unreleased().count(), gate.halt()));
+            expected.push((name, first, (1, None), unreleased, None));
         }
     }
     assert_eq!(read, expected);
