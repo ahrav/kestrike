@@ -1560,11 +1560,13 @@ impl Handed {
 }
 
 /// `read_start` returns the ordinal judged by the standing check, whose report is `handed`. `start` is the last
-/// start before the check. If `start` is still the last start, `read_start` returns `start`. Otherwise it
-/// returns the ordinal of the one open record, listed from `start` to the last start, that names `session`, the
-/// session of the check's first reply, where no check report stands in the state directory above that start's,
-/// up to the last start: such a report stands under a later start's name. In both cases `handed` is the
-/// returned start's report, as [`Handed::start`] reads it.
+/// start before the check, and `launch` is the digest of that start's record as [`checking`] sampled it ahead
+/// of the check. If `start` is still the last start, `read_start` returns `start` where the record under its
+/// name still has that digest: a record that another launch wrote under the same ordinal names another start.
+/// Otherwise it returns the ordinal of the one open record, listed from `start` to the last start, that names
+/// `session`, the session of the check's first reply, where no check report stands in the state directory
+/// above that start's, up to the last start: such a report stands under a later start's name. In both cases
+/// `handed` is the returned start's report, as [`Handed::start`] reads it.
 ///
 /// `adopted` states that the standing check connected behind a refused open, so that the owner it read is one
 /// it adopted. The session of an adopted owner's reply names the start that answered and not the start the
@@ -1573,15 +1575,19 @@ impl Handed {
 /// # Errors
 ///
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
-/// witnesses name. If a later start began, it returns an error if the check read behind a refused open, if the
-/// check read no reply, if a listed open record in the interval cannot be read as an open record or left its
-/// name behind the listing (a start with no listed open record, and an open record that reads refused, name
-/// no session and are no error), if the count of opens that
+/// witnesses name. If `start` is still the last start, it returns an error if the digest of the record under
+/// that start's name differs from `launch`, also where the record reads on one side of the comparison alone:
+/// the start that the standing check judged is then unknown. Where no record read at the sample and none
+/// reads now, the two agree and nothing is compared. Behind a later start the record of the start that
+/// `read_start` names was not sampled, and none is compared. If a later start began, it returns an error if
+/// the check read behind a refused open, if the check read no reply, if a listed open record in the interval
+/// cannot be read as an open record or left its name behind the listing (a start with no listed open record,
+/// and an open record that reads refused, name no session and are no error), if the count of opens that
 /// name `session` is not one, if the open records or the check reports cannot be listed, or if a check report
 /// stands in the interval above the start that open names.
 pub(super) fn read_start(
     exercise: &Exercise,
-    start: u64,
+    (start, launch): (u64, Option<&str>),
     (session, adopted): (Option<u64>, bool),
     handed: &Handed,
 ) -> Result<u64, String> {
@@ -1589,6 +1595,12 @@ pub(super) fn read_start(
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     let own = handed.start();
     if last == start {
+        if super::reading::launched(dir, start).as_deref() != launch {
+            return Err(format!(
+                "{} is another record than the one that named start {start} ahead of the standing check",
+                record_name("start", start)
+            ));
+        }
         return match own == Some(start) {
             true => Ok(start),
             false => Err(format!(
@@ -2222,13 +2234,18 @@ thread_local! {
 /// `checking` runs the standing check under its own hold of the state directory, with its connection inside a
 /// [`Tap`], its lines held back and its report handed to a publisher that keeps the record's name and the
 /// report's text in memory and writes no entry. It then judges the cycle as [`judged`] does, in the directory
-/// that hold pins and for the start that [`read_start`] names: the one the standing check judged.
+/// that hold pins and for the start that [`read_start`] names: the one the standing check judged. Ahead of the
+/// standing check it samples, in that directory, the last start and the digest of the record that names it, as
+/// [`super::reading::launched`] reads it, and where no later start began [`read_start`] holds the start it
+/// names to both.
 ///
 /// Behind the standing check's return it publishes at most one report under the final name
 /// `cell-check.<ordinal>`, so no entry of this command stands there while its judgment runs:
 ///
 /// - none, where the standing check exits above 0, which hands no report;
-/// - none, where the start that the standing check judged is unknown: a report names the start it judges;
+/// - none, where the start that the standing check judged is unknown: a report names the start it judges. The
+///   start is unknown too where no later start began and the record under the sampled start's name is another
+///   one behind the standing check than the one sampled ahead of it;
 /// - the standing report as that check handed it, ahead of the lines it passes through, where [`judged`]
 ///   returns `None`;
 /// - the report as [`judged`] returns it, where the crash's rules judged the cycle or a standing failure was
@@ -2285,6 +2302,7 @@ pub(crate) fn checking<C: Call>(
         Ok(start) => start,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
+    let launch = super::reading::launched(&exercise.base.state, start);
     let reads = RefCell::new(Reads::default());
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
@@ -2313,7 +2331,8 @@ pub(crate) fn checking<C: Call>(
     let exit = match (standing, handed) {
         (0, Some(handed)) => {
             let reads = reads.into_inner();
-            concluded(&exercise, start, &reads, (&handed, &printed), out)
+            let sampled = (start, launch.as_deref());
+            concluded(&exercise, sampled, &reads, (&handed, &printed), out)
         }
         // The standing check exits 0 only behind its publisher's answer, so this arm judges no cycle.
         (0, None) => failed("the standing check exited 0 and handed no report"),
@@ -2336,18 +2355,19 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 
 /// `concluded` ends a `check` whose standing check exited 0: it judges the cycle from what that check left,
 /// `reads`, the report it `handed` and the lines it `printed`, publishes the one report of the command as
-/// [`checking`] states it, prints the lines and returns the exit status. `start` is the last start that stood
-/// ahead of the standing check. Every publication goes under the name the report was handed under, which
+/// [`checking`] states it, prints the lines and returns the exit status. `sampled` is the last start that stood
+/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. Every publication
+/// goes under the name the report was handed under, which
 /// [`read_start`] holds to the judged start.
 fn concluded(
     exercise: &Exercise,
-    start: u64,
+    sampled: (u64, Option<&str>),
     reads: &Reads,
     (handed, printed): (&Handed, &str),
     out: &mut impl Write,
 ) -> i32 {
     let witnesses = (reads.session, reads.adopted);
-    let judgment = read_start(exercise, start, witnesses, handed)
+    let judgment = read_start(exercise, sampled, witnesses, handed)
         .map_err(|why| (None, why))
         .and_then(|read| {
             let judged = judged(exercise, read, reads, (handed, printed));
