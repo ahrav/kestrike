@@ -797,7 +797,8 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// directory then reruns the script with no other input changed, and the lines hold the record's
 /// digest. The library of that build holds the record's digest as `INSTALL_PATCHES`:
 /// the case of the constant passes inside it, where the install's digest and the commit's
-/// differ. The record replaced by one of another digest, and then removed, each rerun the script
+/// differ, and the nested run is held to that case's own passing line, since its status alone
+/// passes a filter that names no case. The record replaced by one of another digest, and then removed, each rerun the script
 /// the same way: the lines hold the new digest and then no value. With the archives moved under
 /// another name than `lib` and the metadata's library directory renamed with them, the record
 /// under the unchanged prefix gives no value: it is no record of the linked archives. A build
@@ -812,7 +813,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const REPLACED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     const CONSTANT: &str =
-        "the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
+        "select_tests::the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
     assert_ne!(APPLIED, crate::COMMIT_PATCHES);
     let warm = Warm::new("install-patches-built");
     let handed = |digest: &str, stated: &str| {
@@ -839,7 +840,14 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     std::fs::write(&record, &stated).unwrap();
     handed("directory", APPLIED);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], "directory", None);
-    assert!(constant.passed, "{CONSTANT}:\n{}", constant.stderr);
+    // The status alone would pass a run whose filter names no case.
+    let passing = std::format!("test {CONSTANT} ... ok");
+    assert!(
+        constant.passed && constant.stdout.lines().any(|line| line == passing),
+        "{CONSTANT}:\n{}\n{}",
+        constant.stdout,
+        constant.stderr
+    );
     std::fs::write(&record, std::format!("Patches: {REPLACED}\n")).unwrap();
     handed("directory", REPLACED);
     std::fs::remove_file(&record).unwrap();
@@ -3744,6 +3752,7 @@ impl Script {
 #[cfg(not(spdk_sys_asan))]
 struct Ran {
     passed: bool,
+    stdout: String,
     stderr: String,
     script: Option<Script>,
 }
@@ -3986,6 +3995,7 @@ impl Warm {
         }
         Ran {
             passed: output.status.success(),
+            stdout: stdout.into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             script,
         }
