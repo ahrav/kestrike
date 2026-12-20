@@ -18,10 +18,14 @@
 //! for [`ESCALATE`] after them. With `--group`, the tool sends the stop signal and SIGCONT to the
 //! group again when the leader ends.
 //!
-//! The tool writes the status and a line feed to `STATUS` in one nonblocking write and closes
-//! `STATUS`. It then waits for the close of `STOP` and exits with the status, or with 125 if the
-//! write failed. A thread writes each diagnostic line, and the tool waits up to one second for the
-//! thread to finish.
+//! The tool writes each status and a line feed to `STATUS` in one nonblocking write. It closes
+//! `STATUS` behind the status of a stop request and behind a write that failed. Behind the status
+//! of a command that ended with no stop request it keeps `STATUS` open, and the first byte `H`,
+//! `I` or `T` on `STOP` gets a second status, 125 or 128 plus that signal's number, and then the
+//! close of `STATUS`. The tool then waits on `STOP` and exits when a read finds its end or a call
+//! of that wait fails, with the last status it wrote, or with 125 if the last write failed. A
+//! thread writes each diagnostic line with SIGXFSZ blocked, and the tool waits up to one second
+//! for the thread to finish.
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -1372,9 +1376,9 @@ fn refused(name: &str, reason: &str) -> u8 {
 /// `say` writes `line` to standard error from a worker thread and waits for that write as
 /// [`said`] bounds it. The worker blocks SIGXFSZ ahead of the write. For a write past the soft
 /// file size limit the kernel sends that signal to the writing thread, where it stays pending,
-/// and the write fails with `EFBIG`. The signal's disposition and the mask of every other
-/// thread stay as the tool inherited them, and the command starts with both. The worker writes
-/// nothing where the block fails.
+/// and the write fails with `EFBIG`. The signal's disposition and its place in the mask of
+/// every other thread stay as the tool inherited them, and the command starts with both. The
+/// worker writes nothing where the block fails.
 fn say(line: &str) {
     let line = format!("{line}\n");
     said(move || {
