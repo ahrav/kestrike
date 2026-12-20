@@ -10,17 +10,19 @@
 //!
 //! `run` returns the exit status: 0 where the plan is printed, or the samples file closed and
 //! its digest line is printed; 1 where the driver stopped ahead of the closing line, the samples
-//! file did not take every byte or is not read again for its digest, or the plan or the digest
-//! line is not printed whole; and 2 for a usage or input fault. A run that exits 2 prints
-//! nothing on standard output and creates no file, and a dry run prints its line at exit 0
-//! alone, short of a line that is not printed whole.
+//! file did not take every byte or is not synced, read for its digest and closed, or the plan or
+//! the digest line is not printed whole; and 2 for a usage or input fault and for a SIGXFSZ that
+//! cannot be caught. A run that exits 2 prints nothing on standard output and creates no file,
+//! and a dry run prints its line at exit 0 alone, short of a line that is not printed whole.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
 
 use super::NAME;
 use super::client::Client;
@@ -28,9 +30,11 @@ use super::driver::drive;
 use super::plan::Plan;
 use super::stand_in::StandIn;
 use super::tape::Tape;
+use crate::fixtures::close;
 use crate::measure::input;
-use crate::measure::sha256;
 use crate::measure::workload::Workload;
+use crate::python::hex;
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const TAPE_MAX_BYTES: u64 = 1 << 32;
@@ -48,7 +52,9 @@ workload: dry refuses a tape whose header names another workload digest than the
 line. The samples header's last member, debug_assertions, is true where this tool was built with
 debug assertions on; measure-pair prints no line of the kind from such a file. The header's
 patches is null: this tool links no native install, and measure-pair carries the mark no_install
-in each line of such a file. The
+in each line it prints from such a file. Its two other marks are of other files: owner_unstated
+of a driver's file whose header states no pair for the owner, and no_digests of the hit gate's
+file, whose form states no digests. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
 every object of the run in memory. A row's last three members are order, the count of the run's
@@ -69,19 +75,23 @@ phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
 the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
 mode 0644 at most, so that no group and no other account can write it.
-Behind the close of the samples file of a run that closed, dry reads the file again whole and
+Behind a run that closed, dry syncs the data of the samples file it created, reads that file
+from its start through the handle it holds, whatever entry the path of --samples names by then,
+closes it and then
 prints one line on standard output and nothing else there: samples_sha256, a space and the
 SHA-256 of the file's bytes in 64 lowercase hexadecimal digits, the value that measure-pair
 lines takes as --samples-sha256. A run that ends otherwise prints no such line.
 A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed, or the samples file closed and its line is printed. Exit 1
 where the driver stopped ahead of the closing line or the samples file did not take every byte,
-with the samples file left as the driver wrote it, where the closed file is not read again for
-its digest, or where the plan or the line samples_sha256 is not printed whole. Exit 2 for a
+with the samples file left as the driver wrote it, where the file is not synced, read for its
+digest and closed, or where the plan or the line samples_sha256 is not printed whole. Exit 2 for a
 usage fault, an input that is
 refused or unread, a samples file that is not created (an entry at the path of --samples, or a
-directory of that path that takes no new file), and a target other than 64-bit Linux on x86-64 or
-aarch64, with standard output empty and no file created.";
+directory of that path that takes no new file), a target other than 64-bit Linux on x86-64 or
+aarch64, and a SIGXFSZ that cannot be caught, with standard output empty and no file created.
+The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
+samples file, a plan or a line samples_sha256 at the limit is exit 1.";
 
 enum Word {
     Plan {
@@ -154,40 +164,105 @@ pub(super) fn dry(plan: &Path, tape: &Path, samples: &Path) -> Result<String, (u
     dried(&mut StandIn::default(), &tape_read, samples)
 }
 
-/// Creates the samples file at `samples` and runs the driver on `client` into it, with this
-/// build's word on debug assertions and no patch set for the header: this tool links no native
-/// install. Behind the close of the file of a run that closed, reads the file again whole and
-/// returns the one line of a dry run's standard output: `samples_sha256`, a space, the SHA-256
-/// of the file's bytes and a line feed. The digest is of the bytes that stand at the path, so
-/// it is the one a later reader of the file computes.
+/// Creates the samples file at `samples`, open for reading and writing, and returns the dry
+/// run's line of the run on `client` into it, as [`dried_into`] gives it.
 ///
 /// # Errors
 ///
-/// The exit status and its reason, and no line: 2 for a samples file that is not created, and 1
-/// for a driver's stop, with the file left as the driver wrote it, and for a closed file that
-/// is not read again.
+/// The exit status and its reason, and no line: 2 for a samples file that is not created, and
+/// the errors of [`dried_into`].
 pub(super) fn dried<C: Client>(
     client: &mut C,
     tape: &Tape,
     samples: &Path,
 ) -> Result<String, (u8, String)> {
-    let named = |reason: String| format!("{samples:?}: {reason}");
     // The open asks for no write bit of the group or of others, less what the umask takes.
     let created = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .mode(0o644)
         .open(samples);
-    let out = BufWriter::new(created.map_err(|error| (2, named(error.to_string())))?);
-    // The driver owns the writer and drops it where it returns, which closes the file.
-    let driven = drive(client, tape, cfg!(debug_assertions), None, out);
-    driven.map_err(|stop| (1, stop.to_string()))?;
-    let bytes = input::file(samples, u64::MAX).map_err(|reason| (1, named(reason)))?;
-    Ok(format!("samples_sha256 {}\n", sha256::hex(&bytes)))
+    let file = created.map_err(|error| (2, format!("{samples:?}: {error}")))?;
+    dried_into(client, tape, file, samples)
 }
 
+/// Runs the driver on `client` into `file`, the samples file of the run, open for reading and
+/// writing, with this build's word on debug assertions and no patch set for the header: this
+/// tool links no native install. Behind a run that closed it syncs the file's data, reads the
+/// file from its start through `file`, closes `file` and returns the one line of a dry run's
+/// standard output: `samples_sha256`, a space, the SHA-256 of the bytes read and a line feed.
+/// The digest is of the file the run wrote, whatever entry stands by then at `samples`, the
+/// path that a reason names.
+///
+/// # Errors
+///
+/// The exit status 1 and its reason, and no line: a driver's stop, with the file left as the
+/// driver wrote it, and a sync, a read or a close of the file that fails.
+pub(super) fn dried_into<C: Client>(
+    client: &mut C,
+    tape: &Tape,
+    file: File,
+    samples: &Path,
+) -> Result<String, (u8, String)> {
+    let out = BufWriter::new(&file);
+    let driven = drive(client, tape, cfg!(debug_assertions), None, out);
+    driven.map_err(|stop| (1, stop.to_string()))?;
+    let failed = |step: &'static str| {
+        move |error: io::Error| {
+            (
+                1,
+                format!("{samples:?}: the samples file is not {step}: {error}"),
+            )
+        }
+    };
+    // The sync and the close report a write that the kernel took from the driver and the file's
+    // storage then refused.
+    file.sync_data().map_err(failed("synced"))?;
+    let digest = digest(&file).map_err(failed("read for its digest"))?;
+    close(file).map_err(failed("closed"))?;
+    Ok(format!("samples_sha256 {digest}\n"))
+}
+
+/// The SHA-256 of the bytes of `file` from its start to its end, read through `file` in blocks
+/// of 64 KiB, in 64 lowercase hexadecimal digits.
+fn digest(mut file: &File) -> io::Result<String> {
+    file.rewind()?;
+    let (mut hash, mut block) = (Sha256::new(), vec![0; 1 << 16]);
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(hex(&hash.finalize())),
+            Ok(count) => hash.update(&block[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Writes `text` to `out` and closes `out` through `close`, with both results read: a
+/// filesystem may report at a descriptor's close a write that it took and then refused, so a
+/// text is printed whole only behind a close that reports no error.
+pub(super) fn printed(
+    mut out: File,
+    text: &str,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    close(out)
+}
+
+/// `run` first catches SIGXFSZ for the process, as `measure-pair` does, so a write that a soft
+/// file size limit stops, of the samples file or of standard output where that is a file,
+/// returns an error in place of ending the run by the signal. Where the handler cannot be
+/// installed, `run` blocks SIGXFSZ in the calling thread, writes one line on standard error and
+/// returns 2 ahead of every read.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
+    if let Err(error) = catch_file_size_signal() {
+        let _ = block_file_size_signal();
+        let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        return 2;
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let word = match input::admit(os, arch, args, arguments) {
         Ok(word) => word,
@@ -212,7 +287,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         // The text goes to a duplicate of the descriptor: the standard library's handle takes
         // a write to a descriptor that is open for no writing as done.
         let out = io::stdout().as_fd().try_clone_to_owned();
-        let printed = out.and_then(|out| File::from(out).write_all(text.as_bytes()));
+        let printed = out.and_then(|out| printed(File::from(out), &text, close));
         printed.map_err(|error| (1, format!("{what} is not printed whole: {error}")))
     });
     match done {

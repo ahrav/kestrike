@@ -13,7 +13,8 @@ use super::super::super::fixtures::{Desk, held, number, recorded, retried, rows,
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
-    Admission, Bound, Client, Counters, Decided, Phase, Plan, Poll, StandIn, Tape, drive,
+    Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, StandIn, Tape,
+    drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -114,7 +115,12 @@ impl Client for Counting {
 /// The load runs at the workload's concurrency, and its rows say so where its stamps do not:
 /// each turn's four fills end at the stamp at which the next four start, so the stamps admit
 /// eight requests in flight and force four, and the greatest `in_flight` of the phase's rows is
-/// the four the stand-in held.
+/// the four the stand-in held. The stand-in reports no instant of an engine's admission, so
+/// every row's last member is `null`.
+///
+/// A patch set that the driver's caller states reaches the reader in the driver's own text:
+/// with one digest stated four times no line carries a mark, and with no pair for the owner
+/// each line carries `owner_unstated`.
 ///
 /// The stand-in reads no port and keeps no counter. Each of the six snapshots the record
 /// holds, the two of each phase, states `null` for each of the six counts, and so does each
@@ -157,6 +163,11 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     assert_eq!(stated("load"), workload.concurrency());
     assert_eq!(held(&record, &["in_flight", "load"]), "4");
     assert_eq!(held(&record, &["in_flight_most", "load"]), "8");
+    for phase in ["load", "steady", "saturation"] {
+        let rows = &lines[rows(&lines, phase)];
+        let unstamped = rows.iter().all(|row| row.ends_with(",null]"));
+        assert!(!rows.is_empty() && unstamped, "{phase}");
+    }
     let none = "[null, null, null, null, null, null]";
     let phase = format!("{{\"begin\": {none}, \"end\": {none}, \"difference\": {none}}}");
     let counters = format!("{{\"load\": {phase}, \"steady\": {phase}, \"saturation\": {phase}}}");
@@ -185,6 +196,34 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         retries,
         retried(&printed, "is unknown").iter().collect::<Vec<_>>()
     );
+
+    let digest = "c4".repeat(32);
+    let pair = Pair::new(Some(&digest), &digest).expect("a pair of one digest");
+    let unstated = ", \"members\": {\"owner_unstated\": 1}}";
+    for (owner, mark) in [(Some(pair.clone()), None), (None, Some(unstated))] {
+        let patches = Patches {
+            client: pair.clone(),
+            owner,
+        };
+        let mut stated = Vec::new();
+        let driven = drive(
+            &mut StandIn::default(),
+            &tape,
+            false,
+            Some(&patches),
+            &mut stated,
+        );
+        assert!(driven.is_ok(), "the run closes: {driven:?}");
+        let stated = String::from_utf8(stated).expect("the samples file is UTF-8");
+        let marked = desk.file(&stated, &[]);
+        assert_eq!(marked.code, 0, "{:?}", marked.err);
+        assert_eq!(marked.out.lines().count(), ended.out.lines().count());
+        let carried = |line: &str| match mark {
+            Some(mark) => line.ends_with(mark),
+            None => !line.contains("members"),
+        };
+        assert!(marked.out.lines().all(carried), "{}", marked.out);
+    }
 }
 
 /// What a client answers at a phase's bounds reaches the record through the driver's own

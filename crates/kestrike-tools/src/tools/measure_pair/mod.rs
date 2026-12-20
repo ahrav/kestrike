@@ -19,8 +19,10 @@
 //! other shape is refused. The tool takes no word for the class of a run.
 //!
 //! A driver's header states, as its `patches`, the patch set of the program that ran the
-//! driver, and a file whose header does not vouch for one build of the client and of the owner
-//! is refused; `driven` states the member and its refusals. A line from a file that states no
+//! driver. A file is refused whose header holds no `patches`, a pair with `null` for the
+//! install's digest, a pair whose two digests differ, or an owner's pair that differs from the
+//! client's; `driven` states the member and its refusals. A file whose `patches` is `null`, or
+//! whose owner's pair is `null`, is read. A line from a file that states no
 //! digests carries a mark, a member of the line's `members` at the whole number 1:
 //! `no_install` from a driver's file whose writer linked no native install, `owner_unstated`
 //! from one whose header states no pair for the owner, and `no_digests` from the hit gate's
@@ -48,8 +50,9 @@
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
-//! `high`, and a line the text `measure::judge` writes, with the run's members as its last
-//! member where the run names any. A latency line's value is the sample quantile of the one
+//! `high`, and a line the text `measure::judge` writes, with the run's members and, behind
+//! them, its file's mark as its last member where the run names any or its file gives a mark.
+//! A latency line's value is the sample quantile of the one
 //! run, and its `low` and `high` are binomial rank bounds within that run: their nominal
 //! coverage assumes a binomial count of the run's samples at or below the quantile, as
 //! independent draws from one continuous distribution give, and they do not predict the

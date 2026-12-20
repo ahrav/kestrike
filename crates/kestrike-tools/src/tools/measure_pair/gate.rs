@@ -59,7 +59,8 @@
 //!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates. The form states no
-//! digests of a patch set either, so each line of the file carries the mark `no_digests`.
+//! digests of a patch set either, so each `MEASURE` line printed from the file carries the mark
+//! `no_digests` in its `members`.
 
 use std::collections::BTreeSet;
 

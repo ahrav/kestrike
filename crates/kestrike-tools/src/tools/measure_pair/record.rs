@@ -41,7 +41,8 @@
 //! its start to the instant before its end, ends are applied ahead of starts at one stamp, and
 //! a request of no length holds one slot beside the requests that span its stamp and beside
 //! those that start there on an
-//! earlier row. A driver's two closed loops and the cell admit in the rows' order.
+//! earlier row and end later; several requests of no length at one stamp count as one. A
+//! driver's two closed loops and the cell admit in the rows' order.
 //! The stamps are whole microseconds, and that count is the least that the file forces: no
 //! run that wrote the file held fewer requests at once, so the count is never above the
 //! run's own. The count is 0 for a phase that holds no row; the hit

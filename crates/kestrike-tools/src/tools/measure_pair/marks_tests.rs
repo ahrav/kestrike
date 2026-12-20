@@ -115,13 +115,19 @@ fn a_header_s_patches_refuse_the_file_or_mark_each_line_and_equal_pairs_do_neith
         assert_eq!(ended.err, [named], "{member}");
         desk.unrecorded(&text(&lines), &ended);
     }
-    let mut named = driver();
-    named[0] = named[0].replace("\"members\":{}", "\"members\":{\"owner_unstated\":0}");
-    let ended = desk.lines(&named, &[]);
-    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    let refusal = "line 1: is a header whose members name owner_unstated, a mark of this command";
-    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
-    desk.unrecorded(&text(&named), &ended);
+    // Each mark's name, at the number a mark carries and at another.
+    let named = ["no_install", "no_digests", "owner_unstated"].map(|mark| (mark, 1));
+    for (mark, number) in named.into_iter().chain([("owner_unstated", 0)]) {
+        let mut named = driver();
+        let members = format!("\"members\":{{\"{mark}\":{number}}}");
+        named[0] = named[0].replace("\"members\":{}", &members);
+        let ended = desk.lines(&named, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        let refusal =
+            format!("line 1: is a header whose members name {mark}, a mark of this command");
+        assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+        desk.unrecorded(&text(&named), &ended);
+    }
 
     let plain = desk.lines(&driver(), &[]);
     assert_eq!(plain.code, 0, "{:?}", plain.err);

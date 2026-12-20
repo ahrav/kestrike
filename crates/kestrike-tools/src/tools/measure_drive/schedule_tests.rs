@@ -5,9 +5,7 @@
 
 use std::ops::Range;
 
-use super::support_tests::{
-    CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, Sample, content,
-};
+use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, content};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -163,20 +161,12 @@ fn a_fill_offered_while_the_client_is_busy_holds_its_first_offer_its_admission_a
         "{}",
         rows[at - 1].line
     );
-    // The miss stands as in the clean run but for its count in flight: the hit held ahead of it
-    // is still in flight where the client admits it.
-    let stood = |row: &Sample| {
-        let stamps = [row.intended_us, row.attempted_us, row.start_us, row.end_us];
-        (
-            stamps,
-            row.key,
-            row.outcome.clone(),
-            row.order,
-            row.engine_us,
-        )
-    };
-    assert_eq!(stood(&rows[at]), stood(miss), "{}", rows[at].line);
-    assert_eq!((miss.in_flight, rows[at].in_flight), (1, 2));
+    // The miss stands as in the clean run but for its count in flight, its row's twelfth member:
+    // the hit held ahead of it is still in flight where the client admits it.
+    let mut expected: Vec<&str> = miss.line.split(',').collect();
+    assert_eq!(expected[11], "1", "{}", miss.line);
+    expected[11] = "2";
+    assert_eq!(rows[at].line, expected.join(","));
     let fill = &rows[at + 1];
     assert_eq!((fill.op.as_str(), fill.outcome.as_str()), ("fill", "acked"));
     let stamps = (fill.intended_us, fill.attempted_us, fill.start_us);
