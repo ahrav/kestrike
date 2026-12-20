@@ -143,7 +143,7 @@ fn a_real_sigterm_reaches_the_record_and_an_ignored_hangup_stays_ignored() {
         installed(Path::new(&place));
         return;
     }
-    let scratch = super::Scratch::new("signals");
+    let scratch = super::scratch("signals");
     let output = start_window(CASE, "install", &scratch.0, "trap '' HUP;")
         .output()
         .expect("the window starts");
@@ -213,7 +213,7 @@ fn each_handled_signal_reaches_the_record_and_a_blocked_one_waits_for_it() {
         each(Path::new(&place));
         return;
     }
-    let scratch = super::Scratch::new("signals-each");
+    let scratch = super::scratch("signals-each");
     let output = start_window_with(EACH_CASE, "each", &scratch.0, "", &["--block-signal=TERM"])
         .output()
         .expect("the window starts");
@@ -339,7 +339,7 @@ fn install_each_catches_an_ignored_sigterm_and_sigint_and_leaves_an_unnamed_sign
         each_ignored(Path::new(&place));
         return;
     }
-    let scratch = super::Scratch::new("signals-each-ignored");
+    let scratch = super::scratch("signals-each-ignored");
     let output = start_window(
         EACH_IGNORED_CASE,
         "each-ignored",
@@ -391,7 +391,7 @@ fn install_each_unblocks_a_named_signal_so_one_pending_under_an_inherited_block_
         each_blocked(Path::new(&place));
         return;
     }
-    let scratch = super::Scratch::new("signals-each-blocked");
+    let scratch = super::scratch("signals-each-blocked");
     let output = start_window_with(
         EACH_BLOCKED_CASE,
         "each-blocked",

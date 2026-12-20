@@ -527,6 +527,9 @@ fn each_operator_site_quotes_its_own_fault_text() {
     );
 }
 
+/// A directory of one case, removed with its entries when the case ends. This `Scratch` stays apart
+/// from the tools crate's checked helper: that helper is test-build code of the tools crate, and this
+/// crate has no dependency edge to it.
 struct Scratch(std::path::PathBuf);
 
 impl Drop for Scratch {

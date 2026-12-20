@@ -50,7 +50,8 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::hardware_lane::manifest_path;
 use kestrike_tools::host_stop::Delivered;
 use kestrike_tools::json::{self, Text, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::paths::tests::Scratch;
 
 /// The volume of the base contract.
 pub(crate) const VOLUME: &str = "vol-0123456789abcdef0";
@@ -223,21 +224,18 @@ pub(crate) fn member_mut<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut 
     at
 }
 
-/// A directory the case made with mode 0700 under the temporary directory, removed on drop.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// A directory the case made with mode 0700 under the temporary directory, which the checked
+/// helper it holds tries to remove on drop, ignoring a failed removal.
+pub(crate) struct Folder(Scratch);
 
-impl Scratch {
+impl Folder {
     pub(crate) fn new(label: &str) -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        let prefix = format!("kestrike-tools-fis-{label}-");
-        Self(make_temp_dir(&prefix, &parent).expect("the scratch directory is made"))
+        Self(Scratch::new(&format!("fis-{label}")))
     }
 
     /// Creates the file `name` in the directory, which must not stand yet, with `bytes`.
     pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.0.join(name);
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -248,12 +246,12 @@ impl Scratch {
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        &self.0.0
     }
 
     /// `text` with the scratch directory's path written as `<d>`.
     pub(crate) fn norm(&self, text: &str) -> String {
-        text.replace(&self.0.display().to_string(), "<d>")
+        text.replace(&self.0.0.display().to_string(), "<d>")
     }
 
     /// `text` with each `<d>` filled with the scratch directory's path. A span between two single
@@ -263,24 +261,23 @@ impl Scratch {
     /// outside UTF-8 as its escape. One pass fills the text, so a `<d>` inside the directory's own
     /// name stays as it is.
     pub(crate) fn filled(&self, text: &str) -> String {
-        let directory = Text::from_os(self.0.as_os_str());
-        let placed = regex::Regex::new("'<d>([^']*)'|<d>").expect("the pattern compiles");
-        let filled = placed.replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
-            Some(rest) => {
-                let mut path = directory.clone();
-                path.push_str(rest.as_str());
-                path.repr()
-            }
-            None => directory.to_string(),
-        });
-        filled.into_owned()
+        filled(&self.0.0, text)
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// `filled` expands `<d>` in `text` using `directory` and the quoting rules of [`Folder::filled`].
+pub(crate) fn filled(directory: &Path, text: &str) -> String {
+    let directory = Text::from_os(directory.as_os_str());
+    let placed = regex::Regex::new("'<d>([^']*)'|<d>").expect("the pattern compiles");
+    let filled = placed.replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
+        Some(rest) => {
+            let mut path = directory.clone();
+            path.push_str(rest.as_str());
+            path.repr()
+        }
+        None => directory.to_string(),
+    });
+    filled.into_owned()
 }
 
 /// The entries of `directory`, sorted, each with `/` after a directory and `@` after a link.
