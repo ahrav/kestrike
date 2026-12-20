@@ -1549,7 +1549,11 @@ observer classes; host probes are one class, so the detector does not take such 
 phase `serving`, and it fires on the sixth consecutive report of one tenure that shows no rise behind a baseline
 report. The baseline is the tenure's first report, a report whose count rose, or the first report behind one
 that stood outside the row's filter or carried no count. The report holds no count of reads offered, so the row
-fires on an idle owner as it fires on a stalled one, and step T1 tells the two apart from the client's side.
+fires on an idle owner as it fires on a stalled one, and step T1 tells the two apart from the client's side. The
+count is of completed reads alone, so the row fires as well on an owner that answers every read without
+completing one, as a miss does; step T1's client-side read shows those answers. The row fires once on a flat
+run and raises nothing more until the count rises or the tenure changes, so a stall that starts in a run behind
+an idle diagnosis opens no second ticket: step T1 keeps the first one open and repeats its reads.
 
 ### Step T1: Confirm the stall
 
@@ -1558,26 +1562,51 @@ fires on an idle owner as it fires on a stalled one, and step T1 tells the two a
 - **Target proof:** the owner entry of the shard and its host.
 - **Action:** compare `entries.served` across consecutive reports that carry the same `entries.tenure`, and read
   `entries.phase` (`serving`). The count starts from zero at each tenure, and a rerun inside one boot of the host
-  starts a new tenure, so the reports of one boot are not one series. Confirm from the client's side that
-  clients sent reads for the shard inside `{stall_window}` and that those reads stayed unanswered: a flat count
-  with no read sent is an idle owner, on which `owner-stalled` fires as well. The read that shows a client's sent
-  and unanswered reads: `TBD - BLOCKS EXECUTION`. The heartbeat counters `io`, `completions`
-  and `pending` (`detect::beat::Header`) are not in the host report; the tool that shows them:
-  `TBD - BLOCKS EXECUTION`.
-- **Expected invariant:** `entries.served` does not rise over `{stall_window}` while clients send reads that stay
-  unanswered.
+  starts a new tenure, so the reports of one boot are not one series. A rise is a count above the highest count
+  read so far for the same host, shard, volume and tenure: a lower count, which a report of an earlier
+  `writer.boot` gives, is no rise and lowers nothing, and a return from it to that highest count is none either.
+  Take the reads below over the span from the row's baseline report to its firing report, as the two reports'
+  `sealed_at_us` give it: that span is `{stall_window}` where every report of it was sealed and received, and
+  longer where one was not. Confirm from the client's side that reads for the shard were outstanding inside that
+  span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still unanswered
+  at it. A flat count with no such read is an idle owner, on which `owner-stalled` fires as well. A read that was
+  answered shows an owner that answers, whatever the answer: a miss completes no read and leaves the count flat,
+  and an answer that reports an error is an outcome of its own, no stall of this procedure and no idle owner. The
+  read that shows a client's reads for the shard, those left unanswered and the answers of the others:
+  `TBD - BLOCKS EXECUTION`. Unanswered reads show demand and not receipt: a dropped path or a stale route leaves a
+  healthy idle owner the same client-side read. So confirm on the owner as well that this tenure's process holds
+  work outstanding with no progress: its own status counts `pending` above zero while its `io` and `completions`
+  stay flat over the span (`Status` in `host/link.rs`). Those counts are not in the host report, and the
+  heartbeat header (`detect::beat::Header`) carries `io`, `completions` and `pending` summed over the host's owner
+  processes; the tool that shows them: `TBD - BLOCKS EXECUTION`.
+- **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
+  outstanding and stay unanswered, and the owner's process holds work outstanding with no progress.
 - **Timeout:** `{stall_window}`, the window of `owner-stalled`: six consecutive reports of one tenure behind a
   baseline report (an assumed number of the alarm catalog, ruled in the owner's place by an entry of the
   campaign's decision ledger that `docs/DECISIONS.md` records, with no measured span behind it). That is six
   times the zone's configured `report_period_us`, which is 60 s at a period of 10 s.
-- **Deviation:** the counters rise: no stall; stop. No read was sent for the shard and left unanswered inside the
-  window: the owner is idle; diagnose no stall and stop. The read of a client's sent and unanswered reads is not
-  available: neither a stall nor an idle owner is shown; record the flat entries, escalate to
+- **Deviation:** the count rises above the highest count read for the tenure: no stall; stop. The host part's
+  `health` does not read `healthy`: the Precondition does not hold, and where it reads `unhealthy` the health bit
+  already reads as step T2's stop would turn it ([a held owner on a live host](#a-held-owner-on-a-live-host));
+  take no step T2, keep the ticket open, and take this step again once `health` reads `healthy` with the count
+  still flat. No
+  read for the shard was outstanding inside the span, or every read was answered and none completed, as a miss
+  answers: the owner is idle or answers; diagnose no stall and keep the ticket open. `owner-stalled` fires once
+  on a flat run and raises nothing more until the count rises or the tenure changes, so repeat this step at each
+  later report of the tenure until one of the two; where reads are then outstanding and stay unanswered, go on as
+  for a stall. A read was answered with an error: the owner answers, so this is no stall of this procedure and
+  no idle owner; record the answers, escalate to `{escalation_owner}` and stop, and step T2 does not run. The
+  read of a client's reads is not available: neither a stall nor an idle owner is shown; record the flat entries,
+  escalate to `{escalation_owner}` and stop, and step T2 does not run. Reads stayed unanswered and the owner-side
+  read is not available, or shows no work outstanding at this tenure's process: the stall is not shown at this
+  owner, and the owner is not shown idle either; record the report entries and the client-side read, escalate to
   `{escalation_owner}` and stop, and step T2 does not run.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the report entries over the window, and the client-side read of the reads sent for the shard
-  and left unanswered inside it.
+- **Evidence:** the report entries over the span with the baseline report's and the firing report's
+  `sealed_at_us`; the client-side read of the reads for the shard that were outstanding inside it, with those
+  left unanswered and the answers of the others; the owner-side read of the process's `pending`, `io` and
+  `completions`; and each repeat of the step behind an idle diagnosis.
 
 ### Step T2: Stop the stalled owner process
 
