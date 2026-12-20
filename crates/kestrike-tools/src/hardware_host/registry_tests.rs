@@ -6,6 +6,9 @@
 //! A change that departs by intent from a rule the recorded check held removes the rows that rule
 //! decides in the same change and names them there with its reason; the repository's history keeps
 //! the rows.
+//!
+//! One case lays nothing: it holds [`registry_rows`] to the checkout's own registry and manifest,
+//! so a hardware-privileged row that no profile names fails here, ahead of a device.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -526,4 +529,95 @@ fn a_link_at_a_file_s_last_component_is_refused() {
             "{path}: {sentence}"
         );
     }
+}
+
+/// The id of each case the roles of `profiles` name, each once, in order.
+fn declared(profiles: &Value) -> Vec<String> {
+    let Value::Object(profiles) = profiles else {
+        panic!("the profiles are an object")
+    };
+    let mut ids = Vec::new();
+    for (_, profile) in profiles.iter() {
+        let Value::Object(roles) = at(profile, "roles") else {
+            panic!("a profile's roles are an object")
+        };
+        for (_, role) in roles.iter() {
+            let Value::Array(cases) = at(role, "cases") else {
+                panic!("a role's cases are an array")
+            };
+            ids.extend(cases.iter().map(|case| string(at(case, "id")).to_owned()));
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// `profiles` with each case of the id `dropped` taken out of its role.
+fn without(profiles: &Value, dropped: &str) -> Value {
+    let mut short = profiles.clone();
+    let names = |object: &Object| -> Vec<String> {
+        object.iter().map(|(name, _)| name.to_string()).collect()
+    };
+    let Value::Object(profiles) = &mut short else {
+        panic!("the profiles are an object")
+    };
+    for profile in names(profiles) {
+        let Some(Value::Object(members)) = profiles.get_mut(&profile) else {
+            panic!("the profile {profile} is an object")
+        };
+        let Some(Value::Object(roles)) = members.get_mut("roles") else {
+            panic!("the roles of {profile} are an object")
+        };
+        for role in names(roles) {
+            let Some(Value::Object(held)) = roles.get_mut(&role) else {
+                panic!("the role {profile}/{role} is an object")
+            };
+            let Some(Value::Array(cases)) = held.get_mut("cases") else {
+                panic!("the cases of {profile}/{role} are an array")
+            };
+            cases.retain(|case| string(at(case, "id")) != dropped);
+        }
+    }
+    short
+}
+
+/// The checkout's own registry and manifest name the same hardware cases. The lane's run and its
+/// judge make the comparison of [`registry_rows`] over the whole manifest, behind the manifest's own
+/// check and ahead of any case or receipt, so a hardware-privileged row of
+/// `scripts/test-registry.json` that no profile of `scripts/hardware-profiles.json` names as a case,
+/// or a case with no row, refuses every profile, whichever one the run or the judgment names. This
+/// case makes that comparison over the committed files, where the other cases lay fixtures. Its
+/// control takes one case out of the committed profiles, which leaves that case's row with no
+/// profile, and the comparison refuses with the case's id.
+#[test]
+fn the_committed_profiles_name_exactly_the_committed_hardware_rows() {
+    let top = crate::hit_gate::test_support::top();
+    let text = fs::read_to_string(hardware_lane::manifest_path(&top))
+        .expect("the committed manifest reads");
+    let manifest = json::parse_unique(&text).expect("the committed manifest is JSON");
+    let profiles = at(&manifest, "profiles");
+    let rows = registry_rows(&top, profiles).unwrap_or_else(|error| {
+        panic!("the committed registry and the committed profiles are refused: {error:?}")
+    });
+    let ids = declared(profiles);
+    let mut held: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
+    held.sort();
+    assert!(!ids.is_empty(), "the committed profiles name cases");
+    assert_eq!(held, ids, "each row is a case and each case a row");
+
+    let dropped = &ids[0];
+    let short = without(profiles, dropped);
+    assert_eq!(
+        declared(&short).len(),
+        ids.len() - 1,
+        "the control drops one id"
+    );
+    let Err(hardware_lane::Error::Refused(sentence)) = registry_rows(&top, &short) else {
+        panic!("a row that no profile names is admitted")
+    };
+    assert_eq!(
+        sentence.to_string(),
+        format!("the profiles and the hardware-privileged registry rows differ: ['{dropped}']")
+    );
 }
