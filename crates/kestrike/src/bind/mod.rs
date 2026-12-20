@@ -323,6 +323,9 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
+// The record writer's create-only form has its callers in tests and in the lab build's provision.
+#[cfg(any(test, kestrike_lab))]
+mod record_create;
 #[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
@@ -353,6 +356,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod staging_sweep_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -409,12 +414,21 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
-pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
+pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub(crate) use mappings::{
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
+    sweep, sweep_at,
+};
+#[cfg(test)]
+pub(crate) use mappings::{LINKED, PROCFS_USER};
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};
