@@ -2641,6 +2641,7 @@ fn an_after_trigger_fires_at_its_occurrence_of_committed_takeovers_and_of_nomina
         commands: Vec::new(),
         round: 0,
         firings: 0,
+        consumed: None,
     };
     fleet.log.nominations = 1;
     fleet.log.takeovers = vec![

@@ -221,6 +221,26 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         r.hosts.stale_refusals.pop();
     });
     assert_eq!(one_short, missing(hosts::STALE_NOMINATIONS));
+    // Each refusal is credited from the period's own row. A row at the refused period's round that contradicts the
+    // stale row, on another host or with a reservation command issued, reads the witness missing.
+    let elsewhere = altered(&served, |r| r.hosts.takeovers[0].host = H5);
+    assert_eq!(elsewhere, missing(hosts::STALE_NOMINATIONS));
+    let commanded = altered(&served, |r| r.hosts.takeovers[0].commands.push("report"));
+    assert_eq!(commanded, missing(hosts::STALE_NOMINATIONS));
+    // The row names the nomination its period consumed, and the refusal stands on that nomination's target, the
+    // record ahead of the restart's bump. A consumed nomination of another generation, which the list of
+    // addresses holds as well, and a row that names no consumed nomination each read the witness missing.
+    let regenerated = altered(&served, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        assert_eq!(r.hosts.addressed_witnesses[0], consumed.nomination);
+        let generation = consumed.nomination.3.generation.get() + 1;
+        let generation = crate::net::ownership::ShardGeneration::new(generation);
+        consumed.nomination.3.generation = generation.unwrap();
+        r.hosts.addressed_witnesses[0] = consumed.nomination;
+    });
+    assert_eq!(regenerated, missing(hosts::STALE_NOMINATIONS));
+    let unconsumed = altered(&served, |r| r.hosts.takeovers[0].consumed = None);
+    assert_eq!(unconsumed, missing(hosts::STALE_NOMINATIONS));
     let taken = passing(&Config::impaired_reread(1));
     let unnamed = altered(&taken, |r| r.hosts.addressed_witnesses.clear());
     assert_eq!(unnamed, missing(hosts::CURRENT_TAKEOVER));
@@ -318,6 +338,31 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         reached.contains(&(false, hosts::SUPERSEDED_UNSERVED)),
         "{reached:?}"
     );
+    // The takeover is credited from the taking period's own row: the nomination it consumed stands on the list of
+    // addresses and was sent no later than the round the period ended in, the record it read is the version ahead
+    // of the takeover's, and its write was acknowledged. With the sole address to the taker dated behind the
+    // period's committed write, with the row's own nomination dated so beside it, with no record read and with
+    // the write unacknowledged, the witness reads missing.
+    assert_eq!(taken.hosts.addressed_witnesses.len(), 1);
+    let late = altered(&taken, |r| {
+        r.hosts.addressed_witnesses[0].0 = r.hosts.takeovers[0].round + 1;
+    });
+    assert_eq!(late, missing(hosts::CURRENT_TAKEOVER));
+    let late_row = altered(&taken, |r| {
+        let behind = r.hosts.takeovers[0].round + 1;
+        r.hosts.addressed_witnesses[0].0 = behind;
+        r.hosts.takeovers[0].consumed.as_mut().unwrap().nomination.0 = behind;
+    });
+    assert_eq!(late_row, missing(hosts::CURRENT_TAKEOVER));
+    let unread = altered(&taken, |r| {
+        r.hosts.takeovers[0].consumed.as_mut().unwrap().read = None;
+    });
+    assert_eq!(unread, missing(hosts::CURRENT_TAKEOVER));
+    let unacknowledged = altered(&taken, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.wrote = consumed.wrote.map(|(record, _)| (record, false));
+    });
+    assert_eq!(unacknowledged, missing(hosts::CURRENT_TAKEOVER));
     // The shard names one active volume from the record the bump wrote through the version the takeover read: a
     // version at the bumped count between the two that names another volume, which the takeover's write then
     // keeps, misses both witnesses.
