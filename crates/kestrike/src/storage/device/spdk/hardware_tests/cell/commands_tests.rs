@@ -20259,16 +20259,36 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
 }
 
 /// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
-/// arm: the entry holds the bytes that `check_report` builds for the judged start, the printed `RESULT` and the
-/// count of missed fills, and names its arm.
+/// arm, and in the event arm under `cut`, whose report states the replacement member: the entry holds the bytes
+/// that `check_report` builds for the judged start, the printed `RESULT` and the count of missed fills, and
+/// names its arm.
 #[test]
 fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
-    for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
         let mut cell = Cell::new(Opened::Warm);
         let mut mem = Mem::new();
         assert_eq!(cell.fill(&mut mem), 0);
-        cell.exercise.arm = arm;
-        let arm = arm.word();
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!(exit, 0, "{arm}: {out}");
         let result = tagged(&out, "RESULT").expect("a RESULT line");
@@ -20277,11 +20297,17 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
         let entry = entry.expect("the check's own entry");
         assert_eq!(entry, built, "{arm}");
         let report: Value = serde_json::from_str(entry.trim_end()).unwrap();
-        assert_eq!(report["arm"], arm, "{report}");
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
     }
 }
 
-/// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm.
+/// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
+/// and in the event arm under `cut`, whose report states the replacement member.
 /// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
 /// write, writes no entry under the final name, and prints and exits as a check with no publisher does. The
 /// publisher's error is the publication's: exit 1 and no `RESULT`. A publisher serves the one call it is handed
@@ -20289,12 +20315,31 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
 #[test]
 fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
  {
-    for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
         let mut cell = Cell::new(Opened::Warm);
         let mut mem = Mem::new();
         assert_eq!(cell.fill(&mut mem), 0);
-        cell.exercise.arm = arm;
-        let arm = arm.word();
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
         let name = record_name("check", 1);
         let entry = || state::read(cell.dir(), &name).unwrap();
         let mut handed = Vec::new();
@@ -20327,7 +20372,12 @@ fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry
         );
         let written = entry().expect("the next check, with no publisher, writes its entry itself");
         let report: Value = serde_json::from_str(written.trim_end()).unwrap();
-        assert_eq!(report["arm"], arm, "{report}");
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
         let dir = cell.exercise.base.state.clone();
         assert_eq!(
             handed,
