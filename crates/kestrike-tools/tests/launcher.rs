@@ -894,6 +894,35 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
     );
 }
 
+/// [`pending`] reads a `SIGKILL` that was sent to a child from its send on: the set of a child that
+/// runs is empty, and the set of a child that has ended by the signal holds it while no wait has
+/// taken the child.
+#[test]
+fn a_kill_sent_to_a_child_stands_pending_until_a_wait_takes_the_child() {
+    let mut child = Command::new(bash())
+        .args(["-c", "exec sleep 60"])
+        .env_clear()
+        .env("PATH", PATH_TAIL)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the sleeper starts");
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+    let read = || pending(pid).map_err(|error| error.to_string());
+    let before = read();
+    child.kill().expect("the sleeper is killed");
+    let ended = settled(child.id());
+    let behind = read();
+    child.wait().expect("the sleeper is reaped");
+    assert_eq!(
+        (before, ended, behind),
+        (
+            Ok(0),
+            Leader::Unreaped(libc::CLD_KILLED, libc::SIGKILL),
+            Ok(1 << (libc::SIGKILL - 1))
+        )
+    );
+}
+
 /// A child that the test process traces stops at its exec, and `waitid` reports that stop with the
 /// code `CLD_TRAPPED`. [`leader`] reads such a child as running, and as ended once `SIGKILL` has
 /// ended it. The child starts in a process group of its own: a signal that a terminal sends to the
