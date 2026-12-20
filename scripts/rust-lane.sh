@@ -784,6 +784,8 @@ standing() {
 # nothing: no later step reads one, and the suite writes its own files over what stands at their names. The
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
+# The command excludes `kestrike-c`: that crate's library is no test target of `test --workspace`, and `--lib` names
+# its unit-test executable all the same, which no build step built.
 unheld_case() {
   local -
   local listed changed name gap code=0 began=$SECONDS log made= opened= linked= shown= mask
@@ -804,8 +806,8 @@ unheld_case() {
   [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$log" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
-  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
-    "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
+  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib \
+    --exclude kestrike-c -- --exact "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
   echo "unheld took $((SECONDS - began)) s of its 60s deadline"
   [ "$code" -ne 124 ] || { rm -f -- "$EVIDENCE/exit.txt"; printf '124\n' > "$EVIDENCE/exit.txt"; }
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
@@ -975,6 +977,9 @@ workspace() {
   # feature, so the step's selection has it with `kestrike-tools` excluded. `build-tools-library` names `--lib`
   # with `kestrike-tools` and `source-anchors` in its selection, whose dependencies give the tools crate's
   # packages their features, finds the kernel library's test target built and compiles the tools library's.
+  # Both steps exclude `kestrike-c`, whose library is a shared object with `test = false`: `test --workspace`
+  # builds no test target of that library, and `--lib` names its unit-test executable all the same, which would
+  # link the native install once more for a target that holds no test.
   # A manifest change that makes an excluded member the only one to enable a feature of a package one of the
   # two selections holds moves that step's hashes, and a later step would compile the target again beside its
   # own compilers. `same_features` fails the lane ahead of the build steps where a selection's packages or
@@ -1018,10 +1023,11 @@ workspace() {
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
-  library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools
-    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute)
-  tools_library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host
-    --exclude spdk-sys --exclude unit-test-attribute)
+  library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-c
+    --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys
+    --exclude unit-test-attribute)
+  tools_library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-c
+    --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute)
   same_features workspace
   same_features build-library "${library[@]}"
   same_features build-tools-library "${tools_library[@]}"

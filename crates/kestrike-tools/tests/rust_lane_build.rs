@@ -33,10 +33,11 @@ type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
 const FEATURES: [&str; 3] = [
     "tree --locked --workspace --prefix none --format {p} [{f}]",
     "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
-     kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
-     --exclude spdk-sys --exclude unit-test-attribute",
+     kept-threads --exclude kestrike-aws --exclude kestrike-c --exclude kestrike-tools --exclude sim-host \
+     --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
     "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
-     kept-threads --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
+     kept-threads --exclude kestrike-aws --exclude kestrike-c --exclude sim-host --exclude spdk-sys \
+     --exclude unit-test-attribute",
 ];
 
 const BUILDS: [&str; 7] = [
@@ -45,10 +46,11 @@ const BUILDS: [&str; 7] = [
     "test --locked --workspace --no-run --test failover_unit",
     "test --locked --workspace --no-run --test storage_unit",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
-     --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
-     --exclude spdk-sys --exclude unit-test-attribute",
+     --exclude kestrike-aws --exclude kestrike-c --exclude kestrike-tools --exclude sim-host \
+     --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
-     --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
+     --exclude kestrike-aws --exclude kestrike-c --exclude sim-host --exclude spdk-sys \
+     --exclude unit-test-attribute",
     "test --locked --workspace --no-run --message-format=json-render-diagnostics",
 ];
 
@@ -1192,7 +1194,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact \\\n    "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()
