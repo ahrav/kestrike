@@ -72,7 +72,7 @@ use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::strip_str;
 use crate::tools::cargo_config::{LIMIT, merged};
-use crate::tools::weaken_orderings::{TERM, scalars};
+use crate::tools::weaken_orderings::{NATIVE, TERM, scalars};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -97,17 +97,11 @@ const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
 /// headers and the test names under them, which a caller's verbose or quiet Cargo words
 /// otherwise or leaves out.
 const CONCISE: (&str, &str) = ("CARGO_TERM_VERBOSE", "false");
-/// The pins of the lane that are values: the toolchains' names, the native install's two
-/// versions, to which the lane's script holds the install, and the two commits it records.
-/// The hosted workflow states them, so the recipe gives the lane the judged commit's own.
-const PINS: [&str; 6] = [
-    "STABLE",
-    "NIGHTLY",
-    "SPDK_VERSION",
-    "DPDK_VERSION",
-    "SPDK_COMMIT",
-    "DPDK_COMMIT",
-];
+/// The lane's pins of the toolchains, which are values as the pins of the native install,
+/// [`NATIVE`], are: the lane's script holds the install to its two versions and records its
+/// two commits. The hosted workflow states them all, so the recipe gives the lane the judged
+/// commit's own.
+const TOOLCHAINS: [&str; 2] = ["STABLE", "NIGHTLY"];
 /// The files of a workflow's step that the caller's environment may name. No child of the arm
 /// inherits them, so a child writes none of the caller's files.
 const STEP_FILES: [&str; 5] = [
@@ -1399,7 +1393,7 @@ fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
     scalars(workflow).map_err(|reason| refusal(format!("{} {reason}", block())))
 }
 
-/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
+/// `pinned` sets each of [`TOOLCHAINS`] and of [`NATIVE`] in `environ` to the value that `workflow` states for it, the
 /// text of the hosted workflow at the judged commit, over what the caller's environment holds
 /// under the name, each by [`pin`].
 ///
@@ -1409,7 +1403,7 @@ fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
 /// does not state.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
     let stated = entries(workflow)?;
-    for name in PINS {
+    for name in TOOLCHAINS.into_iter().chain(NATIVE) {
         environ::set(environ, name, pin(&stated, name)?.into());
     }
     Ok(())
@@ -1471,7 +1465,7 @@ impl Arm for Workspace {
     /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration in effect at the worktree's top that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
-    /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
+    /// versions and the commits, [`TOOLCHAINS`] and [`NATIVE`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
     /// caller's, since they name a host's own directories: `SPDK_PKG_CONFIG_PATH`, and the
     /// toolchain and Cargo homes, as [`inherited`] takes a home that the caller names and, for

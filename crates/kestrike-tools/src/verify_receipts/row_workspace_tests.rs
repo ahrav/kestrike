@@ -13,7 +13,7 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
+    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
     STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
     settled, stored, unrerunnable, worded,
 };
@@ -28,6 +28,17 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED
 use crate::temp_dir::make_temp_dir;
 use crate::test_run::{Stop, Supervised};
 use crate::text::Text;
+
+/// The lane's pins that are values, as the `env` block of the hosted workflow states them: the
+/// two toolchains, and the native install's two versions and two commits.
+const PINS: [&str; 6] = [
+    "STABLE",
+    "NIGHTLY",
+    "SPDK_VERSION",
+    "DPDK_VERSION",
+    "SPDK_COMMIT",
+    "DPDK_COMMIT",
+];
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
