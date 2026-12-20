@@ -1320,9 +1320,13 @@ type Named = (Shard, Host, Namespace);
 ///
 /// Limits of the file store that a lab run's record states, each the store's own and none this
 /// constructor's: a record file or the watermark that is bind-mounted into the store directory is not told
-/// from the directory's own files, since the mount check reads the directory alone; a slot whose writeback
-/// failed can be read back from the page cache as durable by a later descriptor; and a create whose directory
-/// sync failed is followed by exact writes that sync the record's file alone. A lab host's store directory
+/// from the directory's own files, since the mount check reads the directory alone; a slot whose data sync
+/// failed can stay in the page cache as clean pages, so a store value's first read of a record writes the slot
+/// it returns back and syncs the file's data ahead of the return, which relies on the device writing a sector
+/// whole; and behind a create whose directory sync failed, the store value that made it refuses the key's
+/// reads and writes, and one whose create ended ahead of that sync syncs the directory before it settles or
+/// overwrites the record, while a later store value over the directory keeps neither mark, so its exact
+/// writes sync the record's file alone. A lab host's store directory
 /// stands on one file system of the host's own with no mount inside it, and a store request that ended
 /// unknown ends the lab cycle: the next cycle starts with a reset.
 ///
