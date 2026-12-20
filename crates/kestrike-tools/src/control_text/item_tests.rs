@@ -200,7 +200,7 @@ fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
             let read = answer(reader.control_text(id, package));
             // An id whose last segment is empty names no function in the reader: the free
             // lookup alone keeps the matcher's answer for the empty id.
-            if id.is_empty() {
+            if id.rsplit("::").next().is_some_and(str::is_empty) {
                 assert_eq!(read, Ok(String::new()), "{row:?}");
             } else {
                 assert_eq!(read, free, "{row:?}");
