@@ -211,6 +211,7 @@ use crate::storage::{
 mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
+mod gloss;
 #[cfg_attr(
     not(test),
     expect(
@@ -233,12 +234,13 @@ mod lock;
 mod lock_tests;
 
 pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
+pub(crate) use gloss::gloss;
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
 };
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; <bytes> is a power of two, at least 4096, that divides the page size; --batch takes at most 65535";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -418,7 +420,8 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. A word of
+    /// `known` in a value's place is a value left out, and is refused under its option's name.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -431,6 +434,12 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            // A word of the step in a value's place is a value left out: read as the value, it would cost the word behind it its own.
+            if value.to_str().is_some_and(|value| known.contains(&value)) {
+                return Err(format!(
+                    "{name} takes a value, and {value:?} behind it is a word of this step"
+                ));
+            }
             options.push((name, value));
         }
         let rest = None;
@@ -509,8 +518,9 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step
-/// or outside its grammar, as a sentence for the program's error stream.
+/// The first word that is no step, missing, repeated, unknown to its step,
+/// left without its value or outside its grammar, as a sentence for the
+/// program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -1277,6 +1287,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     unsaid.extend(published.as_ref().err().cloned());
     if let Err(error) = &body {
         unsaid.push(format!("the start failed: {error:?}"));
+        // GLOSS-ADDS: the gloss stands behind the typed text, as a line of its own.
+        let read = gloss(kind, words, end.first.as_ref(), error);
+        unsaid.extend(read.map(|read| format!("that is: {read}")));
     }
     if let Err(held) = &release {
         unsaid.push(format!("the release held: {held:?}"));
@@ -1623,7 +1636,8 @@ pub(crate) fn admitted_on(
                 .to_owned(),
         );
     }
-    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mappings =
+        mappings.map_err(|error| format!("the mappings: {:?}: {error}", words.mappings))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {

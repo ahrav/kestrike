@@ -21,17 +21,20 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{Native, ReleaseStage, Stage};
+use super::bringup::{Native, ReleaseStage, Stage, StartError};
 use super::bringup_tests::{self, Plant, Process};
+use super::dataplane::DataplaneError;
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, native_stages, notified, parse, run_client, served_run,
+    gloss, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::{HugepageSize, PoolKind};
+use crate::storage::{
+    ArenaFailure, BufferConfigError, HugepageSize, InitError, InitPhase, OsCode, PoolKind, Region,
+};
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
@@ -355,6 +358,14 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         twice.extend_from_slice(&good[at..at + 2]);
         let many = ["--peer", "--pool"].contains(&name_of(at).as_str());
         assert_eq!(parse(twice).is_ok(), many, "a second {}", name_of(at));
+    }
+    // An option whose value is left out is refused by its own name: the word that stands in the value's place is a word of the step, and the last option has none behind it.
+    for at in (1..good.len()).step_by(2) {
+        let mut valueless = good.clone();
+        valueless.remove(at + 1);
+        let refused = parse(valueless).expect_err("an option with no value");
+        let named = format!("{} takes a value", name_of(at));
+        assert!(refused.starts_with(&named), "{named}: {refused}");
     }
     let with = |name: &str, value: &str| {
         let mut words = good.clone();
@@ -884,6 +895,16 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
+        // GLOSS-ADDS: the gloss stands behind the refusal's typed text and names the file by the path the words gave.
+        let read = if step == "serve" {
+            "the file was written on another instance; a start takes a bind made on this host alone"
+        } else {
+            "the file was written during another boot of this host; a start takes the bind of this boot alone"
+        };
+        let typed = shown.said[0].strip_prefix("the start failed: Inventory(");
+        assert!(typed.is_some(), "{step}: {:?}", shown.said);
+        let gloss = format!("that is: \"/var/lib/kestrike/client/mappings\": {read}");
+        assert_eq!(shown.said[1], gloss, "{step}");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
         let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
@@ -893,6 +914,92 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
         let _ = std::fs::remove_dir_all(&state);
     }
+}
+
+/// GLOSS-ADDS: a gloss says what the start read, in the words of the command
+/// line and of the host: a pool by the name `--pool` takes with the rule of
+/// a buffer's bytes for the page the words name, the pages the words back
+/// the arena with beside the host's count, a stale mappings file by its
+/// path, and a served start's peer that has no next hop. A refusal that no
+/// word and no count of the start's own explains gets none, and neither
+/// does a `start-fail` at its stations, the end that step is run for.
+#[test]
+fn a_gloss_names_the_word_the_file_or_the_count_a_refused_start_read() {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let (serve, unit) = start_over("serve", state, ROUTED, &NINE_PAGES, &[UNIT_BUDGET]);
+    let (_, large) = start_with("serve", state, ROUTED, &[("--page", "1G")]);
+    let first = free(3);
+    let read = |kind, start: &Start, error| gloss(kind, start, first.as_ref(), &error);
+    let pools = |start: &Start, refused| read(serve, start, StartError::Config(refused));
+    let misaligned = |kind, buffer_len| BufferConfigError::MisalignedBufferLen { kind, buffer_len };
+    let header = "--pool packet-header asks for buffers of 256 bytes, and a buffer's bytes are a power of two, at least 4096, that divides the page of";
+    for (start, page) in [(&unit, "2048kB"), (&large, "1048576kB")] {
+        let said = pools(start, misaligned(PoolKind::PacketHeader, 256));
+        assert_eq!(said, Some(format!("{header} {page}")));
+    }
+    let rows = [
+        (
+            BufferConfigError::DuplicateKind(PoolKind::Reservation),
+            "--pool names reservation more than once",
+        ),
+        (
+            BufferConfigError::ZeroCount(PoolKind::Maintenance),
+            "--pool maintenance asks for 0 buffers",
+        ),
+        (
+            BufferConfigError::ZeroBufferLen(PoolKind::ReceiveWrite),
+            "--pool receive-write asks for buffers of 0 bytes",
+        ),
+    ];
+    for (refused, said) in rows {
+        assert_eq!(pools(&unit, refused).as_deref(), Some(said));
+    }
+
+    // The unit's words back the arena with nine pages of 2 MiB, and the first count held three.
+    let unmapped = |phase, code| {
+        let region = Region::Buffers;
+        let error = InitError::Os {
+            phase,
+            region,
+            code: OsCode(code),
+        };
+        let retained = None;
+        StartError::Arena(ArenaFailure { error, retained })
+    };
+    let short = "the --pool words back the arena with 9 pages of 2048kB, and the host showed 3 free ahead of the arena's stage";
+    for phase in [InitPhase::Map, InitPhase::Populate] {
+        let said = read(serve, &unit, unmapped(phase, libc::ENOMEM));
+        assert_eq!(said.as_deref(), Some(short), "{phase:?}");
+    }
+    let unread = gloss(serve, &unit, None, &unmapped(InitPhase::Map, libc::ENOMEM));
+    let unread = unread.expect("a gloss with no count");
+    assert!(unread.ends_with("and the host's count ahead of the arena's stage is unread"));
+    // Another error of the map, and a failure of another call, say nothing of the host's pages.
+    assert_eq!(
+        read(serve, &unit, unmapped(InitPhase::Map, libc::EINVAL)),
+        None
+    );
+    assert_eq!(
+        read(serve, &unit, unmapped(InitPhase::Protect, libc::ENOMEM)),
+        None
+    );
+
+    let stale = |check| StartError::Inventory(DataplaneError::Inventory(check));
+    let file = "\"/var/lib/kestrike/client/mappings\"";
+    let boot = format!(
+        "{file}: the file was written during another boot of this host; a start takes the bind of this boot alone"
+    );
+    assert_eq!(read(serve, &unit, stale("boot")), Some(boot));
+    // A host whose own identity is unread is no stale file.
+    assert_eq!(read(serve, &unit, stale("host")), None);
+    assert_eq!(read(serve, &unit, StartError::Second), None);
+
+    let unrouted = || StartError::Stations(DataplaneError::Peer([10, 0, 3, 3].into()));
+    let hop = format!(
+        "--peer 10.0.3.3 has no next hop in {file}; a bind records one for each --peer word of its own"
+    );
+    assert_eq!(read(serve, &unit, unrouted()), Some(hop));
+    assert_eq!(read(Kind::StartFail, &unit, unrouted()), None);
 }
 
 /// The words' engine budget is the start's: a stage whose charge passes

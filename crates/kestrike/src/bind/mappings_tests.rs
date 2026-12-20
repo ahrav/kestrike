@@ -274,6 +274,49 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
+/// A refusal reads as what the file holds: a field by the key the file spells, and `device`, `line` and
+/// `key`, which name no field, the version and the two stale files each in words of their own.
+#[test]
+fn a_refusal_reads_as_what_the_file_holds() {
+    let rows = [
+        (
+            MappingsError::Format("eni.mtu"),
+            "the file's field `eni.mtu` is missing, repeated or malformed",
+        ),
+        (
+            MappingsError::Format("device"),
+            "the file records no device",
+        ),
+        (
+            MappingsError::Format("line"),
+            "a line of the file holds no `=`",
+        ),
+        (
+            MappingsError::Format("key"),
+            "the file holds a key outside its format",
+        ),
+        (
+            MappingsError::Version,
+            "the file holds no line `format=4`, the format this build reads and writes",
+        ),
+        (
+            MappingsError::Instance,
+            "the file was written on another instance",
+        ),
+        (
+            MappingsError::Boot,
+            "the file was written during another boot of this host",
+        ),
+        (
+            MappingsError::Io(std::io::ErrorKind::NotFound.into()),
+            "the file cannot be read: entity not found",
+        ),
+    ];
+    for (refusal, read) in rows {
+        assert_eq!(refusal.to_string(), read);
+    }
+}
+
 #[test]
 fn volume_ids_map_to_their_controller_serial() {
     assert_eq!(serial_of("vol-0abc").as_deref(), Some("vol0abc"));

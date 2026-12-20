@@ -61,7 +61,9 @@
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
 //!                                 packet-header, read-response, receive-write,
-//!                                 maintenance, reservation
+//!                                 maintenance, reservation; a buffer's bytes are a
+//!                                 power of two, at least 4096, that divides the
+//!                                 page size
 //! --page 2M|1G                    the arena's hugepage size
 //! --node <n>                      the NUMA node the arena binds to
 //! --reserve <buffers>             receive buffers kept from data use
@@ -199,7 +201,16 @@
 //! effect. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream; for a start that ran, the `END` line and the `end` record
-//! hold the facts, and their `ok` reads `true` only by the rule.
+//! hold the facts, and their `ok` reads `true` only by the rule. A start
+//! names its refusal on the error stream by its typed text, `the start
+//! failed: ` and the refusal as the program holds it. Behind that line it
+//! writes one more, `that is: `, for a refusal a word or the host explains:
+//! the `--pool` word whose buffers or count the arena refuses, the pages
+//! the `--pool` words back the arena with beside the host's first count
+//! where the arena's pages were not to be had, the mappings file of another
+//! boot or another instance by its path, and a `serve`'s `--peer` that has
+//! no next hop there. A start whose mappings file cannot be read says so
+//! in one line that names the file and what it holds.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
 //! space in a value, one to a line in a record and space-separated behind

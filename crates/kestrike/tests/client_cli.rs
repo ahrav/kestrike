@@ -771,12 +771,16 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         files(&state)
     };
     for step in ["serve", "start-fail"] {
-        // The locks are taken and the records removed; the mappings then cannot be read.
+        // The locks are taken and the records removed; the mappings then cannot be read, and the refusal names the file and says so.
+        let unread = format!(
+            "the mappings: {:?}: the file cannot be read: No such file or directory",
+            bound.join("mappings")
+        );
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &bound.join("mappings"), "the mappings: ");
+            refused(step, &state, &bound.join("mappings"), &unread);
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
@@ -789,7 +793,9 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         let rule = "the mappings file is to be a regular file";
         refused(step, &state, &record, rule);
         mode(&record, 0o644);
-        refused(step, &state, &record, "the mappings: ");
+        let no_record =
+            format!("the mappings: {record:?}: the file holds no line `format=4`, the format");
+        refused(step, &state, &record, &no_record);
         fs::remove_file(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
