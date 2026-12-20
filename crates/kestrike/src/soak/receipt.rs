@@ -146,17 +146,23 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 io::ErrorKind::AlreadyExists => cannot(),
                 _ => format!("receipt: publishing {}: {error}", path.display()),
             };
-            // A link can install its entry and still return an error. `file` stays open through this read, so
-            // its device and inode identify the staged file alone.
+            let may_stand = |seen: &dyn std::fmt::Display| {
+                format!(
+                    "receipt: publishing {}: {error}, and the receipt may stand: {seen}",
+                    path.display()
+                )
+            };
+            // A link can install its entry and still return an error. `file` stays open through these reads, so
+            // its device and inode identify the staged file alone. Its link count is 0 until a link installs an
+            // entry and stays above 0 while an entry names the file, under the receipt's name or a renamed one.
             match entry.published(&file) {
                 Ok(Some(true)) => {}
-                Ok(Some(false) | None) => return Err(failed()),
-                Err(look) => {
-                    return Err(format!(
-                        "receipt: publishing {}: {error}, and the receipt may stand: {look}",
-                        path.display()
-                    ));
-                }
+                Ok(Some(false) | None) => match file.metadata().map(|meta| meta.nlink()) {
+                    Ok(0) => return Err(failed()),
+                    Ok(_) => return Err(may_stand(&LINKED)),
+                    Err(count) => return Err(may_stand(&count)),
+                },
+                Err(look) => return Err(may_stand(&look)),
             }
         }
     } else if own.is_file() {
@@ -276,6 +282,7 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
 }
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
+const LINKED: &str = "the staged file holds a link";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
 const UMASK_SOURCE: &str = "/proc/thread-self/status";
 

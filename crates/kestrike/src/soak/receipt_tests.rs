@@ -3743,12 +3743,13 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
 }
 
 #[test]
-fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behind_it() {
+fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_and_by_the_staged_file_s_link_count()
+ {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     const UNREAD: &str = "the name cannot be read";
     let binds = lookup_binds();
     type Behind = fn(&Path);
-    let rows: [(&str, Behind); 6] = [
+    let rows: [(&str, Behind); 7] = [
         ("the name links the staged file", |_| {}),
         ("another writer's file took the name", |at| {
             let written = at.with_extension("written");
@@ -3756,6 +3757,9 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             fs::rename(&written, at).unwrap();
         }),
         ("the name is gone", |at| fs::remove_file(at).unwrap()),
+        ("another writer renamed the receipt away", |at| {
+            fs::rename(at, at.with_extension("aside")).unwrap();
+        }),
         ("a symbolic link to the staged file took the name", |at| {
             let aside = at.with_extension("aside");
             fs::rename(at, &aside).unwrap();
@@ -3803,6 +3807,7 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             receipt.display(),
             io::Error::from_raw_os_error(libc::EIO)
         );
+        let linked = format!("{failed}, and the receipt may stand: the staged file holds a link");
         let (refusal, named, left) = match row {
             "the name links the staged file" => (None, Some(true), (Ok(Vec::new()), 1)),
             "another writer's file took the name" => {
@@ -3813,8 +3818,12 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
                 let gone = Err(std::io::ErrorKind::NotFound);
                 (Some(failed), None, (gone, 0))
             }
+            "another writer renamed the receipt away" => {
+                let gone = Err(std::io::ErrorKind::NotFound);
+                (Some(linked), None, (gone, 1))
+            }
             "a symbolic link to the staged file took the name" => {
-                (Some(failed), None, (Ok(Vec::new()), 2))
+                (Some(linked), None, (Ok(Vec::new()), 2))
             }
             "the opened name's metadata read finds no entry" => {
                 let absent = io::Error::from_raw_os_error(libc::ENOENT);
