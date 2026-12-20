@@ -36,7 +36,9 @@
 //!   more.
 //! - A slot remembers one key. A key's later fill is admitted while no
 //!   refusal of another key has selected its slot, so a table of `n` slots
-//!   keeps a key for about `n` refusals.
+//!   keeps a key for about `n` refusals. A key whose object has left the
+//!   volume, by eviction or at its deadline, is admitted on its next fill
+//!   while its tag still stands and is refused once more otherwise.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
