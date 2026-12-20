@@ -241,6 +241,28 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     assert_eq!(regenerated, missing(hosts::STALE_NOMINATIONS));
     let unconsumed = altered(&served, |r| r.hosts.takeovers[0].consumed = None);
     assert_eq!(unconsumed, missing(hosts::STALE_NOMINATIONS));
+    // Four more clauses of the refusal's witness, one control each: a period that ended otherwise than `Stopped`,
+    // one whose row holds a write of the shard record, a consumed nomination addressed to another host, which the
+    // list of addresses holds as well, and a consumed nomination that the list of addresses lacks.
+    let unstopped = altered(&served, |r| {
+        r.hosts.takeovers[0].refused = Some("TakeOver".to_owned());
+    });
+    assert_eq!(unstopped, missing(hosts::STALE_NOMINATIONS));
+    let written = altered(&served, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.wrote = consumed.read.map(|record| (record, false));
+    });
+    assert_eq!(written, missing(hosts::STALE_NOMINATIONS));
+    let misaddressed = altered(&served, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.nomination.1 = H5;
+        r.hosts.addressed_witnesses[0] = consumed.nomination;
+    });
+    assert_eq!(misaddressed, missing(hosts::STALE_NOMINATIONS));
+    let unlisted = altered(&served, |r| {
+        r.hosts.addressed_witnesses.remove(0);
+    });
+    assert_eq!(unlisted, missing(hosts::STALE_NOMINATIONS));
     let taken = passing(&Config::impaired_reread(1));
     let unnamed = altered(&taken, |r| r.hosts.addressed_witnesses.clear());
     assert_eq!(unnamed, missing(hosts::CURRENT_TAKEOVER));
