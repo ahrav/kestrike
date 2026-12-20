@@ -240,6 +240,40 @@ fn three_copies_of_one_handoff_in_a_tick_read_one_admission_and_two_receipts() {
     assert_eq!(outcome.details, [None, receipt, receipt]);
 }
 
+/// The handoff of shard 5 resumes in place, and the gate admits its retry itself, under an id it derives from the
+/// first action's. No command was ever sent under that id. A `Handoff` of the same shard and tenure under the
+/// retry's id is still answered from the row the gate holds: the retry, marked a receipt, with nothing admitted.
+#[test]
+fn a_handoff_under_the_id_of_a_retry_the_gate_admitted_itself_reads_that_row_as_a_receipt() {
+    let mut world = World::new();
+    let mut gate = gate_with(2, 2);
+    let command = handoff(&world, 5, 7);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&first), [(1, 5)]);
+    world.entry(5).exit = exit(operation(7), resumed());
+    world.later(1);
+    let waiting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(waiting.reason, Some(Reason::Resumed));
+    world.later(100);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&retried), [(1, 5)]);
+    let retry = retried.admitted[0];
+    assert_eq!(retry.retry, 1);
+    assert_ne!(retry.id, operation(7));
+    world.later(1);
+    let record = world.records[&shard(5)];
+    let under_the_retry = Command::Handoff {
+        id: retry.id,
+        shard: shard(5),
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    let answered = tick(&mut gate, &mut world, vec![under_the_retry]);
+    assert_eq!(answered.decisions, [Decision::Admitted(retry)]);
+    assert_eq!(answered.details, [Some(Detail::Receipt)]);
+    assert_eq!(answered.admitted, []);
+}
+
 /// The handoff of shard 1 is admitted at time 1,000 onto host 3, the standby its record names. Once the action is
 /// released, by its verification or by an `Abandon`, and the record names host 2 standby, a copy of the command
 /// still answers that action: the admission's time and target, marked a receipt, with nothing admitted and the
