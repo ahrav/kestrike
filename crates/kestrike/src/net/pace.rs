@@ -95,11 +95,13 @@ impl Pacer {
 
 /// Egress shaping for one endpoint: a byte token bucket whose rate follows the share of the host's outbound bandwidth allowance the endpoint can use, learned from the allowance-exceeded count the device reports.
 ///
-/// A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate.
+/// A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers the rate by a cut, unless the rise is the tail of the cut before, and a count that held raises it by a step, so the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate.
 ///
-/// Two endpoints converge toward equal shares under five premises: (a) each endpoint's control steps see every shared rise of the count as exactly one cut; (b) both run equal effective control periods; (c) both are already shaped and backlogged; (d) both rates stay inside [`Shaper::FLOOR`] and [`Shaper::CEILING`] through each step, which needs the fair share inside that range, so the allowance lies between twice the floor and twice the ceiling; and (e) only their shaped egress drives the exceedance. Then each shared cut multiplies the difference of their rates by seven eighths, to within a byte per second per cut, about 5.2 cuts per halving, and each held step adds [`Shaper::STEP`] to both, so the difference holds while the sum grows and the shares move toward equal.
+/// The cut and the step are those of a staircase, the up-and-down search for a threshold from yes-or-no answers (Dixon and Mood, *A Method for Obtaining and Analyzing Sensitivity Data*, 1948), whose step narrows where the answers reverse at one level and widens where they run one way (Taylor and Creelman, *PEST: Efficient Estimates on Probability Functions*, 1967). At their widest the cut is an eighth of the rate and the step [`Shaper::STEP`]; each narrowing halves both, down to a sixty-fourth of the rate and an eighth of the step at [`Shaper::NARROWEST`]. A saw between a level and a cut below it sends half a cut under the level on average: a sixteenth of the rate at the widest and a hundred-and-twenty-eighth at the narrowest. A shaper starts at the widest. [`Shaper::CALM`] reversals in a row at one level narrow the staircase by one halving; a cut that leaves the count rising and [`Shaper::PROBE`] held steps above the last cut's rate each widen it by one, and a rise far above the usual one widens it all the way, so the staircase is wide again while the allowance moves.
 ///
-/// Outside that regime lie idle-then-return demand, whose idle endpoint climbs on held counts and returns above its share; a rise one endpoint's step sees and the other's does not; differing control periods, which the owner's control tick, firing at or after the due time, can produce; a missing count on one endpoint; a step that clamps either rate, the floor holding the lower rate on a cut or the ceiling the higher on a held step; a share below the floor; and exceedance that egress outside the shapers drives.
+/// Two endpoints converge toward equal shares under six premises: (a) the endpoints' control steps see the same rises of the count and settle each alike, both as a cut or both as a tail; (b) both run equal effective control periods; (c) both are already shaped and backlogged; (d) both rates stay inside [`Shaper::FLOOR`] and [`Shaper::CEILING`] through each step, which needs the fair share inside that range, so the allowance lies between twice the floor and twice the ceiling; (e) only their shaped egress drives the exceedance; and (f) both staircases stand at one width through each step. Then each shared cut multiplies the difference of their rates by one less the cut's part of the rate, to within a byte per second per cut: by seven eighths at the widest, about 5.2 cuts per halving, and by sixty-three sixty-fourths at the narrowest, about 44 cuts per halving. Each held step adds the same step to both, so the difference holds while the sum grows and the shares move toward equal.
+///
+/// Outside that regime lie idle-then-return demand, whose idle endpoint climbs on held counts and returns above its share; a rise one endpoint's step sees and the other's does not, or that one settles as a tail and the other as a cut; staircases of two widths; differing control periods, which the owner's control tick, firing at or after the due time, can produce; a missing count on one endpoint; a step that clamps either rate, the floor holding the lower rate on a cut or the ceiling the higher on a held step; a share below the floor; and exceedance that egress outside the shapers drives.
 ///
 /// The count is per device, so two endpoints see a shared rise only through one device's counter; whether two devices under one instance allowance report a shared rise is outside this crate.
 ///
@@ -117,6 +119,20 @@ pub struct Shaper {
     window_bytes: u64,
     /// The exceeded count at the last control step, once a step recorded one.
     exceeded: Option<u64>,
+    /// The rate the last cut was taken from and the rate it left; both zero until the first cut.
+    peak: u64,
+    trough: u64,
+    /// How many times the cut and the step are halved below their widest; at most [`Shaper::NARROWEST`].
+    narrow: u8,
+    /// Reversals in a row that one cut answered at about the level of the reversal before.
+    calm: u8,
+    /// Held steps above `peak` since the last cut or widening.
+    past: u8,
+    /// Steps in a row, among those that compared two counts, that saw the count rise, and the rise the last of them saw.
+    streak: u8,
+    rise: u64,
+    /// The largest rise a reversal lately saw: each reversal lowers it by a quarter and raises it to its own rise.
+    usual: u64,
 }
 
 impl Shaper {
@@ -132,6 +148,14 @@ impl Shaper {
     pub const CONTROL_US: u64 = 20_000;
     /// The rate until the allowance was first exceeded: everything leaves.
     pub const UNSHAPED: u64 = u64::MAX;
+    /// The most halvings of the cut and the step: a cut of a sixty-fourth of the rate and a step of an eighth of [`Shaper::STEP`].
+    pub const NARROWEST: u8 = 3;
+    /// Reversals in a row at one level, each answered by one cut, that halve the cut and the step.
+    pub const CALM: u8 = 4;
+    /// Held steps above the last cut's rate that double the cut and the step.
+    pub const PROBE: u8 = 8;
+    /// A reversal whose rise is more than this many times the usual one found the allowance well below its level.
+    pub const FALL: u64 = 8;
 
     /// An unshaped shaper whose first control interval starts at `now_us`.
     pub fn new(now_us: u64) -> Self {
@@ -142,6 +166,14 @@ impl Shaper {
             window_start_us: now_us,
             window_bytes: 0,
             exceeded: None,
+            peak: 0,
+            trough: 0,
+            narrow: 0,
+            calm: 0,
+            past: 0,
+            streak: 0,
+            rise: 0,
+            usual: 0,
         }
     }
 
@@ -197,25 +229,80 @@ impl Shaper {
         self.window_bytes = self.window_bytes.saturating_sub(bytes);
     }
 
-    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count leaves the rate unshaped. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
+    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count. An increase shapes an unshaped shaper at seven eighths of the interval's measured egress, and on a shaped shaper it lowers the rate by the cut `reverse` settles, or leaves the rate where `reverse` reads the tail of the cut before. An unchanged count raises a shaped rate by the staircase's step, and the [`Shaper::PROBE`]th such step above the last cut's rate since that cut or the last widening widens the staircase: the allowance stands above the level the staircase narrowed at. The first recorded count leaves the rate unshaped. `None`, a device that reported no count, keeps the rate, the staircase and the comparison baseline. Every step starts the next control interval.
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
         if let (Some(last), Some(count)) = (self.exceeded, exceeded) {
             if count > last {
-                let from = if self.rate == Self::UNSHAPED {
+                let rise = count - last;
+                if self.rate == Self::UNSHAPED {
                     let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
                     self.tokens = Self::BURST;
                     self.last_us = now_us;
-                    (u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed)) as u64
-                } else {
-                    self.rate
-                };
-                self.rate = (from - from / 8).clamp(Self::FLOOR, Self::CEILING);
+                    let egress =
+                        u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed);
+                    self.cut(egress as u64, 0);
+                    self.usual = rise;
+                } else if let Some(shift) = self.reverse(rise) {
+                    self.cut(self.rate, shift);
+                }
+                (self.streak, self.rise) = (self.streak.saturating_add(1), rise);
             } else if self.rate != Self::UNSHAPED {
-                self.rate = self.rate.saturating_add(Self::STEP).min(Self::CEILING);
+                self.rate = self
+                    .rate
+                    .saturating_add(Self::STEP >> self.narrow)
+                    .min(Self::CEILING);
+                self.streak = 0;
+                if self.rate > self.peak {
+                    self.past += 1;
+                    if self.past == Self::PROBE {
+                        self.widen();
+                    }
+                }
             }
         }
         self.exceeded = exceeded.or(self.exceeded);
         self.window_start_us = now_us;
         self.window_bytes = 0;
+    }
+
+    /// Sets the rate to `from` less its eighth halved `shift` times, within the floor and the ceiling, and records the two ends of the cut.
+    fn cut(&mut self, from: u64, shift: u8) {
+        self.rate = (from - (from >> (3 + shift))).clamp(Self::FLOOR, Self::CEILING);
+        (self.peak, self.trough, self.past) = (from, self.rate, 0);
+    }
+
+    /// Settles the staircase at a rise of the count on a shaped shaper: the halvings of the cut that answers the rise, or `None` where the rise calls for no cut.
+    ///
+    /// The first rise behind a held step is a reversal. A reversal whose rise is more than [`Shaper::FALL`] times what reversals lately saw found the allowance well below its level, and its cut is the widest. Otherwise, where the climb recovered half of the last cut or more, the reversal stands at that cut's level, and [`Shaper::CALM`] such reversals in a row halve the step and the cuts behind this one: this cut keeps its width, since it answers what the wider step overshot. A reversal earlier in a climb starts the row again.
+    /// A further rise in a row that is under half the rise before it is the tail of a cut that sufficed, the datagrams that still met the emptied or queueing allowance, and calls for no cut. Any other further rise is a run: the cut left the egress above the allowance, and the next is twice as wide.
+    fn reverse(&mut self, rise: u64) -> Option<u8> {
+        let before = self.narrow;
+        if self.streak > 0 {
+            if rise < self.rise / 2 {
+                return None;
+            }
+            self.widen();
+            return Some(self.narrow);
+        }
+        if rise > Self::FALL.saturating_mul(self.usual) {
+            (self.narrow, self.calm) = (0, 0);
+        } else if self.rate.saturating_sub(self.trough) >= self.peak.saturating_sub(self.trough) / 2
+        {
+            self.calm += 1;
+            if self.calm == Self::CALM {
+                self.narrow = (self.narrow + 1).min(Self::NARROWEST);
+                self.calm = 0;
+            }
+        } else {
+            self.calm = 0;
+        }
+        self.usual = (self.usual - self.usual / 4).max(rise);
+        Some(self.narrow.min(before))
+    }
+
+    /// Doubles the cut and the step, up to their widest, and starts the rows of reversals and of held steps again.
+    fn widen(&mut self) {
+        self.narrow = self.narrow.saturating_sub(1);
+        (self.calm, self.past) = (0, 0);
     }
 }

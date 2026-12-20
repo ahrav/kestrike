@@ -1,11 +1,15 @@
 //! "A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded
 //! count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
-//! the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share
-//! whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket
-//! holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the
-//! exceeded count moves the rate."
+//! the rate by a cut, unless the rise is the tail of the cut before, and a count that held raises it by a step, so
+//! the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and
+//! [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval
+//! measures is the shaper's own output, so only the exceeded count moves the rate." And of the cut and the step:
+//! "At their widest the cut is an eighth of the rate and the step [`Shaper::STEP`]; [...] A shaper starts at the
+//! widest."
 //!
-//! The clause under test is "a count that held raises it by [`Shaper::STEP`]". The first test steps a real `ServeCore`
+//! The clause under test is "a count that held raises it by a step", at the widest, where the step is
+//! [`Shaper::STEP`] and the cut an eighth; every test here ends within one reversal of the rise that shaped its
+//! shaper, so its staircase stays at the widest. The first test steps a real `ServeCore`
 //! through `ServeCore::control` every `Shaper::CONTROL_US` (20 ms). The first step records the device's count. Over
 //! the next interval the core stages two GETs' frames, about 17 MB, and the test adds up the wire bytes of the
 //! frames it was handed. The count then rises once, which shapes the core at a rate R; the test computes R itself as

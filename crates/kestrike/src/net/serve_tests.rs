@@ -1337,7 +1337,7 @@ fn cancel_and_oversize_end_with_custody_held() {
     );
 }
 
-/// The shaper admits everything until a control step sees the allowance exceeded, then shapes at seven eighths of the egress it measured; later steps lower the rate by an eighth while the count rises and raise it by the step while it holds, never below the floor; the bucket admits a burst at once and refills at the rate.
+/// The shaper admits everything until a control step sees the allowance exceeded, then shapes at seven eighths of the egress it measured; later steps raise the rate by the step while the count holds and, at the widest staircase, lower it by an eighth at each rise that is no tail of the cut before, never below the floor; the bucket admits a burst at once and refills at the rate.
 #[test]
 fn shaping_follows_the_allowance_exceeded_count() {
     let mut shaper = Shaper::new(0);
@@ -1393,8 +1393,9 @@ fn shaping_follows_the_allowance_exceeded_count() {
         "a held count raises the rate by the step"
     );
     let mut rate = shaper.rate();
+    // Each step's rise is one datagram, as the rise before it: none is a tail, and each cut stays the widest.
     for step in 4..200 {
-        shaper.control(step * Shaper::CONTROL_US, Some(11 + step));
+        shaper.control(step * Shaper::CONTROL_US, Some(8 + step));
         rate = (rate - rate / 8).max(Shaper::FLOOR);
         assert_eq!(shaper.rate(), rate, "step {step}");
     }
@@ -1485,7 +1486,7 @@ fn a_held_count_leaves_an_unshaped_shaper_unshaped() {
 
 /// Two shapers under the qualified equal-share claim, stepped by literal counts at equal control periods.
 /// Shaped at seven eighths of measured egresses of 10 and 2 GB/s, they hold 8.75 and 1.75 GB/s, a 5:1 ratio one shared cut leaves in place, so backing off together alone leaves the shares unequal.
-/// Each later shared rise cuts both rates by an eighth, so the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
+/// Each later shared rise is one datagram, as the rise before it, so the staircases stay at their widest and each rise cuts both rates by an eighth; the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
 /// Once shaped, a step reads the rate and not the interval's egress, so the backlog after shaping is the shapers' own output and the test drives no further egress.
 /// With `withheld`, the faster shaper's step at that later cut sees its count unchanged, one shaper missing a shared rise, which premise (a) excludes.
 fn two_shapers_converge_in_shared_cuts(withheld: Option<u32>) {
