@@ -344,6 +344,26 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     assert!(notes.starts_with(unwritten), "{notes}");
     assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
 
+    // The digest is read through the handle the run created the file with, so a mask that
+    // leaves the file no permission bit takes nothing from the line: the run writes the same
+    // bytes and prints their digest.
+    let unread = at("unread.jsonl");
+    let mut masked = Command::new("/bin/sh");
+    masked
+        .args(["-c", "umask 777; exec \"$@\"", "sh", BINARY])
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &unread],
+        ));
+    let output = bounded(masked, WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{notes}");
+    assert_eq!(mode(&unread), 0, "the mask leaves the file no bit");
+    let line = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(line, format!("samples_sha256 {digest}\n"));
+
     // A line that a soft file size limit stops exits 1 as well. Standard output is opened for
     // append on a file already at the child's limit, which the samples file stays under, and
     // the child starts with SIGXFSZ unblocked at its default action, under which the signal

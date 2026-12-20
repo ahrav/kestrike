@@ -229,6 +229,18 @@ fn digest(mut file: &File) -> io::Result<String> {
     }
 }
 
+/// Writes `text` to `out` and closes `out` through `close`, with both results read: a
+/// filesystem may report at a descriptor's close a write that it took and then refused, so a
+/// text is printed whole only behind a close that reports no error.
+pub(super) fn printed(
+    mut out: File,
+    text: &str,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    close(out)
+}
+
 /// `run` first catches SIGXFSZ for the process, as `measure-pair` does, so a write that a soft
 /// file size limit stops, of the samples file or of standard output where that is a file,
 /// returns an error in place of ending the run by the signal. Where the handler cannot be
@@ -265,7 +277,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         // The text goes to a duplicate of the descriptor: the standard library's handle takes
         // a write to a descriptor that is open for no writing as done.
         let out = io::stdout().as_fd().try_clone_to_owned();
-        let printed = out.and_then(|out| File::from(out).write_all(text.as_bytes()));
+        let printed = out.and_then(|out| printed(File::from(out), &text, close));
         printed.map_err(|error| (1, format!("{what} is not printed whole: {error}")))
     });
     match done {

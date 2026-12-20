@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -158,6 +159,25 @@ fn a_samples_file_whose_sync_fails_ends_the_dry_run_at_exit_1_with_no_line() {
     assert_eq!(status, 1, "{reason}");
     let unsynced = "\"/dev/null\": the samples file is not synced: ";
     assert!(reason.starts_with(unsynced), "{reason}");
+}
+
+/// A text is printed whole only behind a close that reports no error: a filesystem may report
+/// at a descriptor's close a write that it took and then refused. With a close that fails the
+/// print gives that error, though the file holds the text, and with the crate's own close it
+/// gives none. A print that left the close's result unread gives no error for either.
+#[test]
+fn a_text_whose_descriptor_does_not_close_is_not_printed_whole() {
+    let scratch = Scratch::new("measure-drive-printed");
+    let made = |name: &str| fs::File::create(scratch.0.join(name)).expect("the file is made");
+    let line = "samples_sha256 0\n";
+    let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
+    let printed = command::printed(made("refused"), line, refused);
+    let printed = printed.map_err(|error| error.to_string());
+    assert_eq!(printed, Err("refused at the close".to_owned()));
+    let held = fs::read(scratch.0.join("refused")).expect("the file reads");
+    assert_eq!(held, line.as_bytes());
+    let printed = command::printed(made("closed"), line, crate::fixtures::close);
+    assert!(printed.is_ok(), "{printed:?}");
 }
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was

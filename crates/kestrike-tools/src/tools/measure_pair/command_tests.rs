@@ -1064,17 +1064,31 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     swapped[first] = with(&met[first], 10, orders[1]);
     swapped[first + 1] = with(&met[first + 1], 10, orders[0]);
     let starts = [first, first + 1].map(|at| number(&met[at], 1));
-    // In the closed loops: the saturation's first row holds the order of the load's first, its
-    // first two rows hold each other's, and a load row states one request more than the
-    // workload's concurrency.
+    // In the closed loops: the saturation's first row holds the order of the load's first, the
+    // first two rows of the saturation, and of the load, hold each other's, and a row of the
+    // load, and of the saturation, states one request more than the workload's concurrency.
     let (loaded, saturated) = (rows(&base, "load").start, rows(&base, "saturation").start);
     let mut across = base.clone();
     across[saturated] = with(&base[saturated], 10, number(&base[loaded], 10));
-    let mut out_of_turn = base.clone();
-    out_of_turn[saturated] = with(&base[saturated], 10, number(&base[saturated + 1], 10));
-    out_of_turn[saturated + 1] = with(&base[saturated + 1], 10, number(&base[saturated], 10));
-    let mut crowded = base.clone();
-    crowded[loaded + 4] = with(&base[loaded + 4], 11, 5);
+    let out_of_turn = |first: usize| {
+        let mut lines = base.clone();
+        lines[first] = with(&base[first], 10, number(&base[first + 1], 10));
+        lines[first + 1] = with(&base[first + 1], 10, number(&base[first], 10));
+        lines
+    };
+    let crowded = |at: usize| {
+        let mut lines = base.clone();
+        lines[at] = with(&base[at], 11, 5);
+        lines
+    };
+    let smaller = |first: usize| {
+        let line = line(first + 1);
+        format!("line {line}: holds a smaller order than the row before it")
+    };
+    let above_width = |phase: &str| {
+        let above = "above the workload file's concurrency of 4";
+        format!("the {phase} phase holds 5 requests in flight, {above}")
+    };
     for (lines, refusal) in [
         (
             across,
@@ -1085,18 +1099,10 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
                 line(loaded)
             ),
         ),
-        (
-            out_of_turn,
-            format!(
-                "line {}: holds a smaller order than the row before it",
-                line(saturated + 1)
-            ),
-        ),
-        (
-            crowded,
-            "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
-                .to_owned(),
-        ),
+        (out_of_turn(saturated), smaller(saturated)),
+        (out_of_turn(loaded), smaller(loaded)),
+        (crowded(loaded + 4), above_width("load")),
+        (crowded(saturated + 4), above_width("saturation")),
         (
             above,
             "the steady phase states 3 requests in flight as its greatest count, and its stamps \
