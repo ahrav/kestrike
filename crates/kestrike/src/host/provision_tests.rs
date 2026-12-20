@@ -1163,7 +1163,12 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
     let unmapped = |rig: &Rig| fs::remove_file(rig.state.path("mappings")).unwrap();
     assert_eq!(
         refused(unmapped, INSTANCE, drawn),
-        Err(Unprovisioned::Mappings)
+        Err(Unprovisioned::Unbound)
+    );
+    let unbound = "the state directory holds no mappings record, which kestrike-bind writes when it binds the volume: bind the volume, then run init; none of the three files stands";
+    assert_eq!(
+        line(Err(Unprovisioned::Unbound), || [Some(false); 3]),
+        Err(unbound.to_owned())
     );
     // Mappings that another user can write, by the group's bit and then by the others': the volume they name
     // is no word to sign for, and the file the binder wrote closed to both is the control.

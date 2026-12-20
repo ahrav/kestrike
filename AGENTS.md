@@ -511,6 +511,10 @@ watch host or the fuzz host, or change `crates/sim-host`, read
 Before you deploy, configure or run the zone reconciler service, or change
 `crates/kestrike-reconciler`, read `docs/agents/reconciler.md`.
 
+Before you build, provision or reset a lab host with `kestrike-owner`, or
+change its lab module, `crates/kestrike/src/host/provision.rs` or
+`crates/kestrike/src/host/config.rs`, read `docs/agents/lab-host.md`.
+
 Before you start, add or change a tool under `crates/kestrike-tools`, change
 `scripts/tool.sh`, port a script to a tool, or change a file at or under a
 path that a row of [Rules held twice](docs/agents/tools.md#rules-held-twice)

@@ -1151,9 +1151,10 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
     let (files, state, config) = lab_host("zone", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let host = Some((INSTANCE, BOOT));
-    let unread = "kestrike-owner: init: the host's zone cannot be read\n";
+    let failed = "kestrike-owner: init: the host's zone cannot be read: entity not found\n";
+    let unnamed = "kestrike-owner: init: the host's zone cannot be read: the metadata service's answer is no zone's name\n";
     let before = snapshot([&files, &state]);
-    for reader in [Reader(None), Reader(Some("Lab 1a"))] {
+    for (reader, unread) in [(Reader(None), failed), (Reader(Some("Lab 1a")), unnamed)] {
         assert_eq!(
             invoked_on(&words, host, &reader),
             (Some(FAILED), String::new(), unread.to_owned())
@@ -1164,7 +1165,7 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     assert_eq!(
         invoked_on(&words, host, &Reader(None)),
-        (Some(FAILED), String::new(), unread.to_owned())
+        (Some(FAILED), String::new(), failed.to_owned())
     );
     drop(lock);
     let wrote =

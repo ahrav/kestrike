@@ -490,6 +490,9 @@ enum Unprovisioned {
     Store,
     /// The owner lock's check of its state directory refused.
     Directory(AdmissionError),
+    /// `kestrike-bind` writes the mappings record in the state directory when it binds the volume, and `init`
+    /// requires the record before its first write.
+    Unbound,
     /// The mappings cannot be read, are a file that another user than the state directory's owner or root
     /// owns or that group or others can write, or record no NVMe volume.
     Mappings,
@@ -544,6 +547,9 @@ impl fmt::Display for Unprovisioned {
                 "the store directory under the owner lock is another than the one the places were admitted against, or it cannot be read, and nothing is removed",
             ),
             Self::Directory(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
+            Self::Unbound => f.write_str(
+                "the state directory holds no mappings record, which kestrike-bind writes when it binds the volume: bind the volume, then run init",
+            ),
             Self::Mappings => f.write_str(
                 "the mappings cannot be read, are a file another user owns or can write, or record no volume",
             ),
@@ -914,7 +920,7 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// Ahead of the first write, in order: `Lock`; `Directory`; `Mappings`; `Instance` and `Boot`, for
+    /// Ahead of the first write, in order: `Lock`; `Directory`; `Unbound`; `Mappings`; `Instance` and `Boot`, for
     /// mappings of another instance or boot than `signs` names; `Look` for the key
     /// file, the host key and the assignment; `Orphaned`; `Staged` for a file to write whose staging name
     /// links an entry that is no regular file (REMOVES-RECORDS-ALONE); `KeptKeys` for a key file that stands and
@@ -942,7 +948,12 @@ impl Provision {
         };
         let mappings = lock
             .mappings_where(binders)
-            .map_err(|_| Unprovisioned::Mappings)?;
+            .map_err(|refusal| match refusal {
+                MappingsError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Unprovisioned::Unbound
+                }
+                _ => Unprovisioned::Mappings,
+            })?;
         let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
         let volume = nvme.volume.clone();
         // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI
