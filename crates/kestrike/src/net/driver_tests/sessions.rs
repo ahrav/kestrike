@@ -412,7 +412,7 @@ struct Stalled {
 }
 
 /// Makes the owner a peer that answers every HELLO and declines every CONFIRM: the link drops each CONFIRM, so the owner sees none.
-fn decline_confirms(scene: &Scene<'_, '_>) {
+pub(super) fn decline_confirms(scene: &Scene<'_, '_>) {
     let declined = Rule::new(Selector::Kind(Kind::Confirm), Effect::Drop);
     let chain = Chain::new(vec![declined], &[], &MANIFEST);
     (scene.net.borrow_mut()).set_rules(chain.expect("a chain within the manifest"));
@@ -428,7 +428,11 @@ fn refuse_sends(scene: &Scene<'_, '_>, refuse: bool) {
 }
 
 /// Rounds until `reached` holds of the scene, at most `rounds` of them.
-fn rounds_until(scene: &mut Scene<'_, '_>, rounds: u64, reached: impl Fn(&Scene<'_, '_>) -> bool) {
+pub(super) fn rounds_until(
+    scene: &mut Scene<'_, '_>,
+    rounds: u64,
+    reached: impl Fn(&Scene<'_, '_>) -> bool,
+) {
     for _ in 0..rounds {
         if reached(scene) {
             return;
@@ -529,7 +533,7 @@ fn an_opening_no_bound_of_the_engine_ends_is_abandoned_at_twice_the_opening_time
 }
 
 /// A put of `len` bytes of seed `seed` at version 1.
-fn put_of(len: usize, seed: u64) -> (Request, Vec<u8>) {
+pub(super) fn put_of(len: usize, seed: u64) -> (Request, Vec<u8>) {
     let put = Request::Put {
         version: CacheVersion(1),
         metadata_len: 0,
@@ -1965,7 +1969,7 @@ fn admitted_frame(scene: &mut Scene<'_, '_>, name: u8) -> Vec<u8> {
 }
 
 /// What reached the driver's client and what its session table refused: the datagrams the link delivered toward the driver, and the frames the table refused as repeated, as old or as another session's.
-fn arrivals(scene: &Scene<'_, '_>) -> (u64, u64) {
+pub(super) fn arrivals(scene: &Scene<'_, '_>) -> (u64, u64) {
     let refused = scene.driver.client().session_report();
     (
         scene.net.borrow().report(0).delivered,
@@ -2335,7 +2339,7 @@ fn deliver_late(scene: &Scene<'_, '_>, rounds: u64) {
 }
 
 /// The epoch of the session the scene's owner holds active for the driver.
-fn owner_epoch(scene: &Scene<'_, '_>) -> Option<u64> {
+pub(super) fn owner_epoch(scene: &Scene<'_, '_>) -> Option<u64> {
     let owner = scene.owner.as_ref().expect("an owner stands");
     owner.session_epoch(crate::net::datagram::PeerId(0))
 }
@@ -2717,7 +2721,7 @@ fn join_owner(scene: &Scene<'_, '_>) {
 }
 
 /// Rounds through the silence floor and two opening times, and requires in each that the first session stands with no silence deadline and no HELLO beside its own, failing with `shown`.
-fn nothing_opens(scene: &mut Scene<'_, '_>, shown: &str) {
+pub(super) fn nothing_opens(scene: &mut Scene<'_, '_>, shown: &str) {
     for _ in 0..(POLICY.silence_floor_us + 2 * OPEN_US) / ROUND_US + 1 {
         scene.round();
         assert_eq!(reads(scene), FIRST_UP, "{shown}");
