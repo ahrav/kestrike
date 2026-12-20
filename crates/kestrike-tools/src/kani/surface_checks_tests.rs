@@ -82,6 +82,8 @@ fn manifests(workspace: &str) -> Top {
 
 fn checkout(files: &[(&str, &str)]) -> Top {
     let top = manifests(PACKAGE);
+    // The listing the check reads is whole only with the file it takes from outside the packages.
+    put(&top, crate::kani::INCLUDED[0], b"");
     for (name, text) in files {
         put(&top, name, text.as_bytes());
     }

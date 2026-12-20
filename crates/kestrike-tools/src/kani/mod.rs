@@ -27,7 +27,7 @@ pub mod surface;
 pub(crate) mod top;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
-pub use surface::{COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, compiled_sources};
+pub use surface::{COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, build_sources, compiled_sources};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn bounded(
