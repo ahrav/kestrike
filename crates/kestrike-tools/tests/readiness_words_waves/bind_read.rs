@@ -3,8 +3,9 @@
 //! No line of that read stands for no holder, so a holder's line the read fails to print is a miss, and
 //! so is the error of a scan that could not read a process. A caller refuses a bind on the read's exit
 //! status, so the status follows the lines. A holder's line starts with the mark of the scan that printed
-//! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a caller that stops what a line
-//! names stops a holder that a device number confirmed. The cases that run the read take its commands
+//! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a line of the first mark names
+//! the holder that a device number confirmed at the scan, and a caller stops what such a line names
+//! only behind step 2's read at the stop. The cases that run the read take its commands
 //! from the committed script and run them with `/bin/sh`, through the crate's bounded start of a child:
 //! a case over fixtures runs a shell for each tree it reads, the locale's case one more for each locale
 //! it asks the host for, the two live cases share one read of the
