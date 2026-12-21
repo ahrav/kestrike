@@ -1,5 +1,7 @@
-//! [`QuintDeclaration`] reads its file at the first call and at no later one: each case changes
-//! what stands at the declaration's path behind the first call and asks again.
+//! [`QuintDeclaration`] reads its file at the first call and at no later one, and tells a
+//! declaration that is absent from one that stands and cannot be opened. The first case changes
+//! what stands at the declaration's path behind the first call and asks again; the second
+//! plants a file whose open fails.
 
 use std::fs;
 
