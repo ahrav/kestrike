@@ -1046,8 +1046,9 @@ fn read_at_the_stop(
 /// confirmed line, and the time saved ahead of the scan is a value of the case. With the entry as the
 /// scan read it and an old start, the comparison records an escalation and no stop under a unit the
 /// operator file does not name, whose status reads `active (running)` and holds the named unit's
-/// name behind its own, and under the named unit where its status reads `deactivating` or
-/// `activating`; each of these reads exits 0. The first of these starts stands on the last day of
+/// name behind its own, and under the named unit where its status reads `deactivating`,
+/// `activating` or `active (exited)`; each of these reads exits 0. The first of these starts stands
+/// on the last day of
 /// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
 /// records a stop by that unit's procedure, so the read can permit one. Under the row that permitted
@@ -1106,6 +1107,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
                 "deactivating (stop-sigterm)",
             ),
             ("Mon Nov 30 23:59:59 2026", UNIT, "activating (start)"),
+            ("Mon Nov 30 23:59:59 2026", UNIT, "active (exited)"),
         ] {
             answers(started, unit, state);
             let escalated = vec![Act::Leave, Act::Block, Act::Escalate];
