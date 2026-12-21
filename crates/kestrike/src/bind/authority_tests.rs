@@ -1024,9 +1024,29 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
             (connect, "of".to_owned()),
             (driver.clone(), "attach_single_fresh".to_owned()),
             (driver.clone(), "connect_admitted".to_owned()),
+            (driver.clone(), "install".to_owned()),
             (driver, "set_authority".to_owned())
         ],
-        "the functions and the struct outside tests that take an authority by value"
+        "the functions and the struct outside tests that take an authority by value: the connects under one, the \
+         install on a withheld attachment, which compiles for tests and under the lab cfg alone, and the test \
+         build's setter"
+    );
+    let withheld = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
+    let (ahead, _) = withheld
+        .split_once("\n    pub(super) fn install(\n")
+        .expect("the driver's install");
+    let attribute = ahead
+        .rfind("\nimpl")
+        .and_then(|at| ahead[..at].rsplit('\n').next())
+        .expect("the impl block that holds the install");
+    assert!(
+        attribute.starts_with("#[cfg(any(test, ") && attribute.ends_with("))]"),
+        "the impl block that holds the install stands under a cfg of the test build and one more name: {attribute}"
+    );
+    assert_eq!(
+        withheld.matches("fn install(").count(),
+        1,
+        "the driver declares one install"
     );
     admissions.sort();
     let fencer = "host/fencer.rs";
