@@ -2262,9 +2262,10 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
             "the one handover carries the loss's record: {record:?}"
         );
     }
-    // Behind a publication of the watch that failed, the watch tries no further one in its tenure: the answer to
-    // an ask is refused on a turn that reads no loss, and the loss of a later turn is handed over to no
-    // publisher.
+    // Behind a publication of the watch that failed, the watch tries no further publication of that record in
+    // its tenure, and still tries the loss record's first publication, which has a name and a staging name of
+    // its own: the answer to an ask is refused on a turn that reads no loss, and the loss of a later turn is
+    // handed over once, to a publisher that takes it, with no answer tried again.
     handed.borrow_mut().clear();
     assert_eq!(ask(&dir, &base, 1), Ok(1));
     let unlost = || false;
@@ -2282,14 +2283,28 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
         ["cell-instant.1"],
         "premise: the answer's publication was tried"
     );
+    let taking = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        handed.borrow_mut().push(record);
+        Ok(())
+    };
     turned(|| turn(&storage, &dir, &refusing, &lost));
     exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
-    stopped(&Stopped::Clean, &refusing);
+    stopped(&Stopped::Clean, &taking);
+    stopped(&Stopped::Clean, &taking);
     drop(guard);
+    let handed = handed.borrow();
+    let [(name, line)] = handed.as_slice() else {
+        panic!(
+            "the loss record is handed over once behind a failed publication of an answer, and no answer is \
+             tried again: {handed:?}"
+        );
+    };
+    let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
     assert_eq!(
-        handed.borrow().len(),
-        0,
-        "no loss record is handed over behind a failed publication of the tenure"
+        (name.as_str(), record.exit.as_str()),
+        ("cell-loss.1", "Exit::Rerun(ControllerEvent)"),
+        "the handover carries the loss's record: {record:?}"
     );
 }
 

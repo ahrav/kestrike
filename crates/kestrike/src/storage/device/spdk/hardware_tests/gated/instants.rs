@@ -38,7 +38,8 @@
 //!   lost, which is the turn the serving loop ends on. The teardown stops the driver the serving loop returned,
 //!   or keeps an owner that refused to shut down and ends with the stop unproven. The tenure publishes [`Lost`]
 //!   once, behind the serving loop's return and that teardown, only where that sample and the loop's exit
-//!   stand, and not behind a publication of the watch that failed. It does so in every tenure that was given
+//!   stand. It tries that publication whatever earlier publication of the watch failed, since the loss record
+//!   has a name and a staging name of its own, and once. It does so in every tenure that was given
 //!   the word, the one behind an earlier start among them, each under its own ordinal. A watch that was given
 //!   another word, or none, never calls [`Turn::lost`] and takes no turn whose serving turn failed.
 
@@ -986,7 +987,7 @@ pub(super) fn exited(exit: impl FnOnce() -> String) {
 
 /// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the tenure's teardown, which stops
 /// the driver or keeps an owner that refused to shut down. A watch that holds a loss's sample and the serving
-/// loop's exit then hands `publish` its loss record, unless a publication of the watch failed before. With no
+/// loop's exit then hands `publish` its loss record, whatever earlier publication of the watch failed. With no
 /// watch installed it reads [`WATCH`] and returns.
 pub(super) fn stopped(stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
     WATCH.with_borrow_mut(|watch| {
@@ -1034,9 +1035,11 @@ pub(crate) struct Watch {
     refused: bool,
     /// What the watch holds of its tenure's loss, from the turn of the loss until the record's publication.
     loss: Option<Loss>,
-    /// Whether a publication of the record failed. The watch then tries no further publication in the tenure:
-    /// a failed publication can leave another writer's entry at the record's name or at its staging name, and a
-    /// further one would begin by unlinking the entry at the staging name.
+    /// Whether a publication of the record failed. The watch then tries no further publication of the owner's
+    /// record in the tenure: a failed publication can leave another writer's entry at the record's name or at
+    /// its staging name, and a further one would begin by unlinking the entry at the staging name. The loss
+    /// record has a name and a staging name of its own, so its one publication is tried beside the latch, and
+    /// sets it where it fails.
     failed: bool,
     extents: Vec<HeldExtent>,
     facts: Vec<SlotFact>,
@@ -1153,8 +1156,9 @@ impl Watch {
     }
 
     /// `stopped` publishes the loss record once, for a loss whose serving loop has returned: the sample of the
-    /// turn of the loss, the loop's exit and the outcome of the tenure's stop. Behind a publication of the watch
-    /// that failed it publishes none, as the watch tries no further publication in the tenure, and tells so. A
+    /// turn of the loss, the loop's exit and the outcome of the tenure's stop. It tries that publication
+    /// whatever earlier publication of the watch failed: the latch bars a second try at one staging name, and
+    /// the loss record has a name and a staging name of its own. A
     /// refusal of `publish` is told, and the watch hands the record over no second time.
     fn stopped(&mut self, stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
         let sampled = self.loss.take();
@@ -1170,12 +1174,6 @@ impl Watch {
             return;
         };
         let name = record_name("loss", self.ordinal);
-        if self.failed {
-            told(format_args!(
-                "{name} is not written behind an earlier failed publication"
-            ));
-            return;
-        }
         let record = Lost {
             form: FORM,
             run: self.base.run.clone(),
