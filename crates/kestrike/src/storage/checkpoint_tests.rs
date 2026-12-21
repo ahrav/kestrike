@@ -80,20 +80,17 @@ fn lost_tries_add_each_kind_to_its_own_and_saturate() {
         open: 66,
     };
     assert_eq!(sum, added);
-    let mut full = LostTries {
-        open: u64::MAX,
-        ..more
-    };
-    full.add(more);
-    let doubled = LostTries {
-        sample: 2,
-        continuation: 4,
-        certification: 6,
-        extension: 8,
-        placement: 10,
+    let full = LostTries {
+        sample: u64::MAX,
+        continuation: u64::MAX,
+        certification: u64::MAX,
+        extension: u64::MAX,
+        placement: u64::MAX,
         open: u64::MAX,
     };
-    assert_eq!(full, doubled);
+    let mut held = full;
+    held.add(more);
+    assert_eq!(held, full);
 }
 
 /// A reader whose decode jobs run inline as each read completes.

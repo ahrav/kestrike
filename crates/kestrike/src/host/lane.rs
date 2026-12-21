@@ -199,9 +199,9 @@ pub enum Done {
         reply: PageReply,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step's sample fails its one try of the capture mutex, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`. `lost` holds the
-    /// step's tries of the capture mutex that found it held.
+    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
+    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
+    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,

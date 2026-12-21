@@ -1110,8 +1110,9 @@ pub struct SuffixDue {
 
 /// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
 /// found the mutex held by another taker; a call that found the mutex poisoned or the storage in finalization
-/// counts in no member. A step makes the first four tries and an open the last two, each at most once:
-/// [`suffix_step`] and [`open_suffix`] raise the member of each try they lose by one.
+/// counts in no member. The first four members are a step's tries, of which one step makes the sample and then the
+/// continuation or the certification and the extension, and the last two an open's; a job makes each of its tries
+/// at most once. [`suffix_step`] and [`open_suffix`] raise the member of each try they lose by one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LostTries {
     /// The step's sample of the log, ahead of every store request of the step.
@@ -1166,9 +1167,9 @@ struct Sampled {
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
 /// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose sample fails its one try of the capture mutex, on a held or
-/// poisoned mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None`
-/// for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
+/// `own`, and `None` for them otherwise. A step whose sample finds the storage in finalization, or fails its one try
+/// of the capture mutex on a held or poisoned mutex, samples nothing: it writes nothing and returns `read` with
+/// `None` for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
 /// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
 /// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
