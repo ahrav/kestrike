@@ -3,7 +3,7 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1035,7 +1035,8 @@ fn example_dir(name: &str) -> Scratch {
 
 /// Runs `body` under bash with `entered` as the bytes of its standard input, behind `prefix` and shell definitions
 /// that shadow `aws`. The stand-in `aws` of `dir` writes each argument it is given to standard error and prints
-/// what `reply` evaluates to.
+/// what `reply` evaluates to. A write of `entered` that fails with `BrokenPipe` is a block that exited ahead of
+/// its read and closed its standard input, and the output returned tells that outcome.
 fn run_script(dir: &Path, prefix: &str, body: &str, entered: &[u8], reply: &str) -> Output {
     let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
     let decoder = "kestrike-record() { echo decode >> \"$TRACE\"; \"$DECODER\" \"$@\"; }";
@@ -1062,7 +1063,10 @@ fn run_script(dir: &Path, prefix: &str, body: &str, entered: &[u8], reply: &str)
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    input.write_all(entered).unwrap();
+    match input.write_all(entered) {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     drop(input);
     child.wait_with_output().unwrap()
 }
@@ -1282,10 +1286,11 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     }
 }
 
-/// The store is asked for the key the example read from its own standard input, whatever value or attribute the
-/// shell holds under the example's names. No request is made where the key line did not read whole, where a name
-/// of the example is read-only, or where the decoder refuses the key as entered. Each case names the count of
-/// decoder runs: 2 for a decoded reply, 1 for a key the decoder's check refused and 0 for a key that was not read.
+/// The store is asked for the key the example read from its own standard input, whatever value, attribute or name
+/// reference the shell holds under the example's names. No request is made where the key line did not read whole,
+/// where a name of the example is read-only, or where the decoder refuses the key as entered. Each case names the
+/// count of decoder runs: 2 for a decoded reply, 1 for a key the decoder's check refused and 0 for a key that was
+/// not read.
 #[test]
 fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not_read() {
     let dir = example_dir("entered");
@@ -1296,13 +1301,16 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("readonly pk='shard#9'", "shard#7\n", 0),
         ("pk='shard#9'", "shard#7", 0),
         ("pk='shard#9'", "", 0),
-        (aliased, "shard#7\n", 0),
         ("readonly val=AAAA", "shard#7\n", 0),
+        ("declare -rn pk=other", "shard#7\n", 0),
         ("declare -l pk", "volume#vol-0A\n", 1),
         ("pk='shard#9'", "shard#7\n", 2),
         ("declare -l pk", "shard#7\n", 2),
         ("declare -u pk", "shard#7\n", 2),
         ("declare -i pk=9", "shard#7\n", 2),
+        ("declare -n pk=expected", "shard#7\n", 2),
+        ("declare -n expected=pk", "shard#7\n", 2),
+        (aliased, "shard#7\n", 2),
         ("pk=('shard#9' 'shard#8')", "shard#7\n", 2),
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
         ("", "shard#7\nshard#9\n", 2),

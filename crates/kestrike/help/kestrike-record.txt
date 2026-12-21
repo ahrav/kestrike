@@ -18,7 +18,8 @@ under the operator file's store-read profile, Region and table, gives the
 item's ver, val and wid from one reply, as in the commands below. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands read the key in their own subshell, into a name they
-unset there first, so no value and no attribute that the shell holds under
+unset there first, as a name reference and then as a variable, so no value,
+no attribute and no reference to another name that the shell holds under
 one of their names reaches the read: the key enters as data, and the
 command's key check reads it as written. Behind the key check the commands
 print `pk:` and the key they read, and the decoded record opens with the
@@ -29,6 +30,7 @@ listed and escalate it.
 
   (
     LC_ALL=C; shopt -u nocasematch
+    unset -n pk probe refusal expected reply row ver val fields s &&
     unset -v pk probe refusal expected reply row ver val fields s &&
       IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?

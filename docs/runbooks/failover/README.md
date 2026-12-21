@@ -406,7 +406,8 @@ of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands read the key in their own subshell, into a name they unset there
-first, so no value and no attribute that the shell holds under one of their
+first, as a name reference and then as a variable, so no value, no attribute
+and no reference to another name that the shell holds under one of their
 names reaches the read: the key enters as data, and the decoder's key check
 reads it as written. Behind the key check the commands print `pk:` and the
 key they read, and a decoded record opens with the decoder's `key:` line.
@@ -421,6 +422,7 @@ escalation owner.
 ```bash
 (
   LC_ALL=C; shopt -u nocasematch
+  unset -n pk probe refusal expected reply row ver val fields s &&
   unset -v pk probe refusal expected reply row ver val fields s &&
     IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
