@@ -802,6 +802,10 @@ impl Budget {
         left
     }
 
+    pub(super) fn shared_calls_left(&self) -> bool {
+        self.calls > self.kept
+    }
+
     /// Spends one write and one call together, or neither when either budget is spent.
     pub(super) fn spend_write_and_call(&mut self) -> bool {
         let left = self.writes > 0 && self.calls > 0;
@@ -877,6 +881,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
+        self.barriers.clear();
+        self.unread_now.clear();
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
@@ -1015,11 +1021,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
-        // shards under a hold.
-        self.unplanned_barriers(gate, &tick, steps);
-        // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
+        self.unplanned_barriers(gate, &tick);
+        self.held_barriers(gate, &tick);
+        // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
+        budget.kept = 0;
         self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
@@ -1659,6 +1665,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
+        self.hold_barred
+            .retain(|shard, kept| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.held && (receipt.request, receipt.attempt) == *kept
+                }),
+                None => listed.contains(shard),
+            });
         let displaced = &mut self.displaced;
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
             Some(held) => {
@@ -1829,8 +1842,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for create in self.creates.values_mut() {
             create.stamp(now_us);
         }
+        let tick_us = self.bounds.config().tick_us;
         for fencing in self.fences.values_mut() {
-            fencing.stamp(now_us);
+            fencing.stamp(now_us, tick_us);
         }
         for (_, sent) in self.deposing.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));

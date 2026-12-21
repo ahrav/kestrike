@@ -1857,3 +1857,66 @@ fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
     let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
     assert_eq!(fence_steps(&survey, flipped.owner), (true, false));
 }
+
+#[test]
+fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    cell.fixture
+        .world
+        .volume(lost.active, super::observe::in_use());
+    let mut rows = Vec::new();
+    while rows.len() < TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        let sent = outcomes
+            .iter()
+            .any(|outcome| matches!(outcome.step, Step::Replace { .. }) && outcome.reply.is_some());
+        rows.push((steps.0, awaits, sent));
+        if steps.0 {
+            break;
+        }
+    }
+    let ended = (rows.iter())
+        .position(|row| row.0)
+        .expect("the owner's End is planned once the loss fence passes its bound");
+    assert!(
+        rows[ended].1,
+        "the replacement still awaits its flip: {rows:?}"
+    );
+    assert!(
+        ended > 0,
+        "the End waits behind the loss fence's bound: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.2),
+        "the loss fence sent no detach: {rows:?}"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_receipt_past_the_next_generation_leaves_the_owner_s_end_to_the_takeover_fence() {
+    use super::replace::{lost_zone, named};
+    use crate::failover::loss::Receipt;
+    let (mut cell, _lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    assert!(
+        awaits_flip(&cell),
+        "the named spare's receipt awaits its flip"
+    );
+    let mut other = super::actuate::reconciler_client(cell.store());
+    let key = Key::Replacement(super::actuate::shard(1));
+    let read = other.read::<Receipt>(key).unwrap();
+    let mut far = read.value().clone();
+    far.request.generation =
+        crate::net::ownership::ShardGeneration::new(far.request.generation.get() + 1).unwrap();
+    other.replace(&read, far).unwrap();
+    let (steps, _, _) = nominated_step(&mut cell, owner);
+    assert!(
+        steps.0,
+        "a receipt the Replace step refuses leaves the owner's End planned"
+    );
+}

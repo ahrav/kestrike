@@ -855,9 +855,9 @@ where
                     &mut persist,
                 );
                 match enrolled {
+                    Ok(_) => unsettled.set(false),
                     Err(StandbyRefusal::Write(_)) => unsettled.set(true),
-                    Err(StandbyRefusal::Records(_)) => {}
-                    Ok(_) | Err(_) => unsettled.set(false),
+                    Err(_) => {}
                 }
                 None
             }

@@ -914,7 +914,11 @@ fn a_hold_over_a_retirement_that_committed_nothing_ends_its_entry_and_keeps_the_
     cell.actuate(&survey);
     cell.after_actuate();
     assert_eq!(witnessed(&cell), None, "the held survey ends the entry");
-    assert_eq!(writes(&cell, from), []);
+    assert_eq!(
+        writes(&cell, from),
+        [Key::Shard(shard(1))],
+        "the loop writes the barrier of a hold it read held"
+    );
     assert_eq!(receipt(&cell, 1), held);
     assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     let rejected = rejection(&cell, replacement);
@@ -1140,7 +1144,11 @@ fn a_retired_state_write_that_commits_behind_the_next_survey_leaves_the_receipt_
     cell.after_actuate();
     assert_eq!(replace_of(&outcomes, 1), None);
     assert_eq!(witnessed(&cell), None);
-    assert_eq!(writes(&cell, from), []);
+    assert_eq!(
+        writes(&cell, from),
+        [Key::Shard(shard(1))],
+        "the loop writes the barrier of a hold it read held"
+    );
     let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
     assert!(released.unwrap().value().released);
     waits_for_the_operator(&mut cell, replacement, 6);

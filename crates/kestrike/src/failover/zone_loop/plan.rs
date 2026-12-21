@@ -484,6 +484,8 @@ pub struct Context<'a> {
     pub debts: &'a Debts,
     /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
     pub moving: &'a Moves,
+    /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
+    pub lapsed: &'a BTreeSet<Shard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -843,6 +845,7 @@ struct Zone<'a> {
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
     moving: &'a Moves,
+    lapsed: &'a BTreeSet<Shard>,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -914,6 +917,7 @@ impl<'a> Zone<'a> {
             withheld: context.withheld,
             unissued: context.unissued,
             moving: context.moving,
+            lapsed: context.lapsed,
             refused: Vec::new(),
             capped: Vec::new(),
             relisted: Vec::new(),
@@ -1816,7 +1820,8 @@ impl<'a> Zone<'a> {
             .listing(record.active)
             .unwrap_or(reconcile::UNREAD);
         let full = !reconcile::mark_room(volume, owner, own, &[listing]);
-        let awaits = flip_awaits(records);
+        let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
+        let awaits = flip_awaits(records) && !lapsed;
         match event.kind {
             EventKind::Attach if awaits => None,
             EventKind::Attach if deposes && shared => {
@@ -2407,6 +2412,7 @@ pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
     let named =
         |receipt: &&Receipt| spare.is_some_and(|spare| receipt.phase == Phase::Created(spare));
     let unheld = pending(records)
+        .filter(|receipt| next_generation(&records.record, receipt))
         .filter(named)
         .is_some_and(|receipt| !receipt.held);
     unheld || marked(records).is_some()
@@ -3222,6 +3228,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
+        let lapsed = self.lapsed(started_us, now_us);
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
@@ -3276,6 +3283,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unissued: &self.unissued,
             debts: &memory.debts,
             moving: &moving,
+            lapsed: &lapsed,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

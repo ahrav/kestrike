@@ -1262,6 +1262,65 @@ fn a_lost_enrollment_reply_is_settled_by_the_next_role_read() {
     }
 }
 
+/// D's enrollment write commits and its shard write-back is lost uncommitted, so the write-back stays owed. The
+/// retry in period 2 refuses `Persist` ahead of its write-back, and the retry in period 3 writes the shard record
+/// back.
+#[test]
+fn a_write_back_owed_behind_a_refused_retry_is_written_by_the_next_retry() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    record_d(&store);
+    let registry = own_holds();
+    let armed = store.clone();
+    let now = Cell::new(0);
+    let fails = Cell::new(false);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| {
+            match period {
+                // The role read, the three precondition reads and the enrollment write pass; the shard write-back
+                // times out uncommitted.
+                1 => {
+                    for arm in [Arm::Pass; 6] {
+                        armed.schedule(arm);
+                    }
+                    armed.schedule(Arm::Timeout { commit: false });
+                }
+                2 => fails.set(true),
+                3 => fails.set(false),
+                5 => stop.store(true, Ordering::Release),
+                _ => {}
+            }
+            None
+        },
+        &|key| {
+            if fails.get() {
+                Err(AdmissionError::DurableWrite)
+            } else {
+                persist_d(key)
+            }
+        },
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(
+        writes(&stood.calls),
+        [
+            Key::Volume(volume_id()),
+            Key::Shard(shard()),
+            Key::Shard(shard())
+        ],
+        "the lost write-back and the retry's write-back behind the refused retry"
+    );
+    assert!(
+        stood.period(3).ends_with(&written_back()),
+        "{:?}",
+        stood.period(3)
+    );
+    assert_eq!(stood.period(4), two_reads());
+    assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+}
+
 /// B is attached with no enrolled pair beside an owner at `E = 0`, where the role read's records fail
 /// STANDBY-TENURE: each view period issues one role read and calls neither the enrollment nor the persist. The
 /// owner's bump to `E = 1` makes the records pass, and that period's enrollment persists and writes B's pair once.
