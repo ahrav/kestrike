@@ -212,8 +212,30 @@ there near 53 minutes. Scaled by the two counts of states, the present search
 takes near 56 minutes there; no run of the present search on the CI runner
 stands behind that figure.
 
-Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
-0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
+Run locally with Quint 0.33.0 on `PATH` and Java 21 or later. The npm
+package `@informalsystems/quint@0.33.0` holds Quint. Quint keeps Apalache
+0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`, with `~/.quint` for an unset
+`QUINT_HOME`, and its first TLC case fetches that release where the directory
+is absent; a host that cannot fetch holds the release's `apalache.tgz`
+unpacked there ahead of the run. `--quint` takes the path of the Quint
+executable and searches no `PATH`: at the repository's root a bare `quint`
+names the models' directory, and where no `quint` is on `PATH` the commands
+below give an empty path. Start with one case, in an output directory that
+does not exist yet:
+
+```sh
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8 --case typecheck --output DIR
+```
+
+`typecheck` and the TLC case `reach-witnessReboot` each end in seconds. The
+first start of `scripts/tool.sh` builds the tool and prints no line while it
+builds, and `connect-replay` builds `kestrike`'s library tests, which link the
+pinned SPDK install, ahead of its result. `quint-check cases --fields` prints
+the cases as one JSON array, so `jq -r '.[].name'` behind it prints their
+names. With no `--case` the command runs every case in turn, the work the
+lane splits between two shards of up to 360 minutes each, and with no
+`--output` it writes to a new temporary directory, which its first line
+names:
 
 ```sh
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
@@ -226,7 +248,12 @@ lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
-runner through the same command. See [the tools guide](../docs/agents/tools.md)
+runner through the same command, in a shell that exports `STABLE` as
+[the recipe for a host run](#registry-counts-and-the-recipe-step) reads it.
+The lane's pinned JDK and Node.js are x86-64 Linux builds, so run the lane
+where they execute: on an aarch64 host its install fetches the archives and
+ends at the first start of that Node.js, and the cases run there by hand, as
+above. See [the tools guide](../docs/agents/tools.md)
 for the runner and judge contracts.
 
 ### Writing replay traces
