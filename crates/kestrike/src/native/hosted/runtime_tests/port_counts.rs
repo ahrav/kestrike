@@ -220,7 +220,7 @@ fn past(handle: &Handle, instant_us: u64) -> u64 {
     }
 }
 
-/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, and that read's instant stands at or past the caller's instant ahead of the call. Looks inside one interval make no second read: the snapshot keeps the first read's six and its instant, which stands before a later instant of the caller's, and the note the last of them left is dropped, so the turn behind the interval's end, with no call between, reads nothing. A call behind the interval has the next turn read again: the six are the second read's alone, a count that read gave absent among them, and its instant stands an interval or more behind the first and at or past the caller's later instant.
+/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, once: the turn behind that one, with no call between, reads nothing, so one note asks one read. That read's instant stands at or past the caller's instant ahead of the call. Looks inside one interval make no second read: the snapshot keeps the first read's six and its instant, and the note the last of them left is dropped, so the turn behind the interval's end, with no call between, reads nothing. A call behind the interval has the next turn read again: the six are the second read's alone, a count that read gave absent among them, and its instant stands an interval or more behind the first and at or past the caller's later instant.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -245,27 +245,28 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
                         assert_eq!(seven(&handle.counters()), [None; 7]);
                     }
                 }
-                4 => {
+                4 => assert_eq!(reads, 1, "the turn behind the first note read once"),
+                5 => {
                     let counters = handle.counters();
-                    assert_eq!(reads, 1, "the turn behind the first note read once");
+                    assert_eq!(reads, 1, "one note asks one read");
                     assert_eq!(seven(&counters)[..6], six(SIX));
                     first_us = counters.port_read_us.expect("the instant dates the read");
                     assert!(bound_us <= first_us, "{first_us} behind {bound_us}");
                     bound_us = past(handle, first_us);
                     script.counts.set(LATER);
                 }
-                5 | 6 => {
+                6 | 7 => {
                     let counters = handle.counters();
                     assert_eq!(reads, 1, "turn {turn}: a look inside the interval");
                     assert_eq!(seven(&counters)[..6], six(SIX));
                     assert_eq!(counters.port_read_us, Some(first_us));
                 }
-                7 => {
+                8 => {
                     let ends_us = first_us + PORT_READ_INTERVAL_US;
                     let left_us = ends_us.saturating_sub(handle.now_us());
                     thread::sleep(Duration::from_micros(left_us));
                 }
-                8 => {
+                9 => {
                     assert_eq!(reads, 1, "no timer kept the note a turn dropped");
                     assert_eq!(handle.counters().port_read_us, Some(first_us));
                 }

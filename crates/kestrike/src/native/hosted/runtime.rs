@@ -652,7 +652,7 @@ pub(crate) struct OnLoan<'t, D> {
     transport: &'t mut D,
     /// Whether the send that just returned its prefix set aside the frame behind it.
     set_aside: fn(&D) -> bool,
-    /// The loan's second word, on the transport's port: behind each reclaim it tells the board whether the port stands valid, and reads the port's counts where the board asks. A transport with no port has no such word, so its board is never written.
+    /// The loan's second word, on the transport's port: behind each reclaim it tells the board whether the port stands valid, and reads the port's counts where the board asks. A transport with no port has no such word and gets no board.
     port: Option<fn(&D, &PortBoard<'_>)>,
     /// Where the second word is written, once the runtime's body gave the loan its board.
     board: Option<&'t PortBoard<'t>>,
@@ -699,13 +699,11 @@ pub(crate) struct PortBoard<'s> {
     shell: &'s Shell,
     /// Whether a turn took a note that is due a read of the port, which no look has made yet.
     asked: Cell<bool>,
-    /// The runtime's clock as the last read of the port began.
-    read_us: Cell<Option<u64>>,
     /// Whether a look found a recovery of the port begun or its link other than up; no read is made from then on.
     ended: Cell<bool>,
     /// Whether a look of this turn wrote `seen`, which the turn's report then writes.
     fresh: Cell<bool>,
-    /// What the last look that wrote left of the port: a read's six counts with its instant, or all seven absent.
+    /// What the last look that wrote left of the port: a read's six counts with the instant that read began, or all seven absent.
     seen: Cell<PortRead>,
 }
 
@@ -715,7 +713,6 @@ impl<'s> PortBoard<'s> {
         Self {
             shell,
             asked: Cell::new(false),
-            read_us: Cell::new(None),
             ended: Cell::new(false),
             fresh: Cell::new(false),
             seen: Cell::new(PortRead::default()),
@@ -725,7 +722,7 @@ impl<'s> PortBoard<'s> {
     /// A turn's beginning at `now_us`. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the turn takes the note and asks a read where no read was made yet or the interval has passed since the last one began; a note that asks none is dropped here.
     fn begin(&self, now_us: u64) {
         if self.shell.take_note() {
-            let due = (self.read_us.get())
+            let due = (self.seen.get().read_us)
                 .is_none_or(|read_us| now_us.saturating_sub(read_us) >= PORT_READ_INTERVAL_US);
             self.asked.set(due);
         }
@@ -742,7 +739,6 @@ impl<'s> PortBoard<'s> {
             self.fresh.set(true);
         } else if self.asked.take() {
             let read_us = self.shell.lock.now_us();
-            self.read_us.set(Some(read_us));
             let counts = read();
             self.seen.set(PortRead {
                 counts,
