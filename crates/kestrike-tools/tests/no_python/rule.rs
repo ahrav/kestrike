@@ -743,6 +743,87 @@ fn the_class_reads_code_and_no_comment_and_no_text_that_holds_code() {
     }
 }
 
+/// Each source holds a place where a reader of Rust text can lose its place or a form its
+/// reach: a lifetime's name ahead of a literal, which a reader that takes it for a raw literal's
+/// prefix closes at the escaped quote and so takes the start below for a comment; a constant
+/// whose array type holds a `;`; the `const` of a raw pointer's type, which declares nothing; a
+/// script's text behind a backslash at a line's end; a continuation in a source with CRLF line
+/// ends; and a byte order mark ahead of a constant. The second table holds starts that are the
+/// first and the third form in another spelling: a generic list behind `new` and in a
+/// constant's path, the type in angle brackets, a raw identifier, Rust's white space outside
+/// ASCII between the pieces, a shell operator behind the path of an `exec`, and a path that a
+/// continuation breaks ahead of the name. The expected lines are written by hand,
+/// and the case names every source that reads otherwise.
+#[test]
+fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_a_mark() {
+    let start = "    Command::new(\"python3\");";
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            "fn run() {\n    let _ = stringify!('r\"q\\\" /*\");\n    Command::new(\"python3\");\n}\n",
+            &[start],
+        ),
+        (
+            "static HOST: &[u8; 16] = b\"/usr/bin/python3\";\n",
+            &["static HOST: &[u8; 16] = b\"/usr/bin/python3\";"],
+        ),
+        (
+            "fn run() {\n    let held: *const str = \"/usr/bin/python3\";\n}\n",
+            &[],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"\\\n#!/bin/sh\nexec /usr/bin/python3\n\");\n}\n",
+            &["    script(&path, \"\\"],
+        ),
+        (
+            "fn plant() {\r\n    script(&path, \"#!/bin/sh\\n\\\r\n        exec \\\r\n        \
+             /usr/bin/python3\\n\");\r\n}\r\n",
+            &["    script(&path, \"#!/bin/sh\\n\\\r"],
+        ),
+        (
+            "\u{feff}const HOST: &str = \"/usr/bin/python3\";\n",
+            &["\u{feff}const HOST: &str = \"/usr/bin/python3\";"],
+        ),
+    ];
+    let spelled: [(&str, &[&str]); 7] = [
+        (
+            "fn run() {\n    Command::new::<&str>(\"python3\");\n}\n",
+            &["    Command::new::<&str>(\"python3\");"],
+        ),
+        (
+            "fn run() {\n    <Command>::new(\"python3\");\n}\n",
+            &["    <Command>::new(\"python3\");"],
+        ),
+        (
+            "const PROGRAM: &str = \"python3\";\n\nfn run() {\n    \
+             Command::new(Runner::<u8>::PROGRAM);\n}\n",
+            &["    Command::new(Runner::<u8>::PROGRAM);"],
+        ),
+        (
+            "const r#TOOL: &str = \"python3\";\n\nfn run() {\n    Command::new(r#TOOL);\n}\n",
+            &["    Command::new(r#TOOL);"],
+        ),
+        (
+            "fn run() {\n    Command\u{2028}::new\u{85}(\u{200e}\"python3\"\u{200f}\u{2029});\n}\n",
+            &["    Command\u{2028}::new\u{85}(\u{200e}\"python3\"\u{200f}\u{2029});"],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"#!/bin/sh\\n(exec /usr/bin/python3;)\\n\");\n}\n",
+            &["    script(&path, \"#!/bin/sh\\n(exec /usr/bin/python3;)\\n\");"],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec /usr/bin/\\\n        python3 -I\\n\");\n}\n",
+            &["    script(&path, \"#!/bin/sh\\nexec /usr/bin/\\"],
+        ),
+    ];
+    let lost: Vec<&str> = cases
+        .iter()
+        .chain(&spelled)
+        .filter(|(source, lines)| launched(source) != *lines)
+        .map(|(source, _)| *source)
+        .collect();
+    assert_eq!(lost, [] as [&str; 0]);
+}
+
 #[test]
 fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port_list_holds() {
     let line = "    let child = Command::new(\"python3\").spawn();";

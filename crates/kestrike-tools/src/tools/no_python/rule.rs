@@ -161,14 +161,32 @@ fn character(rest: &[u8]) -> Option<usize> {
     (first != b'\'' && rest.get(length + 1) == Some(&b'\'')).then_some(length + 2)
 }
 
+/// `blank` returns the length of the white space outside ASCII that opens `rest`, by Rust's own
+/// list: U+0085, U+200E, U+200F, U+2028 and U+2029. It returns 0 where none opens it.
+fn blank(rest: &[u8]) -> usize {
+    match rest {
+        [0xc2, 0x85, ..] => 2,
+        [0xe2, 0x80, 0x8e | 0x8f | 0xa8 | 0xa9, ..] => 3,
+        _ => 0,
+    }
+}
+
 /// `pieces` cuts Rust source into its pieces, each with the offset of its first byte. A line
 /// comment, a block comment with the comments nested in it and a char literal hold no piece. A
 /// string literal is one piece, its prefix `b` or `c` and, where it is raw, its `r` and `#` marks
-/// aside. A comment or a literal that never closes runs to the end of the source.
+/// aside. A comment or a string literal that never closes runs to the end of the source, and a
+/// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
+/// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
+/// among it. A raw identifier is the word behind its `r#`.
 fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    // The length of the word that opens `text`, which ends at white space outside ASCII as well.
+    let run = |text: &[u8]| {
+        let goes_on = |at: &usize| word(text[*at]) && blank(&text[*at..]) == 0;
+        (0..text.len()).take_while(goes_on).count()
+    };
     let mut found = Vec::new();
-    let mut at = 0;
+    let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
     while let Some(&byte) = held.get(at) {
         let rest = &held[at..];
         if rest.starts_with(b"//") {
@@ -191,11 +209,18 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
             at += end + 1;
         } else if byte == b'\'' {
             at += character(rest).unwrap_or_else(|| {
+                // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
                 found.push((at, Piece::Mark(byte)));
-                1
+                let name = run(&rest[1..]);
+                if name > 0 {
+                    found.push((at + 1, Piece::Word(&rest[1..=name])));
+                }
+                1 + name
             });
+        } else if blank(rest) > 0 {
+            at += blank(rest);
         } else if word(byte) {
-            let length = rest.iter().take_while(|&&byte| word(byte)).count();
+            let length = run(rest);
             let (name, behind) = rest.split_at(length);
             let marks = behind.iter().take_while(|&&byte| byte == b'#').count();
             if matches!(name, b"b" | b"c") && behind.first() == Some(&b'"') {
@@ -212,12 +237,16 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
                 let end = (0..body.len()).find(closes).unwrap_or(body.len());
                 found.push((at, Piece::Text(&body[..end], false)));
                 at += length + 2 * marks + end + 2;
+            } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {
+                let length = run(&behind[1..]);
+                found.push((at, Piece::Word(&behind[1..=length])));
+                at += 2 + length;
             } else {
                 found.push((at, Piece::Word(name)));
                 at += length;
             }
         } else {
-            if !byte.is_ascii_whitespace() {
+            if !byte.is_ascii_whitespace() && byte != 0x0b {
                 found.push((at, Piece::Mark(byte)));
             }
             at += 1;
@@ -248,7 +277,7 @@ fn spelled(text: &[u8], escapes: bool) -> Vec<u8> {
             Some(b't') => held.push(b'\t'),
             Some(b'0') => held.push(0),
             Some(&quoted @ (b'\\' | b'\'' | b'"')) => held.push(quoted),
-            Some(b'\n') => {
+            Some(&feed @ (b'\n' | b'\r')) if feed == b'\n' || text.get(at + 1) == Some(&b'\n') => {
                 let blank = |byte: &&u8| byte.is_ascii_whitespace();
                 at += text[at..].iter().take_while(blank).count();
                 continue;
@@ -264,11 +293,11 @@ fn spelled(text: &[u8], escapes: bool) -> Vec<u8> {
 }
 
 /// `executes` tells whether the word behind an `exec` of `line`, a line of a script's text, is an
-/// absolute path to a Python interpreter, the quote marks around the word aside.
+/// absolute path to a Python interpreter, the quote marks around the word aside. A word ends at
+/// white space and at a shell operator: `;`, `&`, `|`, `<`, `>`, `(` and `)`.
 fn executes(line: &[u8]) -> bool {
-    let mut words = line
-        .split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty());
+    let ends = |byte: &u8| byte.is_ascii_whitespace() || b";&|<>()".contains(byte);
+    let mut words = line.split(ends).filter(|word| !word.is_empty());
     let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
     while let Some(word) = words.next() {
         if word != b"exec" {
@@ -288,8 +317,8 @@ fn executes(line: &[u8]) -> bool {
 }
 
 /// `found` tells whether `take` holds for the offset of some `byte` of `held`, tried in order. It
-/// finds each `byte` through the standard library's search of a reader, which the C library
-/// serves many bytes at a step.
+/// finds each `byte` through the standard library's search of a reader, which reads a slice
+/// many bytes at a step.
 fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
     let mut rest = held;
     while let Ok(1..) = rest.skip_until(byte) {
@@ -303,8 +332,9 @@ fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
 
 /// `spells` tells where `held` spells the interpreter's name as a form of [`launches`] holds it:
 /// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
-/// `/`, the second, with a quote mark, a backslash, white space or the end of `held` behind the
-/// version.
+/// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
+/// `held` behind the version. A name behind a backslash at a line's end and the white space
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it.
 fn spells(held: &[u8]) -> (bool, bool) {
     let (mut alone, mut path) = (false, false);
     found(held, b'y', |at| {
@@ -312,13 +342,19 @@ fn spells(held: &[u8]) -> (bool, bool) {
             .checked_sub(1)
             .and_then(|from| held[from..].strip_prefix(b"python"));
         let ends = name.is_some_and(|rest| {
-            let quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'\\');
-            let behind = rest.get(version(rest));
-            behind.is_none_or(|byte| quote(byte) || byte.is_ascii_whitespace())
+            let closes = |byte: &u8| byte.is_ascii_whitespace() || b"\"'\\;&|<>()".contains(byte);
+            rest.get(version(rest)).is_none_or(closes)
         });
-        match at.checked_sub(2).map(|before| held[before]) {
-            Some(b'"') if ends => alone = true,
-            Some(b'/') if ends => path = true,
+        if !ends {
+            return false;
+        }
+        let ahead = &held[..at - 1];
+        let joined = ahead.trim_ascii_end();
+        let feed = |byte: &u8| b"\r\n".contains(byte);
+        let broken = joined.ends_with(b"\\") && ahead.get(joined.len()).is_some_and(feed);
+        match joined[..joined.len() - usize::from(broken)].last() {
+            Some(b'"') if broken || joined.len() == ahead.len() => alone = true,
+            Some(b'/') if broken || joined.len() == ahead.len() => path = true,
             _ => {}
         }
         alone && path
@@ -334,7 +370,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal, named alone or as the last word of a path;
+///   such a literal, named alone or as the last word of a path. `<Command>::new` is the same
+///   start, and so is one with a generic list behind `new` or in the constant's path;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -346,11 +383,15 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// spells in pieces, with an escape or builds at run time, a constant of another source, a
 /// program that a function looks up on the `PATH`, a start behind another program or through a
 /// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
-/// and a script's text with no `#!` line.
+/// a script's text with no `#!` line, a line of a script's text that the shell itself joins
+/// with the next, a literal in parentheses, and the code of a doctest, which stands in a
+/// comment. An `exec` in a comment of a script's text is refused as one in its code is.
 pub fn launches(held: &[u8]) -> Vec<&[u8]> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
-    // that names `Command`, and every other form spells the name behind a `/`. A source with
-    // neither holds no form, which spares each build the cutting of nearly every source.
+    // that names `Command`, and every other form spells the name behind a `/`, in each case
+    // with or without a continuation between the two. A source that spells neither, its
+    // comments among its bytes, is read no further, which spares each build the cutting of
+    // nearly every source.
     let (alone, path) = spells(held);
     let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
     if !(path || alone && starts()) {
@@ -373,15 +414,24 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
                 let Some(Piece::Word(constant)) = at(name) else {
                     continue;
                 };
-                // The value stands behind the first `=`, where no `;` and no `{` comes first.
+                // A declaration has a `:` behind its name, which the `const` of a raw pointer's
+                // type has not. The value stands behind the first `=` outside a bracketed type,
+                // where no `;` and no `{` comes first.
+                let mut depth = 0_usize;
                 let ends = |(_, piece): &(usize, Piece<'_>)| {
-                    matches!(piece, Piece::Mark(b'=' | b';' | b'{'))
+                    match piece {
+                        Piece::Mark(b'[') => depth += 1,
+                        Piece::Mark(b']') => depth = depth.saturating_sub(1),
+                        Piece::Mark(b'=' | b';' | b'{') => return depth == 0,
+                        _ => {}
+                    }
+                    false
                 };
                 let Some(equals) = pieces[name..].iter().position(ends) else {
                     continue;
                 };
                 let value = name + equals + 1;
-                if !mark(value - 1, b'=') || !mark(value + 1, b';') {
+                if !mark(name + 1, b':') || !mark(value - 1, b'=') || !mark(value + 1, b';') {
                     continue;
                 }
                 if let Some(path) = text(value).filter(|path| program(path)) {
@@ -391,7 +441,10 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
                     }
                 }
             }
-            Piece::Text(text, escapes) if text.starts_with(b"#!") => {
+            // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
+            Piece::Text(text, escapes)
+                if text.starts_with(b"#!") || (*escapes && text.starts_with(b"\\")) =>
+            {
                 let script_text = spelled(text, *escapes);
                 let mut lines = script_text.split(|&byte| byte == b'\n');
                 if script(lines.next().unwrap_or_default()) && lines.any(executes) {
@@ -401,28 +454,46 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
             _ => {}
         }
     }
+    // The index behind a generic list `::<..>` that opens at `index`, and `index` where none
+    // opens there or the list never closes.
+    let generics = |index: usize| {
+        let mut depth = 0_usize;
+        let closes = |end: &usize| {
+            depth += usize::from(mark(*end, b'<'));
+            depth -= usize::from(mark(*end, b'>'));
+            depth == 0
+        };
+        let opens = mark(index, b':') && mark(index + 1, b':') && mark(index + 2, b'<');
+        let closed = opens
+            .then(|| (index + 2..pieces.len()).find(closes))
+            .flatten();
+        closed.map_or(index, |end| end + 1)
+    };
     for index in 0..pieces.len() {
+        // `<Command>::new` is the plain form with its type in angle brackets, and a generic
+        // list may stand between `new` and the call's parenthesis.
+        let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = at(index) == Some(Piece::Word(b"Command"))
-            && mark(index + 1, b':')
-            && mark(index + 2, b':')
-            && at(index + 3) == Some(Piece::Word(b"new"))
-            && mark(index + 4, b'(');
-        if !opens {
+            && mark(colons, b':')
+            && mark(colons + 1, b':')
+            && at(colons + 2) == Some(Piece::Word(b"new"));
+        let open = generics(colons + 3);
+        if !opens || !mark(open, b'(') {
             continue;
         }
-        let given = (index + 5..)
-            .find(|&given| !mark(given, b'&'))
-            .unwrap_or(index + 5);
-        // A path may lead to a constant, as `Self::NAME` does: its last word names it.
-        let leads = |word: &usize| {
-            matches!(at(*word), Some(Piece::Word(_)))
-                && mark(word + 1, b':')
-                && mark(word + 2, b':')
-        };
-        let given = (given..)
-            .step_by(3)
-            .find(|word| !leads(word))
-            .unwrap_or(given);
+        let mut given = open + 1;
+        while mark(given, b'&') {
+            given += 1;
+        }
+        // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
+        // word names it.
+        while matches!(at(given), Some(Piece::Word(_))) {
+            let behind = generics(given + 1);
+            if !(mark(behind, b':') && mark(behind + 1, b':')) {
+                break;
+            }
+            given = behind + 2;
+        }
         let started = match at(given) {
             Some(Piece::Word(constant)) => constants.contains(constant),
             _ => text(given).is_some_and(program),
