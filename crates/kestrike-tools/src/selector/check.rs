@@ -4413,7 +4413,11 @@ const VALUED: [&str; 7] = [
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
 /// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
-/// reads no option's value as a name of the command. The command
+/// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
+/// holds its value, which is its next word: the reader takes no command in which that value
+/// equals a name of the same command or is held in one, a name being a word behind the `--`
+/// that opens with no `-` and is no option's value, since such a command runs no test of that
+/// name. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
 /// by `--all-targets`. The reader lists no default targets of a package: on a command that names
@@ -4488,6 +4492,14 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
     };
     if words[names..].windows(2).any(taken) {
+        return None;
+    }
+    let named = |at: usize| !words[at].text.starts_with('-') && !valued(&words[at - 1]);
+    let left_out = |pair: &[Word]| {
+        pair[0].text == "--skip"
+            && (names..words.len()).any(|at| named(at) && words[at].text.contains(&pair[1].text))
+    };
+    if words[names..].windows(2).any(left_out) {
         return None;
     }
     let reach = if package == "kestrike" {

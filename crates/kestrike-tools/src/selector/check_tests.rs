@@ -8453,6 +8453,47 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
     assert_eq!(found, rows);
 }
 
+/// Behind the command's `--`, `--skip` leaves out each test whose name holds its value. A
+/// command whose `--skip` takes a name of the same command, or a text that such a name holds,
+/// runs no test of that name, and the reader takes no such command. With the registry's rows of
+/// the keeper of [`CHURN_CASE`] gone, the keeper's name beside a `--skip` of another name is the
+/// one name a lane holds of it and leaves no problem. Beside a `--skip` of the same name, ahead
+/// of it or behind it, and beside a `--skip` of a text that the name holds, the keeper keeps its
+/// problem that no lane names a test of it, and each path of the line is refused as one that no
+/// command explains.
+#[test]
+fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let rows = [
+        (
+            format!(
+                "-p kestrike --lib -- --exact {CHURN_CASE} --skip storage::churn_tests::another_name"
+            ),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip {CHURN_CASE}"),
+            vec![unnamed.clone(), unread.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --skip {CHURN_CASE} --exact {CHURN_CASE}"),
+            vec![unnamed.clone(), unread.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- {CHURN_CASE} --skip churn_tests"),
+            vec![unnamed, unread],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), sole_witness(words)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// The readers take a declared name with the targets of the command that runs it, from their
 /// table of the lane script's declarations and from the keyops driver's replay constant. Each row
 /// puts another name in a declaration's place.
