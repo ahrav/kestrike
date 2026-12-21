@@ -1089,7 +1089,7 @@
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"after": "pub fn held_load(&self) -> bool {"}, {"before": "\n    }\n"}],
    "in": ["Some(Metadata::Unloadable) => self.load_refusal.is_some(),",
-          "Some(Metadata::Collided | Metadata::MetadataFailed) => {\n                let recovery = &self.recovery;\n                let unrefused = recovery.outcome != Some(RecoveryOutcome::Refused)\n                    && (recovery.check, recovery.next, recovery.store) == (None, None, None);\n                self.load_refusal.is_none()\n                    && self.load_cause.is_none()\n                    && self.retention.is_some()\n                    && unrefused"]},
+          "Some(Metadata::Collided | Metadata::MetadataFailed) => {\n                let recovery = &self.recovery;\n                let ended = matches!(recovery.outcome, None | Some(RecoveryOutcome::Completed))\n                    && (recovery.check, recovery.next, recovery.store) == (None, None, None);\n                self.load_refusal.is_none()\n                    && self.load_cause.is_none()\n                    && self.retention.is_some()\n                    && ended"]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"after": "pub fn held_unrefused_load(&self) -> bool {"}, {"before": "\n    }\n"}],

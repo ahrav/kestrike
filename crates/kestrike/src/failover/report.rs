@@ -1473,10 +1473,10 @@ impl VolumeEntry {
     /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
     /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
     /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
-    /// and a recovery part that names no refusal: its outcome is not `refused`, and it names no check, no next
-    /// step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of the
-    /// sequence that acquired the tenure, which completed, so an entry of either label beside a refused recovery
-    /// is none of its entries and reads by each reader's standing rule.
+    /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
+    /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
+    /// the sequence that acquired the tenure, which completed, so an entry of either label beside a recovery that
+    /// reads `refused` or `running` is none of its entries and reads by each reader's standing rule.
     /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
@@ -1500,12 +1500,12 @@ impl VolumeEntry {
             Some(Metadata::Unloadable) => self.load_refusal.is_some(),
             Some(Metadata::Collided | Metadata::MetadataFailed) => {
                 let recovery = &self.recovery;
-                let unrefused = recovery.outcome != Some(RecoveryOutcome::Refused)
+                let ended = matches!(recovery.outcome, None | Some(RecoveryOutcome::Completed))
                     && (recovery.check, recovery.next, recovery.store) == (None, None, None);
                 self.load_refusal.is_none()
                     && self.load_cause.is_none()
                     && self.retention.is_some()
-                    && unrefused
+                    && ended
             }
             _ => false,
         };

@@ -5143,25 +5143,35 @@ pub(crate) fn held_unloadable(at: &VolumeEntry) -> VolumeEntry {
     held
 }
 
-/// [`held_unrefused`]'s entry beside a recovery part that reports a refusal, which the hand-over never writes:
-/// outcome `refused`, the check `ready` and the next step `hold`.
-pub(crate) fn held_beside_refusal(at: &VolumeEntry, ending: Metadata) -> VolumeEntry {
+/// [`held_unrefused`]'s entry beside a recovery part of `outcome`, `refused` or `running`, which the hand-over
+/// never writes and the report's codec carries: kind `restart`, and beside a refusal the check `ready` and the
+/// next step `hold`.
+pub(crate) fn held_beside(
+    at: &VolumeEntry,
+    ending: Metadata,
+    outcome: RecoveryOutcome,
+) -> VolumeEntry {
     let held = held_unrefused(at, ending);
-    VolumeEntry {
+    let refused = outcome == RecoveryOutcome::Refused;
+    let beside = VolumeEntry {
         recovery: Recovery {
-            outcome: Some(RecoveryOutcome::Refused),
-            check: Some(RecoveryCheck::Ready),
-            next: Some(RecoveryNext::Hold),
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(outcome),
+            check: refused.then_some(RecoveryCheck::Ready),
+            next: refused.then_some(RecoveryNext::Hold),
             ..held.recovery
         },
         ..held
-    }
+    };
+    assert!(beside.encode().is_ok(), "{beside:?}");
+    beside
 }
 
 /// HELD-LOAD for a load that ended with no refusal: metadata `collided` or `metadata-failed` beside no refusal, no
 /// cause and the retention account is a held load's final entry, the codec carries it, and
 /// [`VolumeEntry::held_unrefused_load`] holds for it alone. Neither ending is the shape beside a refusal or with no
-/// account, or beside a recovery part that reports a refusal or names a check, a next step or a store class, no
+/// account, or beside a recovery part that reads `refused` or `running` or names a check, a next step or a store
+/// class, no
 /// other label and no absent one is the shape with no refusal, and the unloadable shape, with an account
 /// or without one, is a held load's entry that the second predicate refuses.
 #[test]
@@ -5265,9 +5275,20 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 },
             ),
             (
+                "a running recovery",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: Some(RecoveryOutcome::Running),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
                 "a check",
                 VolumeEntry {
                     recovery: Recovery {
+                        outcome: None,
                         check: Some(RecoveryCheck::Ready),
                         ..held.recovery
                     },
@@ -5278,6 +5299,7 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 "a next step",
                 VolumeEntry {
                     recovery: Recovery {
+                        outcome: None,
                         next: Some(RecoveryNext::Hold),
                         ..held.recovery
                     },
@@ -5288,6 +5310,8 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 "a store class",
                 VolumeEntry {
                     recovery: Recovery {
+                        outcome: None,
+                        check: Some(RecoveryCheck::Ready),
                         store: Some(StoreClass::Unavailable),
                         ..held.recovery
                     },
@@ -5300,6 +5324,9 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 !departed.held_load() && !departed.held_unrefused_load(),
                 "{ending:?}: {name}"
             );
+            // The codec carries each departure on the recovery part, so a report can hold it.
+            let labelled = departed.recovery != held.recovery;
+            assert!(!labelled || departed.encode().is_ok(), "{ending:?}: {name}");
         }
     }
 }
