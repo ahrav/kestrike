@@ -41,9 +41,11 @@
 //! library directory resolves, through links, to the `lib` of the resolved
 //! prefix and each linked archive to a file under it, as does each archive
 //! in that directory of a library the link takes by a bare name. The prefix
-//! is resolved once, ahead of the record's read: the record is read under
-//! the resolved prefix, the archives are staged from the files that check
-//! resolved, and the digest is handed on behind the staging. The second,
+//! is resolved once, ahead of the record's read: the record's file is
+//! resolved under it, with each link followed, and read only where the
+//! resolved file stands under the resolved prefix, the archives are staged
+//! from the files that check resolved, and the digest is handed on behind
+//! the staging. The second,
 //! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
 //! files of the checkout it runs in and no commit's objects, by the rule of
 //! the tool `native-install`, which
@@ -199,9 +201,12 @@ fn main() {
     // a place Cargo was not told of.
     //
     // The install is resolved once, ahead of the record's read: its prefix, which stands two levels
-    // above the record's directory, with each link followed. The record is read under that place,
-    // the library directory and each archive are held to it below, and the archives are staged from
-    // the resolved paths that check read. A prefix or an archive that is a link, turned to another
+    // above the record's directory, with each link followed. The record's file is resolved once
+    // under that place, each link at `share`, at the record's directory and at `build.txt` followed,
+    // and the resolved file is the one read, only where it stands under the resolved prefix: a record
+    // that a link leads to outside the prefix gives no digest and fails no build. The library
+    // directory and each archive are held to the prefix below, and the archives are staged from the
+    // resolved paths that check read. A prefix or an archive that is a link, turned to another
     // install between two reads of one run, then gives no digest of the one for archives of the
     // other.
     let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
@@ -218,8 +223,11 @@ fn main() {
             let file = select::record_file(directory);
             if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
                 println!("cargo::rerun-if-changed={file}");
-                let resolved = root.as_ref().and_then(|(_, record)| record.to_str());
-                resolved.and_then(select::install_patches)
+                let held = root.as_ref().and_then(|(root, record)| {
+                    let file = fs::canonicalize(select::record_file(record.to_str()?)).ok()?;
+                    file.starts_with(root).then_some(file)
+                });
+                held.as_deref().and_then(select::install_patches)
             } else {
                 None
             }

@@ -7,8 +7,8 @@ use std::vec::Vec;
 
 use crate::select::{
     INCLUDE_ROOT, Install, agreed, bindings_only, digest_words, flags_line, include_root,
-    install_patches, matching, normalized, opened, prefixes, record_directory, recorded,
-    recorded_sanitizer, sanitizer,
+    install_patches, matching, normalized, opened, prefixes, record_directory, record_file,
+    recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -667,7 +667,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let prefix = tree.0.to_str().unwrap();
     let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
     let read = |printed: &[u8], libdir: &str| {
-        record_directory(printed, libdir).and_then(|directory| install_patches(&directory))
+        let file = record_directory(printed, libdir).map(|directory| record_file(&directory));
+        file.and_then(|file| install_patches(Path::new(&file)))
     };
     let given = |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
     assert_eq!(
@@ -876,13 +877,20 @@ fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
 /// the prefix's own; nor do they where one linked archive of the copy's own `lib` is a link to
 /// a file outside the prefix, under a record whose lines the variable states, nor where a
 /// library that the link takes by a bare name has an entry of its archive's name in that `lib`
-/// which leads nowhere, with the variable unset. With the
+/// which leads nowhere, with the variable unset. With the variable unset they hold the copy's
+/// digest where the record's directory is a link to the copy's own under another name in its
+/// `share`, and where the record's last name is a link to the copy's record under another name
+/// beside it; they hold no value, and the build links, where the record's directory is a link to
+/// one outside the prefix, whose record states another patch set than the copy's own, and where
+/// the record's last name is a link to that record. With the
 /// archives moved under another name than `lib` and the metadata's library directory renamed
 /// with them, the record under the unchanged prefix, which states the measured lines, gives no
 /// value: it is no record of the linked archives. A build script that handed the commit's digest
 /// in either place, read the record under the install's library directory or its include root,
 /// read it whatever library directory the archives link from or whatever archives the lane
-/// measured, kept no digest or named no rerun input for the record, for the record's own file or
+/// measured, read it by its name through a link that leads out of the prefix, resolved its
+/// directory alone, or refused a link that stays under the prefix, kept no digest or named no
+/// rerun input for the record, for the record's own file or
 /// for an install whose `share` holds no record directory yet, and a library that read one of
 /// the two digests as the other, fail here.
 #[cfg(not(spdk_sys_asan))]
@@ -991,6 +999,37 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
     handed(None, "");
     std::fs::remove_file(&bare).unwrap();
+    // The record's directory a link to the copy's own under another name in its `share`, where the
+    // record is written again, which reruns the script, and the lane states no measure: a link that
+    // stays under the prefix gives the copy's digest.
+    let (kept, outside) = (directory.with_file_name("kept"), warm.tree.0.join("record"));
+    std::fs::rename(directory, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, directory).unwrap();
+    std::fs::write(&record, written(APPLIED, &first)).unwrap();
+    handed(None, APPLIED);
+    // The record's directory a link to one outside the copy, whose record states another patch set:
+    // the record that the name leads to is not the prefix's own, and the build links and hands on no
+    // digest.
+    let foreign = outside.join("build.txt");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(&foreign, written(REPLACED, &first)).unwrap();
+    std::fs::remove_file(directory).unwrap();
+    std::os::unix::fs::symlink(&outside, directory).unwrap();
+    handed(None, "");
+    // The record's directory the copy's own again and the record's last name a link: to the copy's
+    // record under another name beside it, which gives the copy's digest, and then to the record
+    // outside the copy, which gives none. Each exchange moves the directory's time, which reruns the
+    // script.
+    std::fs::remove_file(directory).unwrap();
+    std::fs::rename(&kept, directory).unwrap();
+    let beside = record.with_file_name("kept.txt");
+    std::fs::rename(&record, &beside).unwrap();
+    for (target, stated) in [(&beside, APPLIED), (&foreign, "")] {
+        std::os::unix::fs::symlink(target, &record).unwrap();
+        handed(None, stated);
+        std::fs::remove_file(&record).unwrap();
+    }
+    std::fs::rename(&beside, &record).unwrap();
     // The archives under another name than `lib`, the metadata's library directory renamed with them and
     // the prefix as it was: the record stands under the prefix, states the lines the lane measured and
     // is no record of the linked archives.

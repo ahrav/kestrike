@@ -198,8 +198,9 @@ pub struct Recorded {
     pub archives: String,
 }
 
-/// What the build record of an install states, `build.txt` in `directory`,
-/// the install's [`record_directory`]: the digest of the patch set that the
+/// What the build record of an install states, `file`, which is `build.txt`
+/// in the install's [`record_directory`] or the file that name resolves to:
+/// the digest of the patch set that the
 /// controlled build applied, the value of the record's one line that opens
 /// with `Patches: `, 64 lowercase
 /// hexadecimal digits, and its `Archive: ` lines. A line ends at a line feed, with a carriage return
@@ -210,9 +211,9 @@ pub struct Recorded {
 /// line or several, and a line of another value. The function reads no more
 /// of a record than that bound and one byte, into one buffer of that size,
 /// from the file [`regular`] opened.
-pub fn install_patches(directory: &str) -> Option<Recorded> {
+pub fn install_patches(file: &Path) -> Option<Recorded> {
     use io::Read as _;
-    let opened = regular(Path::new(&record_file(directory))).ok()??;
+    let opened = regular(file).ok()??;
     // The byte above the bound tells a longer record from one of the bound's bytes.
     let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
     let mut bounded = opened.take(RECORD_BYTES_MAX as u64 + 1);
