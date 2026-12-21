@@ -976,6 +976,25 @@ fn instant(words: &[&str]) -> Option<i64> {
     posix_seconds(&format!("{year}-{month:02}-{day:0>2} {time}"))
 }
 
+/// The time of day that `time` spells on a 12-hour clock in the half of the day that `half` names,
+/// as step 2 converts it for its comparison: 12 AM is hour 00, 12 PM is hour 12, and each other PM
+/// hour gains 12. It is `None` for a half that is neither `AM` nor `PM` and for an hour that is
+/// not two digits from 01 to 12 ahead of a colon.
+fn converted(time: &str, half: &str) -> Option<String> {
+    let (hour, rest) = time.split_once(':')?;
+    let digits = hour.len() == 2 && hour.bytes().all(|byte| byte.is_ascii_digit());
+    let hour: u32 = hour
+        .parse()
+        .ok()
+        .filter(|hour| digits && (1..=12).contains(hour))?;
+    let hour = match half {
+        "AM" => hour % 12,
+        "PM" => hour % 12 + 12,
+        _ => return None,
+    };
+    Some(format!("{hour:02}:{rest}"))
+}
+
 /// Makes the read at the stop of a confirmed holder as step 2's Deviation states it, on `line`, which
 /// the scan by device number printed over the tree `proc`, and on `saved`, the line `date -u` printed
 /// ahead of that scan. It runs the step's re-read of the line's entry over the tree: the descriptor's
@@ -987,8 +1006,10 @@ fn instant(words: &[&str]) -> Option<i64> {
 /// the step's comparison, so this function makes it for such a line, from the step's sentences, which
 /// the word table holds in the runbook. The entry matches where its re-read prints the line's type
 /// and number; a re-read that fails prints neither. The process predates the scan where its row's
-/// start prints at least two seconds before the saved time, both read in UTC; a read that fails
-/// prints no row, and a time laid out otherwise, a saved time with an AM or PM hour among them, gives
+/// start prints at least two seconds before the saved time, both read in UTC. The saved time is read
+/// as `date -u` prints it on a 24-hour clock or on a 12-hour clock, whose hour is converted as the
+/// step states; a read that fails
+/// prints no row, and a time laid out otherwise, a saved time of another zone among them, gives
 /// no difference. Where either fails, the acts are to leave the process, to keep the bind blocked and
 /// to repeat the step. Where both hold, the unit is read: where the first line of that read names
 /// [`UNIT`] and the first `Active:` line behind it shows
@@ -1035,6 +1056,9 @@ fn read_at_the_stop(
         .and_then(|row| row.get(2..7).and_then(instant));
     let scanned = match saved.split_whitespace().collect::<Vec<_>>()[..] {
         [weekday, month, day, time, "UTC", year] => instant(&[weekday, month, day, time, year]),
+        [weekday, month, day, time, half, "UTC", year] => {
+            converted(time, half).and_then(|time| instant(&[weekday, month, day, &time, year]))
+        }
         _ => None,
     };
     let predates = matches!((started, scanned), (Some(start), Some(scan)) if scan - start >= 2);
@@ -1069,9 +1093,15 @@ fn read_at_the_stop(
 /// on the last day of
 /// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
-/// records a stop by that unit's procedure, so the read can permit one. Under the row that permitted
-/// the stop, five reads then record the process left, the bind blocked and a repeat: one on a saved
-/// time of another zone, one on a saved time with an AM hour, one on a saved time whose second is
+/// records a stop by that unit's procedure, so the read can permit one. Four rows then read a saved
+/// time on a 12-hour clock, each expected act worked from the step's sentence on the two 12 o'clock
+/// hours: noon written `12:00:00 PM` permits the stop of a start two seconds before it and
+/// withholds it from a start one second before it, `01:00:00 PM` permits the stop of a start at
+/// 12:59:58, and midnight written `12:00:00 AM` withholds the stop from the start at 11:59:58 of
+/// that day that noon permits. Under the row that permitted
+/// the stop, written once more ahead of them, four reads then record the process left, the bind
+/// blocked and a repeat: one on a saved
+/// time of another zone, one on a saved time whose second is
 /// 61, one with the entry linked to another
 /// node that the second heading lists, whose pair the re-read prints, and one with the process's
 /// directory removed, where the re-read prints nothing. Then the directory is
@@ -1094,6 +1124,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         acts,
     };
     let left = || vec![Act::Leave, Act::Block, Act::Repeat];
+    let stopped = || vec![Act::Stop(UNIT), Act::Repeat];
     for holder in [Holder::Descriptor, Holder::MappedDevice] {
         let scratch = Tree::new();
         let (sys_root, proc) = roots(&scratch);
@@ -1145,17 +1176,45 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         }
         for started in ["Mon Nov 30 23:59:59 2026", "Tue Dec  1 11:59:58 2026"] {
             answers(started, UNIT, RUNNING);
-            let stopped = vec![Act::Stop(UNIT), Act::Repeat];
             assert_eq!(
                 at_the_stop(saved),
-                recorded(&zero, stopped),
+                recorded(&zero, stopped()),
                 "{holder:?}, {started}"
             );
         }
+        for (half, started, acts) in [
+            (
+                "Tue Dec  1 12:00:00 PM UTC 2026",
+                "Tue Dec  1 11:59:58 2026",
+                stopped(),
+            ),
+            (
+                "Tue Dec  1 12:00:00 PM UTC 2026",
+                "Tue Dec  1 11:59:59 2026",
+                left(),
+            ),
+            (
+                "Tue Dec  1 01:00:00 PM UTC 2026",
+                "Tue Dec  1 12:59:58 2026",
+                stopped(),
+            ),
+            (
+                "Tue Dec  1 12:00:00 AM UTC 2026",
+                "Tue Dec  1 11:59:58 2026",
+                left(),
+            ),
+        ] {
+            answers(started, UNIT, RUNNING);
+            assert_eq!(
+                at_the_stop(half),
+                recorded(&zero, acts),
+                "{holder:?}, {half}, {started}"
+            );
+        }
 
+        answers("Tue Dec  1 11:59:58 2026", UNIT, RUNNING);
         for unread in [
             "Tue Dec  1 13:00:00 CET 2026",
-            "Tue Dec  1 12:00:00 AM UTC 2026",
             "Tue Dec  1 11:59:61 UTC 2026",
         ] {
             assert_eq!(
