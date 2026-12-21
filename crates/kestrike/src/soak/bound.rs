@@ -861,8 +861,9 @@ pub fn soak_bound<W: Write>(
     let _serving = Serving::start(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
         .map_err(|error| format!("registration: {}", error.refusal()))?;
-    let metadata =
-        crate::bind::Imds::connect(60).map_err(|error| format!("instance metadata: {error}"))?;
+    let metadata = crate::bind::Imds::connect(60)
+        .map_err(|error| format!("instance metadata: {error}; {METADATA_OPTIONS}"))?;
+    let metadata = Asked::over(&metadata);
     // A refusal after the connect detaches the controller; one whose
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
@@ -876,7 +877,7 @@ pub fn soak_bound<W: Write>(
             (limits, &nvme, claim),
         )
     })
-    .map_err(|error| format!("attach: {error}"))?;
+    .map_err(|error| attach_refusal(&error, metadata.failed()))?;
     let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,
@@ -889,6 +890,83 @@ pub fn soak_bound<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
+
+pub(super) struct Asked<'m> {
+    metadata: &'m dyn crate::bind::Metadata,
+    failed: std::sync::Mutex<Option<Unanswered>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unanswered {
+    path: String,
+    status: Option<u16>,
+    text: String,
+}
+
+impl<'m> Asked<'m> {
+    pub(super) fn over(metadata: &'m dyn crate::bind::Metadata) -> Self {
+        Self {
+            metadata,
+            failed: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(super) fn failed(&self) -> Option<Unanswered> {
+        let failed = self.failed.lock();
+        failed
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl crate::bind::Metadata for Asked<'_> {
+    fn get(&self, path: &str) -> std::io::Result<String> {
+        let got = self.metadata.get(path);
+        if let Err(error) = &got {
+            let mut failed = self
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            failed.get_or_insert_with(|| Unanswered {
+                path: path.to_owned(),
+                status: crate::bind::Answered::of(error),
+                text: error.to_string(),
+            });
+        }
+        got
+    }
+}
+
+pub(super) fn attach_refusal(
+    error: &crate::storage::SpdkAttachError,
+    failed: Option<Unanswered>,
+) -> String {
+    use crate::failover::admission::AdmissionError;
+    let line = format!("attach: {error}");
+    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
+        return line;
+    };
+    let cause = match (admission, failed) {
+        (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
+            Some(401) => format!(
+                "the instance metadata service refused this run's session token for {} ({}), as it does for an expired session; run again, and {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            Some(_) => format!(
+                "the instance metadata service answered the read of {} with an error ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None => format!(
+                "no answer from the instance metadata service for {} ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+        },
+        (admission, _) => crate::bind::state_file_cause(admission).to_owned(),
+    };
+    format!("{line}\nkestrike-soak: attach: {cause}")
 }
 
 pub(super) fn composed<'c>(
@@ -1797,6 +1875,107 @@ mod environment_name_tests {
             InForce::soak(switched)
                 .to_string()
                 .starts_with("inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)")
+        );
+    }
+}
+
+#[cfg(test)]
+mod attach_refusal_tests {
+    use std::io;
+
+    use super::{Asked, METADATA_OPTIONS, attach_refusal};
+    use crate::bind::{Answered, Metadata};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::assignment::AssignmentError;
+    use crate::storage::SpdkAttachError;
+
+    struct Service(fn() -> io::Result<String>);
+
+    impl Metadata for Service {
+        fn get(&self, _: &str) -> io::Result<String> {
+            (self.0)()
+        }
+    }
+
+    fn refused(admission: AdmissionError, service: &Service) -> String {
+        let asked = Asked::over(service);
+        let _ = asked.get("instance-id");
+        let error = SpdkAttachError::Authority(admission);
+        attach_refusal(&error, asked.failed())
+    }
+
+    #[test]
+    fn the_attach_line_stands_and_a_cause_line_names_the_state_file_at_fault() {
+        let answered = Service(|| Ok("i-0123456789abcdef0".to_owned()));
+        for (admission, cause) in [
+            (
+                AdmissionError::HostKey,
+                "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Length),
+                "assignment, signed by host.key for this instance, volume and attachment, is absent, short, or no private file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Tag),
+                "assignment's tag does not verify under host.key: the two files come from different signings",
+            ),
+            (
+                AdmissionError::Record,
+                "authority, this attachment's local record, is absent from the state directory",
+            ),
+            (
+                AdmissionError::Key,
+                "authority holds another key incarnation than the assignment names for this attachment",
+            ),
+            (
+                AdmissionError::Instance,
+                "the host, the instance metadata service and the assignment name no one instance",
+            ),
+        ] {
+            let error = SpdkAttachError::Authority(admission);
+            assert_eq!(
+                refused(admission, &answered),
+                format!("attach: {error}\nkestrike-soak: attach: {cause}"),
+                "{admission:?}"
+            );
+        }
+        let other = SpdkAttachError::Mappings;
+        assert_eq!(attach_refusal(&other, None), format!("attach: {other}"));
+    }
+
+    #[test]
+    fn an_unanswered_metadata_read_an_expired_session_and_another_instance_each_name_their_cause() {
+        let error = SpdkAttachError::Authority(AdmissionError::Instance);
+        let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &silent),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+        );
+        let expired = Service(|| Err(io::Error::new(io::ErrorKind::InvalidData, Answered(401))));
+        assert_eq!(
+            refused(AdmissionError::Instance, &expired),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the instance metadata service refused this run's session token for instance-id (the instance metadata service answered status 401), as it does for an expired session; run again, and {METADATA_OPTIONS}"
+            )
+        );
+        let another = Service(|| Ok("i-0fedcba9876543210".to_owned()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &another),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the host, the instance metadata service and the assignment name no one instance"
+            )
+        );
+        let az = SpdkAttachError::Authority(AdmissionError::Az);
+        assert_eq!(
+            refused(AdmissionError::Az, &silent),
+            format!(
+                "attach: {az}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
         );
     }
 }

@@ -256,7 +256,7 @@ pub(super) fn body(mut response: String) -> io::Result<String> {
             Ok(response)
         }
         404 => Err(io::ErrorKind::NotFound.into()),
-        _ => Err(invalid()),
+        code => Err(io::Error::new(io::ErrorKind::InvalidData, Answered(code))),
     }
 }
 
@@ -284,3 +284,25 @@ fn status_code(line: &str) -> Option<u16> {
     }
     digits.parse().ok()
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answered(pub u16);
+
+impl Answered {
+    pub fn of(error: &io::Error) -> Option<u16> {
+        let answered = error.get_ref()?.downcast_ref::<Self>()?;
+        Some(answered.0)
+    }
+}
+
+impl fmt::Display for Answered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the instance metadata service answered status {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Answered {}

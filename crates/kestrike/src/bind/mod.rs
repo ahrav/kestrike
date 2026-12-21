@@ -393,7 +393,7 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    UNCONFIRMED_PREFIX, authority_directory, named_volatile, state_file_cause,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
@@ -427,7 +427,7 @@ pub(crate) use mappings::{
 #[cfg(test)]
 pub(crate) use mappings::{LINKED, PROCFS_USER};
 pub(crate) use mappings::{Unconfirmed, Unsynced};
-pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};

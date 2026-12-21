@@ -15,6 +15,68 @@ pub(crate) const AUTHORITY_NAME: &str = "authority";
 pub(crate) const HOST_KEY_NAME: &str = "host.key";
 pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
 
+pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
+    use crate::failover::assignment::AssignmentError;
+    match error {
+        AdmissionError::HostKey => {
+            "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Length) => {
+            "assignment, signed by host.key for this instance, volume and attachment, is absent, short, or no private file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Version) => {
+            "assignment holds a version this binary does not read"
+        }
+        AdmissionError::Assignment(AssignmentError::Tag) => {
+            "assignment's tag does not verify under host.key: the two files come from different signings"
+        }
+        AdmissionError::Assignment(AssignmentError::Field) => {
+            "assignment holds a field this binary refuses"
+        }
+        AdmissionError::Record => {
+            "authority, this attachment's local record, is absent from the state directory"
+        }
+        AdmissionError::Key => {
+            "authority holds another key incarnation than the assignment names for this attachment"
+        }
+        AdmissionError::RecordCodec(_) => {
+            "authority, this attachment's local record, does not decode"
+        }
+        AdmissionError::Binding => {
+            "authority or mappings names another instance, volume, attachment or boot than the assignment and this host"
+        }
+        AdmissionError::Volume => {
+            "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
+        }
+        AdmissionError::Unattached => "mappings records a device kind the driver does not attach",
+        AdmissionError::Retained => {
+            "an authority-refused record of this attachment and key incarnation stands in the state directory"
+        }
+        AdmissionError::AttemptConsumed => {
+            "the volume record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
+        }
+        AdmissionError::DurableWrite => {
+            "authority could not be written and synced in the state directory"
+        }
+        AdmissionError::StateDirectory => {
+            "the state directory fails its rule: a 0700 directory of this user outside /run and /var/run, on a file system other than tmpfs and ramfs"
+        }
+        AdmissionError::OverflowUser => {
+            "the state directory's owner reads as the kernel's overflow user"
+        }
+        AdmissionError::Instance => {
+            "the host, the instance metadata service and the assignment name no one instance"
+        }
+        AdmissionError::Az => {
+            "the instance metadata service's availability zone could not be read or is no zone name"
+        }
+        AdmissionError::DeleteOnTermination => {
+            "assignment's delete-on-termination setting disagrees with the attachment's reach"
+        }
+        AdmissionError::Entropy => "no host ID could be drawn for authority",
+    }
+}
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
