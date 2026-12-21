@@ -17,13 +17,14 @@ pub(super) enum Word {
     /// A block differed between two ordered scans behind a completed fence, or the device served a write set up
     /// behind the writer's first refused completion.
     Landing,
-    /// No landing, and no write that ended with success ahead of the fence's meeting, no witness among the
-    /// writes in flight at the meeting, or a write among them that something beside the fence ended: the
-    /// trial is counted apart. The witness is a write that the fence aborted in the other keys' form, and a
-    /// write with no end at the controller's disable in the restart's form. Its meeting's counts say what the
-    /// writes in flight ended with: conflicts alone, a success with no abort, no end, none in flight, or a
-    /// status other than success, the preempt's abort and a reservation conflict, which takes the trial's
-    /// credit also beside a witness and which the meeting counts under `event` or under `other`.
+    /// No landing and no failure, which are read first, and no write that ended with success ahead of the
+    /// fence's meeting, no witness among the writes in flight at the meeting, or a write among them that
+    /// something beside the fence ended: the trial is counted apart. The witness is a write that the fence
+    /// aborted in the other keys' form, and a write with no end at the controller's disable in the restart's
+    /// form. Its meeting's counts say what the writes in flight ended with: conflicts alone, a success with
+    /// no abort, no end, none in flight, or a status other than success, the preempt's abort and a
+    /// reservation conflict, which takes the trial's credit also beside a witness and which the meeting
+    /// counts under `event` or under `other`.
     Apart,
     /// One side's word alone, by what that side recorded. For a side that wrote, it places a success ahead of
     /// the round that met the fence, a witness among the writes in flight at the meeting, and no write in

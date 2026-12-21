@@ -152,7 +152,9 @@ pub(super) struct Endings {
 /// Whether `status` shows that something beside the fence ended its write: it is no success, and it is
 /// neither of the two statuses that depose, the preempt's abort and a reservation conflict. A status of
 /// another status code type than generic is none of those three, so it reads true. A write of a meeting
-/// that ended so takes the trial's credit, and its row keeps the status as the device gave it.
+/// that ended so takes the trial's credit, and its row keeps the status as the device gave it. The status
+/// names no cause to the rig, which reads it as an ending that the fence is not shown to have given: the
+/// status type reads the fence from the two statuses that depose and from no other.
 fn beside_the_fence(status: DeviceStatus) -> bool {
     status.classify(UNIT) != Classification::Success && !status.deposes()
 }
@@ -180,7 +182,7 @@ pub(super) struct Writer {
     /// The places in `writes` of the writes that an act [`beside_the_fence`] ended in the poll at hand,
     /// emptied by [`polled`](Self::polled): a meeting takes those of its own poll and of no earlier one,
     /// whatever the clock read at each.
-    events: Vec<usize>,
+    beside: Vec<usize>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
     pub(super) budget: usize,
@@ -204,7 +206,7 @@ impl Writer {
             ready: None,
             ready_ahead: false,
             met: None,
-            events: Vec::new(),
+            beside: Vec::new(),
             closed: false,
             budget: BUDGET,
         }
@@ -296,7 +298,7 @@ impl Writer {
         };
         self.writes[write].end = Some((now, status));
         if beside_the_fence(status) {
-            self.events.push(write);
+            self.beside.push(write);
         }
         if status.classify(UNIT) == Classification::Success {
             self.ready.get_or_insert(now);
@@ -313,7 +315,7 @@ impl Writer {
     /// poll, and a meeting among them counts that one poll's acts [`beside_the_fence`] alone. Two polls can share
     /// one reading of the clock, so the reading does not tell them apart.
     pub(super) fn polled(&mut self) {
-        self.events.clear();
+        self.beside.clear();
     }
 
     /// Records the fence at `now`: every write still without a terminal was in flight, and so was `ended`, a write
@@ -325,8 +327,8 @@ impl Writer {
     /// ahead of the meeting and is not counted, also where that poll read the same time.
     fn meet(&mut self, now: u64, ended: Option<usize>) {
         let flying = self.units.iter().flatten().map(|(_, write)| *write);
-        let events = self.events.iter().copied();
-        let flying: Vec<usize> = flying.chain(ended).chain(events).collect();
+        let beside = self.beside.iter().copied();
+        let flying: Vec<usize> = flying.chain(ended).chain(beside).collect();
         for write in &flying {
             self.writes[*write].in_flight = true;
         }
@@ -451,10 +453,11 @@ impl Writer {
     /// the restart's form the meeting is the controller's disable, which ends the writes in flight with no
     /// status, so there the witness is a write without an end, and a write that ended with any status is none.
     /// A write in flight that ended with any status other than success, the preempt's abort or a reservation
-    /// conflict takes the trial's credit in either form and beside any witness, by [`beside_the_fence`]:
-    /// something beside the fence ended that write, so the trial does not show the fence alone. That holds
-    /// with its terminal in the meeting's own poll, ahead of the first refused completion or behind it, or
-    /// in a later poll.
+    /// conflict takes the trial's credit in either form and beside any witness. The meeting's census counts
+    /// such a write under `event` or under `other`, the two counts that hold every status
+    /// [`beside_the_fence`] reads true for, and a meeting that counts a write under either does not show the
+    /// fence alone. That holds with the write's terminal in the meeting's own poll, ahead of the first
+    /// refused completion or behind it, or in a later poll.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
@@ -464,10 +467,7 @@ impl Writer {
             Form::Restart => endings.none,
             Form::OtherKeys => endings.aborted,
         };
-        let met_there = self.writes.iter().filter(|write| write.in_flight);
-        let mut ends = met_there.filter_map(|write| write.end);
-        let beside = ends.any(|(_, status)| beside_the_fence(status));
-        !met.ready || witnesses == 0 || beside
+        !met.ready || witnesses == 0 || endings.event + endings.other > 0
     }
 
     /// The first write set up behind the fence that ended with success: the device served a deposed pair.
