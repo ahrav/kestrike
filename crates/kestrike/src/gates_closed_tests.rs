@@ -34,8 +34,8 @@
 //!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
 //!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
 //!    packages, and no
-//!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. A manifest of
-//!    the two packages, a build script of the two packages, at `build.rs` or wherever its manifest names it,
+//!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. The workspace's
+//!    manifest and each crate's, a build script of the two packages, at `build.rs` or wherever its manifest names it,
 //!    and a Cargo configuration file each stand inside the closed form of their kind, which the table below
 //!    states: the manifest's line-by-line readers follow each line, the script's one
 //!    file is its whole source, and no configuration names another
@@ -162,16 +162,19 @@
 //! | R6 | Declaring file | The words `macro_rules`, `include`, `include_str` and `include_bytes` stand nowhere, and no macro is invoked but `assert_eq`, `matches` and `debug_assert`, and `assert` and `env` directly behind a `::core::` that opens the path. |
 //! | R7 | Declaring file | The tokens `0 :` stand behind no `{`, `,` or attribute, under any name. |
 //! | R8 | Rust source that names a subject | No raw identifier stands: the readers' tokens drop its `r#`, so a raw word reads as the keyword it spells. |
+//! | R9 | Rust source that names a subject | No byte order mark stands at the file's start, and no first line opens with `#!` unless `[` follows directly, so `#!` with a blank or a comment ahead of `[` is refused too: the compiler drops the mark and a `#!` line that is no attribute, and the readers' tokens keep them. |
 //! | S1 | Build script | The word `macro_rules` stands nowhere. |
 //! | S2 | Build script | The words `include`, `include_str` and `include_bytes` stand only behind a method call's dot. |
 //! | S3 | Build script | The word `mod` stands nowhere. |
 //! | S4 | Build script | Behind each `rustc-cfg=` stands an identifier. |
+//! | S5 | Build script | The file's start stands as row R9 has a source's. |
 //! | K1 | Cargo configuration | No line but a whole-line comment holds the letters `include`: the key, the quoted key and the table form. |
 //! | K2 | Cargo configuration | No such line holds a backslash, and no byte order mark stands at the file's start. |
+//! | K3 | Cargo configuration | No such line holds a triple quote, so a line that opens with `#` is a comment for Cargo as well. |
 //! | M1 | Manifest | One scan of each line, with a state for strings and comments, counts brackets and braces outside strings and ahead of a `#`. A line is blank, a comment, a header that is the whole line outside a trailing comment, or a key with its value. |
-//! | M2 | Manifest | No value leaves a bracket, a brace or a string open at its line's end, and no line holds a triple quote. |
-//! | M3 | Manifest | No line but a whole-line comment holds a backslash. |
-//! | M4 | Manifest | The package's `build` key and a target's `path` key each stand as a bare key with a one-line string under their plain header. |
+//! | M2 | Manifest | No value leaves a bracket, a brace or a string open at its line's end, and no line but a whole-line comment holds a triple quote. |
+//! | M3 | Manifest | No line but a whole-line comment holds a backslash, and no byte order mark stands at the file's start. |
+//! | M4 | Manifest | The package's `build` key and a target's `path` key each stand as a bare key with a one-line string under their plain header. A `members` key stands nowhere but as a bare key with double-quoted strings under `[workspace]`, and a target's `name` is no single-quoted string, which a reader of lines drops. |
 //! | W1 | Walk | No entry of a directory the rule reads has a name that is no UTF-8 text. |
 //! | W2 | Walk | No merge meets a key twice. |
 //! | W3 | Walk | No root is written with a `/` at its end, and each component between the checkout and a root is checked: none is a link. |
@@ -179,7 +182,8 @@
 //! The forms have limits, which stand as they are. The rows give the closed form of what clauses 1 to 5 read;
 //! clauses 6 and 7 read by the spellings their own text above lists. The workflows, hooks, scripts and unit
 //! files are read by the letters of the cfg's name and of the marker's alone, so a file that spells one
-//! through an escape of its own format is outside every row. A build script that assembles the text of a
+//! through an escape of its own format is outside every row. The fuzz package's manifest is read by those
+//! letters as well. A build script that assembles the text of a
 //! directive when it runs, or prints one from a file it opens, a build dependency, and the fuzz package's
 //! build script are not read. The rows read tokens and expand no macro: a macro of another file, which a
 //! declaring file can invoke only under a name R6 admits, a name that an import or a generic parameter gives
@@ -511,7 +515,8 @@ const NONBLOCK: i32 = 0o4000;
 /// If `dir` is written with a `/` at its end, behind which the system reads a link as the directory it names;
 /// if `dir` does not lie below `root` by named components alone; if a component of `dir` above its last is a
 /// symbolic link (row W3 of the module's table, each); if `dir` itself is a symbolic link, whose target could
-/// stand outside the checkout; or if a component cannot be inspected for another reason than its absence,
+/// stand outside the checkout, the checkout among them where `dir` is `root`; or if a component cannot be
+/// inspected for another reason than its absence,
 /// which would pass a directory the walk cannot read as one the checkout does not hold.
 fn directory(root: &Path, dir: &Path) -> bool {
     use std::io::ErrorKind::{NotADirectory, NotFound};
@@ -526,19 +531,23 @@ fn directory(root: &Path, dir: &Path) -> bool {
     let below = below.filter(|below| below.components().all(|part| matches!(part, Normal(_))));
     let below = below.unwrap_or_else(|| panic!("form W3: {shown}: a root outside the checkout"));
     let named = |part: &&Path| !part.as_os_str().is_empty();
-    let mut parts: Vec<&Path> = below.ancestors().filter(named).collect();
-    parts.reverse();
+    let mut paths: Vec<_> = (below.ancestors().filter(named))
+        .map(|part| root.join(part))
+        .collect();
+    paths.reverse();
+    if paths.is_empty() {
+        paths.push(dir.to_path_buf());
+    }
     let mut held = true;
-    for (at, part) in parts.iter().enumerate() {
-        let path = root.join(part);
-        let seen = match fs::symlink_metadata(&path) {
+    for (at, path) in paths.iter().enumerate() {
+        let seen = match fs::symlink_metadata(path) {
             Ok(seen) => seen,
             Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return false,
             Err(error) => panic!("{}: {error}", path.display()),
         };
         let linked = seen.file_type().is_symlink();
         assert!(
-            !linked || at + 1 == parts.len(),
+            !linked || at + 1 == paths.len(),
             "form W3: {}: a symbolic link above a root",
             path.display()
         );
@@ -655,11 +664,20 @@ fn tree() -> &'static Files {
 }
 
 fn read() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    named(&root);
+    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
+    named(root);
     let mut files = workspace();
-    beside(&root, &mut files);
+    beside(root, &mut files);
     files
+}
+
+/// The checkout that holds the package directory `package`: that directory's grandparent by its written
+/// components. A root written through `..` is one the system resolves behind a linked package directory or
+/// a linked `crates`, in the link's target, where the walk would inspect another tree and never meet the
+/// link (row W3 of the module's table).
+fn checkout(package: &Path) -> &Path {
+    let root = package.ancestors().nth(2);
+    root.expect("a package stands two directories below its checkout")
 }
 
 /// Walks the directories of the checkout at `root` that the closed-clients guard's read ([`workspace`]) takes
@@ -840,12 +858,16 @@ fn parameters(tokens: &[&str], start: usize) -> String {
 /// Whether the name at `at` stands in an item header or a return type, where a `(` or `{` behind it opens a field
 /// list or a body: walking back over the tokens of a path, a reference, a pointer, a lifetime, a generic list and
 /// a bound reaches `impl`, `struct` or `->` before any other token, or the name stands directly behind `enum`
-/// or `union`. Either word further ahead is a name of the path (row R3 of the module's table).
+/// or `union`. Either word further ahead is a name of the path, and so is either one as a label's name and
+/// ahead of `Self`, which no declaration names (row R3 of the module's table).
 fn signature(tokens: &[&str], at: usize) -> bool {
+    let labeled = |before: usize| before > 0 && tokens[before - 1] == "'";
     for before in (0..at).rev() {
         match tokens[before] {
             "impl" | "struct" => return true,
-            "enum" | "union" if before + 1 == at => return true,
+            "enum" | "union" if before + 1 == at && tokens[at] != "Self" && !labeled(before) => {
+                return true;
+            }
             ">" if before > 0 && tokens[before - 1] == "-" => return true,
             "&" | "*" | "::" | "'" | "<" | ">" | "," | "+" | "!" => {}
             word if is_identifier(word) => {}
@@ -857,7 +879,9 @@ fn signature(tokens: &[&str], at: usize) -> bool {
 
 /// The place of the `{` that opens the body behind an item header whose tokens start at `from`: the first `{`
 /// outside parentheses, brackets and generic argument lists. A parenthesized or bracketed group is passed
-/// whole, so a comparison inside one opens no list. A `;` outside every group ends a header that has no body.
+/// whole, so a comparison inside one opens no list, and a braced group inside a generic list is passed with
+/// its list, as the readers of clause 7 take a header that row R1 does not read. A `;` outside every group
+/// ends a header that has no body.
 /// The header's closed form (row R1 of the module's table, [`header_refusal`]) holds no `{` inside a group.
 fn body_of(tokens: &[&str], from: usize) -> Option<usize> {
     let mut level = 0usize;
@@ -868,6 +892,7 @@ fn body_of(tokens: &[&str], from: usize) -> Option<usize> {
             "<" => level += 1,
             ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
             "{" if level == 0 => return Some(open),
+            "{" => open = closing(tokens, open),
             ";" if level == 0 => return None,
             _ => {}
         }
@@ -1163,14 +1188,14 @@ const MACROS: [&str; 3] = ["assert_eq", "matches", "debug_assert"];
 const ROOTED_MACROS: [&str; 2] = ["assert", "env"];
 
 /// Whether the word at `at` opens an item (row R2 of the module's table): one of the item keywords, `fn`
-/// ahead of a name, `union` ahead of a name and its body or its generic list, or `const` ahead of a name and
-/// its `:`. The name of a lifetime is none.
+/// ahead of a name, `union` ahead of a name and its body, its generic list or its `where` clause, or `const`
+/// ahead of a name and its `:`. The name of a lifetime is none.
 fn item_word(tokens: &[&str], at: usize) -> bool {
     let next = |ahead: usize| tokens.get(at + ahead).copied().unwrap_or("");
     let keyword = match tokens[at] {
         "impl" | "struct" | "enum" | "trait" | "mod" | "static" | "use" | "extern" | "type" => true,
         "fn" => is_identifier(next(1)),
-        "union" => is_identifier(next(1)) && matches!(next(2), "{" | "<"),
+        "union" => is_identifier(next(1)) && matches!(next(2), "{" | "<" | "where"),
         "const" => next(2) == ":",
         _ => false,
     };
@@ -1201,24 +1226,45 @@ fn invoked_outside(tokens: &[&str], at: usize) -> bool {
     !(MACROS.contains(&word) || (rooted && ROOTED_MACROS.contains(&word)))
 }
 
+/// The finding of `row` for a start of the Rust file `path` that the compiler drops and the readers' tokens
+/// keep (rows R9 and S5 of the module's table), or `None`: a byte order mark, behind which the file's first
+/// `impl` reads as no item, and a first line that opens with `#!` and no inner attribute's `#![`, behind which
+/// the tokens can open a comment over code the compiler reads.
+fn dropped_head(path: &str, row: &str, text: &str) -> Option<String> {
+    let construct = if text.starts_with('\u{feff}') {
+        "a byte order mark"
+    } else if text.starts_with("#!") && !text.starts_with("#![") {
+        "a `#!` line that is no attribute"
+    } else {
+        return None;
+    };
+    Some(format!("form {row}: {path}:1: {construct}"))
+}
+
 /// The first text of the Rust source `path` that stands outside the closed form of a source that names a
-/// subject (rows R1, R2 and R5 to R8 of the module's table), as a finding with its line, or `None`. The
+/// subject (rows R1, R2 and R5 to R9 of the module's table), as a finding with its line, or `None`. The
+/// file's start is read first (R9, [`dropped_head`]); the other
 /// rows are read in the file's order, and at one token in the table's order behind R8. No such source holds
 /// a raw identifier, which the readers would take for the keyword it spells (R8, [`raw`]), and the header
 /// of an item-level `impl`, of a named `fn` and of an `unsafe` holds no `{` inside a group and no `!` but
 /// that of `-> !` (R1, [`header_refusal`]). In a declaring file ([`DECLARING_FILES`]) no item stands inside a
-/// function's body (R2); no `#` stands in the field list of the qualification or of the verified assignment,
+/// function's body, whatever the function's name (R2); no `#` stands in the field list of the qualification
+/// or of the verified assignment,
 /// whose lists the rule holds to no text as it holds a gate type's ([`FIELDS`]), so no attribute takes a
 /// field out of a build (R5); the words `macro_rules`, `include`, `include_str` and `include_bytes` stand
 /// nowhere, and no macro is invoked but the listed ones (R6, [`invoked_outside`]); and the tokens `0 :` stand
 /// behind no `{`, `,` or attribute, so no brace form names a tuple struct's field under any name (R7). Rows
 /// R3 and R4 are the readings of [`signature`] and [`aliased`].
 fn source_form(path: &str, source: &str) -> Option<String> {
+    if let Some(refused) = dropped_head(path, "R9", source) {
+        return Some(refused);
+    }
     let tokens = tokens(source);
     let declaring = DECLARING_FILES.contains(&path);
-    let functions = declaring.then(|| functions(source, &tokens));
-    let bodies: Vec<Range<usize>> = (functions.iter().flatten())
-        .filter_map(|function| body_of(&tokens, function.start))
+    let named = |at: &usize| tokens[*at] == "fn" && header_from(&tokens, *at).is_some();
+    let bodies: Vec<Range<usize>> = (0..tokens.len())
+        .filter(|at| declaring && named(at))
+        .filter_map(|at| body_of(&tokens, at))
         .map(|open| open..closing(&tokens, open))
         .collect();
     let unlisted = [QUALIFICATION, VERIFIED].map(|subject| {
@@ -1504,15 +1550,24 @@ const TARGETS: [&str; 5] = ["[lib]", "[[bin]]", "[[test]]", "[[example]]", "[[be
 const TARGET_TABLES: [&str; 5] = ["lib", "bin", "test", "example", "bench"];
 
 /// The first line of the manifest `path` that stands outside a manifest's closed form (rows M1 to M4 of the
-/// module's table), as a finding with its line, or `None`. Each line is read by one scan with a state for
-/// strings and comments: a line that is no whole-line comment holds no backslash (M3); brackets and braces
-/// count outside strings and ahead of a `#`, no value leaves one or a string open at its line's end, and no
-/// line holds a triple quote (M2); a line is blank, a comment, a header that is the whole line outside a
+/// module's table), as a finding with its line, or `None`. No byte order mark stands at the file's start,
+/// behind which Cargo reads the first line's key and the scan a longer word (M3). Each line is read by one
+/// scan with a state for
+/// strings and comments: a line that is no whole-line comment holds no backslash (M3) and no triple quote,
+/// inside a string and a trailing comment as well (M2); brackets and braces
+/// count outside strings and ahead of a `#`, each closed by its own kind, and no value leaves one or a string
+/// open at its line's end (M2); a line is blank, a comment, a header that is the whole line outside a
 /// trailing comment, or a key with its value (M1); and the package's `build` key and a target's `path` key
-/// each stand as a bare key with a one-line string under their plain header (M4). Behind such a manifest
-/// [`string_fields`] reads each build script and each target's source that Cargo takes from it.
+/// each stand as a bare key with a one-line string under their plain header, a `members` key stands nowhere
+/// but as a bare key with double-quoted strings under `[workspace]`, and a target's `name` is no
+/// single-quoted string, which a reader of lines drops (M4). Behind such a manifest
+/// [`string_fields`] reads each build script and each target's source that Cargo takes from it, and the
+/// closed-clients guard's reader of the workspace's members reads each member.
 fn manifest_form(path: &str, manifest: &str) -> Option<String> {
     const NEITHER: &str = "a line that is neither a header nor a key with its value";
+    if manifest.starts_with('\u{feff}') {
+        return Some(format!("form M3: {path}:1: a byte order mark"));
+    }
     let bare = |text: &str| text.replace([' ', '\t', '"', '\''], "");
     let (mut top, mut plain, mut table) = (true, true, String::new());
     for (at, line) in manifest.lines().map(str::trim).enumerate() {
@@ -1526,7 +1581,10 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
         if line.contains('\\') {
             return refused("M3", "a backslash");
         }
-        let (mut quote, mut depth) = (None, 0usize);
+        if line.contains("\"\"\"") || line.contains("'''") {
+            return refused("M2", "a triple quote");
+        }
+        let (mut quote, mut closers) = (None, Vec::new());
         let (mut code, mut assigned, mut closed) = (line, None, None);
         for (place, c) in line.char_indices() {
             match (quote, c) {
@@ -1536,21 +1594,19 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
                     code = line[..place].trim_end();
                     break;
                 }
-                (None, '"' | '\'') if line.as_bytes()[place..].starts_with(&[c as u8; 3]) => {
-                    return refused("M2", "a triple quote");
-                }
                 (None, '"' | '\'') => quote = Some(c),
-                (None, '[' | '{') => depth += 1,
-                (None, ']' | '}') if depth == 0 => return refused("M1", NEITHER),
-                (None, ']' | '}') => {
-                    depth -= 1;
-                    closed = closed.or((depth == 0).then_some(place));
+                (None, '[') => closers.push(']'),
+                (None, '{') => closers.push('}'),
+                (None, ']' | '}') if closers.is_empty() => return refused("M1", NEITHER),
+                (None, ']' | '}') if closers.last() == Some(&c) => {
+                    closers.pop();
+                    closed = closed.or(closers.is_empty().then_some(place));
                 }
-                (None, '=') if depth == 0 => assigned = assigned.or(Some(place)),
+                (None, '=') if closers.is_empty() => assigned = assigned.or(Some(place)),
                 _ => {}
             }
         }
-        if quote.is_some() || depth > 0 {
+        if quote.is_some() || !closers.is_empty() {
             return refused("M2", "a value open at its line's end");
         }
         if code.starts_with('[') {
@@ -1585,6 +1641,17 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
                 "M4",
                 "a target's `path` key in another form than a bare key with a one-line string under its plain header",
             );
+        }
+        let listed = named == "members" || (top && first == "workspace");
+        let whole = plain && table == "[workspace]" && key == "members" && !value.contains('\'');
+        if listed && !whole {
+            return refused(
+                "M4",
+                "a `members` key in another form than a bare key with double-quoted strings under `[workspace]`",
+            );
+        }
+        if TARGETS.contains(&table.as_str()) && named == "name" && value.contains('\'') {
+            return refused("M4", "a single-quoted string as a target's `name`");
         }
     }
     None
@@ -1638,29 +1705,34 @@ fn naming_findings(files: &Files) -> Vec<String> {
     found
 }
 
-/// The first word of the build script `path` that stands outside a build script's closed form (rows S1 to S3
-/// of the module's table), as a finding with its line, or `None`: `macro_rules`, whose expansion can declare a
+/// The first text of the build script `path` that stands outside a build script's closed form (rows S1 to S3
+/// and S5 of the module's table), as a finding with its line, or `None`: a start of the file that the
+/// compiler drops (S5, [`dropped_head`]); `macro_rules`, whose expansion can declare a
 /// module or call an include macro under no word the text holds (S1); `include`, `include_str` or
-/// `include_bytes` anywhere but behind the dot of a method call, so also where an import gives the macro
-/// another name (S2); and `mod` (S3). Behind such a script its one file is its whole source.
+/// `include_bytes` anywhere but behind the one dot of a method call and ahead of no `!`, so also where an
+/// import gives the macro another name and behind the second dot of a range (S2); and `mod` (S3). Behind such
+/// a script its one file is its whole source.
 fn script_form(path: &str, script: &str) -> Option<String> {
     let tokens = tokens(script);
     let outside = |at: usize| {
+        let called = at > 1 && tokens[at - 1] == "." && tokens[at - 2] != ".";
+        let called = called && tokens.get(at + 1) != Some(&"!");
         let row = match tokens[at] {
             "macro_rules" => "S1",
-            "include" | "include_str" | "include_bytes" if at == 0 || tokens[at - 1] != "." => "S2",
+            "include" | "include_str" | "include_bytes" if !called => "S2",
             "mod" => "S3",
             _ => return None,
         };
         let (word, line) = (tokens[at], line_of(script, tokens[at]));
         Some(format!("form {row}: {path}:{line}: the word `{word}`"))
     };
-    (0..tokens.len()).find_map(outside)
+    dropped_head(path, "S5", script).or_else(|| (0..tokens.len()).find_map(outside))
 }
 
 /// The first text of the Cargo configuration file `path` that stands outside a configuration's closed form
-/// (rows K1 and K2 of the module's table), as a finding with its line, or `None`: a byte order mark at the
+/// (rows K1 to K3 of the module's table), as a finding with its line, or `None`: a byte order mark at the
 /// file's start, behind which a key reads as another word (K2); and, on a line that is no whole-line comment,
+/// a triple quote, whose string can hold a line that opens with `#` and is no comment (K3),
 /// the letters `include`, which name another file to read as a key, as a quoted key and as a table (K1), and a
 /// backslash, which can spell those letters (K2).
 fn config_form(path: &str, text: &str) -> Option<String> {
@@ -1671,6 +1743,7 @@ fn config_form(path: &str, text: &str) -> Option<String> {
         let (included, escaped) = (line.find("include"), line.find('\\'));
         let (row, construct) = match (included, escaped) {
             _ if line.trim_start().starts_with('#') => return None,
+            _ if line.contains("\"\"\"") || line.contains("'''") => ("K3", "a triple quote"),
             (None, None) => return None,
             (Some(included), Some(escaped)) if escaped < included => ("K2", "a backslash"),
             (Some(_), _) => ("K1", "the letters `include`"),
@@ -1691,8 +1764,9 @@ fn line_of(text: &str, token: &str) -> usize {
 
 /// The findings of the closed forms over `files`: for each file whose kind the module's table gives a form,
 /// the first text that stands outside it ([`source_form`], [`manifest_form`], [`script_form`],
-/// [`config_form`]). The kinds are the Rust sources that name a subject, the manifests of [`PACKAGES`], their
-/// build scripts, which a manifest inside its form names, and the files of a `.cargo` directory. The walk's
+/// [`config_form`]). The kinds are the Rust sources that name a subject, the workspace's manifest and each
+/// crate's, which the rule and the closed-clients guard's readers read by lines, the build scripts of
+/// [`PACKAGES`], which a manifest inside its form names, and the files of a `.cargo` directory. The walk's
 /// form is held where the files are read ([`texts`], [`directory`], [`entered`]).
 fn form_findings(files: &Files) -> Vec<String> {
     let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
@@ -1700,21 +1774,28 @@ fn form_findings(files: &Files) -> Vec<String> {
     let mut found: Vec<String> = (sources.iter())
         .filter_map(|(path, source)| source_form(path, source))
         .collect();
+    let member = |path: &str| {
+        let below = path.strip_prefix("crates/");
+        let name = below.and_then(|below| below.strip_suffix("/Cargo.toml"));
+        path == "Cargo.toml" || name.is_some_and(|name| !name.contains('/'))
+    };
+    let refused: BTreeMap<&str, String> = (files.iter())
+        .filter(|(path, _)| member(path))
+        .filter_map(|(path, text)| Some((path.as_str(), manifest_form(path, text)?)))
+        .collect();
     for package in PACKAGES {
-        let manifest = format!("{package}/Cargo.toml");
-        let refused = manifest_form(&manifest, &files[&manifest]);
-        let scripts = match refused {
-            Some(_) => Vec::new(),
-            None => build_scripts(files, package),
-        };
+        if refused.contains_key(format!("{package}/Cargo.toml").as_str()) {
+            continue;
+        }
         let text = |script: &String| files.get(script).map(String::as_str).unwrap_or_default();
-        found.extend(refused);
+        let scripts = build_scripts(files, package);
         found.extend(
             scripts
                 .iter()
                 .filter_map(|script| script_form(script, text(script))),
         );
     }
+    found.extend(refused.into_values());
     let configured = files.iter().filter(|(path, _)| path.contains(".cargo/"));
     found.extend(configured.filter_map(|(path, text)| config_form(path, text)));
     found
@@ -3580,7 +3661,29 @@ fn each_planted_opening_fails_its_own_clause() {
     );
     let headed_key =
         format!("form M1: {AWS}:{added}: a line that is neither a header nor a key with its value");
-    let outside: [(&str, &str, &str, &str); 25] = [
+    // The manifest's form holds the workspace's manifest and each crate's: three rows plant in the first and
+    // two in the manifest of a crate that is neither of the two packages.
+    const ROOT: &str = "Cargo.toml";
+    const SIBLING: &str = "crates/kestrike-reconciler/Cargo.toml";
+    const MEMBERS: &str = "members = [\"crates/*\"]";
+    const TARGET: &str = "[[bin]]\nname = \"kestrike-reconciler\"";
+    const MEMBERS_KEY: &str = "a `members` key in another form than a bare key with double-quoted strings under `[workspace]`";
+    let listed = below(ROOT, MEMBERS, 0);
+    let open_members = format!("form M2: {ROOT}:{listed}: a value open at its line's end");
+    let quoted_member = format!("form M4: {ROOT}:{listed}: {MEMBERS_KEY}");
+    let second_members = format!(
+        "form M4: {ROOT}:{}: {MEMBERS_KEY}",
+        below(ROOT, "[workspace]\n", 1)
+    );
+    let spaced_target = format!(
+        "form M4: {SIBLING}:{}: a target's `path` key in another form than a bare key with a one-line string under its plain header",
+        below(SIBLING, TARGET, 2)
+    );
+    let quoted_name = format!(
+        "form M4: {SIBLING}:{}: a single-quoted string as a target's `name`",
+        below(SIBLING, TARGET, 1)
+    );
+    let outside: [(&str, &str, &str, &str); 37] = [
         (
             GATE,
             "",
@@ -3718,6 +3821,78 @@ fn each_planted_opening_fails_its_own_clause() {
             PUBLISHED,
             "publish = false\n[package] build = \"lab.rs\"\n",
             &headed_key,
+        ),
+        (
+            SCRIPT,
+            "",
+            "fn flags() -> std::ops::Range<u8> {\n    0..include!(\"flags.rs\")\n}\n",
+            "form S2: crates/kestrike/build.rs:2: the word `include`",
+        ),
+        (
+            RECONCILE,
+            "",
+            "\u{feff}impl StandbyGate {\n    pub fn opened() -> Self {\n        Self(())\n    }\n}\n",
+            "form R9: crates/kestrike/src/failover/reconcile.rs:1: a byte order mark",
+        ),
+        (
+            SCRIPT,
+            "",
+            "#!/*\nmod flags;\n// */\n",
+            "form S5: crates/kestrike/build.rs:1: a `#!` line that is no attribute",
+        ),
+        (
+            AWS,
+            "[package]",
+            "\u{feff}test = [{ name = \"lab\", path = \"lab/main.rs\" }]\n[package]",
+            "form M3: crates/kestrike-aws/Cargo.toml:1: a byte order mark",
+        ),
+        (
+            ROOT,
+            MEMBERS,
+            "members = [\"crates/*\", # ]\n    \"tools/x\"]",
+            &open_members,
+        ),
+        (
+            ROOT,
+            MEMBERS,
+            "members = [\"crates/*\", 'tools/x']",
+            &quoted_member,
+        ),
+        (
+            ROOT,
+            "[workspace]\n",
+            "[workspace.metadata]\nmembers = [\"crates/*\"]\n\n[workspace]\n\"members\" = [\"crates/*\", \"tools/x\"]\n",
+            &second_members,
+        ),
+        (
+            SIBLING,
+            TARGET,
+            "[[ bin ]]\nname = \"lab\"\npath = \"lab/main.rs\"\n\n[[bin]]\nname = \"kestrike-reconciler\"",
+            &spaced_target,
+        ),
+        (
+            SIBLING,
+            TARGET,
+            "[[bin]]\nname = 'kestrike-reconciler'",
+            &quoted_name,
+        ),
+        (
+            AWS,
+            PUBLISHED,
+            "publish = false\nmetadata.note = [}\n",
+            &open_value,
+        ),
+        (
+            AWS,
+            PUBLISHED,
+            "publish = false\nmetadata.note = '\"\"\"'\n",
+            &triple_quote,
+        ),
+        (
+            CONFIGURED,
+            "",
+            "[build]\nrustflags = \"\"\"--cfg=a=\"x\n#\" --cfg=kestrike\\u005flab\"\"\"\n",
+            "form K3: .cargo/config.toml:2: a triple quote",
         ),
         (
             RECONCILE,
@@ -4236,7 +4411,8 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
 /// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
 /// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
 /// that only a lab build compiles change none, and neither does a lab-only function with a `where` clause of
-/// one bound or of two, as rustfmt writes them.
+/// one bound or of two, as rustfmt writes them, or with a braced const argument that holds a `<` in a later
+/// bound, whose group the reader of the body passes whole.
 #[test]
 fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     const ENTERS: &str = "fn main() -> ExitCode {\n";
@@ -4303,6 +4479,11 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
             "#[cfg(kestrike_lab)]\nfn run<D, S>(dataplane: D, store: S) -> ExitCode\nwhere\n    D: Send,\n    S: Send,\n{\n    drop((dataplane, store));\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
             true,
         ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nfn run<D>(dataplane: D) -> ExitCode\nwhere\n    D: Send,\n    [u8; 1]: Kept<{ 0 < 1 }>,\n{\n    drop(dataplane);\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
     ];
     for (from, to, same) in plants {
         assert!(main.contains(from), "{from}");
@@ -4319,12 +4500,12 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
 /// file above its bound, so a failure prints the text of that one file of the checkout.
 #[test]
 fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
     let stored = format!("{OWNER}assignment.hex");
     let mut found = Files::new();
     let named = |name: &str| name == stored;
     let owner = root.join(OWNER.trim_end_matches('/'));
-    texts(&root, &owner, false, &named, &mut found);
+    texts(root, &owner, false, &named, &mut found);
     let assignment = Assignment {
         owner: "i-0fffffffffffffff0".into(),
         ..sample()
@@ -4434,8 +4615,10 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
 /// The walk refuses what stands outside its closed form, each with one finding that names the entry: two sources
 /// whose names are no UTF-8 text and differ in those bytes alone, which a lossy key would make one file; a key
 /// that a merge meets a second time; a root written with a `/` at its end, behind which a link reads as the
-/// directory it names; a root below a linked component, which reads as a directory of the checkout; and a
-/// source of a crate's `src` tree whose name is no UTF-8 text, ahead of the closed-clients guard's read.
+/// directory it names; a root below a linked component, which reads as a directory of the checkout; a
+/// source of a crate's `src` tree whose name is no UTF-8 text, ahead of the closed-clients guard's read; a
+/// root that is the checkout itself and a link; and a package directory that is a link into another tree,
+/// whose checkout is its grandparent by name, where the walk meets the link.
 #[test]
 fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root() {
     use std::ffi::OsStr;
@@ -4470,6 +4653,8 @@ fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root
     }
     symlink(slashed.join("outside"), slashed.join("rooted")).unwrap();
     symlink(above.join("outside"), above.join("crates")).unwrap();
+    let (linked, package) = (slashed.join("rooted"), unnamed.join("crates/linked"));
+    symlink(twice.join("crates/kestrike"), &package).unwrap();
     let refusal = |walk: &mut dyn FnMut()| {
         let ended = catch_unwind(AssertUnwindSafe(walk)).err()?;
         ended.downcast_ref::<String>().cloned()
@@ -4507,10 +4692,22 @@ fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root
                 source.display()
             ),
         ),
+        (
+            refusal(&mut || texts(&linked, &linked, false, &all, &mut Files::new())),
+            format!("{}: a symbolic link", linked.display()),
+        ),
+        (
+            refusal(&mut || named(checkout(&package))),
+            format!(
+                "form W3: {}: a symbolic link above a root",
+                package.display()
+            ),
+        ),
     ];
     for source in twins.iter().chain([&source]) {
         fs::remove_file(source).unwrap();
     }
+    fs::remove_file(&package).unwrap();
     fs::remove_file(slashed.join("rooted")).unwrap();
     fs::remove_file(above.join("crates")).unwrap();
     cleared(&root, &made).unwrap();
@@ -4681,6 +4878,11 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     }
     let unioned = "union HostGate { open: () }";
     assert_eq!(constructions(RECONCILE, unioned), []);
+    let marked = "impl StandbyGate { fn opened() -> Self { 'union: { break 'union Self(()); } } }";
+    assert_eq!(
+        constructions(RECONCILE, marked),
+        [held("StandbyGate", "StandbyGate::opened", &[], "")]
+    );
     let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
     assert_eq!(
         constructions(RECONCILE, owned),
@@ -4761,9 +4963,15 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     let raw = "fn kept() -> bool { r#if!(true) }";
     let pathed = "const KEPT: () = crate::core::assert!(true);";
     let numbered = "fn kept() -> StandbyGate { StandbyGate::<> { 0: () } }";
+    let bound = "fn kept() {\n    union Twin where u8: Copy { held: () }\n}";
+    let symbol = "fn \u{2118}() {\n    struct Kept;\n}";
+    let dropped = "#!/*\nimpl StandbyGate {}\n// */";
     let outside = [
         (OWNER_MAIN, hidden, "R1", 1, "a `!` in an item's header"),
         (ASSIGNMENT, inner, "R2", 1, "`fn` inside a function's body"),
+        (GATE, bound, "R2", 2, "`union` inside a function's body"),
+        (GATE, symbol, "R2", 2, "`struct` inside a function's body"),
+        (GATE, dropped, "R9", 1, "a `#!` line that is no attribute"),
         (
             GATE,
             stripped,
@@ -4789,10 +4997,12 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     let negated =
         "fn kept(held: bool) -> bool { if !(held) { return !(held); } matches!(held, true) }";
     let never = "fn ended() -> ! { loop {} }";
+    let attributed = "#![allow(dead_code)]\nfn kept() {}";
     let inside = [
         (GATE, GUARD),
         (GATE, negated),
         (GATE, never),
+        (GATE, attributed),
         (RECONCILE, compared),
     ];
     let unread = [
