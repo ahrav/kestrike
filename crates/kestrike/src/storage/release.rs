@@ -270,7 +270,8 @@ pub struct ServiceReport {
     /// that returned one has more work.
     pub partial: usize,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// the returns gave back to the allocator.
+    /// the returns gave back to the allocator's free set. An extent the
+    /// hold set takes after a failed write is returned and adds no byte.
     pub reclaimed_bytes: usize,
     /// Flagged slots left in place because a read right, a fill's write
     /// right or the anchor is still outstanding; they stay flagged for a
@@ -1739,7 +1740,7 @@ pub(crate) fn park_marked(pool: &Pool, slot: usize, incarnation: u32, marks: u64
 
 /// Discharges one flagged slot, owned in phase `from`, as a deferred
 /// return, and returns how many pending-mark entries to release and the
-/// units returned and the visits the return counted. The caller found the
+/// units that rejoined the free set and the visits the return counted. The caller found the
 /// word's count zero. A retired record is its own proof: only its owner's
 /// drop under the gate retires it and sets the retired bit; its obligation
 /// moved into the ledger when it retired, so no counter entry goes with it.

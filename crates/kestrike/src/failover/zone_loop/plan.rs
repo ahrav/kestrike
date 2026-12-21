@@ -1650,9 +1650,9 @@ impl<'a> Zone<'a> {
     /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
-    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A current entry host under a move
-    /// (MOVE-EXCLUDED) takes no step of its enrollment, so the plan ends no attach for it and picks no other host
-    /// in its place; the end follows on a tick that reads the host outside a move. A host whose live attach holds no
+    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. During a move (MOVE-EXCLUDED), the
+    /// current entry host retains its entry. The plan defers the host's enrollment and the capacity end that would
+    /// serve it. A host whose live attach holds no
     /// enrolled pair and reads `Closed::PairCap` never reads `Open` there, so it gets no end of another host's attach
     /// and its shard stays `Closed` with that bound: ending an enrolled attach frees no pair place until the owner
     /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each

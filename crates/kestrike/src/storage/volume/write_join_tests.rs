@@ -2939,6 +2939,99 @@ fn a_refused_run_of_two_sets_saves_its_refusal_on_each_and_refuses_each_set_s_la
     held_matches_census(&volume, "the refused later segments");
 }
 
+/// A flush ends a run ahead of any submit for a storage withdrawal, the storage's close cutoff or a loss the receive path read, and saves the refusal on each member's set: `Closed` for the first two and `DeviceLost` for the loss.
+/// Each set reads the saved refusal back, and each set's later segment, short enough to join, takes that refusal with no run opened and no submit attempt.
+#[test]
+fn a_run_refused_ahead_of_its_submit_saves_the_refusal_each_set_s_later_segment_reads_back() {
+    for cause in ["withdrawal", "cutoff", "loss"] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
+        for index in [0, 1] {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, index, 1),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            (
+                volume.open_runs.len(),
+                volume.runs[volume.open_runs[0] as usize].members.len()
+            ),
+            (1, 2),
+            "premise: one run holds a member of each set, {cause}"
+        );
+        control.clear_capture();
+        let saved = match cause {
+            "withdrawal" => {
+                let _ = storage.withdraw();
+                Refusal::Closed
+            }
+            "cutoff" => {
+                storage.close();
+                Refusal::Closed
+            }
+            _ => {
+                control.set_gone();
+                assert!(volume.is_lost(), "premise: the receive path reads the loss");
+                Refusal::DeviceLost
+            }
+        };
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        every_member_failed(&storage, &volume, &sets[..2], cause);
+        let attempts = |volume: &TestVolume<'_, '_>| {
+            let report = volume.report();
+            (report.writes_submitted, report.writes_refused)
+        };
+        assert_eq!(
+            attempts(&volume),
+            (0, 0),
+            "{cause}: the flush ends the run with no submit attempt"
+        );
+        for index in [0, 1] {
+            let set = sets[index].1;
+            assert_eq!(
+                volume.write_refusal(set),
+                Some(saved),
+                "{cause}: set {index} holds the refusal the flush saved"
+            );
+            assert_eq!(
+                volume.write_terminal_failed(set),
+                Some(cause == "loss"),
+                "{cause}: set {index} fails as a device failure for the loss alone"
+            );
+            volume.next_extent(set, sets[index + 2].0.locator());
+            assert_eq!(
+                segment(&mut volume, &arena, set, index, 1),
+                Err(saved),
+                "{cause}: set {index}'s later segment takes the saved refusal"
+            );
+            assert_eq!(
+                (
+                    volume.write_outstanding(set),
+                    slot_refs(&storage, &sets[index].0)
+                ),
+                (Some(0), 0),
+                "{cause}: set {index} keeps its counts and installs no right"
+            );
+        }
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (0, 0),
+            "{cause}: the later segments open no run"
+        );
+        assert_eq!(accepted_writes(&control), [], "{cause}");
+        assert_eq!(
+            attempts(&volume),
+            (0, 0),
+            "{cause}: the later segments take no submit attempt"
+        );
+        held_matches_census(&volume, cause);
+    }
+}
+
 /// `join_at` judges the write room ahead of the buffer's span. At zero room a segment that needs a new run is refused `TableFull` in a buffer shorter than its span, and the same offer is refused `SpanTooLong` once the runs' terminals return the room.
 #[test]
 fn a_buffer_shorter_than_its_span_is_refused_table_full_at_zero_room_and_span_too_long_with_room() {

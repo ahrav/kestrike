@@ -784,7 +784,7 @@ fn members(value: Option<&Value>) -> Option<Vec<(&Text, &Value)>> {
     }
 }
 
-fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
+pub(super) fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
     members(at(value, path)).unwrap_or_default()
 }
 
@@ -2295,7 +2295,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 35] = [
+const STORAGE_LIBRARY: [(&str, &str); 36] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2317,6 +2317,7 @@ const STORAGE_LIBRARY: [(&str, &str); 35] = [
     ),
     ("durable_prefix_model.rs", "storage::durable_prefix_model::"),
     ("escrow_model.rs", "storage::escrow_model::"),
+    ("failed_write_model.rs", "storage::failed_write_model::"),
     ("fill_model.rs", "storage::fill_model::"),
     ("gate.rs", "storage::gate::tests::"),
     ("grace_model.rs", "storage::grace_model::"),
@@ -2371,11 +2372,12 @@ const FAILOVER: Split = Split {
     loom: &[],
 };
 
-const STORAGE_LOOM: [&str; 14] = [
+const STORAGE_LOOM: [&str; 15] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
     "durable_prefix_model.rs",
     "escrow_model.rs",
+    "failed_write_model.rs",
     "fill_model.rs",
     "grace_model.rs",
     "lookup_model.rs",
@@ -2416,7 +2418,10 @@ struct Routing {
     module: Text,
     /// The name prefixes of the tests the library target keeps.
     library: Vec<Text>,
-    /// The tests the workspace job's records cite.
+    /// The tests the workspace job's records cite, through a record's tests or a control, less
+    /// each one that a required target of another ordinary crate lists: the candidates of the
+    /// routing to the kernel crate's targets. A member is no test that is known to exist or to
+    /// build.
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
     declared: Vec<Text>,
@@ -3010,8 +3015,9 @@ impl Split {
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
-    /// - The workspace job's records cite a test the dedicated target builds, and the target's
-    ///   `tests` in the committed inventory list every such cited test.
+    /// - The workspace job's records cite a test whose name the routing gives to the dedicated
+    ///   target, and the target's `tests` in the committed inventory list every such cited test.
+    ///   A cited test that a required target of another ordinary crate lists takes no part.
     fn routing(
         &self,
         loaded: &Loaded,
@@ -3281,11 +3287,22 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
+/// `cited` returns the tests the workspace job's records cite, less each one that a required target
+/// of another crate than the kernel's lists: such a test is that crate's, whatever its name starts
+/// with, and takes no part in the routing to the kernel crate's targets. The set holds routing
+/// candidates: it reads the catalog and the committed inventory, and no source.
 fn cited(loaded: &Loaded) -> BTreeSet<Text> {
+    let elsewhere: BTreeSet<Text> = entries(&loaded.committed, &["ordinary"])
+        .into_iter()
+        .filter(|(krate, _)| **krate != "kestrike")
+        .flat_map(|(_, entry)| entries(entry, &["required"]))
+        .flat_map(|(_, witnesses)| text_list(at(witnesses, &["tests"])))
+        .collect();
     records(loaded)
         .iter()
         .filter(|record| at(record, &["job"]).and_then(string).as_deref() == Some("workspace"))
         .flat_map(cited_tests)
+        .filter(|test| !elsewhere.contains(test))
         .collect()
 }
 

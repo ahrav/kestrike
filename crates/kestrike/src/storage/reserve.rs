@@ -762,9 +762,11 @@ pub(crate) fn return_extent(
 /// then the sequence block to the arena, so the block stays owned until its last
 /// extent's return. Popped extents that adjoin one another return as one
 /// run in one allocator call, whose held check covers every unit of the
-/// run.
-/// Returns the units returned and the visits counted, one per pop and the
-/// block's steps included.
+/// run. With `failed`, the failed-write mark of the slot's word, the hold
+/// set takes the slot's extent while it has room, and that extent's units
+/// stay out of the free set.
+/// Returns the units returned, those of them that rejoined the free set
+/// and the visits counted, one per pop and the block's steps included.
 ///
 /// # Panics
 ///
@@ -809,6 +811,14 @@ fn return_held(
 /// Each popped extent's payload must fit its own units before it joins a
 /// run, so the check catches an overfull extent that spare capacity in an
 /// adjoining extent of the same run would conceal.
+///
+/// A slot whose word held the failed-write mark, `failed`, lists one extent
+/// at most here: the mark follows a submitted write, a reservation with a
+/// submitted write refuses its rollback, and service returns a sequence of
+/// two or more extents one a visit through [`return_last`]. The hold set
+/// takes that extent while it has room, and the free set takes it
+/// otherwise. Returns the units returned, those of them that rejoined the
+/// free set and the visits counted.
 #[cold]
 #[inline(never)]
 fn return_sequence(
@@ -824,6 +834,10 @@ fn return_sequence(
     // end units and its payload bytes.
     let mut run: Option<(u64, u64, usize)> = None;
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
+    debug_assert!(
+        !failed || prefix.len() <= 1,
+        "a final return of a marked slot whose sequence lists two or more extents"
+    );
     while let Some((index, locator)) = prefix.pop() {
         let payload = pool.extent_payload(locator, (index + 1 == count).then_some(tail));
         let (start, end) = (
@@ -876,7 +890,9 @@ pub(crate) struct Returned {
 }
 
 /// One extent of a return that service spreads over its visits: the
-/// extent's index in its object, its units and the visits counted.
+/// extent's index in its object, its units, those of them that rejoined
+/// the free set, which are none where the hold set took the extent, and
+/// the visits counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReturnedExtent {
     pub index: u32,
