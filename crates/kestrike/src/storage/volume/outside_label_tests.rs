@@ -474,3 +474,184 @@ fn a_disk_that_fails_every_read_forms_no_loss_evidence() {
         }
     }
 }
+
+/// What a warm open showed, with each published key's read counted and none asserted.
+struct Opened {
+    outcome: MetadataOutcome,
+    installed: u64,
+    served: usize,
+    /// Keys the lookup found whose read ended incomplete or with other bytes.
+    refused: usize,
+    writes: usize,
+}
+
+fn opened(scene: &Scene, store: &Media, label: Labeled) -> Opened {
+    let storage = roomy(1);
+    let buffers = arena_with(4, 9);
+    let session = crate::storage::recovery::session_at(1, ATTEMPTS[0]);
+    let mut authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let source = naming(scene.named, scene.layout, vec![scene.suffix]);
+    authority.warm = source(&authority.session).map(Box::new);
+    let (mut volume, control) =
+        crate::storage::volume_fixture::attach_under(&storage, &buffers, store, authority)
+            .expect("attach");
+    PARK.with(|park| park.set(true));
+    to_the_root_gate(&mut volume, &control);
+    for _ in 0..512 {
+        if !volume.readiness().initializing() {
+            break;
+        }
+        super::super::super::tests::tick(&mut volume, &control);
+    }
+    let outcome = volume.metadata_outcome();
+    let installed = volume.recovery_report().warm.installed;
+    let (mut served, mut refused) = (0, 0);
+    if outcome == MetadataOutcome::Open {
+        live(&storage, &mut volume);
+        let mut reader = storage.register().unwrap();
+        for n in 1..=COUNT {
+            if let Ok(lease) = lookup(&mut reader, &key(n), 4) {
+                let delivered = read_back(&mut volume, &control, &lease);
+                let whole = delivered.status == ReadStatus::Complete
+                    && delivered.bytes == [&key(n)[..4], &[n; 40][..]].concat();
+                match whole {
+                    true => served += 1,
+                    false => refused += 1,
+                }
+            }
+        }
+    }
+    let writes = writes(&control);
+    PARK.with(|park| park.set(false));
+    Opened {
+        outcome,
+        installed,
+        served,
+        refused,
+        writes,
+    }
+}
+
+fn area_name(area: BlockWrite) -> &'static str {
+    match area {
+        BlockWrite::Atomic => "atomic",
+        BlockWrite::Sealed => "sealed",
+    }
+}
+
+/// With `OUTSIDE_LABEL_DUMP` naming a directory, writes each area's media there as a new file.
+#[test]
+fn outside_probe_writes_each_areas_media() {
+    use std::io::Write;
+    let Some(directory) = std::env::var_os("OUTSIDE_LABEL_DUMP") else {
+        return;
+    };
+    for area in areas() {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let scene = activated();
+        let path = std::path::Path::new(&directory).join(format!("{}.img", area_name(area)));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("a new image file");
+        file.write_all(&scene.store.borrow()).expect("the image");
+        println!("OUTSIDE wrote {}.img", area_name(area));
+    }
+}
+
+fn counted(opened: &Opened) -> String {
+    format!(
+        "{:?} installed={} served={} refused={} writes={}",
+        opened.outcome, opened.installed, opened.served, opened.refused, opened.writes
+    )
+}
+
+fn named_loss(loss: Option<Loss>) -> String {
+    match loss {
+        None => "none".to_owned(),
+        Some(Loss::Provision(request)) => format!("provision:g{}", request.generation.get()),
+        Some(other) => format!("{other:?}"),
+    }
+}
+
+/// With `OUTSIDE_LABEL_IMAGES` naming the dump's directory, prints one line for each file there whose name is an
+/// area's name, a hyphen, a tool's name and `.img`: a copy of that area's media that the tool wrote over.
+#[test]
+fn outside_probe_prints_each_tools_image() {
+    let Some(directory) = std::env::var_os("OUTSIDE_LABEL_IMAGES") else {
+        return;
+    };
+    let directory = std::path::Path::new(&directory);
+    let blocks = crate::storage::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: PREFIX,
+    };
+    for area in areas() {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let name = area_name(area);
+        let base = std::fs::read(directory.join(format!("{name}.img"))).expect("the area's media");
+        let store: Media = Rc::new(std::cell::RefCell::new(base.clone()));
+        let format = crate::storage::volume_fixture::decoded_roots(&store, blocks)
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("a root decodes")
+            .0;
+        let scene = Scene {
+            store,
+            format,
+            ..activated()
+        };
+        let label = Labeled::Committed(scene.format);
+        let clean = opened(&scene, &scene.store, label);
+        assert_eq!(
+            clean.outcome,
+            MetadataOutcome::Open,
+            "{name}: the dump opens"
+        );
+        assert_eq!(clean.served, kept().len(), "{name}: the dump serves");
+        let mut files: Vec<String> = std::fs::read_dir(directory)
+            .expect("the directory")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|file| file.starts_with(&format!("{name}-")) && file.ends_with(".img"))
+            .collect();
+        files.sort();
+        for file in files {
+            let bytes = std::fs::read(directory.join(&file)).expect("an image");
+            if bytes.len() != base.len() {
+                println!("OUTSIDE {file} skipped: {} bytes", bytes.len());
+                continue;
+            }
+            let differs: Vec<usize> = (0..bytes.len())
+                .filter(|&at| bytes[at] != base[at])
+                .collect();
+            let span = match (differs.first(), differs.last()) {
+                (Some(first), Some(last)) => format!("{first}..={last}"),
+                _ => "none".to_owned(),
+            };
+            let store: Media = Rc::new(std::cell::RefCell::new(bytes));
+            let roots = crate::storage::volume_fixture::decoded_roots(&store, blocks)
+                .map(|root| root.is_some());
+            let committed = opened(&scene, &store, label);
+            let shared = opened(&scene, &store, Labeled::Shared);
+            let cold_open = cold(&copy_of(&store), label);
+            let past = beyond(&scene, &store, area);
+            let first = PREFIX * IO_UNIT as u64;
+            let records = crate::storage::outside_scan::read(&store.borrow(), first, 8192)
+                .found
+                .len();
+            println!(
+                "OUTSIDE {file} changed={} span={span} roots={roots:?} committed=[{}] shared=[{}] \
+                 cold={cold_open:?} loss={} activation={} unit0={} last={} records={records}",
+                differs.len(),
+                counted(&committed),
+                counted(&shared),
+                named_loss(judged(&scene, committed.outcome)),
+                past.activation,
+                past.unit,
+                past.last,
+            );
+        }
+    }
+}
