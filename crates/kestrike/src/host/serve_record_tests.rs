@@ -3032,6 +3032,29 @@ fn outside_probe_from_live_a_store_outage_of_fifty_windows_keeps_the_tenure_and_
     });
 }
 
+#[test]
+fn outside_probe_from_live_the_refused_turns_of_an_outage_follow_its_length() {
+    for span in [DELTA / 2, 2 * DELTA, 50 * DELTA] {
+        live_with_duties(|world, owner, duties, control, _| {
+            let (_, exit) = next_view(owner, duties, control, world);
+            assert_eq!(exit, None);
+            assert_eq!(owner.authority_report().refusal, None, "premise");
+            let from = world.now();
+            world.timed.outage.set((from, from + span));
+            let (mut turns, mut refused) = (0_u64, 0_u64);
+            while world.now() < from + span + 2 * VIEW {
+                let exit = serve_turn(owner, duties, control, world);
+                assert_eq!(exit, None, "the tenure stays at {}", world.serving());
+                turns += 1;
+                refused += u64::from(owner.authority_report().refusal.is_some());
+            }
+            assert_eq!(owner.authority_report().refusal, None, "admission resumes");
+            assert_eq!(owner.authority_state(), State::Serving);
+            println!("ROW host-outage span={span} turns={turns} refused_turns={refused}");
+        });
+    }
+}
+
 #[path = "serve_label_tests.rs"]
 mod label_tests;
 
