@@ -3378,7 +3378,8 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     drop(refused);
 
     let storage = storage(8);
-    let buffers = arena(8);
+    // Ten response buffers back the five slots past the PUT cap, so the volume's four read records alone refuse the table.
+    let buffers = arena(10);
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -3408,7 +3409,7 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
             slots: 7,
             puts: 2,
             read_ops: 4,
-            buffers: 8
+            buffers: 10
         }
     );
     assert_eq!(budget.used(), 0);
