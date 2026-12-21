@@ -101,9 +101,8 @@ pub(super) struct Met {
     /// The writes in flight then: accepted, with no terminal seen. The write whose refusal showed the fence counts
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
     /// the answer to a write that reached the device behind the fence. A write that an act
-    /// [`beside_the_fence`] ended in the meeting's own poll, a controller's event or the abort for a power
-    /// loss notification, counts as well, wherever its terminal stood in that poll. The
-    /// count is a census at that completion,
+    /// [`beside_the_fence`] ended in the meeting's own poll counts as well, wherever its terminal stood in
+    /// that poll. The count is a census at that completion,
     /// when no later terminal's status is known: [`Endings`] says how each of those writes ended.
     pub(super) in_flight: usize,
     /// A write of the trial had ended with success in a round ahead of the one that met it, so the side had said
@@ -119,11 +118,10 @@ pub(super) struct Met {
 /// refused by the device, one that ended with success may have completed ahead of the fence, and one with no
 /// end shows nothing. In the restart's form the meeting is the controller's disable, which ends the writes in
 /// flight with no status: there the witness is a write with no end, counted under `none`, and no status of
-/// the fence is read for it. In either form a write under `event` takes the trial's credit, whatever witness
-/// stands beside it: a controller's event ended that write, so the fence did not act on the trial's writes
-/// alone. So does a write that the controller aborted for a power loss notification, generic code 0x05,
-/// which counts under `other`: [`beside_the_fence`] reads both. The counts say which of these a trial
-/// that is not counted held, and each write's row holds its
+/// the fence is read for it. In either form a write under `event` or under `other` takes the trial's credit,
+/// whatever witness stands beside it: something beside the fence ended that write, as [`beside_the_fence`]
+/// reads its status, so the fence did not end the meeting's writes alone. The counts say which of these a
+/// trial that is not counted held, and each write's row holds its
 /// status, so an abort by the fence reads apart from any other abort.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
@@ -142,26 +140,21 @@ pub(super) struct Endings {
     /// been polled yet, or a proven stop ended its custody with no status. The count alone shows neither that
     /// the device held the write nor that a stop was proven. The restart's form reads it as its witness.
     pub(super) none: usize,
-    /// Ended with another status that is no success and no controller's event, an abort under another status
-    /// among them. One of those takes the trial's credit as an event does: the abort for a power loss
-    /// notification, generic code 0x05, whose write the census holds also where its terminal shared the
-    /// meeting's poll ahead of the first refused completion. Its row holds its status.
+    /// Ended with any other status: no success, not the preempt's abort, no reservation conflict and no
+    /// controller's event, a status of another status code type than generic among them. A trial whose
+    /// meeting counts one is not counted, as with an event, and the census holds such a write also where its
+    /// terminal shared the meeting's poll ahead of the first refused completion. Its row holds its status.
     pub(super) other: usize,
     /// Ended with success.
     pub(super) success: usize,
 }
 
-/// The generic status of a write that the controller aborted for a power loss notification. The status type
-/// reads no controller's event from it, and the rig alone reads it as an act beside the fence.
-const POWER_LOSS_ABORTED: u16 = 0x05;
-
-/// Whether `status` shows that something beside the fence ended its write: a controller's event, as the status
-/// type reads one, generic code 0x07 or 0x08, or the controller's abort for a power loss notification,
-/// generic code 0x05. A write of a meeting that ended so takes the trial's credit, and its row keeps the
-/// status as the device gave it.
+/// Whether `status` shows that something beside the fence ended its write: it is no success, and it is
+/// neither of the two statuses that depose, the preempt's abort and a reservation conflict. A status of
+/// another status code type than generic is none of those three, so it reads true. A write of a meeting
+/// that ended so takes the trial's credit, and its row keeps the status as the device gave it.
 fn beside_the_fence(status: DeviceStatus) -> bool {
-    let notified = status.generic_code() == Some(POWER_LOSS_ABORTED);
-    notified || ControllerEvent::of_status(status).is_some()
+    status.classify(UNIT) != Classification::Success && !status.deposes()
 }
 
 /// The stamped writes of one trial; a unit of the region holds at most one write in flight.
@@ -184,10 +177,9 @@ pub(super) struct Writer {
     /// rounds.
     ready_ahead: bool,
     pub(super) met: Option<Met>,
-    /// The places in `writes` of the writes that an act [`beside_the_fence`] ended in the poll at hand, a
-    /// controller's event or the abort for a power loss notification, emptied by
-    /// [`polled`](Self::polled): a meeting takes those of its own poll and of no earlier one, whatever
-    /// the clock read at each.
+    /// The places in `writes` of the writes that an act [`beside_the_fence`] ended in the poll at hand,
+    /// emptied by [`polled`](Self::polled): a meeting takes those of its own poll and of no earlier one,
+    /// whatever the clock read at each.
     events: Vec<usize>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
@@ -325,12 +317,11 @@ impl Writer {
     }
 
     /// Records the fence at `now`: every write still without a terminal was in flight, and so was `ended`, a write
-    /// the fence itself ended. So was each write that an act [`beside_the_fence`] ended in this same poll, a
-    /// controller's event or the abort for a power loss notification, as
+    /// the fence itself ended. So was each write that an act [`beside_the_fence`] ended in this same poll, as
     /// [`polled`](Self::polled) marks it: its terminal stood ahead of the first refused completion in the
     /// meeting's poll, or the stop's first poll returned it, and the terminals of one poll share one reading
     /// of the clock, so their order shows no order in
-    /// time and the event is not shown to stand ahead of the fence. An event of an earlier poll ended its write
+    /// time and the act is not shown to stand ahead of the fence. An act of an earlier poll ended its write
     /// ahead of the meeting and is not counted, also where that poll read the same time.
     fn meet(&mut self, now: u64, ended: Option<usize>) {
         let flying = self.units.iter().flatten().map(|(_, write)| *write);
@@ -452,19 +443,18 @@ impl Writer {
     }
 
     /// Whether a trial the fence met is counted apart: no write of it had ended with success in a round ahead of
-    /// the meeting's, no write in flight at the meeting is a witness, or a controller's event ended one of the
-    /// writes in flight there. In the other keys' form the witness is a write that the fence aborted and nothing
-    /// else: one that ended with the preempt's abort status, generic code 0x1b. A write that ended with success
-    /// is none, since its end on this clock may lie behind a completion that came ahead of the fence; a
+    /// the meeting's, no write in flight at the meeting is a witness, or something beside the fence ended one of
+    /// the writes in flight there. In the other keys' form the witness is a write that the fence aborted and
+    /// nothing else: one that ended with the preempt's abort status, generic code 0x1b. A write that ended with
+    /// success is none, since its end on this clock may lie behind a completion that came ahead of the fence; a
     /// reservation conflict is none, an abort under another status is none, and a write with no end is none. In
     /// the restart's form the meeting is the controller's disable, which ends the writes in flight with no
     /// status, so there the witness is a write without an end, and a write that ended with any status is none.
-    /// A write in flight that a controller's event ended, generic code 0x07 or 0x08, takes the trial's credit
-    /// in either form and beside any witness: the event acted on the trial's writes beside the fence, so the
-    /// trial does not show the fence alone. A write in flight that the controller aborted for a power loss
-    /// notification, generic code 0x05, takes the credit the same way, by [`beside_the_fence`]: with its
-    /// terminal in the meeting's own poll, ahead of the first refused completion or behind it, or in a later
-    /// poll.
+    /// A write in flight that ended with any status other than success, the preempt's abort or a reservation
+    /// conflict takes the trial's credit in either form and beside any witness, by [`beside_the_fence`]:
+    /// something beside the fence ended that write, so the trial does not show the fence alone. That holds
+    /// with its terminal in the meeting's own poll, ahead of the first refused completion or behind it, or
+    /// in a later poll.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;

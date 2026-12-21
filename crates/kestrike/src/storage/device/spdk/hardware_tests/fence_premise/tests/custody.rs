@@ -2,8 +2,8 @@
 //! output refuses a line or takes none, and what keeps a trial that the fence did not cover alone from reading
 //! `counted`. The cases of a start that is not alone on one test thread, of a side's line that its output does
 //! not take, of the stop's prints where standard error refuses them, of the holder's wait behind a meeting,
-//! of a meeting that holds a controller's event or an abort for a power loss notification, and of a finish
-//! under a watchdog that expired.
+//! of a meeting that holds a controller's event or another ending that the fence did not give, and of a
+//! finish under a watchdog that expired.
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -28,7 +28,7 @@ use super::super::session::{holding, pair, settle};
 use super::super::stamp::Form;
 use super::refusals::at_descriptor_1;
 use super::{MS, PLAN, Rig, kept, status};
-use crate::failover::evidence::PREEMPT_ABORTED;
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::native::{Environment, Supervisor, Watchdog, registration_tests};
 use crate::storage::device::sim::{Event, Fault, QuiesceMode, Stage};
 use crate::storage::device::spdk::disk_tests::Scripted;
@@ -46,6 +46,9 @@ const TESTS: &str = "storage::device::spdk::hardware_tests::fence_premise::tests
 const DEADLINE: Duration = Duration::from_secs(60);
 /// The byte a case fills a pipe with.
 const FILL: u8 = b'.';
+/// A write fault as [`status`] takes it: status code 0x80 of status code type 2, the media and data
+/// integrity errors, with the type above the code's eight bits. It is no generic status.
+const WRITE_FAULT: u16 = (2 << 8) | 0x80;
 
 /// The start's check takes a closed set of arguments. The hardware lane's command, the module text's and the
 /// child helper's each start a case alone on one test thread. Every start that lacks `--exact`, lacks
@@ -872,86 +875,140 @@ fn a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_count
     }
 }
 
-/// An abort for a power loss notification beside the fence's abort takes the trial's credit. The holder has
-/// said `READY` in an earlier round and keeps two writes at the device. The fence aborts one, generic code
-/// 0x1b, and the controller aborts the other for a power loss notification, generic code 0x05, from which the
-/// status type reads no controller's event: with both terminals in one poll, the fence's abort first and then
-/// the other's first, and with the second write's terminal in a later poll. In each the meeting holds both
-/// writes and counts one under `aborted` and one under `other`, the second write's row keeps the status the
-/// device gave, the trial reads `apart`, and the side says one `TRIAL other-keys 0 apart` and one `RESULT`
-/// that counts no counted trial and one apart. The control is the fence alone: with both writes ended by the
-/// fence's abort the trial reads `counted`, and the side says that. A reading that took a controller's event
-/// alone would count each of the three mixed histories on its one aborted write, and a meeting that left out
-/// a terminal ahead of the first refused completion would hold one write in the second.
+/// A write of the meeting that ended with any status other than success, the preempt's abort or a
+/// reservation conflict takes the trial's credit, also beside a write that the fence aborted. The holder has
+/// said `READY` in an earlier round and keeps two writes at the device. The fence aborts the first, generic
+/// code 0x1b, and the second takes an ending of its own: the controller's abort for a power loss
+/// notification, generic code 0x05, a data transfer error, generic code 0x04, an internal error, generic
+/// code 0x06, or a write fault, which is no generic status. The status type reads no controller's event from
+/// any of the four. Each stands in three places: behind the fence's abort in the meeting's poll, ahead of it
+/// in that poll, and in a later poll. In each the meeting holds both writes and counts one under `aborted`
+/// and one under `other`, and the trial reads `apart`. The controls are the endings that leave the credit.
+/// Where the fence's abort ends the second write as well, or a reservation conflict does, in each of the
+/// three places, and where the device serves it in a later poll, the trial reads `counted`; a conflict that
+/// stands first in the poll is where the fence meets the writer, and its meeting holds the aborted write
+/// alone. The second write's row keeps the status that ended it as the device gave it, and the side says one
+/// `TRIAL` line and one `RESULT` with the word its record read. A reading that took its statuses from a list
+/// would count a history whose status the list lacks, on its one aborted write, and a meeting that left out
+/// a terminal ahead of the first refused completion would hold one write where the other ending stands
+/// ahead.
 #[test]
-fn a_meeting_that_holds_a_power_loss_abort_beside_an_aborted_write_is_not_counted() {
-    const NOTIFIED: u16 = 0x05;
-    // One poll's terminals, each as its write's place and its status.
-    type Poll = &'static [(usize, u16)];
-    // Each history's polls and the trial's word.
-    let histories: [(&[Poll], Word); 4] = [
-        (&[&[(0, PREEMPT_ABORTED), (1, NOTIFIED)]], Word::Apart),
-        (&[&[(0, NOTIFIED), (1, PREEMPT_ABORTED)]], Word::Apart),
-        (&[&[(0, PREEMPT_ABORTED)], &[(1, NOTIFIED)]], Word::Apart),
-        (
-            &[&[(0, PREEMPT_ABORTED), (1, PREEMPT_ABORTED)]],
-            Word::Counted,
-        ),
+fn a_meeting_that_holds_another_ending_beside_an_aborted_write_is_not_counted() {
+    let fence = Some(PREEMPT_ABORTED);
+    // The second write's ending by its name: its status as `status` takes it, or none where the device
+    // serves the write.
+    let ends = [
+        ("power loss abort", Some(0x05)),
+        ("transfer error", Some(0x04)),
+        ("internal error", Some(0x06)),
+        ("write fault", Some(WRITE_FAULT)),
+        ("fence's abort", fence),
+        ("conflict", Some(RESERVATION_CONFLICT)),
+        ("success", None),
     ];
-    for (polls, word) in histories {
-        let (rig, [holder, _]) = Rig::new();
-        let mut side = rig.side(1, 9, PLAN);
-        let (mut table, device) = (rig.table(holder, 2), &rig.pace.devices[0]);
-        let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
-        for poll in polls {
-            // Posted in this order, so the poll returns the terminals in it.
-            for (write, end) in *poll {
-                device.fault(tokens[*write], Fault::Status(status(*end)));
-                device.release(tokens[*write]);
-                device.post(tokens[*write]);
+    // Each history by its ending and its place: the trial's word, the meeting's count in flight, and its
+    // endings under `aborted`, `conflict`, `other` and `success`.
+    let expected = [
+        ("power loss abort", "behind", "apart", 2, [1, 0, 1, 0]),
+        ("power loss abort", "ahead", "apart", 2, [1, 0, 1, 0]),
+        ("power loss abort", "later", "apart", 2, [1, 0, 1, 0]),
+        ("transfer error", "behind", "apart", 2, [1, 0, 1, 0]),
+        ("transfer error", "ahead", "apart", 2, [1, 0, 1, 0]),
+        ("transfer error", "later", "apart", 2, [1, 0, 1, 0]),
+        ("internal error", "behind", "apart", 2, [1, 0, 1, 0]),
+        ("internal error", "ahead", "apart", 2, [1, 0, 1, 0]),
+        ("internal error", "later", "apart", 2, [1, 0, 1, 0]),
+        ("write fault", "behind", "apart", 2, [1, 0, 1, 0]),
+        ("write fault", "ahead", "apart", 2, [1, 0, 1, 0]),
+        ("write fault", "later", "apart", 2, [1, 0, 1, 0]),
+        ("fence's abort", "behind", "counted", 2, [2, 0, 0, 0]),
+        ("fence's abort", "ahead", "counted", 2, [2, 0, 0, 0]),
+        ("fence's abort", "later", "counted", 2, [2, 0, 0, 0]),
+        ("conflict", "behind", "counted", 2, [1, 1, 0, 0]),
+        ("conflict", "ahead", "counted", 1, [1, 0, 0, 0]),
+        ("conflict", "later", "counted", 2, [1, 1, 0, 0]),
+        ("success", "later", "counted", 2, [1, 0, 0, 1]),
+    ];
+    let mut read = Vec::new();
+    for (name, end) in ends {
+        // The polls of each place, each terminal as its write and that write's ending.
+        let places = [
+            ("behind", vec![vec![(0, fence), (1, end)]]),
+            ("ahead", vec![vec![(1, end), (0, fence)]]),
+            ("later", vec![vec![(0, fence)], vec![(1, end)]]),
+        ];
+        // A success in the meeting's poll is replaced behind the meeting, and the double would serve the
+        // replacement, which is a landing: the control of a success takes the later poll alone.
+        let places = places.into_iter();
+        for (place, polls) in places.filter(|(place, _)| end.is_some() || *place == "later") {
+            let (rig, [holder, _]) = Rig::new();
+            let mut side = rig.side(1, 9, PLAN);
+            let (mut table, device) = (rig.table(holder, 2), &rig.pace.devices[0]);
+            let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
+            // The kept writes stand at the device in the order of their sequence numbers.
+            let flying = writer.writes.iter().filter(|write| write.end.is_none());
+            let second = flying.map(|write| write.sequence as usize).nth(1);
+            let second = second.expect("two kept writes");
+            for poll in polls {
+                // Posted in this order, so the poll returns the terminals in it.
+                for (write, end) in poll {
+                    if let Some(code) = end {
+                        device.fault(tokens[write], Fault::Status(status(code)));
+                    }
+                    device.release(tokens[write]);
+                    device.post(tokens[write]);
+                }
+                let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+                rounded.unwrap();
             }
-            let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
-            rounded.unwrap();
+            assert!(writer.tokens().is_empty(), "every terminal is collected");
+            trial.writes = Some(writer);
+            let word = side.record.trial(&trial);
+            assert!(side.end(), "such a trial ends the side at status 0");
+            let (_, lines) = rig.record("holder");
+            let (met, rows) = (
+                &lines[1]["writes"]["fence_met"],
+                &lines[1]["writes"]["rows"],
+            );
+            let count = |ending: &str| met["endings"][ending].as_u64().expect("a count");
+            assert_eq!(
+                (&met["ready_ahead"], count("event"), count("none")),
+                (&json!(true), 0, 0),
+                "{name}, {place}"
+            );
+            if let Some(code) = end {
+                let given = json!(format!("{:?}", status(code)));
+                assert_eq!(rows[second][5], given, "{name}, {place}: {rows}");
+            }
+            let said = rig.said();
+            let trials: Vec<&str> = said
+                .lines()
+                .filter(|line| line.starts_with("TRIAL "))
+                .collect();
+            let results: Vec<&str> = said
+                .lines()
+                .filter(|line| line.starts_with("RESULT "))
+                .collect();
+            let counted = usize::from(word == Word::Counted);
+            let trial = format!("TRIAL other-keys 0 {} writes=", word.name());
+            let result = format!(
+                "RESULT other-keys counted={counted} apart={} landing=0 failure=0 ",
+                1 - counted
+            );
+            assert!(
+                matches!(trials[..], [line] if line.starts_with(&trial)),
+                "{name}, {place}: {said}"
+            );
+            assert!(
+                matches!(results[..], [line] if line.starts_with(&result)),
+                "{name}, {place}: {said}"
+            );
+            let in_flight = met["in_flight"].as_u64().expect("the meeting's count");
+            let counts = ["aborted", "conflict", "other", "success"].map(count);
+            read.push((name, place, word.name(), in_flight, counts));
         }
-        assert!(writer.tokens().is_empty(), "every terminal is collected");
-        let met = writer.met.map(|met| (met.in_flight, met.ready));
-        assert_eq!(met, Some((2, true)), "{polls:?}");
-        trial.writes = Some(writer);
-        assert_eq!(side.record.trial(&trial), word, "{polls:?}");
-        assert!(side.end(), "such a trial ends the side at status 0");
-        let notified = usize::from(word == Word::Apart);
-        let (_, lines) = rig.record("holder");
-        let (aborted, other) = (2 - notified, notified);
-        let endings = json!({"aborted": aborted, "conflict": 0, "event": 0, "none": 0, "other": other, "success": 0});
-        let line = &lines[1]["writes"];
-        assert_eq!(line["fence_met"]["endings"], endings, "{polls:?}");
-        let given = json!(format!("{:?}", status(NOTIFIED)));
-        let rows = line["rows"].as_array().expect("the trial's rows");
-        let kept = rows.iter().filter(|row| row[5] == given).count();
-        assert_eq!(kept, notified, "{polls:?}: {rows:?}");
-        let said = rig.said();
-        let trials: Vec<&str> = said
-            .lines()
-            .filter(|line| line.starts_with("TRIAL "))
-            .collect();
-        let results: Vec<&str> = said
-            .lines()
-            .filter(|line| line.starts_with("RESULT "))
-            .collect();
-        let trial = format!("TRIAL other-keys 0 {} writes=", word.name());
-        let result = format!(
-            "RESULT other-keys counted={} apart={notified} landing=0 failure=0 ",
-            1 - notified
-        );
-        assert!(
-            matches!(trials[..], [line] if line.starts_with(&trial)),
-            "{polls:?}: {said}"
-        );
-        assert!(
-            matches!(results[..], [line] if line.starts_with(&result)),
-            "{polls:?}: {said}"
-        );
     }
+    assert_eq!(read, expected);
 }
 
 /// The planted history of a controller's event: a trial whose writes the fence did not end alone reads no
@@ -1045,18 +1102,31 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
     );
 }
 
-/// In the restart's form the meeting is the earlier incarnation's disable, and a controller's event there
-/// takes the trial's credit as well. Of two kept writes the stop ends one, which has no end and is the form's
-/// witness, and the stop's first poll returns the other as ended by a controller's event, an abort request,
-/// generic code 0x07, or a submission queue's deletion, generic code 0x08, at the stop's own reading of the
-/// clock: that write counts as in flight at the disable, under `event`, and the trial reads `apart`, where
-/// the witness alone would count it. So does a write that the stop's first poll returns as aborted for a power
-/// loss notification, generic code 0x05: it counts as in flight at the disable, under `other`, and the trial
-/// reads `apart`.
+/// In the restart's form the meeting is the earlier incarnation's disable, and a write there that something
+/// beside the fence ended takes the trial's credit as well. Of two kept writes the stop ends one, which has
+/// no end and is the form's witness, and the stop's first poll returns the other as ended, at the stop's own
+/// reading of the clock: by a controller's event, an abort request, generic code 0x07, or a submission
+/// queue's deletion, generic code 0x08, or with another status that is no success and that the fence did
+/// not give, the abort for a power loss notification, generic code 0x05, a data transfer error, generic
+/// code 0x04, an internal error, generic code 0x06, or a write fault, which is no generic status. That
+/// write counts as in flight at the disable, under `event` for the first two and under `other` for the
+/// rest, and the trial reads `apart`, where the witness alone would count it. A disable that took its
+/// statuses from a list would hold the witness alone for a status the list lacks, and the trial would read
+/// `counted`.
 #[test]
 fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
-    // The status of the write the stop's first poll returns, and its count under `event` and under `other`.
-    for (event, counts) in [(0x07, (1, 0)), (0x08, (1, 0)), (0x05, (0, 1))] {
+    // The ending of the write the stop's first poll returns, by its name and its status, and its count
+    // under `event` and under `other`.
+    let ends = [
+        ("abort request", 0x07, (1, 0)),
+        ("queue deletion", 0x08, (1, 0)),
+        ("power loss abort", 0x05, (0, 1)),
+        ("transfer error", 0x04, (0, 1)),
+        ("internal error", 0x06, (0, 1)),
+        ("write fault", WRITE_FAULT, (0, 1)),
+    ];
+    let mut read = Vec::new();
+    for (name, end, _) in ends {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         side.form = Form::Restart;
@@ -1076,22 +1146,20 @@ fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
                 token: ended,
                 op: Operation::Write,
                 buffer: buffer(),
-                status: status(event),
+                status: status(end),
                 failure: Failure::Device,
             },
         ];
         writer.stopped(terminals, 50 * MS).unwrap();
         let met = writer.met.expect("the disable meets the writer");
-        assert_eq!((met.in_flight, met.ready), (2, true), "{event:#04x}");
         let endings = writer.endings();
-        assert_eq!(
-            (endings.none, (endings.event, endings.other)),
-            (1, counts),
-            "{event:#04x}"
-        );
         trial.writes = Some(writer);
-        assert_eq!(trial.word(), Word::Apart, "{event:#04x}");
+        let held = (met.in_flight, endings.none, (endings.event, endings.other));
+        read.push((name, met.ready, held, trial.word()));
     }
+    // The meeting holds both writes, the witness with no end and the other under its count.
+    let expected = ends.map(|(name, _, counts)| (name, true, (2, 1, counts), Word::Apart));
+    assert_eq!(read, expected);
 }
 
 /// A controller's event of an earlier poll is not read into the meeting, also where that poll and the
