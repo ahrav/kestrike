@@ -53,8 +53,8 @@
 //!   verifies under the installed host key. The sweep syncs the directory after the unlink. The sweep keeps
 //!   every other entry at those names, including another spelling of a staging name and a file owned by
 //!   another user than the calling thread's, and the provision returns `Staged`. The owner lock covers the
-//!   state directory. The provision opens the key file's directory by path, keeps any entry at the key
-//!   file's staging name, and returns `Staged` if such an entry exists. The provision returns `Unremoved` if
+//!   state directory. For an absent key file, the provision preserves any entry at its staging name and returns
+//!   `Staged` when it finds one. The provision returns `Unremoved` if
 //!   the sweep fails to list the directory, obtain the thread or overflow UID, open or read an entry, unlink
 //!   it, or sync the directory. A reset requires every targeted local record to be a regular file before its
 //!   first removal.
@@ -319,7 +319,7 @@ struct Places {
 /// the state directory under a reserved name ([`reserved`]), the local records a reset unlinks and
 /// the staging names a record write unlinks among them, an entry of the store directory, whose
 /// every regular file a reset removes, or the entry under the key file's staging name beside the key file,
-/// in any ASCII case, which the key file's write removes first. A path that runs through such an entry is
+/// in any ASCII case. A path that runs through such an entry is
 /// one the commands would
 /// break themselves. The walk reads each entry in its own directory with no link followed and follows a
 /// link by its own text, so the entries of a link's target are read as well, the file a last link names
@@ -506,8 +506,9 @@ enum Unprovisioned {
     Boot,
     /// The look at this file's name failed otherwise than by finding nothing.
     Look(File),
-    /// [`Provision::written`] returns `Staged` for `File::Keys` when any entry exists at the key file's
-    /// staging name, and for `File::HostKey` or `File::Assignment` when [`sweep`] keeps an entry.
+    /// [`Provision::written`] returns `Staged` for `File::Keys` when the key file is absent and any entry exists
+    /// at its staging name, and for an absent `File::HostKey` or `File::Assignment` when [`sweep`] keeps an
+    /// entry.
     Staged(File),
     /// Provisioning failed to remove the stale staging file for `File`. The `String` contains the error
     /// message.
@@ -731,7 +732,7 @@ impl Provision {
             Ok(store) => store.map(|store| (store.dev(), store.ino())),
             Err(_) => return Err(Unplaced::State(named)),
         };
-        // The key file's staging name, which the key file's write removes first, beside the key file.
+        // The staging-name check applies only in the key file's parent directory.
         let beside = config.keys.parent().zip(config.keys.file_name());
         let staged = beside.and_then(|(above, name)| {
             let mut staged = name.to_owned();
