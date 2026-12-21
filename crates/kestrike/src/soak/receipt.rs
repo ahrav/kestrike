@@ -41,11 +41,6 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
-    /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
-    /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
-    /// state-directory read errors.
-    ///
     /// `open_receipt` reports these errors when checking the store directory or publishing the receipt:
     ///
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
@@ -58,8 +53,6 @@ impl Locked<'_> {
     ///   an error the fallback handles, or when the receipt name already exists at publication.
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
-    /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
-    ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path) -> Result<Receipt, String> {
