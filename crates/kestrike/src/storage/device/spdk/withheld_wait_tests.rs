@@ -13,6 +13,9 @@
 //! entries of its call log, of its I/O-queue submit log and of its reservation log that name the staged
 //! controller ([`Named`]), at the stage's check, at every call of the period signal and inside the connect; and
 //! the store itself, read inside the connect ahead of the install, for the write the takeover committed.
+//!
+//! Each case attaches at an address of bus `bb`, which no other case of the crate names: the set of attached
+//! addresses is the process's, and the target's cases run on threads of one process.
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -476,7 +479,7 @@ fn service<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 #[test]
 fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_installs_once_behind_its_write_and_reaches_the_medium_at_the_next_tenure()
  {
-    let bdf = "0000:b9:01.0";
+    let bdf = "0000:bb:01.0";
     // While this guard stands the volume's gate has no test pass for a driver that states neither reservation
     // limits nor single reach: the rise passes the gate as a production build does.
     let _gated = crate::storage::gated();
@@ -767,7 +770,7 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
 #[test]
 fn a_namespace_notice_of_the_idle_wait_refuses_the_install_and_the_takeover_reruns_with_its_driver_handed_back()
  {
-    let bdf = "0000:b9:02.0";
+    let bdf = "0000:bb:02.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, predecessor) = standby_records(&local);
@@ -796,7 +799,7 @@ fn a_namespace_notice_of_the_idle_wait_refuses_the_install_and_the_takeover_reru
 fn a_fatal_status_of_the_idle_wait_refuses_the_install_and_a_stop_that_proves_nothing_releases_nothing()
  {
     const CSTS_CFS: u32 = 1 << 1;
-    let bdf = "0000:b9:03.0";
+    let bdf = "0000:bb:03.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, predecessor) = standby_records(&local);
@@ -871,7 +874,7 @@ fn a_fatal_status_of_the_idle_wait_refuses_the_install_and_a_stop_that_proves_no
 #[test]
 fn a_failed_controller_of_the_idle_wait_refuses_the_install_and_the_takeover_reruns_with_its_driver_handed_back()
  {
-    let bdf = "0000:b9:04.0";
+    let bdf = "0000:bb:04.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, predecessor) = standby_records(&local);
@@ -899,7 +902,7 @@ fn a_failed_controller_of_the_idle_wait_refuses_the_install_and_the_takeover_rer
 #[test]
 fn a_changed_cached_fact_of_the_idle_wait_refuses_the_install_and_the_takeover_reruns_with_its_driver_handed_back()
  {
-    let bdf = "0000:b9:05.0";
+    let bdf = "0000:bb:05.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, predecessor) = standby_records(&local);
@@ -925,7 +928,7 @@ fn a_changed_cached_fact_of_the_idle_wait_refuses_the_install_and_the_takeover_r
 #[test]
 fn a_wait_that_ends_with_no_takeover_installs_nothing_and_the_stage_stops_and_detaches_its_controller()
  {
-    let bdf = "0000:b9:06.0";
+    let bdf = "0000:bb:06.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, _) = standby_records(&local);
@@ -976,7 +979,7 @@ fn a_wait_that_ends_with_no_takeover_installs_nothing_and_the_stage_stops_and_de
 /// had connected and hands the installed driver back.
 #[test]
 fn control_an_install_ahead_of_the_takeover_s_write_fails_the_staged_controller_rule() {
-    let bdf = "0000:b9:07.0";
+    let bdf = "0000:bb:07.0";
     let (rig, steps) = (rig(bdf), Ticking::default());
     let local = rig.local();
     let (records, inputs, _) = standby_records(&local);
