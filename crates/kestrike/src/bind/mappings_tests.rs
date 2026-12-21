@@ -1327,7 +1327,8 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
 /// file at its creation: the form sets the staging file's mode through the descriptor that created it ahead
 /// of the file's sync, and sets it through a descriptor of the staging name and reads it back
 /// ahead of its rename. Under a mask that takes the owner's write bit, under one that takes the owner's
-/// read bit and under one that takes both, each form's staging file reads 0600 as the writer reaches the
+/// read bit and under one that takes both, each form's file, which has no name until the writer links it
+/// behind that sync, reads 0600 as the writer reaches the
 /// file's sync, and its published file reads 0600 with the written bytes and no staging file stays, while
 /// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
 /// left, which shows that the mask took the bit. The body runs in a child of its own,
@@ -1351,17 +1352,24 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
             for mask in [0o200, 0o400, 0o600] {
                 let dir = scratch(&format!("create-mode-{mask:o}"));
                 let held = HeldDirectory::open(&dir).unwrap();
-                // Each staging file that stands as the writer reaches a file's sync, with its mode.
+                // The mode of each write's file as the writer reaches its sync. The file has no name until the
+                // link behind the sync, so it is found among this process's descriptors, whose link for it
+                // reads as the held directory's path and the file's own number.
                 let synced = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-                let (seen, staged) = (std::rc::Rc::clone(&synced), dir.clone());
+                let seen = std::rc::Rc::clone(&synced);
+                let unnamed = format!("{}/#", fs::canonicalize(&dir).unwrap().display());
                 let at_sync = move |step: RecordStep| {
-                    for name in ["by-path.tmp", "in-held.tmp"] {
-                        let found = fs::symlink_metadata(staged.join(name)).ok();
-                        if let (RecordStep::FileSync, Some(found)) = (step, found) {
-                            let mode = format!("{:o}", found.mode() & 0o7777);
-                            seen.borrow_mut().push((name, mode));
-                        }
+                    if step != RecordStep::FileSync {
+                        return;
                     }
+                    let own = fs::read_dir("/proc/self/fd").unwrap().find_map(|entry| {
+                        let link = entry.ok()?.path();
+                        let target = fs::read_link(&link).ok()?;
+                        target.to_str()?.starts_with(&unnamed).then_some(link)
+                    });
+                    let found = fs::metadata(own.expect("the write's unnamed file")).unwrap();
+                    let mode = format!("{:o}", found.mode() & 0o7777);
+                    seen.borrow_mut().push(mode);
                 };
                 // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
                 // the changed mask.
@@ -1389,8 +1397,8 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                 let private = || "600".to_owned();
                 assert_eq!(
                     *synced.borrow(),
-                    [("by-path.tmp", private()), ("in-held.tmp", private())],
-                    "mask {mask:o}: each staging file's mode as its sync is reached"
+                    [private(), private()],
+                    "mask {mask:o}: the mode of each write's file, by path and in the held directory, as its sync is reached"
                 );
                 for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
                     created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
