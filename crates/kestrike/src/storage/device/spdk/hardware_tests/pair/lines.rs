@@ -9,11 +9,6 @@ use super::super::super::native::Native;
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::storage::{Classification, ControllerEvent, DeviceStatus};
 
-/// `bytes` as lowercase hexadecimal digits.
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// A command's raw status as a line's field: the NVMe status word, or a kernel result.
 pub(super) fn status_field(status: DeviceStatus) -> String {
     match status {
@@ -24,8 +19,13 @@ pub(super) fn status_field(status: DeviceStatus) -> String {
 
 /// How a command with `status` ended, as the word a reader of the pass looks for: `success`; `abort` for Command
 /// Abort Requested, Command Aborted due to SQ Deletion and a Preempt-and-Abort's abort; `conflict` for a
-/// reservation conflict; and `error` for every other status.
+/// reservation conflict; and `error` for every other status. A kernel result is such another status whatever its
+/// value: the driver of these runs ends each command with an NVMe status, and a kernel result's success depends
+/// on a transfer length these lines do not hold.
 pub(super) fn ending(status: DeviceStatus) -> &'static str {
+    if matches!(status, DeviceStatus::Kernel(_)) {
+        return "error";
+    }
     if status.classify(0) == Classification::Success {
         return "success";
     }
@@ -98,12 +98,13 @@ fn each_status_ends_under_the_word_the_pass_reads() {
         (generic(0x06), "error"),
         (DeviceStatus::Nvme(0x0200 | (0x83 << 1)), "error"),
         (DeviceStatus::Kernel(-5), "error"),
+        (DeviceStatus::Kernel(0), "error"),
+        (DeviceStatus::Kernel(16384), "error"),
     ] {
         assert_eq!(ending(status), word, "{status:?}");
     }
     assert_eq!(status_field(generic(0x83)), "0x0106");
     assert_eq!(status_field(DeviceStatus::Kernel(-5)), "kernel:-5");
-    assert_eq!(hex(&[0, 0x0f, 0xa5]), "000fa5");
     let recorded = Recorded {
         event: Some(ControllerEvent::Abort),
         timeouts: 2,
