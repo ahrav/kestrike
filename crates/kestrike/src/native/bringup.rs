@@ -214,9 +214,11 @@ pub enum StartError<E> {
     /// nothing.
     Inventory(DataplaneError),
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
-    /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
+    /// the recorded one. The claim stands behind the start's reservation and ahead of every stage: no stage ran,
+    /// the start gave its reservation back, and the environment was given no address.
     CallerClaim(E),
-    /// Another start of the process holds or spent its one environment; no stage ran.
+    /// Another start of the process holds or spent its one environment; no stage ran, and the caller's stage was
+    /// asked for no claim.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
     Core,
@@ -372,24 +374,36 @@ pub struct Ended<R, E> {
 
 /// The caller's own device beside the port, on the one registration: none
 /// for a client, the volume's controller for an owner. A start runs its
-/// claim ahead of every acquisition and its four other places in order
-/// around the port's.
+/// claim behind its reservation of the process's one environment and ahead
+/// of every acquisition, and its four other places in order around the
+/// port's.
 pub trait CallerStage<P: Platform> {
     type Error;
 
-    /// Up, behind the inventory's check and ahead of every acquisition, the environment's stage among them:
-    /// claims the stage's device. The environment's initialization is given the inventory's addresses, so an
-    /// owner's stage takes its controller's device claim here, which holds the PCI pair the host reads at the
-    /// recorded address to the recorded pair under the device lock, and keeps the claim for its attach: a device
-    /// that took the recorded address then keeps the environment's stage from every device of the inventory.
+    /// Up, behind the inventory's check and the start's reservation of the process's one environment, and ahead
+    /// of every acquisition, the environment's stage among them: claims the stage's device. A start the process
+    /// does not admit, which ends with [`StartError::Second`], calls no claim. The environment's initialization
+    /// is given the inventory's addresses, so an owner's stage takes its controller's device claim here, which
+    /// holds the PCI pair the host reads at the recorded address to the recorded pair under the device lock, and
+    /// keeps the claim for its attach: a device that took the recorded address then keeps the environment's
+    /// stage from every device of the inventory.
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
     ///
+    /// A claim that is taken is the stage's, and no release stage gives it back. A start that ends ahead of the
+    /// stage's attach, as at an unreadable core or a refused arena, leaves the claim with the stage, and its
+    /// release report names no device claim. The stage's owner drops the claim or starts again with the stage:
+    /// a claim called on a stage that holds one keeps it and takes no second, which the held device lock would
+    /// refuse.
+    ///
+    /// A claim that unwinds does so with the start's reservation held, and a reservation an unwind passes is
+    /// kept: the process admits no later start.
+    ///
     /// # Errors
     ///
-    /// The claim's refusal. The start then ends with [`StartError::CallerClaim`] and nothing acquired: no
-    /// reservation, no arena and no environment.
+    /// The claim's refusal. The start then gives its reservation back and ends with
+    /// [`StartError::CallerClaim`] and nothing acquired: no arena and no environment.
     fn claim(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -893,17 +907,18 @@ impl<P: Platform> Stages<P> for Native {
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
 /// over an inventory that is not this host's, from this boot, returns
-/// [`StartError::Inventory`] before anything else; a caller's stage whose
-/// claim of its device refuses returns [`StartError::CallerClaim`] behind
-/// that check and before any stage, so the environment is given no address;
-/// and a second start in
+/// [`StartError::Inventory`] before anything else; a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage.
+/// [`StartError::Second`] behind that check, before any stage and before
+/// the caller's claim; and a caller's stage whose claim of its device
+/// refuses returns [`StartError::CallerClaim`] behind the start's
+/// reservation, which the start gives back, and before any stage, so the
+/// environment is given no address.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
-/// claim that unwinds does so ahead of the start's reservation, with nothing
-/// acquired. A started port stops as
+/// claim that unwinds does so behind the start's reservation, which is
+/// kept, and with nothing else acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
@@ -981,18 +996,21 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
-    // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
-    // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
-    // library's and is not read here, so the claim precedes it whatever it does. The ENI's address has no
-    // recorded PCI pair and no claim: the port's attach holds it by its own checks.
-    if let Err(error) = caller.claim() {
-        return unstarted(StartError::CallerClaim(error));
-    }
     // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
     let Some(reservation) = stages.reserve() else {
         return unstarted(StartError::Second);
     };
     let mut reservation = Slot(Some(reservation));
+    // The caller's claim stands behind the slot, so a start the process does not admit claims no device, and
+    // ahead of the core, the arena and the environment, whose initialization is given the inventory's addresses.
+    // What that initialization does to an allowed NVMe function is the pinned library's and is not read here, so
+    // the claim precedes it whatever it does. A refused claim gives the slot back; one that unwinds leaves it
+    // kept, as the slot's drop keeps it. The ENI's address has no recorded PCI pair and no claim: the port's
+    // attach holds it by its own checks.
+    if let Err(error) = caller.claim() {
+        reservation.give_back();
+        return unstarted(StartError::CallerClaim(error));
+    }
     let Some(core) = stages.core() else {
         reservation.give_back();
         return unstarted(StartError::Core);

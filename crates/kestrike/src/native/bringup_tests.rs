@@ -49,8 +49,8 @@ use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
-    HugepageSize, InitError, InitPhase, NodeMask, OsCode, PoolKind, PoolSpec, Region,
-    ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
+    HugepageSize, IdentityPart, InitError, InitPhase, NodeMask, OsCode, PoolKind, PoolSpec, Region,
+    ReleaseBlocked, Released, RetainedMapping, SpdkAttachError, ValidatedBufferConfig,
 };
 
 /// The acquisition order.
@@ -834,7 +834,7 @@ struct Caller {
     /// The controller entry the stage claims ahead of the environment, with the host it reads, where a case gives
     /// it one.
     claiming: Option<(Host, NvmeBinding)>,
-    /// The claim the stage took at its claim and keeps for its attach.
+    /// The claim the stage took at its first claim and keeps for its attach, across the starts it is given to.
     claimed: Option<DeviceClaim>,
 }
 
@@ -842,7 +842,8 @@ impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
 
     fn claim(&mut self) -> Result<(), Refused> {
-        if let Some((host, nvme)) = &self.claiming {
+        // A stage that holds its claim keeps it: the device lock it holds would refuse a second claim.
+        if let (Some((host, nvme)), None) = (&self.claiming, &self.claimed) {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
         }
         Ok(())
@@ -1034,6 +1035,14 @@ impl Process {
     /// Whether the process's one environment is reserved or spent.
     fn latched(&self) -> bool {
         self.stages.latch.load(Ordering::Acquire)
+    }
+
+    /// Gives each start the inventory that records the volume, and has the caller's stage claim `nvme` on
+    /// `host`, as an owner's stage claims its controller.
+    fn claims(&mut self, host: &Host, nvme: &NvmeBinding) {
+        self.script.volume.set(true);
+        self.inventory = mappings(true);
+        self.caller.claiming = Some((host.clone(), nvme.clone()));
     }
 
     /// Whether the script holds a receive mock over a start's arena, and
@@ -1516,40 +1525,44 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert!(!process.latched(), "the start reserved nothing");
 }
 
+/// The controller entry a claiming stage claims, and the host it reads it on: a host of the stage's own, which
+/// shows a function at the address the inventory records for the volume, stamped with the recorded PCI pair.
+fn claimable() -> (crate::bind::authority_tests::Setup, NvmeBinding) {
+    let nvme = mappings(true)
+        .nvme
+        .expect("the inventory records the volume");
+    let owner = crate::bind::authority_tests::Setup::new();
+    stamp(owner.host(), &nvme, nvme.pci);
+    (owner, nvme)
+}
+
+/// Writes `pair` as the PCI pair `host` reads at `nvme`'s address.
+fn stamp(host: &Host, nvme: &NvmeBinding, pair: (u16, u16)) {
+    let function = host.pci(&nvme.bdf);
+    std::fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+    std::fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+}
+
 /// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
 /// volume. Another device took the recorded address: the PCI pair the host reads there is not the recorded one.
 /// The claim refuses under the device lock, and the start ends with the claim's error ahead of every stage: no
 /// call of the script ran, so the environment's stage, whose initialization is given the inventory's addresses,
-/// did not; nothing was reserved and nothing mapped, and the device lock is free again. A start whose refusal
-/// came only at its attach would have run the environment's stage over that address first. With the recorded
-/// pair at the address the same start runs its stages, the environment's among them, and the stage holds its
-/// claim, and so the device lock, from ahead of the environment through its attach.
+/// did not; nothing was mapped, the start gave its slot back, and the device lock is free again. A start whose
+/// refusal came only at its attach would have run the environment's stage over that address first. With the
+/// recorded pair at the address the same process's next start runs its stages, the environment's among them,
+/// and the stage holds its claim, and so the device lock, from ahead of the environment through its attach.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_environment() {
-    use crate::storage::{IdentityPart, SpdkAttachError};
     let mut process = Process::new();
-    let inventory = mappings(true);
-    let nvme = inventory
-        .nvme
-        .clone()
-        .expect("the inventory records the volume");
-    // The stage reads its controller on a host of its own, which shows a function at the recorded address.
-    let owner = crate::bind::authority_tests::Setup::new();
+    let (owner, nvme) = claimable();
     let host = owner.host().clone();
-    let function = host.pci(&nvme.bdf);
-    let stamp = |pair: (u16, u16)| {
-        std::fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
-        std::fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
-    };
     let other = (nvme.pci.0, nvme.pci.1 ^ 0x0100);
-    stamp(other);
-    process.script.volume.set(true);
-    process.inventory = inventory;
-    process.caller.claiming = Some((host.clone(), nvme.clone()));
+    stamp(&host, &nvme, other);
+    process.claims(&host, &nvme);
     let (ended, log) = process.served(None, None);
     let refused = StartError::CallerClaim(Refused);
     assert_eq!(refused.stage(), None);
@@ -1562,7 +1575,10 @@ fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_envi
     );
     let memory = process.memory.as_ref().expect("the start ran");
     assert!(memory.all().is_empty(), "nothing was mapped");
-    assert!(!process.latched(), "the start reserved nothing");
+    assert!(
+        !process.latched(),
+        "the refused claim gave the start's slot back"
+    );
     assert!(process.caller.claimed.is_none(), "the stage holds no claim");
     let pair = IdentityPart::Pci { read: Some(other) };
     assert_eq!(
@@ -1570,7 +1586,7 @@ fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_envi
         Some(SpdkAttachError::Identity(pair)),
         "the refusal is the claim's read of the pair, and the device lock is free behind it"
     );
-    stamp(nvme.pci);
+    stamp(&host, &nvme, nvme.pci);
     let (current, log) = process.served(None, None);
     current.body.expect("the recorded pair starts");
     assert_eq!(
@@ -1587,6 +1603,98 @@ fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_envi
     );
     assert!(process.caller.claimed.is_some());
     released(current.release);
+}
+
+/// A start that overlaps another is refused ahead of its caller's claim: the slot is reserved first, so the
+/// overlapping start ends as a second start and its stage is asked for no device. Inside the arena stage of a
+/// start whose stage holds the claim of the controller, an overlapping start of a stage that claims the same
+/// controller reads `Second` and not the held device lock's refusal. Inside one whose stage claims nothing, the
+/// overlapping start reads `Second` too, and while its stage lives the device lock is free for another claim: a
+/// claim taken ahead of the slot would keep the lock with a start the process never admitted.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_overlaps_another_ends_as_a_second_start_and_claims_no_device() {
+    let (owner, nvme) = claimable();
+    let host = owner.host().clone();
+    let mut seen = Vec::new();
+    for held in [true, false] {
+        let mut first = Process::new();
+        if held {
+            first.claims(&host, &nvme);
+        }
+        let mut second = first.beside();
+        second.claims(&host, &nvme);
+        let overlapped = Rc::new(RefCell::new(None));
+        let inside = Rc::clone(&overlapped);
+        let read = (host.clone(), nvme.clone());
+        first.stages.inside_arena = Some(Box::new(move || {
+            let (ended, log) = second.served(None, None);
+            // The probe stands while the overlapping start's stage lives, which would hold a claim it took.
+            let free = DeviceClaim::acquire(&read.0, &read.1).is_ok();
+            *inside.borrow_mut() = Some((ended.body.err(), ended.release, log, free));
+        }));
+        let (ended, _) = first.served(None, None);
+        let (body, release, log, free) = overlapped
+            .take()
+            .expect("the second start ran inside the first's arena stage");
+        assert_eq!(release, Ok(super::ReleaseReport::default()), "{held}");
+        assert_eq!(log, [], "{held}: an overlapping start calls no stage");
+        ended.body.expect("the overlapped start serves");
+        released(ended.release);
+        assert_eq!(first.caller.claimed.is_some(), held);
+        seen.push((held, body, free));
+    }
+    assert_eq!(
+        seen,
+        [
+            (true, Some(StartError::Second), false),
+            (false, Some(StartError::Second), true)
+        ],
+        "whether the overlapped start's stage holds the claim, how the overlapping start ended, and whether \
+         the device lock was free behind it"
+    );
+}
+
+/// A start that ends ahead of its caller's attach leaves a claim the stage took with the stage. An unreadable
+/// core ends the start behind the claim: its release report is empty and names no device claim, its slot is
+/// free again, and the stage holds the device lock. The same caller's next start passes its claim, which keeps
+/// the one the stage holds and takes none again, and runs every stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_ends_at_an_unreadable_core_leaves_the_claim_with_its_caller_whose_next_start_passes_it()
+ {
+    let (owner, nvme) = claimable();
+    let host = owner.host().clone();
+    let mut process = Process::new();
+    process.claims(&host, &nvme);
+    let (ended, log) = process.served(None, Some(Plant::Coreless));
+    assert_eq!(ended.body, Err(StartError::Core));
+    assert_eq!(
+        ended.release,
+        Ok(super::ReleaseReport::default()),
+        "the release report names no device claim"
+    );
+    assert_eq!(log, []);
+    assert!(!process.latched(), "the start gave its slot back");
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the stage holds the device lock behind the start"
+    );
+    let (again, log) = process.served(None, None);
+    again
+        .body
+        .expect("the same caller's next start passes its claim");
+    assert_eq!(ups(&log), UP, "every stage ran behind the kept claim");
+    released(again.release);
 }
 
 /// A start that cannot begin calls no stage: an unreadable core and an
