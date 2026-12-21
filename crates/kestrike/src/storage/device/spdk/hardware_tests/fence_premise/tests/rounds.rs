@@ -279,12 +279,13 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
 /// a completion that came ahead of the fence. Of three writes behind the side's `READY`, the first ends with a
 /// reservation conflict and the two others with success in one poll; the writes set up behind the meeting are
 /// refused in their turn. An abort under another status than the preempt's is no witness either: with the one
-/// write in flight ended by an abort for a power loss notification, generic code 0x05, which is no controller's
-/// event either, the trial reads `apart` as well, and the meeting counts that write under `other`.
+/// write in flight ended by an abort for a failed fused command, generic code 0x09, which is neither a
+/// controller's event nor the abort for a power loss notification, the trial reads `apart` as well, and the
+/// meeting counts that write under `other`.
 #[test]
 fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apart() {
     // The statuses of the writes in flight behind the first, and how many of them end with another status.
-    for (ends, other) in [(vec![None, None], 0), (vec![Some(0x05)], 1)] {
+    for (ends, other) in [(vec![None, None], 0), (vec![Some(0x09)], 1)] {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         let depth = ends.len() + 1;

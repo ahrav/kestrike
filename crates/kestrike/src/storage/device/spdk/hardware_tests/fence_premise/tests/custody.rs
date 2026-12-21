@@ -2,20 +2,22 @@
 //! output refuses a line or takes none, and what keeps a trial that the fence did not cover alone from reading
 //! `counted`. The cases of a start that is not alone on one test thread, of a side's line that its output does
 //! not take, of the stop's prints where standard error refuses them, of the holder's wait behind a meeting,
-//! and of a meeting that holds a controller's event.
+//! of a meeting that holds a controller's event or an abort for a power loss notification, and of a finish
+//! under a watchdog that expired.
 
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::super::super::cell::tools::piped;
 use super::super::LINE_BOUND;
-use super::super::cases::{alone, holder, issuer, restart, say_refused};
+use super::super::cases::{alone, finish, holder, issuer, restart, say_refused};
 use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
@@ -25,10 +27,11 @@ use super::super::stamp::Form;
 use super::refusals::at_descriptor_1;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::PREEMPT_ABORTED;
-use crate::native::{Environment, registration_tests};
+use crate::native::{Environment, Supervisor, Watchdog, registration_tests};
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
 use crate::storage::device::spdk::hardware_tests::{
-    arena_on, census, check_stopped, masks, script_disable, scripted, stop_outstanding, witness,
+    AbortOnUnwind, arena_on, census, check_stopped, masks, script_disable, scripted,
+    stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{CommandToken, Failure, Operation, PoolKind, Terminal};
@@ -493,6 +496,69 @@ fn a_refused_line_said_behind_the_stop_is_given_up_at_its_bound_where_standard_e
     });
 }
 
+/// The time the supervisor of the finish case's watchdog waits in its containment.
+const CONTAINMENT: Duration = Duration::from_millis(500);
+/// What that supervisor reports as its containment returns.
+const CONTAINED: &str = "the supervisor's containment returned";
+
+/// The supervisor of the finish case's watchdog. Its containment waits, as the park of a stop's watchdog does
+/// for good, and reports its return.
+struct Waits;
+
+impl Supervisor for Waits {
+    fn contain(&self) {
+        std::thread::sleep(CONTAINMENT);
+        crate::exact_child::report(CONTAINED);
+    }
+}
+
+/// A finish under a watchdog that expired joins the watchdog's supervisor ahead of the guard's abort. The
+/// holder's and the issuer's case finish their environment under the watchdog their stop returned, whose
+/// supervisor parks where it expires: the case then ends in that park, with its driver stopped and detached.
+/// A child runs the cases' finish over a stand-in environment, which makes no native call, under a watchdog
+/// that has expired and whose supervisor waits half a second in its containment and then reports its return.
+/// The finish returns its refusal, the drop of the watchdog waits for the containment, and only then does the
+/// refusal unwind under the guard: the child ends by the guard's abort with the supervisor's report on its
+/// output. A finish that unwrapped its result with the watchdog still held would abort inside the
+/// containment's wait, with no such report, where a case on the bound volume would be killed ahead of its
+/// park.
+#[test]
+fn a_finish_under_an_expired_watchdog_joins_its_supervisor_ahead_of_the_guards_abort() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let id = format!(
+        "{TESTS}::a_finish_under_an_expired_watchdog_joins_its_supervisor_ahead_of_the_guards_abort"
+    );
+    if is_child(&id) {
+        report(&entered(&id));
+        let watchdog = Watchdog::arm(Duration::from_millis(1), Arc::new(Waits)).unwrap();
+        while !watchdog.due() {
+            std::thread::yield_now();
+        }
+        finish(Environment::detached(), watchdog, AbortOnUnwind, true);
+        return;
+    }
+    let child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    let Outcome::Crashed {
+        signal,
+        stdout,
+        stderr,
+    } = &outcome
+    else {
+        panic!("an expired finish unwinds under the guard, which aborts: {outcome:?}");
+    };
+    let entry = stdout.iter().any(|line| line.ends_with(&entered(&id)));
+    let expired = stderr.iter().any(|line| line.contains("Expired"));
+    assert!(
+        *signal == libc::SIGABRT && entry && expired,
+        "the child ran the finish, which refused an expired watchdog: {outcome:?}"
+    );
+    assert!(
+        stdout.iter().any(|line| line.ends_with(CONTAINED)),
+        "the guard's abort came ahead of the join of the watchdog's supervisor: {outcome:?}"
+    );
+}
+
 /// How a holder's trial that holds a meeting leaves the holder's loop ahead of the look for the issuer's word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leave {
@@ -677,6 +743,88 @@ fn a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_count
         assert_eq!(
             lines[2]["counts"],
             json!(["counted=0", "apart=1", "landing=0", "failure=0"])
+        );
+    }
+}
+
+/// An abort for a power loss notification beside the fence's abort takes the trial's credit. The holder has
+/// said `READY` in an earlier round and keeps two writes at the device. The fence aborts one, generic code
+/// 0x1b, and the controller aborts the other for a power loss notification, generic code 0x05, from which the
+/// status type reads no controller's event: with both terminals in one poll, the fence's abort first and then
+/// the other's first, and with the second write's terminal in a later poll. In each the meeting holds both
+/// writes and counts one under `aborted` and one under `other`, the second write's row keeps the status the
+/// device gave, the trial reads `apart`, and the side says one `TRIAL other-keys 0 apart` and one `RESULT`
+/// that counts no counted trial and one apart. The control is the fence alone: with both writes ended by the
+/// fence's abort the trial reads `counted`, and the side says that. A reading that took a controller's event
+/// alone would count each of the three mixed histories on its one aborted write, and a meeting that left out
+/// a terminal ahead of the first refused completion would hold one write in the second.
+#[test]
+fn a_meeting_that_holds_a_power_loss_abort_beside_an_aborted_write_is_not_counted() {
+    const NOTIFIED: u16 = 0x05;
+    // One poll's terminals, each as its write's place and its status.
+    type Poll = &'static [(usize, u16)];
+    // Each history's polls and the trial's word.
+    let histories: [(&[Poll], Word); 4] = [
+        (&[&[(0, PREEMPT_ABORTED), (1, NOTIFIED)]], Word::Apart),
+        (&[&[(0, NOTIFIED), (1, PREEMPT_ABORTED)]], Word::Apart),
+        (&[&[(0, PREEMPT_ABORTED)], &[(1, NOTIFIED)]], Word::Apart),
+        (
+            &[&[(0, PREEMPT_ABORTED), (1, PREEMPT_ABORTED)]],
+            Word::Counted,
+        ),
+    ];
+    for (polls, word) in histories {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let (mut table, device) = (rig.table(holder, 2), &rig.pace.devices[0]);
+        let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
+        for poll in polls {
+            // Posted in this order, so the poll returns the terminals in it.
+            for (write, end) in *poll {
+                device.fault(tokens[*write], Fault::Status(status(*end)));
+                device.release(tokens[*write]);
+                device.post(tokens[*write]);
+            }
+            let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+            rounded.unwrap();
+        }
+        assert!(writer.tokens().is_empty(), "every terminal is collected");
+        let met = writer.met.map(|met| (met.in_flight, met.ready));
+        assert_eq!(met, Some((2, true)), "{polls:?}");
+        trial.writes = Some(writer);
+        assert_eq!(side.record.trial(&trial), word, "{polls:?}");
+        assert!(side.end(), "such a trial ends the side at status 0");
+        let notified = usize::from(word == Word::Apart);
+        let (_, lines) = rig.record("holder");
+        let (aborted, other) = (2 - notified, notified);
+        let endings = json!({"aborted": aborted, "conflict": 0, "event": 0, "none": 0, "other": other, "success": 0});
+        let line = &lines[1]["writes"];
+        assert_eq!(line["fence_met"]["endings"], endings, "{polls:?}");
+        let given = json!(format!("{:?}", status(NOTIFIED)));
+        let rows = line["rows"].as_array().expect("the trial's rows");
+        let kept = rows.iter().filter(|row| row[5] == given).count();
+        assert_eq!(kept, notified, "{polls:?}: {rows:?}");
+        let said = rig.said();
+        let trials: Vec<&str> = said
+            .lines()
+            .filter(|line| line.starts_with("TRIAL "))
+            .collect();
+        let results: Vec<&str> = said
+            .lines()
+            .filter(|line| line.starts_with("RESULT "))
+            .collect();
+        let trial = format!("TRIAL other-keys 0 {} writes=", word.name());
+        let result = format!(
+            "RESULT other-keys counted={} apart={notified} landing=0 failure=0 ",
+            1 - notified
+        );
+        assert!(
+            matches!(trials[..], [line] if line.starts_with(&trial)),
+            "{polls:?}: {said}"
+        );
+        assert!(
+            matches!(results[..], [line] if line.starts_with(&result)),
+            "{polls:?}: {said}"
         );
     }
 }

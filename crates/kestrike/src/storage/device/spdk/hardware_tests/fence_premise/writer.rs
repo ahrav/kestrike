@@ -100,8 +100,9 @@ pub(super) struct Met {
     pub(super) at: u64,
     /// The writes in flight then: accepted, with no terminal seen. The write whose refusal showed the fence counts
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
-    /// the answer to a write that reached the device behind the fence. A write that a controller's event ended
-    /// in the meeting's own poll counts as well, wherever its terminal stood in that poll. The
+    /// the answer to a write that reached the device behind the fence. A write that an act
+    /// [`beside_the_fence`] ended in the meeting's own poll, a controller's event or the abort for a power
+    /// loss notification, counts as well, wherever its terminal stood in that poll. The
     /// count is a census at that completion,
     /// when no later terminal's status is known: [`Endings`] says how each of those writes ended.
     pub(super) in_flight: usize,
@@ -120,7 +121,9 @@ pub(super) struct Met {
 /// flight with no status: there the witness is a write with no end, counted under `none`, and no status of
 /// the fence is read for it. In either form a write under `event` takes the trial's credit, whatever witness
 /// stands beside it: a controller's event ended that write, so the fence did not act on the trial's writes
-/// alone. The counts say which of these a trial that is not counted held, and each write's row holds its
+/// alone. So does a write that the controller aborted for a power loss notification, generic code 0x05,
+/// which counts under `other`: [`beside_the_fence`] reads both. The counts say which of these a trial
+/// that is not counted held, and each write's row holds its
 /// status, so an abort by the fence reads apart from any other abort.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
@@ -140,10 +143,25 @@ pub(super) struct Endings {
     /// the device held the write nor that a stop was proven. The restart's form reads it as its witness.
     pub(super) none: usize,
     /// Ended with another status that is no success and no controller's event, an abort under another status
-    /// among them.
+    /// among them. One of those takes the trial's credit as an event does: the abort for a power loss
+    /// notification, generic code 0x05, whose write the census holds also where its terminal shared the
+    /// meeting's poll ahead of the first refused completion. Its row holds its status.
     pub(super) other: usize,
     /// Ended with success.
     pub(super) success: usize,
+}
+
+/// The generic status of a write that the controller aborted for a power loss notification. The status type
+/// reads no controller's event from it, and the rig alone reads it as an act beside the fence.
+const POWER_LOSS_ABORTED: u16 = 0x05;
+
+/// Whether `status` shows that something beside the fence ended its write: a controller's event, as the status
+/// type reads one, generic code 0x07 or 0x08, or the controller's abort for a power loss notification,
+/// generic code 0x05. A write of a meeting that ended so takes the trial's credit, and its row keeps the
+/// status as the device gave it.
+fn beside_the_fence(status: DeviceStatus) -> bool {
+    let notified = status.generic_code() == Some(POWER_LOSS_ABORTED);
+    notified || ControllerEvent::of_status(status).is_some()
 }
 
 /// The stamped writes of one trial; a unit of the region holds at most one write in flight.
@@ -166,8 +184,9 @@ pub(super) struct Writer {
     /// rounds.
     ready_ahead: bool,
     pub(super) met: Option<Met>,
-    /// The places in `writes` of the writes that a controller's event ended in the poll at hand, emptied by
-    /// [`polled`](Self::polled): a meeting takes the events of its own poll and of no earlier one, whatever
+    /// The places in `writes` of the writes that an act [`beside_the_fence`] ended in the poll at hand, a
+    /// controller's event or the abort for a power loss notification, emptied by
+    /// [`polled`](Self::polled): a meeting takes those of its own poll and of no earlier one, whatever
     /// the clock read at each.
     events: Vec<usize>,
     closed: bool,
@@ -284,7 +303,7 @@ impl Writer {
             return Ok(None);
         };
         self.writes[write].end = Some((now, status));
-        if ControllerEvent::of_status(status).is_some() {
+        if beside_the_fence(status) {
             self.events.push(write);
         }
         if status.classify(UNIT) == Classification::Success {
@@ -299,14 +318,15 @@ impl Writer {
     }
 
     /// Marks a new poll of the table: the terminals that [`take`](Self::take) is handed next came from that one
-    /// poll, and a meeting among them counts the controller's events of that poll alone. Two polls can share
+    /// poll, and a meeting among them counts that one poll's acts [`beside_the_fence`] alone. Two polls can share
     /// one reading of the clock, so the reading does not tell them apart.
     pub(super) fn polled(&mut self) {
         self.events.clear();
     }
 
     /// Records the fence at `now`: every write still without a terminal was in flight, and so was `ended`, a write
-    /// the fence itself ended. So was each write that a controller's event ended in this same poll, as
+    /// the fence itself ended. So was each write that an act [`beside_the_fence`] ended in this same poll, a
+    /// controller's event or the abort for a power loss notification, as
     /// [`polled`](Self::polled) marks it: its terminal stood ahead of the first refused completion in the
     /// meeting's poll, or the stop's first poll returned it, and the terminals of one poll share one reading
     /// of the clock, so their order shows no order in
@@ -441,7 +461,10 @@ impl Writer {
     /// status, so there the witness is a write without an end, and a write that ended with any status is none.
     /// A write in flight that a controller's event ended, generic code 0x07 or 0x08, takes the trial's credit
     /// in either form and beside any witness: the event acted on the trial's writes beside the fence, so the
-    /// trial does not show the fence alone.
+    /// trial does not show the fence alone. A write in flight that the controller aborted for a power loss
+    /// notification, generic code 0x05, takes the credit the same way, by [`beside_the_fence`]: with its
+    /// terminal in the meeting's own poll, ahead of the first refused completion or behind it, or in a later
+    /// poll.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
@@ -451,7 +474,10 @@ impl Writer {
             Form::Restart => endings.none,
             Form::OtherKeys => endings.aborted,
         };
-        !met.ready || witnesses == 0 || endings.event > 0
+        let met_there = self.writes.iter().filter(|write| write.in_flight);
+        let mut ends = met_there.filter_map(|write| write.end);
+        let beside = ends.any(|(_, status)| beside_the_fence(status));
+        !met.ready || witnesses == 0 || beside
     }
 
     /// The first write set up behind the fence that ended with success: the device served a deposed pair.
@@ -552,7 +578,8 @@ impl Writer {
     /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
     /// disable, then, as in flight at the disable, each write the stop ended. The disable is the meeting of the
     /// restart's form, and its count is taken from the stop alone: the writes the stop ended and, by the rule
-    /// of the fence's meeting, each write that a controller's event ended in the stop's first poll. `at` is the
+    /// of the fence's meeting, each write that an act [`beside_the_fence`] ended in the stop's first poll.
+    /// `at` is the
     /// time read ahead of the stop's call, so the disable was written no sooner, and the terminals the stop's
     /// first poll delivered ended no later than that poll.
     ///

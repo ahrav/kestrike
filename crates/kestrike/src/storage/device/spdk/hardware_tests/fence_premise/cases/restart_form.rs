@@ -316,5 +316,5 @@ pub(in super::super) fn restart() {
     // behind its earlier incarnation's own stop or at a successor's registration that failed and kept nothing,
     // and else the successor's or the failed release's. The finish runs under one of its own.
     let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
-    finish(env, &watchdog, guard, clean);
+    finish(env, watchdog, guard, clean);
 }

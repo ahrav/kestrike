@@ -18,15 +18,18 @@ pub(super) enum Word {
     /// behind the writer's first refused completion.
     Landing,
     /// No landing, and no write that ended with success ahead of the fence's meeting, no witness among the
-    /// writes in flight at the meeting, or a controller's event among them: the trial is counted apart. The
+    /// writes in flight at the meeting, or a controller's event or an abort for a power loss notification
+    /// among them: the trial is counted apart. The
     /// witness is a write that the fence aborted in the other keys' form, and a write with no end at the
     /// controller's disable in the restart's form. Its meeting's counts say what the writes in flight ended
     /// with: conflicts alone, a success with no abort, no end, none in flight, or a controller's event, which
-    /// takes the trial's credit also beside a witness.
+    /// takes the trial's credit also beside a witness, as the abort for a power loss notification does, generic
+    /// code 0x05, which the meeting counts under `other`.
     Apart,
     /// One side's word alone, by what that side recorded. For a side that wrote, it places a success ahead of
     /// the round that met the fence, a witness among the writes in flight at the meeting, and no write in
-    /// flight there that a controller's event ended. The witness is a write that the fence aborted in the other
+    /// flight there that a controller's event or an abort for a power loss notification ended. The witness
+    /// is a write that the fence aborted in the other
     /// keys' form, and in the restart's form a write that had no end when the
     /// controller's disable met it, which shows no status of the fence. For a side that sent the fence and wrote
     /// nothing, the issuer of the other keys' form, it says that the fence completed, that a Report confirmed

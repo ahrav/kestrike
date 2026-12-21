@@ -44,7 +44,10 @@
 //! counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
 //! share one reading of the clock; an event of an earlier poll, whatever the clock read there, and an event on
 //! a write set up behind the meeting stand in their write's row and are not
-//! read.
+//! read. A write of the meeting that the controller aborted for a power loss notification, generic status
+//! 0x05, takes the trial's credit by the same rule, with its terminal in the meeting's own poll or in a
+//! later one: the status type reads no controller's event from that status, so the meeting counts the write
+//! under `other`, and its row holds the status.
 //!
 //! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
 //! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is

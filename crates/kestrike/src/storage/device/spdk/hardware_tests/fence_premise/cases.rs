@@ -145,9 +145,15 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 /// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
 /// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
 /// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
-/// own watchdog, which parks where it expires, and under no second one armed behind it.
-fn finish(env: Environment, watchdog: &Watchdog, guard: AbortOnUnwind, clean: bool) {
-    env.finish(watchdog).unwrap();
+/// own watchdog, which parks where it expires, and under no second one armed behind it. The finish's result is
+/// kept, with the abort guard, across the watchdog's drop, which joins the watchdog's supervisor: where the
+/// watchdog expired, that drop waits for the supervisor's containment, which for a stop's watchdog is a park,
+/// so an expired finish ends the case parked, and the refusal unwinds under the guard only behind a
+/// containment that returned.
+pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind, clean: bool) {
+    let finished = env.finish(&watchdog);
+    drop(watchdog);
+    finished.unwrap();
     drop(guard);
     assert!(
         clean,
@@ -243,7 +249,7 @@ pub(super) fn holder() {
     let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
     let watchdog = connect::stop_table(table, registration, left).unwrap();
     say_refused(refused);
-    finish(env, &watchdog, guard, clean);
+    finish(env, watchdog, guard, clean);
 }
 
 pub(super) fn issuer() {
@@ -278,7 +284,7 @@ pub(super) fn issuer() {
     let refused = side.record.refused().map(str::to_owned);
     let watchdog = stop_released(held, registration, STOP).unwrap();
     say_refused(refused);
-    finish(env, &watchdog, guard, clean);
+    finish(env, watchdog, guard, clean);
 }
 
 /// Says the line a side's record refused on standard error, behind the case's proven stop or ahead of its park
