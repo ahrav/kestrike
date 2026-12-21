@@ -16,7 +16,8 @@
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
-//! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
+//! read and the recovery, hold a standby's wait and the takeover a nomination starts, settle a bring-up that
+//! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
