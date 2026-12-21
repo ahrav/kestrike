@@ -48,7 +48,7 @@ use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
 use crate::storage::device::identify_fixture;
-use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
+use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
@@ -117,6 +117,20 @@ fn record(lines: &[Value]) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// The line in which a record states the regions its hold was armed by, the first byte of the delta
+/// region and of the payload, under the cases' instant: the record's first line behind its header.
+fn armed(regions: (u64, u64)) -> Value {
+    json!({ "armed": { "instant": HELD.name(), "delta": regions.0, "payload": regions.1 } })
+}
+
+/// [`record`] of a tenure that armed its hold by `regions`: the line that states them stands behind the
+/// header, ahead of the attach's line, so a case's first line is the record's fourth.
+fn record_under(regions: (u64, u64), lines: &[Value]) -> Vec<u8> {
+    let text = String::from_utf8(record(lines)).unwrap();
+    let (head, behind) = text.split_once('\n').expect("the header's line");
+    format!("{head}\n{}\n{behind}", armed(regions)).into_bytes()
+}
+
 /// What the profile of the cases' writing attach gives for a write of `len` bytes at `start`, by the cache's
 /// own rule over the profile derived from [`facts`]: it qualifies one, two or four pieces at a start that
 /// is a multiple of the length, and no write of a part of a piece.
@@ -152,6 +166,11 @@ fn piece(fill: u8) -> Vec<u8> {
 /// The first byte at which a state of a fill holds a write: the checkpoint slots begin there, behind the
 /// root area and the activation record's unit. The cases' holds under such a state stand at or past it.
 const FILL: u64 = FIRST_SLOT_UNIT * UNIT;
+
+/// The regions of the cases' records that state a hold by hand: no checkpoint slot and no delta block,
+/// so the delta region is empty and the payload begins at [`FILL`]. A write at or past that byte is a
+/// payload write of such a tenure.
+const PAYLOAD_AT_FILL: (u64, u64) = (FILL, FILL);
 
 /// A medium's bytes: `head` from byte 0, `behind` from the byte `at` on, and bytes of another content
 /// between the two.
@@ -1051,10 +1070,15 @@ fn a_hold_s_line_and_an_arming_s_end_with_no_attach_s_line_ahead_refuse_the_repl
     std::fs::write(dir.join(WRITES), header(1).line()).unwrap();
     let trip = kept_beside(dir, &medium, at);
     let stated = std::fs::read(dir.join(WRITES)).unwrap();
-    let held = lines_behind(dir).pop().expect("the hold's line");
-    assert_eq!(stated, bare(&held), "a header and the hold's line");
+    let mut behind = lines_behind(dir);
+    let held = behind.pop().expect("the hold's line");
+    // A tenure that held states its hold's regions behind its header, which needs no attach ahead.
+    assert_eq!(behind, [armed(PAYLOAD_AT_FILL)], "the regions' line");
+    let third = unattached.replace("line 2 of", "line 3 of");
     let refused = replay(&stated).err();
-    assert_eq!(refused.as_ref(), Some(&unattached), "a hold's line");
+    assert_eq!(refused.as_ref(), Some(&third), "a hold's line");
+    let alone = replay(&bare(&held)).err();
+    assert_eq!(alone.as_ref(), Some(&unattached), "with no regions' line");
     let ended = replay(&bare(&unheld_at(at))).err();
     assert_eq!(ended.as_ref(), Some(&unattached), "an arming's end");
     let budget = (usize::MAX, usize::MAX, usize::MAX);
@@ -1065,7 +1089,7 @@ fn a_hold_s_line_and_an_arming_s_end_with_no_attach_s_line_ahead_refuse_the_repl
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
     let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
     assert_eq!(report.held, None, "no unit of a hold no driver made");
-    assert_eq!(report.observed.unread, Some(unattached));
+    assert_eq!(report.observed.unread, Some(third));
     let cell = passing_cell();
     assert_eq!(verdict(&checked(dir, None, &cell).0), (false, UNREAD));
     // The control: the same hold behind the attach's line of the driver that made it.
@@ -4626,6 +4650,9 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let named = replay(&record).unwrap().plan;
     let untouched = named.iter().all(|piece| piece.start != planted);
     assert!(untouched, "no write of the tenure names the planted piece");
+    // The planted hold is a segment's, the tenure's first payload write: the regions planted with it
+    // begin the payload at the planted piece, so each write the tenure completed is one ahead of it.
+    armed_beside(&setup.state, (FILL, planted));
     kept_beside(&setup.state, &medium, planted);
     assert_eq!(bound(&setup, &scratch, &host, Some(capped())), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
@@ -8457,6 +8484,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
         hold.turn = Box::new(move || {
             (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
         });
+        assert!(writes.regioned(), "the line of the hold's regions");
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
@@ -8805,10 +8833,27 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
     }
 }
 
+/// `armed_beside` lays, behind the header of the writes record of `dir` and under the header's instant,
+/// the line in which a tenure states the regions its hold was armed by, the first byte of the delta
+/// region and of the payload.
+fn armed_beside(dir: &Path, (delta, payload): (u64, u64)) {
+    let whole = std::fs::read(dir.join(WRITES)).unwrap();
+    let of = Header::of(&whole).expect("the writes record's header");
+    let text = String::from_utf8(whole).expect("the record's text");
+    let (head, behind) = text.split_once('\n').expect("the header's line");
+    let armed = json!({ "armed": {
+        "instant": of.instant.name(), "delta": delta, "payload": payload,
+    } });
+    std::fs::write(dir.join(WRITES), format!("{head}\n{armed}\n{behind}")).unwrap();
+}
+
 /// `held_beside` states a hold of the `len` bytes at `start`, kept or landed, as the last line of the
 /// writes record of `dir`, and returns that hold's trip record with no digest yet. One descriptor reads
 /// the record's header and takes the hold's line, opened with no link followed and no wait on a pipe, so
 /// the file whose header was read is the file that is appended to, whatever the name holds by then.
+/// A tenure that held states, behind its record's header, the regions its hold was armed by: where the
+/// record states none there, the line of [`PAYLOAD_AT_FILL`] is laid behind the header, under the
+/// header's instant, so the hold's line is then one line further on.
 fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
     use std::io::{Read as _, Write as _};
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -8817,10 +8862,20 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         .open(dir.join(WRITES))
         .unwrap();
     assert!(record.metadata().unwrap().is_file(), "a regular file");
-    let mut head = Vec::new();
-    let line = hold::LINE_LIMIT as u64;
-    (&record).take(line).read_to_end(&mut head).unwrap();
-    let of = Header::of(&head).expect("the writes record's header");
+    let mut whole = Vec::new();
+    (&record).read_to_end(&mut whole).unwrap();
+    let of = Header::of(&whole).expect("the writes record's header");
+    let text = String::from_utf8(whole).expect("the record's text");
+    let (head, behind) = text.split_once('\n').expect("the header's line");
+    if !behind.starts_with("{\"armed\":") {
+        let (delta, payload) = PAYLOAD_AT_FILL;
+        let armed = json!({ "armed": {
+            "instant": of.instant.name(), "delta": delta, "payload": payload,
+        } });
+        // The descriptor appends: behind the cut to no byte, the record is written again from its head.
+        record.set_len(0).unwrap();
+        write!(record, "{head}\n{armed}\n{behind}").unwrap();
+    }
     let status = (!kept).then(|| json!({ "kernel": len }));
     let held = json!({ "held": {
         "instant": of.instant.name(), "kept": kept, "start": start, "len": len, "status": status,
@@ -8834,6 +8889,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         len,
         old,
         new,
+        prefixes: Vec::new(),
     }
 }
 
@@ -8857,29 +8913,30 @@ fn kept_beside(dir: &Path, medium: &[u8], start: u64) -> Trip {
 /// row reads `check:held-unit`, a unit of one old and one new piece among them, and a first piece that
 /// fails the completed write's comparison too. With a completed write lost outside the unit as well, the
 /// check reads `check:completed-write`. A piece whose two images are one reads as its hold requires, and
-/// a unit whose every piece is such reads `check:held-unit`.
+/// a unit whose every piece is such reads `check:held-unit`. The hold is a header's, which a completed
+/// write under the unit does not contradict: the held write starts below the payload write before it.
 #[test]
 fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires() {
     let images = [pieces_of(5, 2), pieces_of(7, 2), pieces_of(9, 2)];
     let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
     let (at, held) = (FILL, "check:held-unit");
-    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+    for instant in [Instant::HeaderWrite, Instant::HeaderLanded] {
         let (scratch, kept) = (Scratch::new(), instant.keeps());
         let dir = scratch.path();
         tenured(dir, 1);
         started(dir, 2);
-        let (lost, stood) = (
-            write(0, at + 2 * UNIT, &piece(3)),
-            write(1, at, &images[0][..PIECE]),
+        let (stood, lost) = (
+            write(0, at, &images[0][..PIECE]),
+            write(1, at + 2 * UNIT, &piece(3)),
         );
         // The record of the tenure whose hold took the write of `new`: a landed write has its line, with no
         // terminal, and a kept one has none. The cases' record states `HELD` as its instant; this
         // record's tenure holds the row's.
         let laid = |new: &[u8]| {
             let lines = [
-                lost.clone(),
-                completed(0, true),
                 stood.clone(),
+                completed(0, true),
+                lost.clone(),
                 completed(1, true),
                 write(2, at, new),
             ];
@@ -8889,8 +8946,17 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
         };
         let judged = |[old, new, unit]: [&[u8]; 3], last: u8| {
             let hold = laid(new);
+            let prefixes = match kept {
+                true => Vec::new(),
+                false => Trip::prefixes(old),
+            };
             let (old, new) = (digests(old), digests(new));
-            let trip = Trip { old, new, ..hold };
+            let trip = Trip {
+                old,
+                new,
+                prefixes,
+                ..hold
+            };
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let medium = medium_with(&[], at, &[unit, &piece(last)[..]].concat());
             let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
@@ -9064,7 +9130,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     .concat();
     let refused = replay(&behind).err().expect("a line behind the hold's");
     assert!(
-        refused.contains("line 6") && refused.contains("is no line of the record"),
+        refused.contains("line 7") && refused.contains("is no line of the record"),
         "{refused}"
     );
     let capped = reading::record(dir, &start(2), FILL + UNIT - 1);
@@ -9341,7 +9407,9 @@ fn a_hold_s_line_behind_an_arming_that_ended_with_no_hold_refuses_the_replay() {
     ];
     assert_eq!(judged, settled, "the tenure runs on behind the line");
     let sixth = format!("line 6 of {WRITES} is no line of the record");
-    // The hold's line behind the arming's end, with the trip record of that hold beside it.
+    // The hold's line behind the arming's end, with the trip record of that hold beside it. The record
+    // of a tenure that held states its hold's regions behind its header, so the line is its seventh.
+    let seventh = sixth.replace("line 6 of", "line 7 of");
     std::fs::write(dir.join(WRITES), record(&ended)).unwrap();
     kept_beside(dir, &medium, FILL);
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
@@ -9349,7 +9417,10 @@ fn a_hold_s_line_behind_an_arming_that_ended_with_no_hold_refuses_the_replay() {
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD), "{report:?}");
     let why = report.observed.unread.clone().unwrap_or_default();
-    assert!(report.held.is_none() && why.contains(&sixth), "{report:?}");
+    assert!(
+        report.held.is_none() && why.contains(&seventh),
+        "{report:?}"
+    );
     let twice = [&ended[..], &[unheld_at(UNIT)]].concat();
     let refused_twice = replayed(&record(&twice)).unwrap_err();
     assert!(refused_twice.contains(&sixth), "{refused_twice}");
@@ -9377,13 +9448,13 @@ fn bytes_behind_a_whole_hold_s_line_refuse_the_replay() {
     for behind in ["x", "{\"write\":1,", whole.as_str()] {
         let longer = [&held[..], behind.as_bytes()].concat();
         let refused = replay(&longer).err().expect("bytes behind the hold's line");
-        assert!(refused.contains("line 6"), "{behind:?}: {refused}");
+        assert!(refused.contains("line 7"), "{behind:?}: {refused}");
     }
     std::fs::write(dir.join(WRITES), [&held[..], b"x"].concat()).unwrap();
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
     let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
     let why = report.observed.unread.clone().unwrap_or_default();
-    assert!(report.held.is_none() && why.contains("line 6"), "{why}");
+    assert!(report.held.is_none() && why.contains("line 7"), "{why}");
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
     for cut in [held.len() - 1, held.len() - 9] {
@@ -9491,7 +9562,15 @@ fn a_hold_s_line_beside_no_trip_record_reads_check_reading() {
 /// passes only that record. A record with no write of the range, one whose write of it completed, failed
 /// or was refused, one whose write states other bytes than the trip record, and one that states a later
 /// write of the range each read `check:reading`. So does the first row's record with its hold inside the
-/// root area, at byte 8,192, where no write of a fill's state starts: its trip record is none.
+/// root area, at byte 8,192, where no write of a fill's state starts: its trip record is none. So do a
+/// record with a later, longer write at the held start and one with a later write that starts inside a
+/// held range of three pieces, on a cell that passes but for the hold's line: the last write over a
+/// byte of the range is not the held one. A later write that begins where the range ends or ends where
+/// it begins, and an earlier completed write over the range, leave the hold as it is. Whether a record
+/// with such an earlier write replays is the state's rule, by the regions the record states: with the
+/// payload from the held start the earlier write is one of the delta region and the cell passes, and
+/// with the payload from the fill's first byte it was the tenure's first payload write, which the
+/// replay refuses for that rule and not at the hold's line.
 #[test]
 fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last() {
     let landed = Instant::SegmentLanded;
@@ -9537,28 +9616,212 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
             false,
         ),
         (
+            "a later write of the range that the driver refused",
+            at,
+            vec![held(at), write(2, at, &new), refused(2)],
+            false,
+        ),
+        (
             "the write with no terminal, inside the root area",
             2 * UNIT,
             vec![held(2 * UNIT)],
             false,
         ),
     ];
+    // The reading and the check's verdict over a record of `behind` and a landed hold of `lent` at `at`,
+    // with its trip record, where the record states `regions` as those its hold was armed by and the
+    // medium holds `lent` at `at` and `beyond` behind it.
+    let judged_under =
+        |regions: (u64, u64), at: u64, lent: &[u8], behind: &[Value], beyond: &[u8]| {
+            let medium = medium_with(&piece(3), at, &[lent, beyond].concat());
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            tenured(dir, 1);
+            started(dir, 2);
+            let lines = [&[write(0, 0, &piece(3)), completed(0, true)][..], behind].concat();
+            let text = String::from_utf8(record_under(regions, &lines)).unwrap();
+            std::fs::write(dir.join(WRITES), text.replace(HELD.name(), landed.name())).unwrap();
+            let trip = Trip {
+                old: vec![sha256_of(&piece(0xee)); lent.len().div_ceil(PIECE)],
+                new: lent.chunks(PIECE).map(sha256_of).collect(),
+                prefixes: Trip::prefixes(&vec![0xee; lent.len()]),
+                ..held_beside(dir, false, (at, lent.len() as u32))
+            };
+            state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+            let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+            let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+            let (result, _) = checked_at(dir, landed, &passing_cell());
+            let (ok, code) = verdict(&result);
+            (report, (ok, code.to_owned()))
+        };
+    let judged = |at: u64, lent: &[u8], behind: &[Value], beyond: &[u8]| {
+        judged_under(PAYLOAD_AT_FILL, at, lent, behind, beyond)
+    };
+    let read = |passes: bool| match passes {
+        true => (true, "Warm".to_owned()),
+        false => (false, UNREAD.to_owned()),
+    };
     for (what, at, behind, passes) in rows {
-        let medium = medium_with(&piece(3), at, &new);
+        let (report, printed) = judged(at, &new, &behind, &[]);
+        let why = &report.observed.unread;
+        assert_eq!(printed, read(passes), "{what}: {why:?}");
+        assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
+        // A hold of a fill's state inside the root area is of a write below the payload the record
+        // states: the record does not replay, and the reading states that refusal and takes no trip
+        // record.
+        let outside = (why.as_deref()).is_some_and(|why| why.contains("lies outside the region"));
+        assert_eq!(outside, at < FILL, "{what}: {why:?}");
+    }
+    // The held write is the last the record states over a byte of the hold's range. A later write that
+    // meets the range at another start or length could have left the bytes the held unit reads as: each
+    // row's later write states the held bytes where the two meet, so the cell passes but for the hold's
+    // line. A later write that shares only an end of the range, and an earlier one over it, change
+    // nothing.
+    let (above, three) = (piece(8), pieces_of(0x40, 3));
+    let (longer, filler) = ([&new[..], &above].concat(), vec![0xee; 2 * PIECE]);
+    let wide = write(1, at, &three);
+    assert_eq!(wide["qualified"], json!(false), "premise: {wide}");
+    let done = |line: Value| [line, completed(2, true)];
+    let rows = [
+        (
+            "a longer write at the held start",
+            &new,
+            [&[held(at)][..], &done(write(2, at, &longer))].concat(),
+            &above,
+            false,
+        ),
+        (
+            "a write that starts inside a held range of three pieces",
+            &three,
+            [
+                &[wide][..],
+                &done(write(2, at + UNIT, &three[PIECE..][..PIECE])),
+            ]
+            .concat(),
+            &Vec::new(),
+            false,
+        ),
+        (
+            "a write that begins where the held range ends",
+            &new,
+            [&[held(at)][..], &done(write(2, at + UNIT, &above))].concat(),
+            &above,
+            true,
+        ),
+        (
+            "a write that ends where the held range begins",
+            &new,
+            [&[held(at)][..], &done(write(2, at - UNIT, &piece(0xee)))].concat(),
+            &Vec::new(),
+            true,
+        ),
+        (
+            "a write that starts below the held range and ends inside it",
+            &new,
+            [
+                &[held(at)][..],
+                &done(write(2, at - UNIT, &[&piece(0xee)[..], &new[..]].concat())),
+            ]
+            .concat(),
+            &Vec::new(),
+            false,
+        ),
+        (
+            "an earlier completed write over the held range",
+            &new,
+            vec![
+                write(1, at - UNIT, &filler),
+                completed(1, true),
+                write(2, at, &new),
+            ],
+            &Vec::new(),
+            true,
+        ),
+    ];
+    // What each row reads as: the check's verdict, whether the reading credits a unit, and whether the
+    // replay refused the record at the hold's line.
+    let (mut read_as, mut required) = (Vec::new(), Vec::new());
+    for (what, lent, behind, beyond, passes) in rows {
+        let (report, printed) = judged(at, lent, &behind, beyond);
+        let why = report.observed.unread.clone().unwrap_or_default();
+        let at_the_hold = why.contains("over a byte of its range is none of that range");
+        read_as.push((what, printed, report.held.is_some(), at_the_hold));
+        required.push((what, read(passes), passes, !passes));
+    }
+    assert_eq!(read_as, required);
+    // An earlier completed write over the range is no later write over it, wherever it begins, and the
+    // hold's line is taken. Whether such a record replays is then the state's rule, by the regions the
+    // record states. Where they begin the payload at the held start, an earlier write that begins below
+    // it is one of the delta region, and the cell passes. Where they begin the payload at or below
+    // that write's start, it was the tenure's first payload write: the replay refuses the record for
+    // the state's rule, and not at the hold's line.
+    let high = at + 2 * UNIT;
+    let earlier = [
+        write(1, high - UNIT, &filler),
+        completed(1, true),
+        write(2, high, &new),
+    ];
+    let (report, printed) = judged_under((FILL, high), high, &new, &earlier, &[]);
+    let why = &report.observed.unread;
+    assert_eq!(
+        (printed, report.held.is_some()),
+        (read(true), true),
+        "{why:?}"
+    );
+    let (report, printed) = judged_under(PAYLOAD_AT_FILL, high, &new, &earlier, &[]);
+    let why = report.observed.unread.clone().unwrap_or_default();
+    assert_eq!(
+        (printed, report.held.is_some()),
+        (read(false), false),
+        "{why}"
+    );
+    let by_the_rule = why.contains("is not the first its state names");
+    let at_the_hold = why.contains("over a byte of its range is none of that range");
+    assert!(by_the_rule && !at_the_hold, "{why}");
+}
+
+/// A hold's write is the first its state names, so a record whose own lines state, ahead of the held
+/// write, a completed write that the state names ahead of it is no history of a hold. Under
+/// `segment-landed`, over a medium that holds the held write's bytes and beside a trip record that
+/// matches the hold's line and the write's digests: behind a write at the held place that completed,
+/// whole or as a failure, the reading replays no record and states no unit, and the check reads
+/// `check:reading`. That write was the tenure's first payload write, or the held place is no payload.
+/// The same write refused by the driver, or stated with no terminal, shows no write that a driver took:
+/// the cell passes.
+///
+/// The tenure's regions tell a payload write from one of the delta region, and the record states them.
+/// A completed write at unit 36 stands ahead of a held segment at unit 52, kept and landed. Where the
+/// record states the payload from unit 32, the write at 36 was a payload write and the hold of a later
+/// one is none: the reading replays no record and the check reads `check:reading`. Where the record
+/// states the payload from unit 48, the write at 36 was a delta block's and the cell passes. The
+/// wrapper, armed by a layout of 48 units, states those regions, passes the write at 36 on and holds
+/// the one at 52.
+#[test]
+fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_history_of_a_hold() {
+    let landed = Instant::SegmentLanded;
+    let (at, old, new) = (FILL, piece(5), piece(7));
+    let not_first = "is not the first its state names";
+    let settled = [write(0, 0, &piece(3)), completed(0, true)];
+    let image = medium_with(&piece(3), at, &new);
+    let rows = [
+        ("a write that completed", vec![completed(1, true)], false),
+        (
+            "a write the device failed",
+            vec![completed(1, false)],
+            false,
+        ),
+        ("a write the driver refused", vec![refused(1)], true),
+        ("a write with no terminal", Vec::new(), true),
+    ];
+    for (what, ended, passes) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path();
         tenured(dir, 1);
         started(dir, 2);
-        let lines = [&[write(0, 0, &piece(3)), completed(0, true)][..], &behind].concat();
-        let text = String::from_utf8(record(&lines)).unwrap();
-        std::fs::write(dir.join(WRITES), text.replace(HELD.name(), landed.name())).unwrap();
-        let trip = Trip {
-            old: vec![sha256_of(&piece(0xee))],
-            new: vec![sha256_of(&new)],
-            ..held_beside(dir, false, (at, PIECE as u32))
-        };
-        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
-        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let earlier = [write(1, at, &old)];
+        let lines = [&settled[..], &earlier, &ended, &[write(2, at, &new)]].concat();
+        held_under(dir, landed, &lines, (at, &old, &new));
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
         let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
         let (result, _) = checked_at(dir, landed, &passing_cell());
         let printed = if passes {
@@ -9566,12 +9829,684 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         } else {
             (false, UNREAD)
         };
-        let why = &report.observed.unread;
-        assert_eq!(verdict(&result), printed, "{what}: {why:?}");
-        assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
-        // A hold of a fill's state inside the root area has no trip record that a reader takes.
-        let none = (why.as_deref()).is_some_and(|why| why.contains("is no record of a hold"));
-        assert_eq!(none, at < FILL, "{what}: {why:?}");
+        let why = report.observed.unread.clone().unwrap_or_default();
+        assert_eq!(verdict(&result), printed, "{what}: {why}");
+        let replayed = (report.writer.is_some(), report.held.is_some());
+        assert_eq!(replayed, (passes, passes), "{what}: {why}");
+        assert_eq!(why.contains(not_first), !passes, "{what}: {why}");
+    }
+    // The pair that only the tenure's regions tell apart: a completed write at unit 36 ahead of a held
+    // segment at unit 52. A tenure whose record states its payload from unit 32 wrote a payload write
+    // at 36, and its hold of a later one is none. A tenure whose record states its payload from unit
+    // 48 wrote a delta block at 36, and its first payload write is the one at 52.
+    let (earlier, held_at) = (36 * UNIT, 52 * UNIT);
+    let (at_32, at_48) = ((21 * UNIT, 32 * UNIT), (21 * UNIT, 48 * UNIT));
+    let judged = |instant: Instant, regions: (u64, u64)| {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let landing = (!instant.keeps()).then(|| write(2, held_at, &new));
+        let ahead = [
+            &settled[..],
+            &[write(1, earlier, &piece(4)), completed(1, true)],
+        ]
+        .concat();
+        let lines: Vec<Value> = ahead.into_iter().chain(landing).collect();
+        held_within(
+            dir,
+            instant,
+            record_under(regions, &lines),
+            (held_at, &old, &new),
+        );
+        // The medium holds each completed write, and the held unit as its hold requires.
+        let unit = if instant.keeps() { &old } else { &new };
+        let mut image = medium_with(&piece(3), earlier, &piece(4));
+        image.resize(held_at as usize, 0xee);
+        image.extend_from_slice(unit);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, instant, &passing_cell());
+        let (ok, code) = verdict(&result);
+        let why = report.observed.unread.clone().unwrap_or_default();
+        let read = (report.writer.is_some(), report.held.is_some());
+        (read, (ok, code.to_owned()), why.contains(not_first))
+    };
+    let refused = ((false, false), (false, UNREAD.to_owned()), true);
+    let passed = ((true, true), (true, "Warm".to_owned()), false);
+    for instant in [Instant::SegmentLanded, Instant::SegmentWrite] {
+        let name = instant.name();
+        assert_eq!(judged(instant, at_32), refused, "{name}: payload from 32");
+        assert_eq!(judged(instant, at_48), passed, "{name}: payload from 48");
+    }
+    // The same two writes through the wrapper, whose hold is armed by a layout of 48 units and whose
+    // record states that hold's regions: the write at 36 passes on unheld, and the one at 52 is held.
+    let prefix_of_48 = Layout {
+        units: 48,
+        ..DELTA_AT_21
+    };
+    let script = [Lent::at(earlier, &piece(4)), Lent::at(held_at, &new)];
+    let tenure = landed_under(&prefix_of_48, landed, &script, None);
+    assert_eq!(
+        tenure.printed,
+        (true, "Warm".to_owned()),
+        "the first segment"
+    );
+    let stated = &tenure.lines[0]["armed"];
+    let edges = (stated["delta"].as_u64(), stated["payload"].as_u64());
+    assert_eq!(
+        edges,
+        (Some(at_48.0), Some(at_48.1)),
+        "the record's regions"
+    );
+    assert_eq!(stated["instant"], json!(landed.name()), "under its instant");
+    assert_eq!((tenure.trip.start, tenure.handed), (held_at, vec![1, 0, 0]));
+}
+
+/// The rows of the replay's rule, state by state, over records that state the regions their holds were
+/// armed by: the delta region from unit 21 and the payload from unit 32. A hold is refused behind a
+/// completed write that its state names ahead of it: an activation record's or a first root slot's
+/// write of the state's shape; a root slot's write at the held start, or two at two starts, of the held
+/// write's width; a payload write ahead of a held segment, at whatever start; a payload write that
+/// starts below the one before it, ahead of a held header; and a unit of the delta region behind a
+/// payload write, ahead of a held suffix block, at whatever start. A hold of a write that lies elsewhere
+/// than its state names its write under those regions is refused whatever stands ahead of it: a
+/// segment or a header below the payload, and a suffix block below the delta region or past its end.
+/// What keeps its answer: the other
+/// root slot behind a first slot's write that was submitted twice, a segment behind writes of the
+/// delta region, a header that is the first payload write below the one before it, and a suffix block
+/// over a unit that a write ahead of the fill settled. A record of a hold that states no regions does
+/// not replay, and neither does one whose line of them stands behind another line, names another
+/// instant than its header, states an edge that is no unit's first byte or states the payload's edge
+/// below the delta region's. Neither does one whose line of them states the delta region below the
+/// first checkpoint slot, holds a fourth member or names no state. The delta region's first byte is read from the record: a unit behind a
+/// payload write that one record's regions place in the delta region and another's in the checkpoint
+/// slots refuses a later held suffix block under the first alone.
+#[test]
+fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s_regions() {
+    use crate::failover::records::ACTIVATION_UNIT;
+    let not_first = "is not the first its state names";
+    let regions = (21 * UNIT, 32 * UNIT);
+    // The lines of a record whose lines `ahead` stand ahead of a hold of `instant` at `held`.
+    let held = |instant: Instant, ahead: &[Value], (start, len): (u64, usize)| {
+        let kept = instant.keeps();
+        let status = (!kept).then(|| json!({ "kernel": len }));
+        let hold = json!({ "held": {
+            "instant": HELD.name(), "kept": kept, "start": start, "len": len, "status": status,
+        } });
+        let stated = |line: &&Value| line.get("write").is_some();
+        let next = ahead.iter().filter(stated).count() as u64;
+        let landing = (!kept).then(|| write(next, start, &vec![0x77; len]));
+        let lines = ahead.iter().cloned().chain(landing).chain([hold]);
+        lines.collect::<Vec<_>>()
+    };
+    // Why the record `stated` under the cases' instant does not replay under `instant`, or `None`.
+    let refusal = |instant: Instant, stated: Vec<u8>| {
+        let text = String::from_utf8(stated).unwrap();
+        replay(text.replace(HELD.name(), instant.name()).as_bytes()).err()
+    };
+    let replays = |instant: Instant, ahead: &[Value], at: (u64, usize)| {
+        let refused = refusal(instant, record_under(regions, &held(instant, ahead, at)));
+        assert!(
+            refused.as_ref().is_none_or(|why| why.contains(not_first)),
+            "{refused:?}"
+        );
+        refused.is_none()
+    };
+    let done = |number: u64, unit: u64| {
+        vec![
+            write(number, unit * UNIT, &piece(number as u8)),
+            completed(number, true),
+        ]
+    };
+    let (activation, one) = (ACTIVATION_UNIT, PIECE);
+    // Two units at the byte of their own length: a root slot's shape, of another width than a unit.
+    let wider = vec![write(1, 2 * UNIT, &pieces_of(2, 2)), completed(1, true)];
+    let rows = [
+        (
+            "an activation record's write ahead of the held one",
+            Instant::ActivationWrite,
+            done(0, activation),
+            activation,
+            false,
+        ),
+        (
+            "a root slot's write ahead of the activation record's",
+            Instant::ActivationWrite,
+            done(0, 0),
+            activation,
+            true,
+        ),
+        (
+            "a root slot's write ahead of the first slot's",
+            Instant::RootSlotWrite,
+            done(0, 0),
+            1,
+            false,
+        ),
+        (
+            "the first slot's write twice, then the other slot's",
+            Instant::RootSlotLanded,
+            [done(0, 0), done(1, 0)].concat(),
+            1,
+            true,
+        ),
+        (
+            "slot B's write, then slot A's",
+            Instant::RootSlotLanded,
+            done(0, 1),
+            0,
+            true,
+        ),
+        (
+            "both slots' writes ahead of the held one",
+            Instant::RootSlotLanded,
+            [done(0, 0), done(1, 1)].concat(),
+            0,
+            false,
+        ),
+        (
+            "a root slot's write at the held start",
+            Instant::RootSlotLanded,
+            done(0, 1),
+            1,
+            false,
+        ),
+        (
+            "a root slot's write of another width between the two slots' writes",
+            Instant::RootSlotLanded,
+            [done(0, 0), wider].concat(),
+            1,
+            true,
+        ),
+        (
+            "a payload write past the held segment",
+            Instant::SegmentWrite,
+            done(0, 56),
+            52,
+            false,
+        ),
+        (
+            "a payload write below the held segment",
+            Instant::SegmentLanded,
+            done(0, 36),
+            52,
+            false,
+        ),
+        (
+            "a write at the payload's first unit, below the held segment",
+            Instant::SegmentWrite,
+            done(0, 32),
+            52,
+            false,
+        ),
+        (
+            "writes of the checkpoint slots and the delta region ahead of the held segment",
+            Instant::SegmentLanded,
+            [done(0, 12), done(1, 24), done(2, 31)].concat(),
+            52,
+            true,
+        ),
+        (
+            "a header that is the first payload write below the one before it",
+            Instant::HeaderLanded,
+            [done(0, 36), done(1, 40)].concat(),
+            36,
+            true,
+        ),
+        (
+            "a descent of payload writes below the held header's start",
+            Instant::HeaderLanded,
+            [done(0, 40), done(1, 36), done(2, 60)].concat(),
+            52,
+            false,
+        ),
+        (
+            "a suffix block over a unit written ahead of the fill",
+            Instant::SuffixLanded,
+            [done(0, 22), done(1, 40)].concat(),
+            22,
+            true,
+        ),
+        (
+            "a unit of the delta region behind the fill, at another start than the held one",
+            Instant::SuffixWrite,
+            [done(0, 40), done(1, 24)].concat(),
+            22,
+            false,
+        ),
+        (
+            "a unit of the delta region behind a fill with no terminal",
+            Instant::SuffixWrite,
+            [vec![write(0, 40 * UNIT, &piece(9))], done(1, 24)].concat(),
+            22,
+            true,
+        ),
+        (
+            "a held segment below the payload's first unit",
+            Instant::SegmentWrite,
+            done(0, 12),
+            31,
+            false,
+        ),
+        (
+            "a held header below the payload's first unit",
+            Instant::HeaderLanded,
+            [done(0, 36), done(1, 40)].concat(),
+            31,
+            false,
+        ),
+        (
+            "a held suffix block below the delta region's first unit",
+            Instant::SuffixWrite,
+            done(0, 40),
+            20,
+            false,
+        ),
+        (
+            "a held suffix block at the payload's first unit",
+            Instant::SuffixLanded,
+            done(0, 40),
+            32,
+            false,
+        ),
+    ];
+    for (what, instant, ahead, unit, replayed) in rows {
+        let at = (unit * UNIT, one);
+        assert_eq!(replays(instant, &ahead, at), replayed, "{what}");
+    }
+    // The line of the regions itself. A record of a hold with none does not replay; with it, the same
+    // record does. Neither does a record whose line stands behind its attach's line, names another
+    // instant than its header, or states an edge that is no unit's first byte.
+    let lines = held(HELD, &done(0, 0), (52 * UNIT, one));
+    let why = |stated: Vec<u8>| refusal(HELD, stated).unwrap_or_default();
+    assert_eq!(why(record_under(regions, &lines)), "", "the regions' line");
+    let none = why(record(&lines));
+    assert!(none.contains("no line of the regions"), "{none}");
+    let behind = [&[armed(regions)][..], &lines].concat();
+    let misplaced = why(record(&behind));
+    assert!(misplaced.contains("line 3"), "{misplaced}");
+    let other = json!({ "armed": {
+        "instant": Instant::HeaderWrite.name(), "delta": regions.0, "payload": regions.1,
+    } });
+    let text = String::from_utf8(record(&lines)).unwrap();
+    let (head, rest) = text.split_once('\n').unwrap();
+    let another = why(format!("{head}\n{other}\n{rest}").into_bytes());
+    assert!(
+        another.contains("line 2") && another.contains("another instant"),
+        "{another}"
+    );
+    let off = why(record_under((regions.0 + 1, regions.1), &lines));
+    assert!(
+        off.contains("line 2") && off.contains("is no line of the record"),
+        "{off}"
+    );
+    // The line's other refusals of form, each of a line that is whole but for the one thing.
+    let stating = |line: &Value| {
+        let text = String::from_utf8(record(&lines)).unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        why(format!("{head}\n{line}\n{rest}").into_bytes())
+    };
+    let (mut fourth, mut nameless) = (armed(regions), armed(regions));
+    fourth["armed"]["more"] = json!(0);
+    nameless["armed"]["instant"] = json!("no-state");
+    let below = (FIRST_SLOT_UNIT - 1) * UNIT;
+    let formless = [
+        (
+            "a payload's edge off a unit",
+            why(record_under((regions.0, regions.1 + 1), &lines)),
+        ),
+        (
+            "a delta region below the first checkpoint slot",
+            why(record_under((below, regions.1), &lines)),
+        ),
+        ("a fourth member", stating(&fourth)),
+        ("an instant of no name", stating(&nameless)),
+    ];
+    for (what, refused) in formless {
+        let no_line = refused.contains("is no line of the record");
+        assert!(refused.contains("line 2") && no_line, "{what}: {refused}");
+    }
+    // Two edges of units' first bytes, the payload's below the delta region's: regions of no layout.
+    let inverted = why(record_under((regions.1, regions.0), &lines));
+    assert!(
+        inverted.contains("line 2") && inverted.contains("is no line of the record"),
+        "{inverted}"
+    );
+    // The delta region is the record's own. A unit at 22 behind a payload write is a suffix block's
+    // where the record states the delta region from unit 21, and the hold of a later block is none.
+    // Where the record states it from unit 25, that unit is a checkpoint slot's, and the held block
+    // behind it is the first its state names.
+    let (suffix, block) = (Instant::SuffixWrite, (26 * UNIT, one));
+    let below = held(suffix, &[done(0, 40), done(1, 22)].concat(), block);
+    let from = |delta: u64| refusal(suffix, record_under((delta * UNIT, regions.1), &below));
+    let named = from(21).unwrap_or_default();
+    assert!(named.contains(not_first), "from unit 21: {named}");
+    assert_eq!(from(25), None, "the delta region from unit 25");
+}
+
+/// How the publish of a case's trip record ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Published {
+    /// Each step passes, and the mark of the pending publish comes away.
+    Confirmed,
+    /// The trip record's directory sync fails behind its rename, and so does each step that would take
+    /// the record away: the cut, over an entry that gained a second name, and the name's unlink.
+    Stranded,
+    /// The wrapper goes no further behind the trip record's rename, as an owner whose process ends
+    /// between that rename and the publish's return.
+    Cut,
+}
+
+/// A trip record is a hold's only where its publish is confirmed. The first tenure of a cycle under
+/// `segment-write` runs through the wrapper over the simulated disk: a write of the delta region
+/// completes, and the tenure's first payload write is held and kept. Where the trip record's publish
+/// returns, the mark of the pending publish is gone, the cycle's second start and its owner are
+/// admitted, the reading states the held unit and the check passes. Where the publish fails behind its
+/// rename and neither the cut nor the removal takes the record away, and where the wrapper goes no
+/// further behind the rename, the whole trip record stands beside the mark: on tenure records and a
+/// medium that are otherwise those of the passing cycle, and with no look at an error stream, the start
+/// and the owner are refused, the reading states no unit and its reason, and the check reads
+/// `check:reading`. It reads so beside a report that matches the trip record as well: with the mark
+/// set aside the same directory passes, and with the mark back the check refuses the report that
+/// reading left.
+#[test]
+fn a_trip_record_beside_the_mark_of_a_pending_publish_is_refused_by_each_of_its_readers() {
+    use super::hold::{PENDING, pending};
+    let eio = Scripted::Errno(libc::EIO);
+    let (sync, pass) = (RecordStep::DirectorySync, Scripted::Pass);
+    let lent = [piece(0xa1), piece(0xf1)];
+    let arena = arena_with(4, lent.len() as u32);
+    let buffers: Vec<_> = (lent.iter())
+        .map(|bytes| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
+            buffer
+        })
+        .collect();
+    for ended in [Published::Confirmed, Published::Stranded, Published::Cut] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        let mut writes = Writes::begin(dir, &header(1)).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let (device, parks) = (control.clone(), Rc::new(Cell::new(0_u32)));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&DELTA_AT_21, park).expect("a hold");
+        hold.turn = Box::new(move || device.tick(64));
+        assert!(writes.regioned(), "the line of the hold's regions");
+        let mut held = hold::HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        let submit = |held: &mut hold::HoldAt<_>, number: usize, unit: u64| {
+            let token = CommandToken::from_raw(number as u64 + 1);
+            let range = DeviceRange::new(unit * UNIT, UNIT as u32).unwrap();
+            let memory = buffers[number].range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            unsafe { held.submit_write(token, range, memory) }
+        };
+        assert_eq!(submit(&mut held, 0, 21), Ok(()), "{ended:?}");
+        control.tick(64);
+        let mut done = Vec::with_capacity(4);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "{ended:?}: the first write's completion");
+        // The script stands behind the first write, so its steps are the hold's publish: behind the
+        // mark's install, whose directory sync passes, the trip record's own directory sync is the
+        // first behind its rename.
+        let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
+        let outcomes = match ended {
+            Published::Stranded => vec![(sync, pass), (sync, eio), (RecordStep::Unlink, eio)],
+            Published::Confirmed | Published::Cut => Vec::new(),
+        };
+        let mut renamed = false;
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                let behind = step == sync && std::mem::take(&mut renamed);
+                renamed |= step == RecordStep::Rename;
+                match ended {
+                    Published::Stranded if behind => std::fs::hard_link(&entry, &other).unwrap(),
+                    Published::Cut if behind => std::panic::panic_any("the owner ends here"),
+                    _ => {}
+                }
+            }),
+        }));
+        let kept =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(&mut held, 1, 32)));
+        let reached = SCRIPT.take().expect("the script this row set").reached;
+        let renamed = reached.contains(&(RecordStep::Rename, None));
+        assert!(renamed, "premise: the trip record's rename: {reached:?}");
+        let confirmed = ended == Published::Confirmed;
+        assert_eq!(kept.is_err(), ended == Published::Cut, "{ended:?}");
+        assert_eq!(parks.get(), u32::from(confirmed), "{ended:?}: the park");
+        assert_eq!(pending(dir), Ok(!confirmed), "{ended:?}: the mark");
+        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&whole).is_some(), "{ended:?}: the trip record");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        let medium = control.shared_media().borrow().clone();
+        started(dir, 2);
+        // The readers of the trip record, each fresh: the start's and the owner's admission, the
+        // reading of the start 2 and the check.
+        let var = words(dir, None);
+        let admissions = || {
+            let start = super::commands::arms(&var, dir, (RUN, CYCLE));
+            (start, admitted(&var, &base(dir), 2))
+        };
+        let read = || {
+            let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+            taken(dir, &start(2), Road::Kernel, stored).unwrap()
+        };
+        let check = || {
+            let (result, _) = checked(dir, None, &passing_cell());
+            let (ok, code) = verdict(&result);
+            (ok, code.to_owned())
+        };
+        let (later, passed) = (Ok(Armed::Later(HELD, 1)), (true, "Warm".to_owned()));
+        if confirmed {
+            let unit = read().held.expect("the held unit");
+            assert_eq!((unit.whole, unit.same), ("old", false));
+            assert_eq!(admissions(), (later.clone(), later), "a confirmed publish");
+            assert_eq!(check(), passed, "a confirmed publish");
+            continue;
+        }
+        let refused = |admission: Result<Armed, String>| {
+            let why = admission.expect_err("a trip record beside the mark");
+            why.contains(PENDING) && why.ends_with(super::instant::WORDS)
+        };
+        let (start, owner) = admissions();
+        assert!(
+            refused(start) && refused(owner),
+            "{ended:?}: the admissions"
+        );
+        let unread = (false, UNREAD.to_owned());
+        let report = read();
+        let why = report.observed.unread.clone().unwrap_or_default();
+        assert!(
+            report.held.is_none() && why.contains(PENDING),
+            "{ended:?}: {why}"
+        );
+        assert_eq!(
+            report.observed.failed, None,
+            "{ended:?}: the completed write reads whole"
+        );
+        assert_eq!(
+            check(),
+            unread,
+            "{ended:?}: beside the report of that reading"
+        );
+        // With the mark set aside the directory is a passing cycle's, and its reading leaves a report
+        // that matches the trip record. With the mark back, the check refuses that report.
+        let aside = dir.join("the-mark-set-aside");
+        std::fs::rename(dir.join(PENDING), &aside).unwrap();
+        let unit = read().held.expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("old", false), "{ended:?}");
+        assert_eq!(admissions(), (later.clone(), later), "{ended:?}: no mark");
+        assert_eq!(check(), passed, "{ended:?}: no mark");
+        std::fs::rename(&aside, dir.join(PENDING)).unwrap();
+        assert_eq!(check(), unread, "{ended:?}: beside a matching report");
+        let (start, owner) = admissions();
+        assert!(
+            refused(start) && refused(owner),
+            "{ended:?}: the mark again"
+        );
+    }
+}
+
+/// One write of a tenure that a case drives through the wrapper over the simulated disk: the bytes it
+/// lends at the byte `at`, the fault the device answers it with, and whether the device keeps the write
+/// back until every write of the script was submitted.
+struct Lent {
+    at: u64,
+    bytes: Vec<u8>,
+    fault: Option<DeviceFault>,
+    kept_back: bool,
+}
+
+impl Lent {
+    /// A write of `bytes` at `at` that the device takes and answers at once.
+    fn at(at: u64, bytes: &[u8]) -> Self {
+        Self {
+            at,
+            bytes: bytes.to_vec(),
+            fault: None,
+            kept_back: false,
+        }
+    }
+}
+
+/// What a scripted tenure under a landed state left, and what the cycle's second start and its check
+/// read of it ([`landed_behind`]).
+struct LandedTenure {
+    /// The lines of the writes record behind its header.
+    lines: Vec<Value>,
+    /// The count of completions the wrapper handed on behind each write, and behind the script's end.
+    handed: Vec<usize>,
+    trip: Trip,
+    /// The medium behind the driver's stop.
+    medium: Vec<u8>,
+    report: Report,
+    /// The check's `ok` and reason code, and the verdict of the report over the check's own replay.
+    printed: (bool, String),
+    fact: Option<&'static str>,
+    /// `scratch` holds state records for the tenure, the second start, and the check.
+    scratch: Scratch,
+}
+
+/// The layout of the cases that drive a tenure under a suffix's state: the delta region begins at unit 21
+/// and the payload at unit 32.
+const DELTA_AT_21: Layout = Layout {
+    units: 32,
+    slots: 3,
+    slot_units: 4,
+    entries: 1,
+};
+
+/// `landed_behind` runs the first tenure of a cycle under `instant`, a landed state, through the wrapper
+/// over the simulated disk, its hold armed by [`DELTA_AT_21`] ([`landed_under`]).
+fn landed_behind(
+    instant: Instant,
+    script: &[Lent],
+    lose: Option<(usize, u64, &[u8])>,
+) -> LandedTenure {
+    landed_under(&DELTA_AT_21, instant, script, lose)
+}
+
+/// `landed_under` runs the first tenure of a cycle under `instant`, a landed state, through the wrapper
+/// over the simulated disk, with its hold armed by `layout` and the record stating that hold's regions:
+/// it submits the writes of `script` in their order, each under a token and from
+/// a buffer of its own, and has the device answer each and the wrapper pick behind it. A write the
+/// script keeps back stays with the device until the last write was submitted, so a later write's
+/// completion is stated ahead of its own. Ahead of the write numbered `lose.0` the medium is given
+/// `lose.2` at the byte `lose.1`, as a device that lost what a completed write left there; under the
+/// number behind the script's last write the medium is given them behind the driver's stop, as a unit
+/// that the cycle's end left torn. Behind the
+/// driver's stop the cycle's second start reads the medium and the check judges the reading.
+fn landed_under(
+    layout: &Layout,
+    instant: Instant,
+    script: &[Lent],
+    lose: Option<(usize, u64, &[u8])>,
+) -> LandedTenure {
+    let arena = arena_with(4, script.len() as u32);
+    let buffers: Vec<_> = (script.iter())
+        .map(|lent| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..lent.bytes.len()].copy_from_slice(&lent.bytes);
+            buffer
+        })
+        .collect();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    let begun = Header {
+        instant,
+        ..header(1)
+    };
+    let mut writes = Writes::begin(dir, &begun).unwrap();
+    let (disk, control) = attached(config_for(29));
+    let device = control.clone();
+    let hold = writes.arm(layout, Box::new(|| {})).expect("a hold");
+    hold.turn = Box::new(move || device.tick(64));
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let mut held = hold::HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+    let media = control.shared_media();
+    let picked = |held: &mut hold::HoldAt<_>| {
+        control.tick(64);
+        let mut done = Vec::with_capacity(4);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        done.len()
+    };
+    let (mut handed, mut back) = (Vec::new(), Vec::new());
+    for (number, (lent, buffer)) in script.iter().zip(&buffers).enumerate() {
+        if let Some((_, at, bytes)) = lose.filter(|(ahead, ..)| *ahead == number) {
+            media.borrow_mut()[at as usize..][..bytes.len()].copy_from_slice(bytes);
+        }
+        let token = CommandToken::from_raw(number as u64 + 1);
+        let len = lent.bytes.len() as u32;
+        let range = DeviceRange::new(lent.at, len).unwrap();
+        let memory = buffer.range(len).unwrap();
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop this function proves.
+        let submitted = unsafe { held.submit_write(token, range, memory) };
+        assert_eq!(submitted, Ok(()), "write {number}");
+        if let Some(fault) = lent.fault {
+            control.fault(token, fault);
+        }
+        if lent.kept_back {
+            control.hold(token);
+            back.push(token);
+        }
+        handed.push(picked(&mut held));
+    }
+    for token in back {
+        control.release(token);
+    }
+    handed.push(picked(&mut held));
+    let trip = Trip::standing(dir)
+        .unwrap()
+        .expect("the hold's trip record");
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    if let Some((_, at, bytes)) = lose.filter(|(ahead, ..)| *ahead == script.len()) {
+        media.borrow_mut()[at as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+    let medium = media.borrow().clone();
+    started(dir, 2);
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let (result, _) = checked_at(dir, instant, &passing_cell());
+    let (ok, code) = verdict(&result);
+    let record = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+    let lines = record.lines().skip(1).map(serde_json::from_str);
+    LandedTenure {
+        lines: lines.collect::<Result<_, _>>().unwrap(),
+        handed,
+        trip,
+        fact: fact_of(dir, &report),
+        printed: (ok, code.to_owned()),
+        report,
+        medium,
+        scratch,
     }
 }
 
@@ -9586,73 +10521,25 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
 /// first write's piece as failed, and the check reads `check:completed-write`.
 #[test]
 fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_behind_the_landing() {
-    let landed = Instant::SuffixLanded;
-    // The delta region begins at unit 21 and the payload at unit 32.
-    let layout = Layout {
-        units: 32,
-        slots: 3,
-        slot_units: 4,
-        entries: 1,
-    };
     let (suffix, fill) = (21 * UNIT, 32 * UNIT);
     let (lent, other) = ([piece(0xa1), piece(0xf1), piece(0xb2)], piece(0xc3));
-    let arena = arena_with(4, lent.len() as u32);
-    let buffers: Vec<_> = (lent.iter())
-        .map(|bytes| {
-            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
-            buffer
-        })
+    let script = [suffix, fill, suffix];
+    let script: Vec<Lent> = (script.iter().zip(&lent))
+        .map(|(at, bytes)| Lent::at(*at, bytes))
         .collect();
     for lost in [true, false] {
-        let scratch = Scratch::new();
-        let dir = scratch.path();
-        tenured(dir, 1);
-        let begun = Header {
-            instant: landed,
-            ..header(1)
-        };
-        let mut writes = Writes::begin(dir, &begun).unwrap();
-        let (disk, control) = attached(config_for(29));
-        let device = control.clone();
-        let hold = writes.arm(&layout, Box::new(|| {})).expect("a hold");
-        hold.turn = Box::new(move || device.tick(64));
-        let mut held = hold::HoldAt::new(disk, Rc::new(RefCell::new(writes)));
-        let media = control.shared_media();
-        let place = suffix as usize..suffix as usize + PIECE;
-        for (number, (at, buffer)) in [suffix, fill, suffix].into_iter().zip(&buffers).enumerate() {
-            if lost && number == 2 {
-                // The medium loses the first write's bytes behind its completion and ahead of the hold.
-                media.borrow_mut()[place.clone()].copy_from_slice(&other);
-            }
-            let token = CommandToken::from_raw(number as u64 + 1);
-            let range = DeviceRange::new(at, UNIT as u32).unwrap();
-            let memory = buffer.range(UNIT as u32).unwrap();
-            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
-            let submitted = unsafe { held.submit_write(token, range, memory) };
-            assert_eq!(submitted, Ok(()), "write {number}");
-            control.tick(64);
-            let mut done = Vec::with_capacity(4);
-            held.pick_completions(&mut CompletionSink::new(&mut done, 4));
-            assert_eq!(done.len(), usize::from(number < 2), "write {number}");
-        }
-        let trip = Trip::standing(dir)
-            .unwrap()
-            .expect("the hold's trip record");
+        // The medium loses the first write's bytes behind its completion and ahead of the hold.
+        let lose = lost.then_some((2, suffix, &other[..]));
+        let landed = landed_behind(Instant::SuffixLanded, &script, lose);
+        assert_eq!(landed.handed, [1, 1, 0, 0], "lost: {lost}");
         let stood = if lost { &other } else { &lent[0] };
-        assert_eq!(
-            trip.old,
-            [sha256_of(stood)],
-            "what the read at the hold gave"
-        );
-        assert_eq!(trip.new, [sha256_of(&lent[2])], "the held write's bytes");
-        control.set_quiesce(QuiesceMode::Reset);
-        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
-        let medium = media.borrow().clone();
-        assert_eq!(medium[place], lent[2][..], "the held write landed");
-        started(dir, 2);
-        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
-        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let old = [sha256_of(stood)];
+        assert_eq!(landed.trip.old, old, "what the read at the hold gave");
+        let new = [sha256_of(&lent[2])];
+        assert_eq!(landed.trip.new, new, "the held write's bytes");
+        let place = suffix as usize..suffix as usize + PIECE;
+        assert_eq!(landed.medium[place], lent[2][..], "the held write landed");
+        let report = &landed.report;
         let unit = report.held.clone().expect("the held unit");
         assert_eq!((unit.whole, unit.same), ("new", false), "lost: {lost}");
         let read = (report.observed.read, report.observed.unread.clone());
@@ -9662,9 +10549,9 @@ fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_beh
         } else {
             (true, "Warm")
         };
-        let (result, _) = checked_at(dir, landed, &passing_cell());
-        assert_eq!(verdict(&result), printed, "lost: {lost}");
-        assert_eq!(fact_of(dir, &report), lost.then_some(UNSTORED));
+        let (ok, code) = &landed.printed;
+        assert_eq!((*ok, code.as_str()), printed, "lost: {lost}");
+        assert_eq!(landed.fact, lost.then_some(UNSTORED));
         let failed = lost.then_some(Failed {
             write: 0,
             start: suffix,
@@ -9675,85 +10562,414 @@ fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_beh
     }
 }
 
-/// The read at a landed hold is held to a completed write under a piece of the unit by two digests: the
-/// record states the write's at the write's own length, and the trip record states the piece's old image
-/// at the held piece's. Under a landed hold of one whole piece over one completed write at the piece's
-/// start, the held write lands, so the unit reads whole as its hold requires and each piece of the plan
-/// as an image the record admits, whatever the piece held at the hold. Where the completed write is of
-/// 512 bytes, the two digests are of two lengths and show nothing of that write's bytes at the hold:
-/// the replay states the piece as one over a completed write of another length, the reading states no
-/// failed piece, and the check reads `check:completed-length`, with the write's bytes intact at the hold
-/// and with them lost ahead of it. Where the completed write is of the piece's own length, the replay
-/// states its piece, and the check passes with its bytes intact and reads `check:completed-write` with
-/// them lost.
+/// A completed write shorter than the held piece is held to the read at the hold at its own length. A
+/// tenure under `suffix-landed` completes a write of 512 bytes at the delta region's first unit and a
+/// payload write, and then a write of the whole unit there is held and lands. The trip record states,
+/// beside the unit's old image, the digest of the unit's first bytes at each multiple of 512 below its
+/// length, as the read at the hold gave them. Where the medium lost the first sector between the first
+/// write's completion and the hold, the reading states that write's piece of 512 bytes as failed and
+/// the check reads `check:completed-write`, though the unit reads whole as the held write's; where the
+/// medium held it, the check passes. The record the wrapper published states form 2, and that record
+/// with its form alone changed to 1 is no trip record. The same hold stated as a line of form 1, which
+/// holds no such
+/// digests, is no trip record: its parse, a start, the reading and the check refuse it.
 #[test]
-fn a_completed_write_of_another_length_under_a_landed_hold_reads_check_completed_length() {
-    let landed = Instant::SegmentLanded;
-    let (at, new, uncompared) = (FILL, piece(7), "check:completed-length");
-    // The completed write's length, whether its bytes were lost ahead of the hold, and the verdict.
-    let rows = [
-        (512, false, (false, uncompared)),
-        (512, true, (false, uncompared)),
-        (PIECE, false, (true, "Warm")),
-        (PIECE, true, (false, UNSTORED)),
+fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_at_its_length()
+{
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (sector, other) = (piece(0xa1)[..512].to_vec(), piece(0xc3)[..512].to_vec());
+    let (payload, last) = (piece(0xf1), piece(0xb2));
+    let script = [
+        Lent::at(suffix, &sector),
+        Lent::at(fill, &payload),
+        Lent::at(suffix, &last),
     ];
-    let mut printed = Vec::with_capacity(rows.len());
-    for (len, lost, _) in rows {
-        let row = format!("a completed write of {len} bytes, lost: {lost}");
-        let scratch = Scratch::new();
-        let dir = scratch.path();
-        tenured(dir, 1);
-        started(dir, 2);
-        let under = vec![5; len];
-        // What the piece held at the hold: the completed write's bytes at its head, or other bytes where
-        // they were lost, and behind a shorter write the bytes of no write.
-        let mut old = piece(0xee);
-        old[..len].fill(if lost { 6 } else { 5 });
-        let lines = [write(0, at, &under), completed(0, true), write(1, at, &new)];
-        held_under(dir, landed, &lines, (at, &old, &new));
-        let stood = reading::record(dir, &start(2), u64::MAX).unwrap().stood;
-        let whole = (len == PIECE).then(|| Beneath::Image(stated_as(0, at, &under)));
-        assert_eq!(stood, [whole.unwrap_or(Beneath::OtherLength)], "{row}");
-        let medium = medium_with(&[], at, &new);
-        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
-        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    for lost in [true, false] {
+        let lose = lost.then_some((2, suffix, &other[..]));
+        let tenure = landed_behind(Instant::SuffixLanded, &script, lose);
+        assert_eq!(tenure.handed, [1, 1, 0, 0], "lost: {lost}");
+        let new = [sha256_of(&last)];
+        assert_eq!(tenure.trip.new, new, "the held write's bytes");
+        let stood = if lost { &other } else { &sector };
+        let shortest = hold::Prefix {
+            offset: 0,
+            len: 512,
+            sha256: sha256_of(stood),
+        };
+        let prefixes = &tenure.trip.prefixes;
+        assert_eq!(prefixes.len(), 7, "one piece of 4,096 bytes");
+        assert_eq!(prefixes[0], shortest, "the read at the hold, at 512 bytes");
+        let place = suffix as usize..suffix as usize + PIECE;
+        assert_eq!(tenure.medium[place], last[..], "the held write landed");
+        let report = &tenure.report;
         let unit = report.held.clone().expect("the held unit");
-        assert_eq!((unit.whole, unit.same), ("new", false), "{row}");
+        assert_eq!((unit.whole, unit.same), ("new", false), "lost: {lost}");
         let read = (report.observed.read, report.observed.unread.clone());
-        assert_eq!(read, (report.settled, None), "{row}: each piece read");
-        // The reading states a failed piece only for a lost write of the piece's own length.
-        let failed = (lost && len == PIECE).then_some(Failed {
+        assert_eq!(read, (report.settled, None), "each piece of the plan read");
+        let (ok, code) = &tenure.printed;
+        let gave = (
+            report.observed.failed.clone(),
+            (*ok, code.as_str()),
+            tenure.fact,
+        );
+        let failed = Failed {
             write: 0,
-            start: at,
+            start: suffix,
+            len: 512,
+            given: 512,
+        };
+        let due = if lost {
+            (Some(failed), (false, UNSTORED), Some(UNSTORED))
+        } else {
+            (None, (true, "Warm"), None)
+        };
+        assert_eq!(gave, due, "lost: {lost}");
+        if lost {
+            continue;
+        }
+        let (dir, landed) = (tenure.scratch.path(), Instant::SuffixLanded);
+        // The record the wrapper published states form 2 by its figure, and the same record with
+        // the form alone changed is none.
+        let published = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&published).is_some(), "premise: {published}");
+        let mut stated: Value = serde_json::from_str(published.trim_end()).unwrap();
+        assert_eq!(stated["form"], json!(2), "the published record's form");
+        stated["form"] = json!(1);
+        let whole = format!("{stated}\n");
+        assert_eq!(Trip::parse(&whole), None, "form 1 and whole otherwise");
+        let members = stated.as_object_mut().expect("the trip record's members");
+        assert!(members.remove("prefixes").is_some(), "premise");
+        let first = format!("{stated}\n");
+        assert_eq!(Trip::parse(&first), None, "a line of form 1");
+        std::fs::write(dir.join(TRIP), &first).unwrap();
+        assert_eq!(fact_of(dir, report), Some(UNREAD), "form 1");
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "form 1: the check");
+        let armed = hold::armed(Some(landed), dir, (RUN, CYCLE));
+        assert!(armed.is_err(), "form 1: a start: {armed:?}");
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&tenure.medium), settled);
+        let unmade = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let why = unmade.observed.unread.clone().unwrap_or_default();
+        let refused = why.contains("is no record of a hold");
+        assert!(unmade.held.is_none() && refused, "form 1: a reading: {why}");
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "form 1: its check");
+    }
+}
+
+/// A qualified write lands whole or not at all, so one that states the image a completed write left
+/// leaves that image whether it landed or not, and the read at a landed hold is still held to it. A
+/// tenure under `suffix-landed` writes the delta region's first unit, which completes, and the same
+/// bytes there again in a write the profile qualifies and the device fails, then a payload unit, and
+/// then the unit again with other bytes, which is held and lands. Where the medium lost the completed
+/// write's bytes ahead of the hold, the reading states that write's piece as failed and the check reads
+/// `check:completed-write`, though the unit reads whole as the held write's; where the medium held them,
+/// the check passes. A record's replay keeps the image under a rewrite with no terminal as well, and
+/// keeps none under a rewrite that states other bytes.
+#[test]
+fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_hold_held_to_it() {
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (first, payload, last) = (piece(0xa1), piece(0xf1), piece(0xb2));
+    let other = piece(0xc3);
+    let failed = DeviceFault::Status(DeviceStatus::Kernel(-5));
+    let script = [
+        Lent::at(suffix, &first),
+        Lent {
+            fault: Some(failed),
+            ..Lent::at(suffix, &first)
+        },
+        Lent::at(fill, &payload),
+        Lent::at(suffix, &last),
+    ];
+    for lost in [true, false] {
+        let lose = lost.then_some((3, suffix, &other[..]));
+        let landed = landed_behind(Instant::SuffixLanded, &script, lose);
+        assert_eq!(landed.handed, [1, 1, 1, 0, 0], "lost: {lost}");
+        let lines = &landed.lines;
+        let rewrite = lines.iter().find(|line| line["write"] == json!(1));
+        let rewrite = rewrite.expect("the rewrite's line");
+        assert_eq!(rewrite["qualified"], json!(true), "premise: {rewrite}");
+        let failure = lines.iter().find(|line| line["completed"] == json!(1));
+        let failure = failure.expect("the line of the rewrite's completion");
+        assert_eq!(failure["ok"], json!(false), "premise: {failure}");
+        let stood = if lost { &other } else { &first };
+        let old = [sha256_of(stood)];
+        assert_eq!(landed.trip.old, old, "what the read at the hold gave");
+        let place = suffix as usize..suffix as usize + PIECE;
+        assert_eq!(landed.medium[place], last[..], "the held write landed");
+        let report = &landed.report;
+        let unit = report.held.clone().expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("new", false), "lost: {lost}");
+        let failed = lost.then_some(Failed {
+            write: 0,
+            start: suffix,
             len: PIECE as u32,
             given: PIECE as u32,
         });
-        assert_eq!(report.observed.failed, failed, "{row}");
-        let (result, _) = checked_at(dir, landed, &passing_cell());
-        let (ok, code) = verdict(&result);
-        assert_eq!(fact_of(dir, &report), (!ok).then_some(code), "{row}");
-        printed.push((ok, code.to_owned()));
+        assert_eq!(report.observed.failed, failed, "lost: {lost}");
+        let printed = if lost {
+            (false, UNSTORED)
+        } else {
+            (true, "Warm")
+        };
+        let (ok, code) = &landed.printed;
+        assert_eq!((*ok, code.as_str()), printed, "lost: {lost}");
+        assert_eq!(landed.fact, lost.then_some(UNSTORED), "lost: {lost}");
     }
-    let stated = rows.map(|(.., (ok, code))| (ok, code.to_owned()));
-    assert_eq!(printed, stated, "the verdict of each row");
+    // The replay alone, over a landed hold of the delta region's unit at `FILL` behind a completed write
+    // of it and a payload write: what the writes ahead of the held write leave there as one image.
+    let (at, far, old) = (FILL, FILL + 64 * UNIT, piece(5));
+    let stood = |between: &[Value]| {
+        let ahead = [write(0, at, &old), completed(0, true)];
+        let stated = |line: &&Value| line.get("write").is_some();
+        let next = 1 + between.iter().filter(stated).count() as u64;
+        let held = json!({ "held": {
+            "instant": HELD.name(), "kept": false, "start": at, "len": PIECE,
+            "status": { "kernel": PIECE },
+        } });
+        let behind = [
+            write(next, far, &piece(9)),
+            completed(next, true),
+            write(next + 1, at, &piece(7)),
+            held,
+        ];
+        let stated = record_under((at, far), &[&ahead[..], between, &behind].concat());
+        let text = String::from_utf8(stated).unwrap();
+        let landed = text.replace(HELD.name(), Instant::SuffixLanded.name());
+        let stood = replay(landed.as_bytes()).unwrap().stood;
+        let digest = |image: Beneath| match image {
+            Beneath::Image(image) => Some(image.sha256),
+            _ => None,
+        };
+        stood.into_iter().map(digest).collect::<Vec<_>>()
+    };
+    let kept = vec![Some(sha256_of(&old))];
+    assert_eq!(stood(&[]), kept, "no later write");
+    let again = write(1, at, &old);
+    assert_eq!(again["qualified"], json!(true), "premise: {again}");
+    let failed = [again.clone(), completed(1, false)];
+    assert_eq!(stood(&failed), kept, "a failed rewrite");
+    let unanswered = std::slice::from_ref(&again);
+    assert_eq!(stood(unanswered), kept, "a rewrite with no terminal");
+    let another = [write(1, at, &piece(6)), completed(1, false)];
+    assert_eq!(stood(&another), [None], "a failed write of other bytes");
+    // A write of three pieces is none the attach's profile qualifies: with no terminal it may have left
+    // any bytes, also where its piece there states the settled image.
+    let wide = write(1, at, &[old.clone(), piece(1), piece(2)].concat());
+    assert_eq!(wide["qualified"], json!(false), "premise: {wide}");
+    assert_eq!(stood(&[wide]), [None], "a write that is not qualified");
+}
+
+/// The read at a landed hold is held to what the writes ahead of the held write left at the held
+/// pieces, whatever those writes left elsewhere. A tenure under `suffix-landed` writes the delta
+/// region's first unit, which completes, and at another unit of that region a whole unit and then its
+/// first 512 bytes, which leaves that unit's remaining bytes under no digest: the writes ahead of the
+/// held write settle no plan. Behind a payload write the first unit's next write is held and lands, and
+/// while the device keeps it back a whole write settles the other unit again, so the record replays.
+/// Where the medium lost the first write's bytes ahead of the hold, the reading states that write's
+/// piece as failed and the check reads `check:completed-write`; where it held them, the check passes.
+/// Both units read back as their last writes left them.
+#[test]
+fn a_fault_elsewhere_that_a_later_write_repairs_leaves_the_read_at_a_landed_hold_held_to_its_piece()
+{
+    let landed = Instant::SuffixLanded;
+    let (suffix, beside, fill) = (21 * UNIT, 23 * UNIT, 32 * UNIT);
+    let (first, last, other) = (piece(0xa1), piece(0xb2), piece(0xc3));
+    let (whole, repair) = (piece(0xd4), piece(0xe5));
+    let script = [
+        Lent::at(suffix, &first),
+        Lent::at(beside, &whole),
+        Lent::at(beside, &piece(0x66)[..512]),
+        Lent::at(fill, &piece(0xf1)),
+        Lent {
+            kept_back: true,
+            ..Lent::at(suffix, &last)
+        },
+        Lent::at(beside, &repair),
+    ];
+    for lost in [true, false] {
+        let lose = lost.then_some((4, suffix, &other[..]));
+        let tenure = landed_behind(landed, &script, lose);
+        assert_eq!(tenure.handed, [1, 1, 1, 1, 0, 1, 0], "lost: {lost}");
+        // The lines ahead of the held write's, replayed alone, settle no plan.
+        let begun = Header {
+            instant: landed,
+            ..header(1)
+        };
+        let held = |line: &Value| line["write"] == json!(4);
+        let held = tenure.lines.iter().position(held).expect("the held write");
+        let ahead = tenure.lines[..held].iter();
+        let ahead: String = ahead.map(|line| format!("{line}\n")).collect();
+        let unsettled = replay(format!("{}{ahead}", begun.line()).as_bytes()).err();
+        let unsettled = unsettled.unwrap_or_default();
+        let part = unsettled.contains("a shorter piece over a settled one");
+        assert!(part, "premise: {unsettled}");
+        let stood = if lost { &other } else { &first };
+        let old = [sha256_of(stood)];
+        assert_eq!(tenure.trip.old, old, "what the read at the hold gave");
+        let unit = |at: u64| &tenure.medium[at as usize..][..PIECE];
+        assert_eq!(unit(suffix), &last[..], "the held write landed");
+        assert_eq!(unit(beside), &repair[..], "the repair landed");
+        let report = &tenure.report;
+        let read = (report.observed.read, report.observed.unread.clone());
+        assert_eq!(read, (report.settled, None), "the whole record replays");
+        let held = report.held.clone().expect("the held unit");
+        assert_eq!((held.whole, held.same), ("new", false), "lost: {lost}");
+        let failed = lost.then_some(Failed {
+            write: 0,
+            start: suffix,
+            len: PIECE as u32,
+            given: PIECE as u32,
+        });
+        assert_eq!(report.observed.failed, failed, "lost: {lost}");
+        let printed = if lost {
+            (false, UNSTORED)
+        } else {
+            (true, "Warm")
+        };
+        let (ok, code) = &tenure.printed;
+        assert_eq!((*ok, code.as_str()), printed, "lost: {lost}");
+        assert_eq!(tenure.fact, lost.then_some(UNSTORED), "lost: {lost}");
+    }
+}
+
+/// A token submitted again over a write whose submit unwound latches the record, so no check passes
+/// behind it. A tenure under `segment-landed` completes a write of the delta region's unit 21, passes
+/// its first payload write on as the held one, and then submits unit 21 again with the bytes the unit
+/// held ahead of the tenure, in a write whose submit unwinds in the driver: its line stays with no
+/// terminal, since the driver may hold it. Where that write's token is then submitted again, for a read
+/// elsewhere, the record latches: the read is refused ahead of the device, the held write's completion
+/// leaves no hold's line and no trip record, and the check reads `check:held-unit`, also over a medium
+/// that lost the completed write and holds the unit's earlier bytes, which the record still admits as
+/// the unwound write's. Where the token stays free, the hold stands and the check passes with the
+/// completed write's bytes in the unit.
+#[test]
+fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passes_no_check() {
+    let landed = Instant::SegmentLanded;
+    let (delta, payload, elsewhere) = (21 * UNIT, 32 * UNIT, 44 * UNIT);
+    let unit = |start: u64| DeviceRange::new(start, UNIT as u32).unwrap();
+    let gone = SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    };
+    let arena = arena_with(1, 3);
+    let mut buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    for reused in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        let begun = Header {
+            instant: landed,
+            ..header(1)
+        };
+        let mut writes = Writes::begin(dir, &begun).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let (device, parks) = (control.clone(), Rc::new(Cell::new(0_u32)));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&DELTA_AT_21, park).expect("a hold");
+        hold.turn = Box::new(move || device.tick(64));
+        assert!(writes.regioned(), "the line of the hold's regions");
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = hold::HoldAt::new(disk, Rc::clone(&writes));
+        let media = control.shared_media();
+        let place = delta as usize..delta as usize + PIECE;
+        let earlier = media.borrow()[place.clone()].to_vec();
+        let lent = [piece(0xa1), earlier.clone(), piece(0xb2)];
+        assert_ne!(lent[0], earlier, "the first write changes the unit");
+        for (buffer, bytes) in buffers.iter_mut().zip(&lent) {
+            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
+        }
+        let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+        let token = CommandToken::from_raw;
+        let mut done = Vec::with_capacity(4);
+        // SAFETY: The simulated device accesses buffers only during driver and control calls on this thread. Each write uses a distinct buffer that outlives `held`.
+        let first = unsafe { held.submit_write(token(1), unit(delta), memory(0)) };
+        assert_eq!(first, Ok(()), "the first write of the delta unit");
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "the first write completes");
+        // SAFETY: As for the first write.
+        let landing = unsafe { held.submit_write(token(3), unit(payload), memory(2)) };
+        assert_eq!(landing, Ok(()), "the hold passes the payload write on");
+        control.unwind_next(Some(Unwind::Submit));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: As for the first write.
+            unsafe { held.submit_write(token(2), unit(delta), memory(1)) }
+        }));
+        assert!(unwound.is_err(), "the second write of the delta unit");
+        let calls = control.driver_calls();
+        let again = reused.then(|| {
+            let memory = read.range(UNIT as u32).unwrap();
+            // SAFETY: As for the first write, with the read's own buffer.
+            unsafe { held.submit_read(token(2), unit(elsewhere), memory) }
+        });
+        // The wrapper refuses the reused token's read ahead of the device: the driver saw no call of
+        // it, and the pick behind it hands on no completion of it.
+        let reached = control.driver_calls() - calls;
+        assert_eq!(reached, 0, "reused: {reused}: no call of the driver");
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "reused: {reused}: no further completion");
+        if reused {
+            media.borrow_mut()[place.clone()].copy_from_slice(&earlier);
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        let stands = {
+            let record = writes.borrow();
+            (record.latched(), record.parked(), parks.get())
+        };
+        let lines = lines_behind(dir);
+        let ended = |line: &Value| line.get("completed").or(line.get("refused")).cloned();
+        let ended: Vec<Value> = lines.iter().filter_map(ended).collect();
+        assert_eq!(ended, [json!(0)], "reused: {reused}: {lines:?}");
+        let held_lines = lines.iter().filter(|line| line.get("held").is_some());
+        let hold = (held_lines.count(), Trip::standing(dir).unwrap().is_some());
+        let medium = media.borrow().clone();
+        started(dir, 2);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        let printed = if reused {
+            (false, UNHELD)
+        } else {
+            (true, "Warm")
+        };
+        let stood = !reused;
+        assert_eq!(verdict(&result), printed, "reused: {reused}");
+        let refused = reused.then_some(Err(gone));
+        assert_eq!(again, refused, "reused: {reused}: the read");
+        let latch = (true, stood, u32::from(stood));
+        assert_eq!(stands, latch, "reused: {reused}: the latch");
+        assert_eq!(hold, (usize::from(stood), stood), "reused: {reused}");
+        let fact = reused.then_some(UNHELD);
+        assert_eq!(fact_of(dir, &report), fact, "reused: {reused}");
+    }
 }
 
 /// The replay states, for each piece of a landed hold's write, what the writes ahead of that write left
 /// there. Under a held write of three pieces these are: the piece of a completed write of the held
-/// piece's length; a completed write of 512 bytes, which is of another length than the held piece; and
-/// fresh space, of which the record states no image. A completed write of 512 bytes under a write with
-/// no recorded terminal is no piece of the second kind: the record states no one image of a piece under
-/// an unresolved write, whatever stands under that.
+/// piece's length; the piece of a completed write of 512 bytes, which is shorter than the held piece
+/// and stated at its own length; and fresh space, of which the record states no image. A completed
+/// write of 512 bytes under a write with no recorded terminal that states other bytes is no piece of
+/// the second kind: the record states no one image of a piece under such a write, whatever stands
+/// under that. The hold is a header's, which completed writes under its unit do not contradict, and
+/// the record states the regions its hold was armed by.
 #[test]
 fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hold() {
-    let (landed, at, short) = (Instant::SegmentLanded, FILL, [5; 512]);
+    let (landed, at, short) = (Instant::HeaderLanded, FILL, [5; 512]);
     // What the replay states under the landed hold of `len` bytes at `at` that ends the record of `lines`.
     let stood = |lines: &[Value], len: usize| {
         let held = json!({ "held": {
             "instant": landed.name(), "kept": false, "start": at, "len": len,
             "status": { "kernel": len },
         } });
-        let text = String::from_utf8(record(&[lines, &[held]].concat())).unwrap();
+        let stated = record_under(PAYLOAD_AT_FILL, &[lines, &[held]].concat());
+        let text = String::from_utf8(stated).unwrap();
         let record = text.replace(HELD.name(), landed.name());
         replay(record.as_bytes()).unwrap().stood
     };
@@ -9767,7 +10983,11 @@ fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hol
     let whole = Beneath::Image(stated_as(0, at, &piece(5)));
     assert_eq!(
         stood(&three, 3 * PIECE),
-        [whole, Beneath::OtherLength, Beneath::Unstated]
+        [
+            whole,
+            Beneath::Image(stated_as(1, at + UNIT, &short)),
+            Beneath::Unstated
+        ]
     );
     let unresolved = [
         write(0, at, &short),
@@ -9776,6 +10996,43 @@ fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hol
         write(2, at, &piece(7)),
     ];
     assert_eq!(stood(&unresolved, PIECE), [Beneath::Unstated]);
+}
+
+/// A landed unit that reads torn over a shorter completed write that stood at the hold is the held
+/// unit's failure. A tenure under `suffix-landed` completes a write of 512 bytes at the delta region's
+/// first unit and a payload write, and a write of the whole unit there is then held and lands; nothing
+/// is lost ahead of the hold, so the
+/// trip record's digest at 512 bytes is the first write's. Behind the driver's stop the unit's first
+/// half reads as other bytes than either image's, so the unit reads torn. The plan's piece there admits
+/// the first write's sector and the held write's unit, and the read gives neither: the reading states
+/// the piece as failed. That comparison fails by the held unit alone, since the held write lies over
+/// the sector, and the check reads `check:held-unit`, not a loss of the completed write.
+#[test]
+fn a_landed_unit_that_reads_torn_over_a_shorter_completed_write_reads_check_held_unit() {
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (sector, torn) = (piece(0xa1)[..512].to_vec(), vec![0xc3; PIECE / 2]);
+    let (payload, last) = (piece(0xf1), piece(0xb2));
+    let script = [
+        Lent::at(suffix, &sector),
+        Lent::at(fill, &payload),
+        Lent::at(suffix, &last),
+    ];
+    let behind = Some((script.len(), suffix, &torn[..]));
+    let tenure = landed_behind(Instant::SuffixLanded, &script, behind);
+    assert_eq!(tenure.handed, [1, 1, 0, 0]);
+    let stood = &tenure.trip.prefixes[0];
+    let stood = (stood.offset, stood.len, &stood.sha256);
+    assert_eq!(stood, (0, 512, &sha256_of(&sector)), "at the hold");
+    let place = suffix as usize..suffix as usize + PIECE;
+    let read = [&torn[..], &last[PIECE / 2..]].concat();
+    assert_eq!(tenure.medium[place], read[..], "the unit behind the stop");
+    let report = &tenure.report;
+    let unit = report.held.clone().expect("the held unit");
+    assert_eq!((unit.whole, unit.same), ("torn", false));
+    let failed = report.observed.failed.as_ref().map(|piece| piece.start);
+    assert_eq!(failed, Some(suffix), "the plan's piece under the unit");
+    assert_eq!(tenure.printed, (false, UNHELD.to_owned()));
+    assert_eq!(tenure.fact, Some(UNHELD));
 }
 
 /// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`
@@ -9802,18 +11059,29 @@ impl Medium for Turned {
 /// The record of the start 1 under `instant`, with `lines` behind its attach's line and the hold of the
 /// `len` bytes at `start` as its last line, and the trip record of that hold with `old` and `new` as its
 /// two images, both published in `dir`.
-fn held_under(
+fn held_under(dir: &Path, instant: Instant, lines: &[Value], held: (u64, &[u8], &[u8])) -> Trip {
+    held_within(dir, instant, record(lines), held)
+}
+
+/// [`held_under`] over the record `stated`, which may state the regions its hold was armed by
+/// ([`record_under`]); a record that states none gets those of [`held_beside`].
+fn held_within(
     dir: &Path,
     instant: Instant,
-    lines: &[Value],
+    stated: Vec<u8>,
     (start, old, new): (u64, &[u8], &[u8]),
 ) -> Trip {
     let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
-    let text = String::from_utf8(record(lines)).unwrap();
+    let text = String::from_utf8(stated).unwrap();
     std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
+    let prefixes = match instant.keeps() {
+        true => Vec::new(),
+        false => Trip::prefixes(old),
+    };
     let trip = Trip {
         old: digests(old),
         new: digests(new),
+        prefixes,
         ..held_beside(dir, instant.keeps(), (start, new.len() as u32))
     };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
@@ -9828,18 +11096,27 @@ fn held_under(
 /// neither image for the plan and as it stood for the unit. Each reads `check:held-unit` by its one read.
 /// A landed write of four pieces takes four reads, and passes where they give the write's bytes. A report
 /// whose two lists state other reads of one piece is none of a reading's, and reads `check:reading`.
+/// The landed write over a settled piece is a header's: a payload write behind the piece completed
+/// ahead of it, and the held write starts below that one.
 #[test]
 fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read() {
     let (at, old, new) = (FILL, piece(5), piece(7));
     let (landed, kept) = (Instant::SegmentLanded, Instant::SegmentWrite);
+    let (header, above) = (Instant::HeaderLanded, piece(8));
     let fresh = vec![write(1, at, &new)];
-    let over = vec![write(1, at, &old), completed(1, true), write(2, at, &new)];
+    let over = vec![
+        write(1, at, &old),
+        completed(1, true),
+        write(2, at + UNIT, &above),
+        completed(2, true),
+        write(3, at, &new),
+    ];
     let open = vec![write(1, at, &piece(9))];
     let rows = [
         ("a landed write to fresh space", landed, fresh, &new, &old),
         (
             "a landed write over a settled piece",
-            landed,
+            header,
             over.clone(),
             &new,
             &old,
@@ -9860,7 +11137,7 @@ fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read
     for (what, instant, behind, holds, first) in rows {
         let lines = [&settled[..], &behind].concat();
         held_under(dir, instant, &lines, (at, &old, &new));
-        let image = medium_with(&piece(3), at, holds);
+        let image = medium_with(&piece(3), at, &[&holds[..], &above[..]].concat());
         let mut medium = Turned {
             stored: Stored::of(&image),
             at,
@@ -9897,18 +11174,18 @@ fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read
     // A report that keeps, for the plan, a read of a piece with other bytes than its read of that piece
     // for the unit: each list passes by itself.
     let lines = [&settled[..], &over].concat();
-    held_under(dir, landed, &lines, (at, &old, &new));
-    let image = medium_with(&piece(3), at, &new);
+    held_under(dir, header, &lines, (at, &old, &new));
+    let image = medium_with(&piece(3), at, &[&new[..], &above[..]].concat());
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
     let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
-    let (result, _) = checked_at(dir, landed, &passing_cell());
+    let (result, _) = checked_at(dir, header, &passing_cell());
     assert_eq!(verdict(&result), (true, "Warm"), "{report:?}");
     let mut restated = report.clone();
     let shared = (restated.observed.seen.iter_mut()).find(|seen| seen.start == at);
     shared.expect("the plan's read of the piece").images = vec![(PIECE as u32, sha256_of(&old))];
     assert_eq!(Report::read(&restated.filed()), Some(restated.clone()));
     state::publish(dir, READING, restated.filed().as_bytes()).unwrap();
-    let (result, _) = checked_at(dir, landed, &passing_cell());
+    let (result, _) = checked_at(dir, header, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD), "two reads of one piece");
 }
 
@@ -10119,36 +11396,62 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
 /// that was lost under the unit ahead of the hold: the piece reads as the hold recorded it, which is not
 /// what the write settled, while another piece of the unit is torn. And a qualified write with no
 /// terminal that lies across the unit's end and reads as a mix of its two images, beside a piece of the
-/// unit that reads as neither.
+/// unit that reads as neither. Each hold is a header's, kept: the held write starts below a payload
+/// write that completed ahead of it, which a completed write under the unit does not contradict.
 #[test]
 fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_required_passes() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     tenured(dir, 1);
     started(dir, 2);
+    let header = Instant::HeaderWrite;
     let first = [write(0, 0, &piece(3)), completed(0, true)];
     // The cases' pieces stand behind the checkpoint slots' first unit, at a start that the profile
-    // qualifies a write of two pieces at.
+    // qualifies a write of two pieces at. A payload write two units behind them completed ahead of
+    // each hold, and the medium holds its bytes.
     let (one, two) = (FILL + 2 * UNIT, FILL + 3 * UNIT);
-    let laid = |behind: &[&[u8]]| medium_with(&piece(3), one, &behind.concat());
-    let settled = [write(1, two, &piece(5)), completed(1, true)];
+    let (above, last) = (two + 2 * UNIT, piece(2));
+    let laid = |behind: &[&[u8]]| {
+        let mut medium = medium_with(&piece(3), one, &behind.concat());
+        assert!(
+            medium.len() <= above as usize,
+            "the pieces end ahead of {above}"
+        );
+        medium.resize(above as usize, 0xee);
+        medium.extend_from_slice(&last);
+        medium
+    };
+    let settled = [
+        write(1, two, &piece(5)),
+        completed(1, true),
+        write(2, above, &last),
+        completed(2, true),
+    ];
     let lines = [&first[..], &settled].concat();
     let read = |medium: &[u8]| {
-        let (report, (ok, code)) = read_back(dir, (0, medium), None);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, header, &passing_cell());
+        let (ok, code) = verdict(&result);
         let unit = report.held.expect("the held unit");
-        (unit.pieces, (ok, code))
+        (unit.pieces, (ok, code.to_owned()))
     };
     let (held, stored) = ((false, UNHELD.to_owned()), (false, UNSTORED.to_owned()));
     let neither = laid(&[&piece(0xee), &piece(0x11)]);
-    held_under(dir, HELD, &lines, (two, &piece(5), &piece(7)));
+    held_under(dir, header, &lines, (two, &piece(5), &piece(7)));
     assert_eq!(read(&neither), (vec!["torn"], held), "a unit that is torn");
     // One sector of the settled piece is held, and the piece reads as other bytes throughout.
-    held_under(dir, HELD, &lines, (two, &piece(5)[..512], &piece(7)[..512]));
+    held_under(
+        dir,
+        header,
+        &lines,
+        (two, &piece(5)[..512], &piece(7)[..512]),
+    );
     assert_eq!(read(&neither), (vec!["torn"], stored.clone()), "a sector");
     // The first piece of the unit reads as the hold recorded it, which the completed write did not
     // settle, and the second is torn.
     let recorded = [piece(6), piece(8)].concat();
-    held_under(dir, HELD, &lines, (two, &recorded, &pieces_of(0x40, 2)));
+    held_under(dir, header, &lines, (two, &recorded, &pieces_of(0x40, 2)));
     let lost = laid(&[&piece(0xee), &piece(6), &piece(0x11)]);
     let classes = vec!["old", "torn"];
     assert_eq!(read(&lost), (classes, stored.clone()), "a lost write");
@@ -10170,7 +11473,7 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
     );
     let lines = [&first[..], &across].concat();
     let unit = [&piece(4)[..], &stood[..PIECE]].concat();
-    held_under(dir, HELD, &lines, (one, &unit, &pieces_of(0x70, 2)));
+    held_under(dir, header, &lines, (one, &unit, &pieces_of(0x70, 2)));
     let mixed = laid(&[&piece(0x11), &stood[..PIECE], &flying[PIECE..]]);
     assert_eq!(read(&mixed), (vec!["torn", "old"], stored), "a mix across");
 }
