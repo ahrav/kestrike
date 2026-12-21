@@ -22,13 +22,13 @@ use crate::{ownership, python, tla_check};
 
 const NO_FILE: &str = " is no file under tla/ or quint/ that its runner reads: a .tla file of tla/ or a .qnt file of quint/";
 
-fn listing(root: &str, file: &Path, error: impl std::fmt::Display) -> Fault {
+fn listing(runner: &str, file: &Path, error: impl std::fmt::Display) -> Fault {
     let name = file.file_name().map(Text::from_os).unwrap_or_default();
     Fault::new(
         "Crash",
         text!(
-            root,
-            "/check.py cannot list the properties of ",
+            runner,
+            " cannot list the properties of ",
             name,
             ": ",
             error.to_string()
@@ -41,7 +41,7 @@ pub(super) fn tla_properties(
     text: &str,
     mut read: impl FnMut(&Path, &Path, u64) -> Result<(String, PathBuf), Fault>,
 ) -> Result<HashSet<String>, Fault> {
-    let failed = |error: tla_check::Error| listing("tla", file, error);
+    let failed = |error: tla_check::Error| listing("tla-check", file, error);
     let source = file.parent().unwrap_or(Path::new("/"));
     let name = file.file_name().unwrap_or_default();
     let defined = tla_check::definitions(text).map_err(failed)?;
@@ -283,7 +283,7 @@ fn quint_properties(file: &Path, text: &str, quint: &Runner) -> Result<HashSet<S
             let module = passing.module.as_deref().unwrap_or_default();
             module_text(&code, module).ok_or_else(|| {
                 listing(
-                    "quint",
+                    "quint-check",
                     file,
                     format!("joins.qnt declares no module {module}"),
                 )
@@ -386,7 +386,7 @@ impl<'a> Models<'a> {
     ///
     /// # Errors
     ///
-    /// `gap` returns a `Crash` [`Fault`] `<tla|quint>/check.py cannot list the properties of
+    /// `gap` returns a `Crash` [`Fault`] `<tla-check|quint-check> cannot list the properties of
     /// <file>: <error>` for an error of the TLA runner and for a join case whose module
     /// `joins.qnt` does not declare, the faults of [`Runner::cases`] and [`Runner::passing`], and
     /// each other [`Fault`] of [`bounded_text`] and [`ownership::is_file`] outside the class

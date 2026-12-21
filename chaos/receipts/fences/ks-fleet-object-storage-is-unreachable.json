@@ -7,6 +7,6 @@
     "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
   },
   "output": "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets operation: User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: s3:ListAllMyBuckets because no identity-based policy allows the s3:ListAllMyBuckets action\naws exit 254\n",
-  "ran": "2026-12-13T17:22:30Z",
+  "ran": "2026-12-17T20:51:36Z",
   "refused": true
 }

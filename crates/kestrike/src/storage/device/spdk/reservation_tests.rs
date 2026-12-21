@@ -2365,6 +2365,11 @@ fn successful_volume_attach_subtracts_and_charges_the_physical_reservation_share
     .unwrap();
     assert_eq!(volume.write_share(), 1);
     assert_eq!(
+        volume.write_room(),
+        8 - 2 - 1,
+        "the idle room is the depth less the reservation share and the read slot kept back"
+    );
+    assert_eq!(
         (
             arena.report(PoolKind::Reservation).free,
             arena.report(PoolKind::Reservation).application

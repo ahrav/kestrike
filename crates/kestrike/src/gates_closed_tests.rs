@@ -1,5 +1,6 @@
 //! The closed-gates rule over the workspace's sources: no default build compiles a constructor of a gate type,
-//! and no file the rule reads sets the lab cfg. The rule is judged over a map of files, as the closed-clients
+//! no file the rule reads sets the lab cfg or the lab guard's marker but the lane script, in its lab step, and the
+//! kernel crate's lab guard stands. The rule is judged over a map of files, as the closed-clients
 //! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map.
 //!
 //! The gate types are `HostGate`, `StandbyGate` and `OperatorRelease`. Each has one private field, so only its
@@ -9,7 +10,7 @@
 //! compile; each takes a `LabQualification`, which is built from an `AuthenticatedAssignment` alone, the value
 //! `failover::assignment::verify` returns. The rule reads those five names, its subjects.
 //!
-//! The rule's five clauses, each named in the findings it produces:
+//! The rule's six clauses, each named in the findings it produces:
 //!
 //! 1. Every construction of a gate type stands in `host/gate.rs` or `failover/reconcile.rs`, in one of the six
 //!    gate constructors [`ADMITTED`] lists by the type that owns each, so a function of the same short name
@@ -50,6 +51,65 @@
 //!    clause also finds: an `unsafe` keyword in a file that declares a subject; one in a binary source that
 //!    names a subject; and, in every other source, a function whose signature names a subject and whose body
 //!    holds `unsafe`.
+//! 6. The lab guard stands in `host/gate.rs` with the text [`GUARD`] holds, once: one `const` item at the file's
+//!    top level, with the lab cfg's attribute alone above it, which reads the guard's marker ([`MARKER`]) through
+//!    `env!` and asserts that the value is not empty. The marker is the environment variable in which a setter
+//!    of the cfg names itself, so a build that compiles the gate's file under the cfg, from an environment
+//!    without the marker, fails there. The marker's name is
+//!    held as the cfg's is. Among the Rust sources the rule reads, it stands in the gate's file and in this file
+//!    alone ([`MARKER_SOURCES`]). No file that can set a cfg, each of which can also set a variable of a build's
+//!    environment, holds it but the lane script, which holds it once, where its lab step assigns the marker its
+//!    commands carry ([`LANE_MARKER`]). A build script of the two packages spells the name of each variable it
+//!    sets for the compiler's environment: behind each `rustc-env=` of its text stands an identifier, which the
+//!    clause then reads by its letters.
+//!
+//! A seventh clause stands beside the six, named in the findings it produces as each of them is:
+//!
+//! 7. Each lab item [`LAB_ITEMS`] lists, an item the owner binary reaches beside the gates' lab constructors,
+//!    is left out of what a build without the lab cfg compiles of the file that declares it, so no default
+//!    build can name it. Among the Rust sources the rule reads, an item's name stands in its declaring file, in
+//!    the lab door (`host/lab.rs`), in this file and in sources of the owner binary alone. The door holds
+//!    `pub use` items alone and re-exports each listed name but the two the binary never names ([`UNEXPORTED`]:
+//!    the lab clock's private provider and the value the provision returns) and no other, each under its own
+//!    name, so an item that reaches the binary through it is
+//!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
+//!    module: the client, the stop guard, the lab clock, the provision and the withheld attach with its three
+//!    types. The clause reads spelled names and
+//!    the door's contents, and it does not hold that: a public glob re-export of `soak::store`, of
+//!    `net::serving`, of the fixture's module or of the door itself, which spells no item's name, and a wider
+//!    visibility of `soak::store`, of `net::serving` or of the withheld attach's module, each give an item a
+//!    second public path and pass. The
+//!    listing stands in the public module `host::config`, where a lab build
+//!    can name it beside the door, and its constructor is a method of the configuration, which no door
+//!    re-exports; the clause holds the listing's cfg wherever it is named from. Each declaration
+//!    [`LAB_DECLARED`] lists, the items and the `impl` blocks and the method a lab build takes with them, stands
+//!    under the lab cfg as its one `cfg` attribute, with no `cfg_attr`, and such an `impl` holds no `cfg`
+//!    attribute, so its methods stand under the block's alone, and the body of no listed declaration holds
+//!    an inner `cfg` or `cfg_attr`, which stands on the item whose body it opens as an outer one ahead of that
+//!    item does: no `cfg` of a declaration's own takes it out
+//!    of a lab build that compiles its module. A declaring file holds no `macro_rules!`, and no listed
+//!    declaration stands inside a macro's input: an attribute there is a token of the input, which the macro
+//!    applies or drops, so a `cfg` there shows nothing of what a build compiles. The reading still leaves out
+//!    a range under a stripped `cfg` inside the input of a macro another file defines, so a module or a
+//!    provider there passes. `host/mod.rs` declares the
+//!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
+//!    the fixture clock's module once, out of line, under
+//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute. What a build with neither
+//!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
+//!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
+//!    word `include` inside a macro's input, where a macro can take the name and call it, one
+//!    provider, the lab clock's, and the functions [`PROVIDED`] lists alone, in any order, with `lab_clock`
+//!    its one public item. The clause counts
+//!    spellings there and no construction: the provider's name stands four times, at its declaration, in its
+//!    two implementations and where `lab_clock` constructs it, and `Self`, which makes a value of a unit type
+//!    inside its `impl`, stands nowhere, so a further mention of the name, a type annotation among them,
+//!    fails the clause. `lab_clock` stands once, at its declaration, so no constant, closure, function or
+//!    import of that file forwards to it. The lab clock is the one provider of that module a lab build has,
+//!    `lab_clock` is the one item that hands it out, and a default build has none. The assignment's signer
+//!    ([`SIGNER`]), which the provision
+//!    calls, is left out of what a build with neither `test` nor the lab cfg compiles of its file, so no
+//!    default build signs an assignment, and each `fn sign` of that file is declared `pub(crate) fn sign`, with
+//!    no word between, so a lab build's binary signs through the provision alone.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -60,10 +120,16 @@
 //! closed on purpose: the rule is the tree's reading of its own files. It reads no unit file below a crate's
 //! directory and no drop-in of one, no Cargo configuration below the directories named, and nothing outside
 //! the tree, where a host's configuration or a build's environment can set the cfg; the rule holds none of
-//! those setters. The lane script
-//! sets the cfg in the flags of its lab step's two commands: the rule holds the script to one occurrence of
-//! the name, in the assignment of those flags, and a
-//! case of the tools crate holds the step's text, in which the two commands alone take the flags.
+//! those setters. The guard of clause 6 fails a build that compiles the gate's file under the cfg, from an
+//! environment that hands the compiler no marker; an environment that carries both passes the guard, and the
+//! rule reads none. The
+//! lane script
+//! sets the cfg in the flags of its lab step: the rule holds the script to one occurrence of
+//! the name, in the assignment of those flags, and
+//! cases of the tools crate hold the step's text and the text of the lane case behind it, whose commands alone
+//! take the flags.
+//! The lab step's commands are three: the owner binary's lint, the owner binary's tests and the kernel crate's
+//! documentation cases of the lab items.
 //!
 //! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
@@ -98,8 +164,8 @@
 //! names no subject, in a library file that declares none and in a function whose signature names none, such
 //! as a `transmute` behind a `let` whose type is inferred. A function of a declaring file that stands outside
 //! the `impl` blocks of the qualification and of the verified assignment and writes a field of one passes
-//! clause 2, which lists those blocks' functions alone. Clauses 3 and 4 read the cfg's name by
-//! its letters, so a file that spells it through an escape of its own format passes them, and so does a build
+//! clause 2, which lists those blocks' functions alone. Clauses 3, 4 and 6 read the cfg's name and the marker's by
+//! their letters, so a file that spells one through an escape of its own format passes them, and so does a build
 //! script that assembles the text of a directive or prints one from a file it opens when it runs. A source that a target of the
 //! two packages takes from outside the files the rule reads, through a `#[path]` attribute, is not read
 //! either: it compiles its lab code only where the cfg is set and constructs no gate, whose field is private
@@ -124,7 +190,9 @@ use crate::clients_closed_tests::{
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::oracle::guard_tests::{is_identifier, sources, tokens};
-use crate::sim::chaos_guard_tests::{closing, enclosing, functions, implemented};
+use crate::sim::chaos_guard_tests::{
+    closing, enclosing, excludes_non_test, functions, implemented, item_end,
+};
 
 /// The lab cfg's name.
 const LAB: &str = "kestrike_lab";
@@ -232,14 +300,123 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
-const LAB_SOURCES: [&str; 6] = [
+const LAB_SOURCES: [&str; 18] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
+    BIND_MOD,
+    ASSIGNMENT,
     RECONCILE,
-    "crates/kestrike/src/gates_closed_tests.rs",
+    RULE,
+    CONFIG,
     GATE,
-    "crates/kestrike/src/host/mod.rs",
+    HOST_MOD,
+    PROVISION,
+    SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
+    STORE,
+    DEVICE_MOD,
+    PORTABLE,
+    SCRIPTED,
+    DISK,
+    SPDK_MOD,
+    WITHHELD,
 ];
+
+/// This file.
+const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
+const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
+const CONFIG: &str = "crates/kestrike/src/host/config.rs";
+const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
+const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
+const SERVING: &str = "crates/kestrike/src/net/serving.rs";
+const STORE: &str = "crates/kestrike/src/soak/store.rs";
+const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
+const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
+/// The storage driver's files that name the lab cfg: the module that declares the withheld attach's lab items,
+/// the two module files that declare it and give the door its path, and the driver's file, which holds the
+/// attach and the install of an authority on it for tests and under the lab cfg alone.
+const WITHHELD: &str = "crates/kestrike/src/storage/device/spdk/withheld.rs";
+const SPDK_MOD: &str = "crates/kestrike/src/storage/device/spdk/mod.rs";
+const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
+const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
+
+/// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
+/// file that declares it under the lab cfg: the file store's client, the
+/// configured listing, the provision with the value it admits, whose methods are the provision's writes and
+/// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
+/// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
+/// an end hands back for its stop and the stopped controller. A file's items stand in the order the clause
+/// reports them: the first one a build
+/// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
+/// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
+/// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
+/// ahead of its handle for the same reason.
+const LAB_ITEMS: [(&str, &str); 11] = [
+    ("lab_client", STORE),
+    ("LabListing", CONFIG),
+    ("lab_provision", PROVISION),
+    ("LabProvision", PROVISION),
+    ("LabStop", SERVING),
+    ("lab_clock", SCRIPTED),
+    (PROVIDER, SCRIPTED),
+    ("lab_withheld_attach", WITHHELD),
+    ("LabPending", WITHHELD),
+    ("LabHanded", WITHHELD),
+    ("LabStopped", WITHHELD),
+];
+
+/// The lab clock's provider, which is private to its file.
+const PROVIDER: &str = "LabClock";
+
+/// The lab items the door does not re-export: the lab clock's provider, and the value the provision returns,
+/// which the binary holds and never names.
+const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
+
+/// The declarations a lab build takes of the lab items, each by its file, its keyword and its name: the items
+/// of [`LAB_ITEMS`], the configuration's method that makes the listing, and each item-level `impl` block of
+/// the listing, of the stop guard, of the provider and of the value the provision returns, named by the type
+/// it implements or implements a trait
+/// for. Each stands under the lab cfg as its one `cfg` attribute, so no second `cfg` of its own, as
+/// `cfg(debug_assertions)` would be, ahead of it or as an inner attribute of its body, takes one out of a lab
+/// build.
+/// The withheld attach's three types are
+/// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
+/// is theirs alone.
+const LAB_DECLARED: [(&str, &str, &str); 16] = [
+    (STORE, "fn", "lab_client"),
+    (CONFIG, "struct", "LabListing"),
+    (CONFIG, "fn", "listing"),
+    (CONFIG, "impl", "LabListing"),
+    (PROVISION, "fn", "lab_provision"),
+    (PROVISION, "struct", "LabProvision"),
+    (PROVISION, "impl", "LabProvision"),
+    (SERVING, "struct", "LabStop"),
+    (SERVING, "impl", "LabStop"),
+    (SCRIPTED, "fn", "lab_clock"),
+    (SCRIPTED, "struct", PROVIDER),
+    (SCRIPTED, "impl", PROVIDER),
+    (WITHHELD, "fn", "lab_withheld_attach"),
+    (WITHHELD, "type", "LabPending"),
+    (WITHHELD, "type", "LabHanded"),
+    (WITHHELD, "type", "LabStopped"),
+];
+
+/// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
+/// [`HOST_MOD`]. It re-exports every lab item but those of [`UNEXPORTED`].
+const DOOR: &str = "crates/kestrike/src/host/lab.rs";
+const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;";
+
+/// The assignment's signer, which the provision calls: its attribute in [`ASSIGNMENT`], under which a build
+/// with neither `test` nor the lab cfg compiles no signer.
+const SIGNER: &str = "#[cfg(any(test, kestrike_lab))]\nimpl Assignment {\n";
+
+/// The declaration of the fixture clock's module in [`PORTABLE`], the names of the scripted fixture, which
+/// the test build and a build under the feature `measure` compile, and the functions a build with neither
+/// `test` nor the feature `measure` compiles of the fixture's file, sorted by name: the lab clock's
+/// constructor and the two methods of the provider's clock implementation.
+const FIXTURE_DECLARED: &str =
+    "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;";
+const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
+const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -252,8 +429,38 @@ const DECLARING: [&str; 2] = [
 const LANE: &str = "scripts/rust-lane.sh";
 const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
 
+/// The lab guard's marker: the environment variable in which a setter of the lab cfg names itself, which the
+/// guard reads.
+const MARKER: &str = "KESTRIKE_LAB_SETTER";
+
+/// The Rust sources that hold the marker's name: this file, which holds it as text, and the gate's file, whose
+/// guard reads it.
+const MARKER_SOURCES: [&str; 2] = ["crates/kestrike/src/gates_closed_tests.rs", GATE];
+
+/// The text of the lane script's lab step that assigns the marker its commands carry, where the script holds
+/// the marker's name.
+const LANE_MARKER: &str = "\n  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n";
+
+/// The lab guard with its attribute, as it stands in the gate's file: one `const` item under the lab cfg alone.
+/// `env!` refuses an unset marker and the assertion an empty one, each with the guard's message.
+const GUARD: &str = concat!(
+    "#[cfg(kestrike_lab)]\n",
+    "const _: () = ::core::assert!(\n",
+    "    !::core::env!(\n",
+    "        \"KESTRIKE_LAB_SETTER\",\n",
+    "        \"kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER\"\n",
+    "    )\n",
+    "    .is_empty(),\n",
+    "    \"kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER\"\n",
+    ");\n",
+);
+
 /// The text that opens a build script's directive for a cfg, in either spelling of Cargo's prefix.
 const EMITS: &str = "rustc-cfg=";
+
+/// The text that opens a build script's directive for a variable of the compiler's environment, which `env!`
+/// reads, in either spelling of Cargo's prefix.
+const SETS: &str = "rustc-env=";
 
 /// The owner binary's root file.
 const OWNER_MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
@@ -1238,7 +1445,8 @@ fn followed(manifest: &str) -> bool {
 /// its own, holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
 /// script's, or emits a cfg under a name its text does not spell ([`EMITS`]); a manifest of
 /// [`PACKAGES`] that holds a line the manifest readers do not follow ([`followed`]) or that names a build
-/// script in a form the rule does not read; and a build
+/// script in a form the rule does not read, a path that holds a backslash among them, since the readers decode
+/// no escape and Cargo runs the script of the decoded path; and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads.
 fn setting_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
@@ -1279,37 +1487,30 @@ fn setting_findings(files: &Files) -> Vec<String> {
                 "clause 4: {manifest} holds a line the rule's manifest readers do not follow"
             ));
         }
-        let named = string_fields(&files[&manifest], "[package]", "build");
-        if built(&files[&manifest]) != named.len() {
+        let named = named_scripts(files, package);
+        let escaped = |script: &String| script.contains('\\');
+        if built(&files[&manifest]) != named.len() || named.iter().any(escaped) {
             found.push(format!(
                 "clause 4: {manifest} names a build script in a form the rule does not read"
             ));
         }
-        let mut scripts = vec![format!("{package}/build.rs")];
-        for script in named {
-            let script = format!("{package}/{}", script.trim_start_matches("./"));
-            match files.get(&script) {
+        for script in named.iter().filter(|script| !escaped(script)) {
+            match files.get(script) {
                 None => found.push(format!(
                     "clause 4: {manifest}: build script {script}, which the rule does not read"
                 )),
-                Some(text) if text.contains(LAB) && !sets_cfgs(&script) => found.push(format!(
+                Some(text) if text.contains(LAB) && !sets_cfgs(script) => found.push(format!(
                     "clause 4: {script} holds {LAB}, and the file can set a cfg"
                 )),
                 Some(_) => {}
             }
-            if !scripts.contains(&script) {
-                scripts.push(script);
-            }
         }
-        for script in scripts {
+        for script in build_scripts(files, package) {
             let text = files.get(&script).map(String::as_str).unwrap_or_default();
-            for (at, _) in text.match_indices(EMITS) {
-                let name = text[at + EMITS.len()..].split(['"', '=']).next();
-                if !name.is_some_and(is_identifier) {
-                    found.push(format!(
-                        "clause 4: {script} emits a cfg whose name its text does not spell"
-                    ));
-                }
+            for _ in 0..unspelled(text, EMITS, &['"', '=']) {
+                found.push(format!(
+                    "clause 4: {script} emits a cfg whose name its text does not spell"
+                ));
             }
             let tokens = tokens(text);
             for (at, pair) in tokens.windows(2).enumerate() {
@@ -1329,6 +1530,115 @@ fn setting_findings(files: &Files) -> Vec<String> {
                 }
             }
         }
+    }
+    found
+}
+
+/// The build scripts the manifest of `package` names, as the paths that key the rule's files, in the manifest's
+/// order.
+fn named_scripts(files: &Files, package: &str) -> Vec<String> {
+    let manifest = &files[&format!("{package}/Cargo.toml")];
+    let keyed = |script: &str| format!("{package}/{}", script.trim_start_matches("./"));
+    string_fields(manifest, "[package]", "build")
+        .into_iter()
+        .map(keyed)
+        .collect()
+}
+
+/// The build scripts of `package`, as the paths that key the rule's files, each once: `build.rs` at the
+/// package's root and each script its manifest names.
+fn build_scripts(files: &Files, package: &str) -> Vec<String> {
+    let mut scripts = vec![format!("{package}/build.rs")];
+    for script in named_scripts(files, package) {
+        if !scripts.contains(&script) {
+            scripts.push(script);
+        }
+    }
+    scripts
+}
+
+/// The count of directives in the text `script` that open with `directive` and name what they set in a form the
+/// text does not spell: behind the directive's `=` stands no identifier up to the first character of `ends`.
+fn unspelled(script: &str, directive: &str, ends: &[char]) -> usize {
+    let named = |(at, _): &(usize, &str)| {
+        let name = script[at + directive.len()..].split(ends).next();
+        name.is_some_and(is_identifier)
+    };
+    script
+        .match_indices(directive)
+        .filter(|found| !named(found))
+        .count()
+}
+
+/// Whether the one text `item` of `file`, an item with its attributes, is code that stands at the file's top
+/// level with no further attribute above it. The tokens of the text ahead of `item`, of `item` and of the text
+/// behind it, joined, are the file's tokens only where those bytes are code: a comment or a string that holds
+/// them gives the file none of the item's tokens. Ahead of the item no bracket of any kind stands open, and the
+/// token ahead of it closes no attribute. So an item of the same tokens elsewhere in the file, which reads
+/// another variable or states another message, stands in for no copy of the text that is no code.
+fn stands_alone(file: &str, item: &str) -> bool {
+    let Some((ahead, behind)) = file.split_once(item) else {
+        return false;
+    };
+    let (ahead, behind) = (tokens(ahead), tokens(behind));
+    let joined = [ahead.as_slice(), &tokens(item), &behind].concat();
+    let count = |brackets: [&str; 3]| {
+        ahead
+            .iter()
+            .filter(|token| brackets.contains(token))
+            .count()
+    };
+    joined == tokens(file)
+        && ahead.last() != Some(&"]")
+        && count(["(", "[", "{"]) == count([")", "]", "}"])
+}
+
+/// The findings of clause 6 over `files`: a file that holds the marker's name ([`MARKER`]) and is neither the
+/// lane script nor a source [`MARKER_SOURCES`] lists, named as a file that can set a build's environment where
+/// [`sets_cfgs`] names it and as a Rust source otherwise; a build script of [`PACKAGES`] that sets a variable of
+/// the compiler's environment under a name its text does not spell ([`SETS`]); a lane script ([`LANE`]) that
+/// holds the name another count of times than once or elsewhere than in the assignment of its lab step's marker
+/// ([`LANE_MARKER`]); a gate's file that holds the lab guard another count of times than once with the text
+/// [`GUARD`] holds; and a guard whose one text does not stand alone in the file ([`stands_alone`]): under a
+/// further attribute, inside another item, or as text of a comment or a string, whatever item of the same tokens
+/// stands beside it.
+fn marker_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, _) in files.iter().filter(|(_, text)| text.contains(MARKER)) {
+        if path == LANE || MARKER_SOURCES.contains(&path.as_str()) {
+            continue;
+        }
+        found.push(if sets_cfgs(path) {
+            format!("clause 6: {path} holds {MARKER}, and the file can set a build's environment")
+        } else {
+            format!("clause 6: {path} names {MARKER}, and MARKER_SOURCES does not list the file")
+        });
+    }
+    let text = |path: &str| files.get(path).map(String::as_str).unwrap_or_default();
+    for script in PACKAGES
+        .iter()
+        .flat_map(|package| build_scripts(files, package))
+    {
+        for _ in 0..unspelled(text(&script), SETS, &['=']) {
+            found.push(format!(
+                "clause 6: {script} sets a variable of the compiler's environment whose name its text does not spell"
+            ));
+        }
+    }
+    if text(LANE).matches(MARKER).count() != 1 || !text(LANE).contains(LANE_MARKER) {
+        found.push(format!(
+            "clause 6: {LANE} holds {MARKER} outside the one assignment of its lab step's marker"
+        ));
+    }
+    let guards = text(GATE).matches(GUARD).count();
+    if guards != 1 {
+        found.push(format!(
+            "clause 6: {GATE} holds the lab guard {guards} times with the text the rule lists, where the rule lists one"
+        ));
+    } else if !stands_alone(text(GATE), GUARD) {
+        found.push(format!(
+            "clause 6: {GATE} holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg({LAB}) alone"
+        ));
     }
     found
 }
@@ -1425,47 +1735,369 @@ fn lab_only(predicate: &[&str]) -> bool {
 }
 
 /// The tokens of `source` that a build without the lab cfg compiles: each item or statement under a `cfg`
-/// attribute that holds only under the lab cfg ([`lab_only`]) is left out, from its first attribute to the `;`
-/// that ends it outside every group, or to the close of its first braced group with a `;` directly behind
-/// it. An item or statement that goes on behind that braced group leaves its rest in the tokens.
+/// attribute that holds only under the lab cfg ([`lab_only`]) is left out, as [`without`] leaves it out.
 fn default_build(source: &str) -> Vec<&str> {
+    without(source, |_, predicate| lab_only(predicate))
+}
+
+/// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
+/// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end
+/// ([`stripped_end`]), with a `;` directly behind a braced group. A range that reader gives no end is kept
+/// whole, its attributes included: the reading errs toward a finding. `strips` takes `source` ahead of the
+/// predicate's tokens, which are slices of it, as the chaos guard's reader of a predicate does.
+fn without(source: &str, strips: fn(&str, &[&str]) -> bool) -> Vec<&str> {
     let tokens = tokens(source);
     let mut kept = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
         let mut next = at;
-        let mut lab = false;
+        let mut stripped = false;
         while tokens.get(next..next + 2) == Some(&["#", "["][..]) {
             let close = closing(&tokens, next + 1);
-            lab |= matches!(
+            stripped |= matches!(
                 tokens.get(next + 2..close),
-                Some(["cfg", "(", predicate @ .., ")"]) if lab_only(predicate)
+                Some(["cfg", "(", predicate @ .., ")"]) if strips(source, predicate)
             );
             next = close + 1;
         }
-        if !lab {
+        let end = stripped.then(|| stripped_end(source, &tokens, next));
+        let Some(end) = end.flatten() else {
             kept.push(tokens[at]);
             at += 1;
             continue;
-        }
-        at = match body_of(&tokens, next) {
-            Some(open) => closing(&tokens, open) + 1,
-            None => {
-                let mut end = next;
-                while end < tokens.len() && tokens[end] != ";" {
-                    end = match tokens[end] {
-                        "(" | "[" | "{" => closing(&tokens, end) + 1,
-                        _ => end + 1,
-                    };
-                }
-                end
-            }
         };
-        if tokens.get(at) == Some(&";") {
+        at = end;
+        if tokens.get(at - 1) == Some(&"}") && tokens.get(at) == Some(&";") {
             at += 1;
         }
     }
     kept
+}
+
+/// The end, exclusive, of the range that a stripped attribute ahead of `tokens[from]` leaves out, as the chaos
+/// guard reads one ([`item_end`]): the range ends inside the list or block that holds the attribute, so a
+/// stripped field or arm takes no item behind its list with it. That reader ends an item at the first comma of
+/// its `where` clause, which rustfmt writes behind a single bound as well; such an item ends here at the close
+/// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. The clause is
+/// read by its keyword alone: the tokens drop the `r#` of a raw identifier, so the source text directly ahead
+/// of a `where` token says whether it is the keyword, and a field or a binding named `r#where` ends at its own
+/// comma. Five ranges have no end and are kept: one that reader flags, which reaches its block's end past an
+/// open `<`; one that meets its first braced group outside brackets while a `<` that reader counts as the
+/// opener of a generic list stands open, since that reader ends the range behind the group whatever it
+/// counted, and such a `<` can be a comparison ahead of a later field's or element's block, which every build
+/// compiles; one whose tokens outside its own brackets hold a `>` that closes no `<` of the range and is no
+/// part of `->` or `=>`, since that reader passes such a `>` behind a blank as a comparison, and it can
+/// close the generic list that holds the attribute, behind which stands the type's field list; an item
+/// whose `where` clause holds a comma and whose body does not follow inside the list or
+/// block that holds the attribute, where the search for it meets a `;` or a closing bracket of that list or
+/// block first; and one that passes a `|` outside its own brackets. Such a `|` can close a closure's
+/// parameter list, and the range of a closure's last parameter would then hold the closure's body, which
+/// every build compiles. A stripped statement or constant that holds a closure, an alternative of a pattern,
+/// a bitwise or, a greater-than comparison or a right shift outside brackets is kept by the same reading.
+fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
+    let (end, false) = item_end(source, tokens, from) else {
+        return None;
+    };
+    let mut level = 0usize;
+    let outside = |token: &&&str| {
+        match **token {
+            "(" | "[" | "{" => level += 1,
+            ")" | "]" | "}" => level = level.saturating_sub(1),
+            _ => {}
+        }
+        level == 0
+    };
+    let outer: Vec<&str> = (tokens[from..end].iter().filter(outside))
+        .copied()
+        .collect();
+    if outer.contains(&"|") {
+        return None;
+    }
+    // The count of open generic lists as that reader keeps it, up to the range's first braced group outside
+    // brackets: a `<` against a name or `::` opens one ahead of an arm's `=>`, and a `>` that is no part of
+    // `->` closes one.
+    let glued = |token: &str| {
+        let at = token.as_ptr() as usize - source.as_ptr() as usize;
+        let before = source[..at].chars().next_back();
+        before.is_some_and(|before| before.is_alphanumeric() || matches!(before, '_' | ':'))
+    };
+    let (mut nested, mut angle, mut arm) = (0usize, 0usize, false);
+    for at in from..end {
+        match tokens[at] {
+            "{" if nested == 0 && angle > 0 => return None,
+            "{" if nested == 0 => break,
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            "<" if nested == 0 && !arm && glued(tokens[at]) => angle += 1,
+            ">" if nested == 0 && tokens[at - 1] == "=" => (angle, arm) = (0, true),
+            ">" if nested == 0 && tokens[at - 1] != "-" => angle = angle.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let mut open = 0usize;
+    let stray = outer.iter().enumerate().any(|(at, token)| match *token {
+        "<" => {
+            open += 1;
+            false
+        }
+        ">" if at > 0 && matches!(outer[at - 1], "-" | "=") => false,
+        ">" if open > 0 => {
+            open -= 1;
+            false
+        }
+        ">" => true,
+        _ => false,
+    });
+    if stray {
+        return None;
+    }
+    // A `where` token is a slice of `source`, where a raw identifier's `r#` stands directly ahead of it.
+    let keyword = |token: &&str| {
+        *token == "where" && {
+            let at = token.as_ptr() as usize - source.as_ptr() as usize;
+            !source[..at].ends_with("r#")
+        }
+    };
+    if outer.iter().any(keyword) && tokens[end - 1] == "," {
+        let open = body_of(tokens, end)?;
+        // A closing bracket ahead of the body that closes no group opened behind `end` closes the list or
+        // block that holds the attribute, and the body behind it is another item's.
+        let mut depth = 0usize;
+        let leaves = tokens[end..open].iter().any(|token| match *token {
+            "(" | "[" | "{" => {
+                depth += 1;
+                false
+            }
+            ")" | "]" | "}" => {
+                let unmatched = depth == 0;
+                depth = depth.saturating_sub(1);
+                unmatched
+            }
+            _ => false,
+        });
+        return (!leaves).then(|| closing(tokens, open) + 1);
+    }
+    Some(end)
+}
+
+/// Whether `tokens[at]` stands inside a macro's input: inside a group that opens directly behind a `!`. An
+/// identifier there can reach the macro as a name, which the macro can call or declare, and an attribute
+/// there is a token the macro applies or drops. The parenthesis of a negated expression reads the same, so
+/// the reading errs toward a finding.
+fn in_macro(tokens: &[&str], at: usize) -> bool {
+    (1..at).any(|open| {
+        matches!(tokens[open], "(" | "[" | "{")
+            && tokens[open - 1] == "!"
+            && closing(tokens, open) > at
+    })
+}
+
+/// The findings of clause 7 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
+/// build without the lab cfg compiles there, and a `macro_rules!`, whose expansion the rule does not read; in
+/// a file with no such item, a declaration of [`LAB_DECLARED`]
+/// that is absent, that stands inside a macro's input ([`in_macro`]), where the macro applies or drops the
+/// attributes ahead of it, that stands under other `cfg` and `cfg_attr` attributes than the lab cfg alone, or
+/// whose body holds one in the inner spelling, `#![cfg(..)]` or `#![cfg_attr(..)]`, or,
+/// for an
+/// `impl`, in the outer one as well; an item's name in another Rust source than its declaring file, the
+/// door, this file and the owner binary's; a door that holds another item than a `pub use` or that re-exports
+/// another set of names than the listed items without those of [`UNEXPORTED`], or one under another name; a door or a
+/// fixture module that its file declares otherwise than once, out of line, under the one attribute the rule
+/// lists, read by tokens, so a declaration inside a comment is none; a name of [`FIXTURE`] in what a build
+/// with neither `test` nor the feature `measure` compiles of the fixture's file, the first such name, where
+/// that build leaves out each range under a `cfg` that holds in no such build, as the chaos guard reads one
+/// ([`excludes_non_test`]), `all(test, unix)` and `any(test, feature = "measure")` among them and
+/// `any(test, kestrike_lab)` not; a module there,
+/// or an `include!`, read as the word `include` directly ahead of `!` or of the `as` of an import that gives
+/// the macro another name, or anywhere inside a macro's input ([`in_macro`]), where a macro can take the
+/// name and call it, whose
+/// source the clause would not read; an implementation of the clock trait there, by any path or bound, for
+/// another type than the lab clock's provider; another set of functions there than [`PROVIDED`] lists, a
+/// second public item, a fifth place that names the provider beside its declaration, its two implementations
+/// and its construction in `lab_clock`, a `Self`, which constructs the provider inside its `impl` under no
+/// name, or a second place that names `lab_clock`, as a constant that holds the function or a closure that
+/// calls it does without a function of its own; and the assignment's signer in what a build with neither
+/// `test` nor the lab cfg compiles of its file, or declared otherwise than `pub(crate) fn sign` anywhere in
+/// it.
+fn item_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut compiled = Vec::new();
+    for (name, declaring) in LAB_ITEMS {
+        if !compiled.contains(&declaring) && default_build(&files[declaring]).contains(&name) {
+            compiled.push(declaring);
+            found.push(format!(
+                "clause 7: {declaring}: a build without {LAB} compiles {name}"
+            ));
+        }
+        let admitted = [declaring, DOOR, RULE];
+        for (path, text) in holding(files, name) {
+            if !admitted.contains(&path.as_str())
+                && !path.starts_with(OWNER)
+                && tokens(text).contains(&name)
+            {
+                found.push(format!(
+                    "clause 7: {path} names the lab item {name}, outside its file, the lab door and the owner binary"
+                ));
+            }
+        }
+    }
+    let mut declaring: Vec<&str> = LAB_ITEMS.iter().map(|(_, file)| *file).collect();
+    declaring.dedup();
+    for path in declaring {
+        let defines = |pair: &[&str]| pair == ["macro_rules", "!"];
+        if tokens(&files[path]).windows(2).any(defines) {
+            found.push(format!(
+                "clause 7: {path} holds `macro_rules!`, whose expansion the rule does not read"
+            ));
+        }
+    }
+    for (path, keyword, name) in LAB_DECLARED {
+        if compiled.contains(&path) {
+            continue;
+        }
+        let text = tokens(&files[path]);
+        let declares = |at: &usize| match keyword {
+            "impl" => {
+                let item = *at == 0 || matches!(text[*at - 1], "}" | ";" | "]" | "{" | "unsafe");
+                text[*at] == "impl" && item && implemented(&text, *at).0 == name
+            }
+            _ => text[*at] == keyword && text.get(*at + 1) == Some(&name),
+        };
+        let places: Vec<usize> = (0..text.len()).filter(declares).collect();
+        if places.is_empty() {
+            found.push(format!("clause 7: {path} declares no {keyword} {name}"));
+        }
+        for at in places {
+            if in_macro(&text, at) {
+                found.push(format!(
+                    "clause 7: {path}: {keyword} {name} stands inside a macro's input, where no attribute is read as applied"
+                ));
+                continue;
+            }
+            let cfgs = predicates(&attributes(&text, at));
+            let body = body_of(&text, at + 1).map(|open| &text[open..closing(&text, open)]);
+            let outer =
+                |held: &[&str]| held[..2] == ["#", "["] && matches!(held[2], "cfg" | "cfg_attr");
+            let inner = |held: &[&str]| {
+                held[..3] == ["#", "!", "["] && matches!(held[3], "cfg" | "cfg_attr")
+            };
+            let inside = body.is_some_and(|body| body.windows(4).any(inner));
+            if cfgs != [LAB] {
+                found.push(format!(
+                    "clause 7: {path}: {keyword} {name} stands under {}, where the rule lists cfg({LAB}) alone",
+                    stated(&cfgs)
+                ));
+            } else if keyword == "impl"
+                && (inside || body.is_some_and(|body| body.windows(3).any(outer)))
+            {
+                found.push(format!(
+                    "clause 7: {path}: impl {name} holds a cfg attribute, where its methods stand under the block's alone"
+                ));
+            } else if inside {
+                found.push(format!(
+                    "clause 7: {path}: {keyword} {name} holds an inner cfg attribute, where the rule lists cfg({LAB}) alone"
+                ));
+            }
+        }
+    }
+    let door = tokens(&files[DOOR]);
+    let items: Vec<&[&str]> = door
+        .split(|token| *token == ";")
+        .filter(|item| !item.is_empty())
+        .collect();
+    let mut exported: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.last().copied())
+        .collect();
+    exported.sort_unstable();
+    let mut listed: Vec<&str> = (LAB_ITEMS.iter().map(|(name, _)| *name))
+        .filter(|name| !UNEXPORTED.contains(name))
+        .collect();
+    listed.sort_unstable();
+    let reexports = |item: &&[&str]| item.starts_with(&["pub", "use"]) && !item.contains(&"as");
+    if exported != listed || !items.iter().all(reexports) {
+        found.push(format!(
+            "clause 7: {DOOR} holds another item than the re-exports the rule lists"
+        ));
+    }
+    let once = |path: &str, declared: &str, name: &str| {
+        let (text, declared) = (tokens(&files[path]), tokens(declared));
+        let named: Vec<usize> = (0..text.len())
+            .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&name))
+            .collect();
+        let stands = (text.windows(declared.len()))
+            .filter(|at| *at == declared)
+            .count();
+        matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1)
+    };
+    if !once(HOST_MOD, DOOR_DECLARED, "lab") {
+        found.push(format!(
+            "clause 7: {HOST_MOD} declares the lab door otherwise than once, out of line, under cfg({LAB}) as its one attribute"
+        ));
+    }
+    if !once(PORTABLE, FIXTURE_DECLARED, "scripted") {
+        found.push(format!(
+            "clause 7: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", {LAB})) as its one attribute"
+        ));
+    }
+    let untested = without(&files[SCRIPTED], excludes_non_test);
+    if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
+        found.push(format!(
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles the fixture's {name}"
+        ));
+    }
+    let included = |at: usize| {
+        untested[at] == "include"
+            && (matches!(untested.get(at + 1), Some(&"!" | &"as")) || in_macro(&untested, at))
+    };
+    if untested.contains(&"mod") || (0..untested.len()).any(included) {
+        found.push(format!(
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles a module or an include of the fixture's file"
+        ));
+    }
+    let provided = |window: &&[&str]| window[..2] == ["PhysicalClock", "for"];
+    let providers: Vec<&str> = (untested.windows(3).filter(provided))
+        .map(|window| window[2])
+        .collect();
+    if providers != [PROVIDER] {
+        found.push(format!(
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another provider than the lab clock's"
+        ));
+    }
+    let behind = |keyword: &str| {
+        let named = untested.windows(2).filter(move |pair| pair[0] == keyword);
+        named.map(|pair| pair[1]).collect::<Vec<&str>>()
+    };
+    let mut held = behind("fn");
+    held.sort_unstable();
+    let public = behind("pub").iter().filter(|next| **next != "(").count();
+    let count = |name: &str| untested.iter().filter(|token| **token == name).count();
+    let spelled = count(PROVIDER) != 4 || count("Self") != 0 || count("lab_clock") != 1;
+    if held != PROVIDED || public != 1 || spelled {
+        found.push(format!(
+            "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock"
+        ));
+    }
+    let neither = |_: &str, predicate: &[&str]| {
+        predicate == ["test"]
+            || lab_only(predicate)
+            || predicate == ["any", "(", "test", ",", LAB, ")"]
+    };
+    let unsigned = without(&files[ASSIGNMENT], neither);
+    if unsigned.windows(2).any(|window| window == ["fn", "sign"]) {
+        found.push(format!(
+            "clause 7: {ASSIGNMENT}: a build with neither test nor {LAB} compiles the assignment's signer"
+        ));
+    }
+    let signer = tokens(&files[ASSIGNMENT]);
+    let crate_s_own = |at: usize| at >= 4 && signer[at - 4..at] == ["pub", "(", "crate", ")"];
+    let mut signs = (0..signer.len()).filter(|at| signer[*at..].starts_with(&["fn", "sign"]));
+    if !signs.all(crate_s_own) {
+        found.push(format!(
+            "clause 7: {ASSIGNMENT}: the assignment's signer is declared otherwise than pub(crate) fn sign"
+        ));
+    }
+    found
 }
 
 /// Each finding of the rule over `files`, each opening with the clause it fails.
@@ -1474,7 +2106,9 @@ fn findings(files: &Files) -> Vec<String> {
     found.extend(declaration_findings(files));
     found.extend(naming_findings(files));
     found.extend(setting_findings(files));
+    found.extend(marker_findings(files));
     found.extend(unsafe_findings(files));
+    found.extend(item_findings(files));
     found
 }
 
@@ -1631,7 +2265,11 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 
 /// Each plant replaces one text of one file of the tree and fails the rule with one finding, its own clause's.
 /// The rows differ in their file, the text they replace, its replacement and the finding alone. A row with no
-/// text to replace puts its replacement at the file's start.
+/// text to replace puts its replacement at the file's start. Of the rows that put a second constructor into
+/// the fixture's file, one each changes the set of functions, the count of public items, the count of the
+/// provider's spellings, `Self` and the count of `lab_clock` and nothing else that condition reads, so each
+/// of its operands has a row that it alone finds; the include of that file and a door without one of its
+/// re-exports have a row each as well.
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
@@ -1643,7 +2281,495 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 82] = [
+    const DOOR_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
+    const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
+    const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
+    const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
+    const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
+    const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
+    const CONSTRUCTOR_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock";
+    let plants: [(&str, &str, &str, &str); 163] = [
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "pub fn lab_withheld_attach<'l>(",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles lab_withheld_attach",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabPending",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "pub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabHanded",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "pub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabStopped",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "#[cfg(debug_assertions)]\n#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: fn lab_withheld_attach stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "#[cfg(all(kestrike_lab, debug_assertions))]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: type LabStopped stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\npub fn lab_provision(",
+            "pub fn lab_provision(",
+            "clause 7: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles lab_provision",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug)]\npub struct LabProvision(Provision);",
+            "#[derive(Debug)]\npub struct LabProvision(Provision);",
+            "clause 7: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles LabProvision",
+        ),
+        (
+            PROVISION,
+            "#[cfg(kestrike_lab)]\nimpl LabProvision {",
+            "#[cfg(any(test, kestrike_lab))]\nimpl LabProvision {",
+            "clause 7: crates/kestrike/src/host/provision.rs: a build without kestrike_lab compiles LabProvision",
+        ),
+        (
+            ASSIGNMENT,
+            SIGNER,
+            "#[cfg(any(test, kestrike_lab, fuzzing))]\nimpl Assignment {\n",
+            "clause 7: crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer",
+        ),
+        (
+            ASSIGNMENT,
+            SIGNER,
+            "#[cfg(any(test, kestrike_lab))]\nconst _: () = ();\nimpl Assignment {\n",
+            "clause 7: crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer",
+        ),
+        (
+            ASSIGNMENT,
+            "pub(crate) fn sign(",
+            "pub fn sign(",
+            "clause 7: crates/kestrike/src/failover/assignment.rs: the assignment's signer is declared otherwise than pub(crate) fn sign",
+        ),
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "pub fn lab_client<'l>(",
+            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
+        ),
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client<'l>(",
+            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 7: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\npub struct LabStop {",
+            "pub struct LabStop {",
+            "clause 7: crates/kestrike/src/net/serving.rs: a build without kestrike_lab compiles LabStop",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(kestrike_lab)]\npub fn lab_clock()",
+            "pub fn lab_clock()",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without kestrike_lab compiles lab_clock",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "struct LabClock;",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build without kestrike_lab compiles LabClock",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+            "pub(crate) struct ScriptedClock(",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles the fixture's ScriptedClock",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) struct ScriptedClock(",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles the fixture's ScriptedClock",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another provider than the lab clock's",
+        ),
+        (
+            PORTABLE,
+            FIXTURE_DECLARED,
+            "// #[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            DOOR,
+            "pub use crate::net::serving::LabStop;",
+            "pub use crate::net::serving::LabStop;\npub use super::config::Config;",
+            "clause 7: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
+        ),
+        (
+            DOOR,
+            "pub use crate::net::serving::LabStop;",
+            "use crate::net::serving::LabStop;",
+            "clause 7: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
+        ),
+        (
+            DOOR,
+            "pub use crate::net::serving::LabStop;",
+            "pub use crate::net::serving::Serving as LabStop;",
+            "clause 7: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
+        ),
+        (
+            PORTABLE,
+            FIXTURE_DECLARED,
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab, fuzzing))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_DECLARED,
+            "#[cfg(target_os = \"linux\")]\n#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_DECLARED,
+            "#[path = \"scripted.rs\"]\n#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;",
+            FIXTURE_FINDING,
+        ),
+        (
+            PORTABLE,
+            FIXTURE_DECLARED,
+            "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;\n#[cfg(not(any(test, feature = \"measure\", kestrike_lab)))]\nmod scripted {}",
+            FIXTURE_FINDING,
+        ),
+        (HOST_MOD, DOOR_DECLARED, "pub mod lab;", DOOR_FINDING),
+        (
+            HOST_MOD,
+            DOOR_DECLARED,
+            "#[cfg(target_os = \"linux\")]\n#[cfg(kestrike_lab)]\npub mod lab;",
+            DOOR_FINDING,
+        ),
+        (
+            HOST_MOD,
+            DOOR_DECLARED,
+            "#[path = \"lab.rs\"]\n#[cfg(kestrike_lab)]\npub mod lab;",
+            DOOR_FINDING,
+        ),
+        (
+            HOST_MOD,
+            DOOR_DECLARED,
+            "#[cfg(kestrike_lab)]\npub mod lab;\n#[cfg(not(kestrike_lab))]\nmod lab {}",
+            DOOR_FINDING,
+        ),
+        (
+            HOST_MOD,
+            "pub use gate::HostGate;",
+            "pub use gate::HostGate;\npub use config::LabListing;",
+            "clause 7: crates/kestrike/src/host/mod.rs names the lab item LabListing, outside its file, the lab door and the owner binary",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "struct Above {\n    #[cfg(kestrike_lab)]\n    lab: u8,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 7: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "struct Above {\n    #[cfg(test)]\n    fixture: u8,\n}\n\n#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another provider than the lab clock's",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nmod second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(any(test, kestrike_lab))]\nmod second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ninclude!(\"second.rs\");\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nuse core::include as second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall!(include, \"second.txt\");\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall![0, include, \"second.txt\"];\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\ncall! {\n    \"second.txt\", include\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub fn second() -> Box<dyn PhysicalClock> {\n    Box::new(LabClock)\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) fn second() -> Box<dyn PhysicalClock> {\n    lab_clock()\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = |#[cfg(test)] _: ()| {\n        mod second {}\n    };\n    Box::new(LabClock)\n}",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = |#[cfg(test)] _: ()| Box::new(LabClock);\n    Box::new(LabClock)\n}",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            "    fn read(&mut self) -> Reading {\n        Reading {",
+            "    fn read(&mut self) -> Reading {\n        let _spare = Self;\n        Reading {",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) const SECOND: &dyn Fn() -> Box<dyn PhysicalClock> = &lab_clock;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub(crate) const SECOND: &dyn Fn() -> Box<dyn PhysicalClock> = &(|| lab_clock());\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nfn second() {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\npub struct Second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nstatic SECOND: LabClock = LabClock;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            CONSTRUCTOR_FINDING,
+        ),
+        (
+            DOOR,
+            "pub use crate::net::serving::LabStop;\n",
+            "",
+            "clause 7: crates/kestrike/src/host/lab.rs holds another item than the re-exports the rule lists",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg(debug_assertions)]\n#[cfg(kestrike_lab)]\npub fn lab_clock()",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg(all(kestrike_lab, debug_assertions))]\npub fn lab_clock()",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            CONSTRUCTOR,
+            "#[cfg_attr(kestrike_lab, cfg(debug_assertions))]\n#[cfg(kestrike_lab)]\npub fn lab_clock()",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands under cfg(cfg_attr(kestrike_lab,cfg(debug_assertions))) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(kestrike_lab)]\nimpl PhysicalClock for LabClock {",
+            "#[cfg(all(kestrike_lab, unix))]\nimpl PhysicalClock for LabClock {",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: impl LabClock stands under cfg(all(kestrike_lab,unix)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "#[cfg(kestrike_lab)]\n#[cfg(debug_assertions)]\nimpl LabStop {",
+            "clause 7: crates/kestrike/src/net/serving.rs: impl LabStop stands under cfg(kestrike_lab) and cfg(debug_assertions), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            SERVING,
+            "    pub fn install() -> std::io::Result<Self> {",
+            "    #[cfg(debug_assertions)]\n    pub fn install() -> std::io::Result<Self> {",
+            "clause 7: crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "#[cfg(kestrike_lab)]\nimpl LabStop {\n    #![cfg(debug_assertions)]",
+            "clause 7: crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "#[cfg(kestrike_lab)]\nimpl LabStop {\n    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]",
+            "clause 7: crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone",
+        ),
+        (
+            SERVING,
+            "    pub fn install() -> std::io::Result<Self> {",
+            "    pub fn install() -> std::io::Result<Self> {\n        #![cfg(debug_assertions)]",
+            "clause 7: crates/kestrike/src/net/serving.rs: impl LabStop holds a cfg attribute, where its methods stand under the block's alone",
+        ),
+        (
+            SCRIPTED,
+            "pub fn lab_clock() -> Box<dyn PhysicalClock> {",
+            "pub fn lab_clock() -> Box<dyn PhysicalClock> {\n    #![cfg(debug_assertions)]",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            CONFIG,
+            "    pub fn listing(&self, volume: VolumeId) -> LabListing {",
+            "    pub fn listing(&self, volume: VolumeId) -> LabListing {\n        #![cfg(debug_assertions)]",
+            "clause 7: crates/kestrike/src/host/config.rs: fn listing holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            STORE,
+            "    let lock: &'l OwnerLock = lock;",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    let lock: &'l OwnerLock = lock;",
+            "clause 7: crates/kestrike/src/soak/store.rs: fn lab_client holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            CONFIG,
+            "    #[cfg(kestrike_lab)]\n    pub fn listing(",
+            "    #[cfg(all(kestrike_lab, debug_assertions))]\n    pub fn listing(",
+            "clause 7: crates/kestrike/src/host/config.rs: fn listing stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\nimpl ControlPlane for LabListing {",
+            "#[cfg(kestrike_lab)]\nimpl ControlPlane for Listing {",
+            "clause 7: crates/kestrike/src/host/config.rs declares no impl LabListing",
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "fn above() {\n    let _listing = |#[cfg(kestrike_lab)] _: ()| LabListing::clone;\n}\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 7: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "struct Above {\n    #[cfg(test)]\n    r#where: u8,\n}\n\nmod second {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = match 0u8 {\n        #[cfg(test)]\n        r#where => r#where,\n        _ => {\n            mod second {}\n            0\n        }\n    };\n    Box::new(LabClock)\n}",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "spare! {\n    #[cfg(test)]\n    impl<T> Spare for T where T: Send,\n}\n\nmod second {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "struct Above {\n    #[cfg(kestrike_lab)]\n    r#where: u8,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 7: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "macro_rules! forward {\n    (#[$attribute:meta] $item:item) => {\n        $item\n    };\n}\n\n#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "clause 7: crates/kestrike/src/net/serving.rs holds `macro_rules!`, whose expansion the rule does not read",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        _serving: Serving,\n    }\n}",
+            "clause 7: crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nmacro_rules! call {\n    ($name:ident, $file:literal) => {\n        $name!($file);\n    };\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs holds `macro_rules!`, whose expansion the rule does not read",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(kestrike_lab)]\npub fn lab_clock() -> Box<dyn PhysicalClock> {\n    Box::new(LabClock)\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub fn lab_clock() -> Box<dyn PhysicalClock> {\n        Box::new(LabClock)\n    }\n}",
+            "clause 7: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands inside a macro's input, where no attribute is read as applied",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    #[rustfmt::skip]\n    let _spare = Above {\n        #[cfg(test)]\n        a: x<y,\n        b: {\n            mod second {}\n            0\n        },\n    };\n    Box::new(LabClock)\n}",
+            MODULE_FINDING,
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "#[rustfmt::skip]\nconst ABOVE: Above = Above {\n    #[cfg(kestrike_lab)]\n    a: x<y,\n    b: {\n        LabListing::clone;\n        0\n    },\n};\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 7: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[rustfmt::skip]\nstruct Probe<#[cfg(test)] const N: usize > {\n    bytes: [u8; { mod second {} 0 }],\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[rustfmt::skip]\nstruct Probe<#[cfg(test)] const N: usize >([u8; { mod second {} 0 }]);\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -1849,10 +2975,10 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 3: crates/kestrike-aws/tests/owner_cli.rs names kestrike_lab, and LAB_SOURCES does not list the file",
         ),
         (
-            "crates/kestrike/src/host/mod.rs",
-            "#[cfg(kestrike_lab)]\npub use gate::LabQualification;",
-            "pub use gate::LabQualification;",
-            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/mod.rs, which does not name kestrike_lab",
+            "crates/kestrike/src/oracle/reach_guard_tests.rs",
+            "    \"kestrike_lab\",\n",
+            "    \"kestrike_lib\",\n",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/oracle/reach_guard_tests.rs, which does not name kestrike_lab",
         ),
         (
             "crates/kestrike/Cargo.toml",
@@ -2137,13 +3263,178 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 2: crates/kestrike/src/failover/assignment.rs: AuthenticatedAssignment::fields is a method of AuthenticatedAssignment the rule does not list, or one that takes `mut`",
         ),
     ];
+    // The rows of clause 6, the lab guard's: a Cargo configuration file that sets the marker for every build, a
+    // source that names it, a build script that sets a variable under a name it does not spell, a second setting
+    // in the lane script and the step's one setting moved out of its assignment, the gate's file with the guard
+    // removed, and the guard's own text under a second attribute, inside a comment, inside a module and inside a
+    // comment beside an item of the guard's tokens that reads another variable.
+    const UNDER: &str = "clause 6: crates/kestrike/src/host/gate.rs holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg(kestrike_lab) alone";
+    let commented = format!("/*\n{GUARD}*/\n");
+    let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
+    let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
+    let marked: [(&str, &str, &str, &str); 10] = [
+        (
+            ".cargo/config.toml",
+            "",
+            "[env]\nKESTRIKE_LAB_SETTER = \"every-build\"\n",
+            "clause 6: .cargo/config.toml holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _setter = option_env!(\"KESTRIKE_LAB_SETTER\");",
+            "clause 6: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names KESTRIKE_LAB_SETTER, and MARKER_SOURCES does not list the file",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "fn marker() {\n    println!(\"cargo::rustc-env={}=build-script\", std::env::var(\"KESTRIKE_MARKER\").unwrap_or_default());\n}\n",
+            "clause 6: crates/kestrike/build.rs sets a variable of the compiler's environment whose name its text does not spell",
+        ),
+        (
+            LANE,
+            "  step check deadline",
+            "  export KESTRIKE_LAB_SETTER=workspace-lane\n  step check deadline",
+            "clause 6: scripts/rust-lane.sh holds KESTRIKE_LAB_SETTER outside the one assignment of its lab step's marker",
+        ),
+        (
+            LANE,
+            LANE_MARKER,
+            "\n  export KESTRIKE_LAB_SETTER=workspace-lane\n",
+            "clause 6: scripts/rust-lane.sh holds KESTRIKE_LAB_SETTER outside the one assignment of its lab step's marker",
+        ),
+        (
+            GATE,
+            GUARD,
+            "",
+            "clause 6: crates/kestrike/src/host/gate.rs holds the lab guard 0 times with the text the rule lists, where the rule lists one",
+        ),
+        (
+            GATE,
+            "#[cfg(kestrike_lab)]\nconst _: () = ::core::assert!(",
+            "#[cfg(not(test))]\n#[cfg(kestrike_lab)]\nconst _: () = ::core::assert!(",
+            UNDER,
+        ),
+        (GATE, GUARD, &commented, UNDER),
+        (GATE, GUARD, &nested, UNDER),
+        (GATE, GUARD, &decoyed, UNDER),
+    ];
     let mut files = tree().clone();
-    for (path, from, to, finding) in plants {
+    for (path, from, to, finding) in plants.into_iter().chain(marked) {
         let original = files[path].clone();
         files = edited(files, path, |text| text.replacen(from, to, 1));
         assert_eq!(findings(&files), [finding], "{path}: {to}");
         files.insert(path.to_owned(), original);
     }
+}
+
+/// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
+/// lab-only function whose body holds a closure is left out whole, since the `|` of its closure stands inside
+/// the body's braces; and a lab-only function, a lab-only `impl` and a test-only type, each with a `where`
+/// clause of one bound as rustfmt writes it, are left out through the close of their bodies, which name a lab
+/// item or the fixture; and in the fixture's file a child module and a helper function under `all(test, ..)`,
+/// and a child module under an `any` of two such predicates, stand in no build that sets neither `test` nor
+/// the feature `measure`; and a local
+/// value named `include` in a method of the provider is no `include!`; and the provider's two methods in the
+/// other order are the same set of functions; and a statement under a `cfg` of its own in the body of a listed
+/// function narrows the statement and not the function.
+#[test]
+fn each_admitted_form_leaves_the_rule_without_a_finding() {
+    const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
+    const FIXTURE_CLOCK: &str =
+        "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(";
+    let forms = [
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme| lab_client(lock, nvme);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nfn spare<L>(lock: L)\nwhere\n    L: Send,\n{\n    drop((lock, lab_client));\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            STORE,
+            CLIENT,
+            "#[cfg(kestrike_lab)]\nimpl<L> Spare for L\nwhere\n    L: Send,\n{\n    fn spare(&self) {\n        drop(lab_client);\n    }\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(test)]\nstruct Held<T>\nwhere\n    T: Send,\n{\n    clock: ScriptedClock,\n    held: T,\n}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(all(test, target_os = \"linux\"))]\nmod platform_tests {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(all(test, unix))]\nfn helper() {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(any(all(test, unix), all(test, windows)))]\nmod either {}\n\n#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            "    fn scale(&self) -> ClockScale {\n        ClockScale::UtcSmeared\n",
+            "    fn scale(&self) -> ClockScale {\n        let include = ClockScale::UtcSmeared;\n        include\n",
+        ),
+        (
+            SCRIPTED,
+            "    fn scale(&self) -> ClockScale {\n        ClockScale::UtcSmeared\n    }\n\n    fn read(&mut self) -> Reading {\n        Reading {\n            earliest: TEST_EARLIEST,\n            latest: TEST_EARLIEST + TEST_WIDTH,\n            trust: Trust::Trusted,\n        }\n    }\n",
+            "    fn read(&mut self) -> Reading {\n        Reading {\n            earliest: TEST_EARLIEST,\n            latest: TEST_EARLIEST + TEST_WIDTH,\n            trust: Trust::Trusted,\n        }\n    }\n\n    fn scale(&self) -> ClockScale {\n        ClockScale::UtcSmeared\n    }\n",
+        ),
+        (
+            SCRIPTED,
+            "    Box::new(LabClock)\n}",
+            "    #[cfg(debug_assertions)]\n    let _spare = ();\n    Box::new(LabClock)\n}",
+        ),
+    ];
+    let mut files = tree().clone();
+    for (path, from, to) in forms {
+        let original = files[path].clone();
+        files = edited(files, path, |text| text.replacen(from, to, 1));
+        assert_eq!(findings(&files), [""; 0], "{path}: {to}");
+        files.insert(path.to_owned(), original);
+    }
+}
+
+/// A manifest that names its build script through an escape fails the rule, whatever stands at the name's raw
+/// spelling: the manifest readers decode no escape, so behind one they would read a file of the raw name where
+/// Cargo runs the script of the decoded one. The decoded script here sets a variable of the compiler's
+/// environment under a name it does not spell, and the file of the raw name sets none.
+#[test]
+fn a_build_script_named_through_an_escape_fails_the_rule_beside_a_file_of_its_raw_name() {
+    const MANIFEST: &str = "crates/kestrike-aws/Cargo.toml";
+    let named = |text: &str| {
+        text.replacen(
+            "publish = false\n",
+            "publish = false\nbuild = \"src/b\\u0075ild.rs\"\n",
+            1,
+        )
+    };
+    let mut files = edited(tree().clone(), MANIFEST, named);
+    assert!(files[MANIFEST].contains("\nbuild = \"src/b\\u0075ild.rs\"\n"));
+    files.insert(
+        "crates/kestrike-aws/src/b\\u0075ild.rs".to_owned(),
+        "fn main() {}\n".to_owned(),
+    );
+    files.insert(
+        "crates/kestrike-aws/src/build.rs".to_owned(),
+        "fn main() {\n    println!(\"cargo::rustc-env={}=lane\", std::env::var(\"NAMED\").unwrap_or_default());\n}\n"
+            .to_owned(),
+    );
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: crates/kestrike-aws/Cargo.toml names a build script in a form the rule does not read"
+        ]
+    );
 }
 
 const RECONCILER: &str = "crates/kestrike-reconciler/src/lib.rs";
@@ -2508,7 +3799,8 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
 /// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
 /// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
 /// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
-/// that only a lab build compiles change none.
+/// that only a lab build compiles change none, and neither does a lab-only function with a `where` clause of
+/// one bound or of two, as rustfmt writes them.
 #[test]
 fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     const ENTERS: &str = "fn main() -> ExitCode {\n";
@@ -2565,6 +3857,16 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
             "fn main() -> ExitCode {\n    #[cfg(all(unix, kestrike_lab))]\n    {\n        return serve::run();\n    }\n",
             true,
         ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nfn run<D>(dataplane: D) -> ExitCode\nwhere\n    D: Send,\n{\n    drop(dataplane);\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nfn run<D, S>(dataplane: D, store: S) -> ExitCode\nwhere\n    D: Send,\n    S: Send,\n{\n    drop((dataplane, store));\n    ExitCode::SUCCESS\n}\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
     ];
     for (from, to, same) in plants {
         assert!(main.contains(from), "{from}");
@@ -2573,7 +3875,8 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     }
 }
 
-/// The owner binary's lab cases verify a stored assignment, since no signer compiles outside this test build. The
+/// The owner binary's lab cases verify a stored assignment, since the signer is this crate's own and no other
+/// crate calls it. The
 /// stored bytes are the ones this build signs under the sample host key for the sample assignment with another
 /// owner than its instance, as lines of at most 64 lowercase hexadecimal digits; a format change fails here with the
 /// lines to store. The case reads the stored file through the text walk, which follows no link and reads no
@@ -2910,4 +4213,110 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     let declared =
         "trait Forges { fn forged() -> HostGate; } fn timed() -> i32 { unsafe { libc::getpid() } }";
     assert_eq!(signed(declared), [""; 0]);
+}
+
+/// The withheld attach reads no canary and takes no pair without an admission. Neither the lab door nor the
+/// module that declares the withheld attach's lab items names the canary or the test attach in a token of its
+/// code, and what a build with neither `test` nor the feature `measure` compiles of the driver's file and of
+/// the two module files above it
+/// holds neither the canary's function, its error nor the attach that takes a pair with no admission: those
+/// three stand in the test build and in a build under the feature `measure` alone. The canary flag of the
+/// driver's one data-submit boundary stays, as a
+/// parameter that no build with neither `test` nor the feature `measure` passes as set.
+#[test]
+fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays_in_the_test_build()
+{
+    let files = tree();
+    for path in [DOOR, WITHHELD] {
+        let named: Vec<&str> = tokens(&files[path])
+            .into_iter()
+            .filter(|token| {
+                let token = token.to_ascii_lowercase();
+                token.contains("canary") || token == "attach_without_authority"
+            })
+            .collect();
+        assert_eq!(named, [""; 0], "{path}");
+    }
+    for path in [DISK, SPDK_MOD, DEVICE_MOD] {
+        let untested = without(&files[path], excludes_non_test);
+        let declares = |name: &str| untested.windows(2).any(|window| window == ["fn", name]);
+        assert!(
+            !declares("canary") && !declares("attach_without_authority"),
+            "{path}: a build with neither test nor the feature measure compiles the canary or the test attach"
+        );
+        for name in ["CanaryError", "CANARY", "attach_without_authority"] {
+            assert!(
+                !untested.contains(&name),
+                "{path}: a build with neither test nor the feature measure names {name}"
+            );
+        }
+    }
+    let untested = without(&files[DISK], excludes_non_test);
+    let submits: Vec<&[&str]> = (untested.windows(14))
+        .filter(|window| window[..4] == ["self", ".", "submit", "("])
+        .collect();
+    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    for submit in submits {
+        assert_eq!(
+            submit[5..],
+            [
+                ",", "token", ",", "device", ",", "memory", ",", "false", ")"
+            ],
+            "a submit of a build with neither test nor the feature measure passes no canary"
+        );
+    }
+}
+
+/// The withheld attach and its install compile for tests and under the lab cfg alone. The driver's module file
+/// declares the withheld module once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute,
+/// and what a build with neither `test` nor the lab cfg compiles of the driver's file declares neither the
+/// attach with the medium withheld nor the install: both stand in one `impl` block under that attribute. The
+/// reading is held to a control of its own: over a copy of the driver's file with the attribute off that
+/// block, it finds both functions.
+#[test]
+fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and_the_lab_alone() {
+    const DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod withheld;";
+    const BLOCK: &str = "#[cfg(any(test, kestrike_lab))]\nimpl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    const OPENED: &str = "impl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    let files = tree();
+    let (text, declared) = (tokens(&files[SPDK_MOD]), tokens(DECLARED));
+    let named: Vec<usize> = (0..text.len())
+        .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&"withheld"))
+        .collect();
+    let stands = (text.windows(declared.len()))
+        .filter(|at| *at == declared)
+        .count();
+    assert!(
+        matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1),
+        "{SPDK_MOD} declares the withheld module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+    );
+    let neither = |_: &str, predicate: &[&str]| {
+        predicate == ["test"]
+            || lab_only(predicate)
+            || predicate == ["any", "(", "test", ",", LAB, ")"]
+    };
+    let compiled = |source: &str| -> Vec<&'static str> {
+        let kept = without(source, neither);
+        let declares = |name: &str| kept.windows(2).any(|window| window == ["fn", name]);
+        (["attach_withheld", "install"].into_iter())
+            .filter(|name| declares(name))
+            .collect()
+    };
+    let disk = &files[DISK];
+    assert_eq!(
+        compiled(disk),
+        [""; 0],
+        "{DISK}: a build with neither test nor {LAB} compiles the driver's withheld attach or its install"
+    );
+    assert_eq!(
+        disk.matches(BLOCK).count(),
+        1,
+        "{DISK}: one impl block under cfg(any(test, {LAB}))"
+    );
+    let opened = disk.replacen(BLOCK, OPENED, 1);
+    assert_eq!(
+        compiled(&opened),
+        ["attach_withheld", "install"],
+        "control: with the attribute off the impl block, the same reading finds both functions"
+    );
 }

@@ -346,7 +346,9 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Pin each replay to the Python source that produced its expected values.
+/// `derive_recorded.json` names `BEFORE_WRITER` for `scripts/judge-quint.py` because the script at
+/// `BLOB` lists the files of `WRITER` under its own checkout, which Git refuses beside the scratch
+/// checkouts the derive recorder judges.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
     const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
@@ -387,10 +389,14 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 ("runner", "8747df080ea10438b2836b802fe1524cc37038d0"),
                 ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
             ];
-            assert_eq!(recorded.len(), fields.len() + 1);
+            // Beside the five fields of its recording, the head holds `over`, which names the overlay and the
+            // models whose rows were taken from it, and a note that names the loss model, whose row holds a
+            // digest taken after `commit`.
+            assert_eq!(recorded.len(), fields.len() + 2);
             for (field, expected) in fields {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
+            assert!(string(get(recorded, "note")).contains("quint/loss.qnt"));
             let over = object(get(recorded, "over"));
             assert_eq!(
                 string(get(over, "commit")),

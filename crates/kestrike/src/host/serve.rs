@@ -56,6 +56,7 @@
 //!   client's watermark records it in the client's host-local log.
 
 use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause;
@@ -152,7 +153,8 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// commit.
     pub unpublished: Option<Box<Status>>,
     /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
-    /// every other end. A refused facade issue, registration, owner start or coverage install reaches the result
+    /// every other end, but a start-up refused ahead of the attach whose unused authority unwound as it dropped:
+    /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
@@ -202,7 +204,16 @@ pub struct Handover<'w> {
     /// ```
     ///
     /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
-    /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
+    /// so a short write emits only a prefix of the record. The caller supplies a sink that never blocks, in its
+    /// call and in the drop of what it answers. [`bring_up`] drops that answer on its own thread with the owner in
+    /// custody, inside an unwind boundary that drops the payload of an unwind it catches there too, and it ends
+    /// no wait of the call or of either drop. A sink that reaches a descriptor of the process also needs
+    /// `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that writes to it and
+    /// left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends the process with
+    /// its custody held, and an unblock delivers the signal a refused write left pending. `SIGTTOU` answers a
+    /// background job's write to its controlling terminal while the terminal's `TOSTOP` is set, unless the job's
+    /// process group is orphaned, and its default action stops the whole process, the owner's thread with the
+    /// thread that wrote, until it is continued.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -659,7 +670,12 @@ pub const SINGLE_REACH_FOREIGN: &str =
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
+/// refused ahead of the attach, for a facade already issued or a refused attach shape, drops the tenure's unused
+/// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
+/// same custody and the fault as the cause ([`Unbrought::cause`]). An unwind of the driver's code inside the
+/// attach shape's check is no refusal: it leaves the start-up with its own payload, behind the drop of the
+/// tenure's unused authority inside an unwind boundary. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -737,16 +753,32 @@ where
         })
     };
     if storage.is_issued() {
-        return Err(fault(
+        let refused = fault(
             "storage: the facade is already issued".to_owned(),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
-        return Err(fault(
+    // The shape check reads the driver, whose code may unwind through it. The authority would then drop in this
+    // frame as that unwind passes it, with the serving clock it holds, where a drop that unwinds is a second
+    // panic and aborts the process. So the unwind is caught with its payload kept, what the tenure held beside
+    // its driver drops once inside an unwind boundary, and the same payload resumes: an unwind of the check is
+    // no refusal of the shape.
+    let admitted = match catch_unwind(AssertUnwindSafe(|| {
+        gate.admit(storage, arena, &disk, depth)
+    })) {
+        Ok(admitted) => admitted,
+        Err(payload) => {
+            let _ = contain(move || drop((authority, fencing, enrolled, named)));
+            resume_unwind(payload)
+        }
+    };
+    if let Err(refused) = admitted {
+        let refused = fault(
             format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
     let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
         Ok(volume) => volume,
@@ -824,6 +856,23 @@ where
     Ok(owner)
 }
 
+/// The end `refused` of a start-up that was refused ahead of the volume's attach, behind the drop of `unused`,
+/// what the tenure held beside its driver: the authority with its serving clock, the fencing and the reads. No
+/// volume took the authority there, so it drops here, inside an unwind boundary, with the custody outside it:
+/// the driver reaches the caller's stop whatever that drop does (an incarnation ends through one exit). A drop
+/// that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the fault it had stands as
+/// the refused open's cause.
+fn unattached<'s, 'a, 'm, P: Platform, D: Disk, T, U>(
+    unused: U,
+    mut refused: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
+    if contain(move || drop(unused)).is_err() {
+        let fault = std::mem::replace(&mut refused.exit, Exit::Rerun(Rerun::Unwound));
+        refused.cause = Some(cause::Cause::Exit(fault));
+    }
+    refused
+}
+
 /// What [`teardown`] returns: the shut-down owner's parts, or the owner and its blockers when [`Owner::shutdown`]
 /// refused, with every custody kept. A refusal follows a drain that outlasted the caller's patience, a close, a
 /// clock read or a teardown poll that unwound with a blocker left, or a volume whose release refused. The caller
@@ -866,9 +915,17 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
 /// first exit the duties or [`ended`] return, or [`Exit::Stopped`] at a stop request.
-/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, a bounded buffer
-/// or a handoff it drains on another thread; a sink that blocks stalls the polls, the stop read and the teardown
-/// for that write.
+/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, in its call and
+/// in the drop of what it answers, a bounded buffer or a handoff it drains on another thread; a sink that blocks
+/// stalls the polls, the stop read and the teardown for that write. `serve` drops the sink's answer on that
+/// thread, and the payload of an unwind of the call or of that drop where its boundary catches one: a drop that
+/// waits stalls them the same way, and `serve` ends no such wait. A sink that reaches a descriptor of the
+/// process also needs `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that
+/// writes to it and left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends
+/// the process with its custody held, and an unblock delivers the signal a refused write left pending.
+/// `SIGTTOU` answers a background job's write to its controlling terminal while the terminal's `TOSTOP` is set,
+/// unless the job's process group is orphaned, and its default action stops the whole process, the owner's
+/// thread with the thread that wrote, until it is continued.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
 /// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
@@ -1229,9 +1286,10 @@ fn clock_line(
 /// `Retired` for a retired volume. Once per view period it calls `period`, which
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
-/// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's recovery returns
-/// [`Recovery::Waits`](super::recover::Recovery::Waits) and its caller runs
-/// [`stand_by`](super::recover::stand_by), which holds the work of those two roles. A set `stop` ends the park
+/// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's role read names
+/// that role, and [`stand_by`](super::recover::stand_by) holds the work of those two roles, inside the next
+/// incarnation for a standby role (`incarnation::standby`) and in its caller's hands for an unnamed one
+/// ([`Recovery::Waits`](super::recover::Recovery::Waits)). A set `stop` ends the park
 /// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed
@@ -1297,7 +1355,7 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
-mod clock_line_tests;
+pub(super) mod clock_line_tests;
 #[cfg(test)]
 #[path = "serve_deadline_tests.rs"]
 mod deadline_tests;

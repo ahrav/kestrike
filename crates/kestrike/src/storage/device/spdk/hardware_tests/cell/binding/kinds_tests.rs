@@ -722,7 +722,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     use super::super::super::phases_tests::{TAPE, plan};
     use super::super::super::sim::Sim;
     use super::super::super::tape::Tape;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     let _quiet = spawn_quiet();
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (code, expected) in [
@@ -1157,7 +1157,9 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
 
 #[test]
 fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
-    let module = module_path!().strip_prefix("kestrike::").unwrap();
+    let module = module_path!()
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap();
     let owner = format!("{}::owner", module.strip_suffix("::tests").unwrap());
     assert_eq!(OWNER_CASE, owner);
     let binder = || Binder::new(Host::system(), PathBuf::from("/nonexistent"));
@@ -1186,7 +1188,16 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     assert_eq!(local.read_names(), reads);
     assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
-    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
+    let words = super::super::super::units::cased_words(
+        "unit",
+        60,
+        launch,
+        "/x",
+        (
+            local.case(),
+            super::super::super::subcommands::Started::Case,
+        ),
+    );
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -3365,7 +3376,8 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 if the write returns before the service manager ends it.",
         "Where that end has passed or is unread at the owner's check ahead of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and exits 1.",
         "Where the end passes during a release that returns its record, the record is gone and the owner attempts to publish status 1 and exits 1 with the block node unread.",
-        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",
+        "An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",
+        "An owner whose open is refused or whose announcement fails parts as an owner behind its stop does, under a parting that ends seven sixteenths of the limit behind its start, and makes no device step where the unit's stop is already requested.",
     ];
     for sentence in parting {
         assert!(exercised.contains(sentence), "{sentence}: {exercised}");
@@ -4837,6 +4849,18 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
         let run = lines.iter().rposition(|line| line.contains(" --exact "));
         let run = run.unwrap_or_else(|| panic!("{case}: {told}"));
         assert_eq!(lines[run], own, "{case}: {told}");
+        let named = format!("{cases}{case}");
+        let sub = super::super::super::subcommands::Subcommand::ALL
+            .into_iter()
+            .find(|sub| sub.case_name() == named);
+        let word = sub
+            .unwrap_or_else(|| panic!("{case} names no subcommand"))
+            .word();
+        assert_eq!(
+            lines[run + 1],
+            format!("  <binary> {word}"),
+            "{case}: the binary's word for the case, behind the case's line: {told}"
+        );
         let held = |name: &str, words: [&str; 2]| {
             let stated = format!("  {} ", Reader::name(name));
             let line = lines[run..].iter().find(|line| line.starts_with(&stated));
@@ -4877,7 +4901,8 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         assert!(body(&format!("\nfn {case}() {{")).contains(&call), "{case}");
         assert_eq!(kinds.matches(&call).count(), 1, "{case}");
     }
-    assert!(body("\nfn measure() {").contains(&format!("measure_{read}")));
+    assert!(body("\nfn measure() {").contains("    measured();"));
+    assert!(body("\nfn measured() -> ! {").contains(&format!("measure_{read}")));
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
@@ -6181,7 +6206,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     let run = body("\nfn run(");
     let command = run.find("command(&|name| std::env::var_os(name))").unwrap();
     assert!(run.find(hold).unwrap() < command, "{run}");
-    let measure = body("\nfn measure() {");
+    let measure = body("\nfn measured() -> ! {");
     let command = measure.find("measure_command(").unwrap();
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);
@@ -6886,7 +6911,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use crate::storage::device::{
         DeriveRefusal, DeviceAcceptance, Mechanism, ProfileRefusal, SupplyRefusal, SupplyVerdict,
     };
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());
     let scratch = Scratch::checked();
@@ -6926,4 +6951,14 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     assert_eq!(turns(&marks), one, "one driver, whose stop counts no write");
     let kept = (rig.media.borrow()[..prefix].iter()).all(|&byte| byte == 0xA5);
     assert!(kept, "no write reached the prefix");
+}
+
+#[test]
+fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
+    use super::super::super::subcommands::{Started, Subcommand, lane};
+    assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
+    assert_eq!(
+        lane(super::OWNER_CASE, Started::Binary),
+        ["kinds-owner".to_owned()]
+    );
 }

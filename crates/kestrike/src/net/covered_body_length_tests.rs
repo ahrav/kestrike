@@ -178,7 +178,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
         })
         .collect();
 
-    let unlisted: Vec<(u8, bool)> = [0u8, 29, 255]
+    let unlisted: Vec<(u8, bool)> = [0u8, 30, 255]
         .into_iter()
         .map(|kind| {
             let mut bytes = header;
@@ -219,7 +219,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     );
     assert_eq!(
         unlisted,
-        [(0, false), (29, false), (255, false)],
+        [(0, false), (30, false), (255, false)],
         "an unlisted kind yields no input"
     );
     assert_eq!(

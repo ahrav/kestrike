@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::judge_quint::{bound_files, minted};
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -46,21 +46,9 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("judge-quint-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// `made` makes a scratch directory of this suite under the scratch root.
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "judge-quint")
 }
 
 struct Ended {
@@ -201,7 +189,7 @@ fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
 
 #[test]
 fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let isolated = [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -240,7 +228,7 @@ fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_wi
 
 #[test]
 fn trees_digests_the_two_staged_trees_and_refuses_another_tree_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let (node, modules) = (scratch.0.join("node"), scratch.0.join("modules"));
     for directory in [&node, &modules] {
         fs::create_dir(directory).expect("the tree is made");
@@ -357,8 +345,7 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
 /// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
 /// `shard_0_lists_its_cases` holds for `shard --shard 0`.
 fn recorded_shard() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
-    let text = fs::read_to_string(&path).expect("the replay document reads");
+    let text = crate::judge_quint_replay::text();
     let Ok(Value::Object(document)) = json::parse_unique(&text) else {
         panic!("the replay document is no JSON object");
     };
@@ -391,9 +378,24 @@ fn recorded_shard() -> String {
     digest.clone()
 }
 
+/// `recorded_names` removes from `listing` each line that holds one name of `listed` and a line
+/// feed, and returns every other byte in place. Each name must stand on exactly one such line;
+/// otherwise `recorded_names` returns that name.
+fn recorded_names<'a>(listing: &str, listed: &[&'a str]) -> Result<String, &'a str> {
+    let lines: Vec<&str> = listing.split_inclusive('\n').collect();
+    let named = |line: &str, name: &str| line.strip_suffix('\n') == Some(name);
+    for name in listed {
+        if lines.iter().filter(|line| named(line, name)).count() != 1 {
+            return Err(name);
+        }
+    }
+    let listed = |line: &&str| listed.iter().any(|name| named(line, name));
+    Ok(lines.into_iter().filter(|line| !listed(line)).collect())
+}
+
 #[test]
 fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).expect("the scratch quint directory is made");
     for entry in fs::read_dir(tree().join("quint")).expect("the models list") {
@@ -430,10 +432,28 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    assert_eq!(
-        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
-        recorded_shard()
-    );
+    let hexdigest = kestrike_tools::python::hexdigest;
+    let born = crate::quint_starts::born_in_rust();
+    let born = born.iter().flat_map(|family| &family.names);
+    let born: Vec<&str> = born
+        .filter(|name| crate::judge_quint_replay::shard_of(name) == 0)
+        .map(String::as_str)
+        .collect();
+    let digest = |listing: &str| {
+        recorded_names(listing, &born).map(|recorded| hexdigest(recorded.as_bytes()))
+    };
+    let recorded = recorded_shard();
+    assert_eq!(digest(&ended.out), Ok(recorded.clone()));
+    let each = ended.out.replace('\n', "\r\n");
+    let first = ended.out.replacen('\n', "\r\n", 1);
+    let open = ended.out.strip_suffix('\n').expect("a final line feed");
+    for (form, other) in [
+        ("CR LF behind each name", each.as_str()),
+        ("CR LF behind the first name", first.as_str()),
+        ("no final line feed", open),
+    ] {
+        assert_ne!(digest(other), Ok(recorded.clone()), "{form}");
+    }
 }
 
 #[test]
@@ -537,7 +557,7 @@ fn properties_refuse_missing_and_unreadable_models() {
         matches!(unread.get("unreadable"), Some(Value::String(reason)) if reason.to_string().contains("not-a-model.qnt"))
     );
 
-    let scratch = Scratch::new();
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).unwrap();
     let missing = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
@@ -562,7 +582,7 @@ fn properties_refuse_missing_and_unreadable_models() {
 /// family's committed traces, so a runner that loads is judged with its constants where both stand.
 #[test]
 fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_its_receipt() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let run = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
     let shards: Vec<String> = ["0", "1"]
         .iter()
@@ -726,7 +746,7 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
 
 #[test]
 fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let ended = ran(
@@ -767,7 +787,7 @@ fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence
 
 #[test]
 fn judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let path = evidence.to_str().expect("a UTF-8 path");

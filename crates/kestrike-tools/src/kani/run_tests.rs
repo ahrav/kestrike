@@ -37,7 +37,7 @@ fn names(items: &[&str]) -> Vec<String> {
 }
 
 fn command(harnesses: &[&str], jobs: &str) -> Vec<String> {
-    let mut argv = names(&["cargo", "kani", "-p", "kestrike", "--exact"]);
+    let mut argv = names(&["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]);
     for harness in harnesses {
         argv.extend(names(&["--harness", harness]));
     }
@@ -452,12 +452,12 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
         Refusal::new(
             Code::ToolFailure,
             format!(
-                "the lane ran {}..., not cargo kani -p kestrike --exact with the batch's 2 harnesses, -j N \
+                "the lane ran {}..., not cargo kani -p kestrike --lib --exact with the batch's 2 harnesses, -j N \
                  for N of 2 or more, --output-format terse, --target-dir DIR, -Z unstable-options and \
                  --cbmc-args --max-field-sensitivity-array-size 128",
                 texts(
                     argv.iter()
-                        .take(8)
+                        .take(9)
                         .map(|argument| Text::from(argument.as_str()))
                 )
             ),
@@ -493,6 +493,11 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
         .filter(|word| *word != "--exact")
         .cloned()
         .collect();
+    let every_target: Vec<String> = valid
+        .iter()
+        .filter(|word| *word != "--lib")
+        .cloned()
+        .collect();
     for argv in [
         extra,
         reversed,
@@ -503,6 +508,7 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
         untailed,
         unsized_tail,
         inexact,
+        every_target,
     ] {
         assert_eq!(
             expected_command(&expected, &harnesses, &argv),
@@ -515,7 +521,7 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
             .split("...")
             .next(),
         Some(
-            "the lane ran ['cargo', 'kani', '-p', 'kestrike', '--exact', '--harness', 'm::a', '-j']"
+            "the lane ran ['cargo', 'kani', '-p', 'kestrike', '--lib', '--exact', '--harness', 'm::a', '-j']"
         )
     );
     let mut unnamed = expected.clone();
@@ -529,7 +535,7 @@ fn the_command_is_the_batchs_one_terse_parallel_run() {
     assert!(
         found
             .reason()
-            .contains("..., not cargo kani -p 5 --exact with the batch's 2 harnesses"),
+            .contains("..., not cargo kani -p 5 --lib --exact with the batch's 2 harnesses"),
         "{found:?}"
     );
 }
@@ -784,7 +790,7 @@ fn a_batch_run_of_another_command_is_refused() {
     assert_eq!(
         refused(batch.read(&batch.entry(HARNESSES), "4")),
         failed(
-            "the lane ran ['cargo', 'kani']..., not cargo kani -p kestrike --exact with the batch's 2 \
+            "the lane ran ['cargo', 'kani']..., not cargo kani -p kestrike --lib --exact with the batch's 2 \
              harnesses, -j N for N of 2 or more, --output-format terse, --target-dir DIR, -Z \
              unstable-options and --cbmc-args --max-field-sensitivity-array-size 128"
         )

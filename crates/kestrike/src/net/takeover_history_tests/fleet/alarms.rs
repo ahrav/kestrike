@@ -9,7 +9,8 @@
 //!
 //! - SEALED-ONLY: each evaluated record passed a production reader. A status comes only from a reconciler actor's
 //!   seal of its own tick's part, and a report only from a host agent's seal.
-//! - EXACT-SET: a scenario with a stated set passes only when the set of fired row ids equals it; otherwise it
+//! - EXACT-SET: a scenario with a stated set passes only when the set of fired row ids equals it, joined with the
+//!   rows of [`IDLE`], which every judged run fires; otherwise it
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
@@ -224,7 +225,7 @@ pub(crate) fn rows(fired: &[Fired]) -> BTreeSet<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Expected {
-    /// The exact set of rows the scenario's run fires.
+    /// The rows the scenario states. Its run is held to this set joined with the rows of [`IDLE`].
     Rows(&'static [&'static str]),
     /// The oracle holds no expected set for the run.
     NotJudged,
@@ -235,7 +236,7 @@ pub(crate) enum Expected {
 /// a source was refused holds no record of it; `Unrun(NO_RECORDS)` when the run sealed no report, or no status
 /// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
 /// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
-/// missing and every extra row; `Pass`.
+/// missing and every extra row; `Pass`. The set a run is held to is `expected` joined with the rows of [`IDLE`].
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
@@ -256,7 +257,9 @@ pub(crate) fn judged(
         return Verdict::Fail(UNREAD, format!("{refused} records"));
     }
     let fired = rows(&fired(catalog, &inputs));
-    let expected: BTreeSet<String> = expected.iter().map(|row| (*row).to_owned()).collect();
+    let expected: BTreeSet<String> = (expected.iter().chain(IDLE))
+        .map(|row| (*row).to_owned())
+        .collect();
     let missing: Vec<&String> = expected.difference(&fired).collect();
     let extra: Vec<&String> = fired.difference(&expected).collect();
     if missing.is_empty() && extra.is_empty() {
@@ -299,6 +302,14 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
     }
 }
 
+/// The rows every judged run fires beside its scenario's stated set. The fleet's clients read each shard in a
+/// burst and then leave it, so each judged scenario holds an owner whose served count stays flat for six reports
+/// of one tenure behind a baseline report, and `owner-stalled`, which reads the count of completed reads and no
+/// count of reads offered, fires on an owner that completes none, an idle one here, as it fires on a stalled one.
+/// [`judged`] joins these rows to every stated set, so a judged run that does not fire one of them fails by
+/// [`ALARM_SET`] with that row missing, as it does for any other row.
+pub(crate) const IDLE: &[&str] = &["owner-stalled"];
+
 const SILENT: &[&str] = &["host-silent", "shard-silent"];
 const FRESH: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
 const ZONE_LOST: &[&str] = &[
@@ -308,8 +319,9 @@ const ZONE_LOST: &[&str] = &[
     "shard-silent",
 ];
 
-/// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
-/// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
+/// The rows each scenario states for its run on its fixture shape, by the scenario and, for a one-zone settle, the
+/// census cap of its shape; the run fires them and the rows of [`IDLE`]. A hostile store or registrant profile
+/// admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
 /// duties or an owner process), the successive-owner cells, the drawn cycles, the paused zone and the volume of an
 /// earlier format have no expected set here. A one-zone repair scenario other than the settle, the full
@@ -347,12 +359,17 @@ const ZONE_LOST: &[&str] = &[
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
-/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); a loss while
-/// another volume of the zone reads impaired holds the replacement until the operator releases it
-/// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
-/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
-/// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
-/// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`). The lost
+/// volume's shard reads `Cold` while its replacement is pending or held, and `Silent` behind the flip to the
+/// replacement until its owner's cold start reports. The flip waits for the lost volume's detach to settle, and the
+/// length of that silent run follows where the flip's round lands in the hosts' report period: a scenario's set
+/// holds `shard-silent` where the run reaches the row's window of six statuses, and lacks it where the run ends
+/// under the window, as it does by one status where a replacement cell's crash follows the landed last write of
+/// its step. A loss while another volume of the zone reads impaired holds the replacement until the operator
+/// releases it (`replacement-held`), with the shard blocked meanwhile (`shard-blocked`). A report that reaches the
+/// zone loop with its tag altered counts as a refused tag on the zone's status (`report-forged`). A volume listed
+/// attached to an instance no host runs makes its owner read its listing foreign (`enumeration-foreign`) and
+/// withdraw with a flip request, and the shard blocked on it.
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
@@ -368,7 +385,7 @@ const ZONE_LOST: &[&str] = &[
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
 ///
-/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
+/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby states no row. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
@@ -411,7 +428,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Impaired => &["hold-device", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
-        LostAlone => &["hold-device", "volume-lost"],
+        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
         Correlated => &[
             "hold-device",
             "replacement-held",
@@ -423,12 +440,22 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "hold-device",
             "replacement-held",
             "shard-blocked",
+            "shard-silent",
             "volume-lost",
         ],
-        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
-            &["hold-device", "volume-lost", "volume-unnamed"]
+        Replace(cell) if cell.ending == Ending::Lost => {
+            &["hold-device", "shard-silent", "volume-lost"]
         }
-        Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
+        Replace(cell) => match cell.boundary {
+            Boundary::CreateOpen | Boundary::CreateIssued => {
+                &["hold-device", "shard-silent", "volume-lost"]
+            }
+            Boundary::Replacement
+            | Boundary::CreateCreated
+            | Boundary::RecordAttach
+            | Boundary::AddSpare => &["hold-device", "volume-lost"],
+            Boundary::Flip => &["hold-device", "volume-lost", "volume-unnamed"],
+        },
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
@@ -460,6 +487,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | ZonePaused
         | EarlierFormat { .. }
         | StandbyAcrossFlip
+        | SupervisedKill
+        | ImpairedReread
         | ColdFallback { .. } => {
             return Expected::NotJudged;
         }
@@ -546,8 +575,9 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     Expected::Rows(rows)
 }
 
-/// The alarm rows each planned handoff fault cell fires on root 1. A cell whose drain resumes H0's tenure in place
-/// fires nothing: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
+/// The alarm rows each planned handoff fault cell states for root 1, which its run fires beside the rows of
+/// [`IDLE`]. A cell whose drain resumes H0's tenure in place
+/// states no row: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
 /// the shard with no live owner for longer than six statuses, between the outgoing tenure's end or crash and its
 /// successor's service (`shard-silent`). The gate halts (`wave-halted`) in every cell that gives it no positive
 /// evidence of the transfer: at its progress bound when the tenure's ledger refused the request, when the transfer

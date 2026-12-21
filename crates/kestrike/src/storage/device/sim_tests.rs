@@ -9,6 +9,7 @@ use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
+use super::loss_pairing;
 use super::sim::{
     Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
     ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
@@ -984,6 +985,74 @@ fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
     );
     assert!(disk.lost(), "the latch stands behind the pick");
     drop((a, b));
+    assert!(arena.release().is_ok());
+}
+
+/// `sampled_now` resets the shared `unwind_skips` counter to zero when it applies `AtSample::UnwindLossQuery`.
+#[test]
+fn a_sampled_loss_query_unwind_takes_the_next_query_behind_a_left_over_skip_count() {
+    use super::sim::{AtSample, Unwind};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena();
+    let (mut disk, control) = modeled(8);
+    let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+    control.unwind_after(3, Some(Unwind::Pick));
+    control.at_sample(AtSample::UnwindLossQuery);
+    submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+    control.tick(1);
+    let (picked, _) = pick(&mut disk, 2);
+    assert_eq!(
+        picked.len(),
+        1,
+        "premise: the pick passes behind its skip count"
+    );
+    control.sampled_now();
+    let unwound = catch_unwind(AssertUnwindSafe(|| disk.lost())).is_err();
+    assert!(unwound, "the first loss query behind the sample unwinds");
+    let later = catch_unwind(AssertUnwindSafe(|| disk.lost()));
+    assert_eq!(later.ok(), Some(false), "the unwind is spent at its query");
+    drop(a);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_latched_loss_reads_its_captured_count_and_reads_none_behind_a_cleared_capture_and_a_rebase() {
+    let arena = arena();
+    for rebased in [false, true] {
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+        control.tick(1);
+        assert_eq!(
+            pick(&mut disk, 2).0.len(),
+            1,
+            "premise: the command completes"
+        );
+        let held = control.capture().events.len();
+        assert!(held > 0, "premise: the capture holds the command's events");
+        assert_eq!(
+            control.lost_at(),
+            None,
+            "rebased {rebased}: no loss latched"
+        );
+        control.set_gone();
+        assert_eq!(
+            control.lost_at(),
+            Some(held),
+            "rebased {rebased}: the latch reads the captured count"
+        );
+        if rebased {
+            control.rebase();
+        } else {
+            control.clear_capture();
+        }
+        assert_eq!(
+            (control.lost_at(), control.gone()),
+            (None, true),
+            "rebased {rebased}: the emptied capture holds no latch, and the device stays gone"
+        );
+        drop(a);
+    }
     assert!(arena.release().is_ok());
 }
 
@@ -2041,6 +2110,46 @@ unsafe impl Disk for LateStore {
         }
         self.disk.quiesce()
     }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.disk.loss_word()
+    }
+}
+
+fn late_store(
+    disk: SimDisk,
+    control: SimControl,
+    target: CommandToken,
+    late: Late,
+    at_pick: bool,
+) -> LateStore {
+    LateStore {
+        disk,
+        control,
+        at_pick,
+        target,
+        late,
+        memory: None,
+        before: 0,
+        landed: None,
+        completions: 0,
+        reported: false,
+        stored: false,
+    }
+}
+
+#[test]
+fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    loss_pairing::reports::<LateStore>(|| {
+        let (disk, control) = sim(config(37, Mode::Direct));
+        let (target, at_pick) = (CommandToken::from_raw(0), false);
+        let disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
+        loss_pairing::Subject::simulated(disk, control)
+    });
 }
 
 /// Runs the shared contract over the given device with one late access to
@@ -2057,19 +2166,7 @@ fn late_store_contract(
     let arena = arena();
     control.set_quiesce(QuiesceMode::Reset);
     let count = (disk.geometry().queue_depth as usize).min(4);
-    let mut disk = LateStore {
-        disk,
-        control: control.clone(),
-        at_pick,
-        target,
-        late: late(count),
-        memory: None,
-        before: 0,
-        landed: None,
-        completions: 0,
-        reported: false,
-        stored: false,
-    };
+    let mut disk = late_store(disk, control.clone(), target, late(count), at_pick);
     // SAFETY: the simulated device and the planted store reach the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     unsafe {
         super::disk_contract::meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, || {

@@ -72,7 +72,7 @@ fn started(tool: &str, words: &[&str]) -> (Option<i32>, String, String) {
 }
 
 /// `verify-receipts` refuses the aggregate's child word `read-artifact` as a word outside its
-/// five commands, and `verify-receipts-child` serves the same words with the child's one
+/// six commands, and `verify-receipts-child` serves the same words with the child's one
 /// document on standard output.
 #[test]
 fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
@@ -84,7 +84,7 @@ fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
     let (code, out, err) = started("verify-receipts", &words);
     assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
     assert!(
-        err.ends_with("error: argument command: invalid choice: 'read-artifact' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n"),
+        err.ends_with("error: argument command: invalid choice: 'read-artifact' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n"),
         "{err}"
     );
     let (code, out, err) = started("verify-receipts-child", &words);

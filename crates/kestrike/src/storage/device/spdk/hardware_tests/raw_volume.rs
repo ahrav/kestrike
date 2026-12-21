@@ -22,6 +22,10 @@
 //! file name ends in the second name's suffix. The prefill overwrites the first `volume_gib` GiB of the volume,
 //! so the volume is one the cell may wipe.
 //!
+//! A run may set two further values, each to `1` and to nothing else: `KESTRIKE_RAW_HELD_READ`, by which it keeps
+//! one read in flight through the open part, as HELD states it, and `KESTRIKE_RAW_READS_ONLY`, by which it writes
+//! nothing, as READS-ONLY states it. A run that sets neither is the default run, which the other rules describe.
+//!
 //! The rules the case keeps:
 //!
 //! - RAW-NO-CACHE: the SPDK driver is the one layer between the case and the device. The case attaches it as the
@@ -38,7 +42,9 @@
 //!   is refused, and so is a span that reaches the volume's last whole block: a span ends one logical block below
 //!   the capacity the device layer validates, or lower. Both refusals stand where the span is fixed, ahead of the
 //!   prefill and of the samples header. The rig holds each range to the span once more where it submits it,
-//!   ahead of the range's first command, and ends the case on a range that ends behind the span.
+//!   ahead of the range's first command, and ends the case on a range that ends behind the span. A write
+//!   command is held to the span again where it takes its queue entry, and the held read of HELD is the one
+//!   range that starts at the span's end.
 //! - SPAN: a row's `start_us` is the clock read at the submit of its first command, and its `end_us` the clock read
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
@@ -55,6 +61,55 @@
 //! - FLUSH: the driver's commands are read, write and reservation. A plan whose `raw_flush` is true asks for a
 //!   flush behind each write, so the case refuses it, and the case runs only on a volume whose Identify data
 //!   admits durable completions: whole, of the attached volume, and reporting the volatile write cache absent.
+//! - HELD: where `KESTRIKE_RAW_HELD_READ` is `1`, one read of one logical block of the device, as the driver
+//!   reports it, is in flight through the open part: the block at the span's end, the first above the stream's
+//!   span, which the shape leaves below the device's capacity. The read is submitted ahead of the part's begin
+//!   and again on the turn whose pick returned its completion, in the part's own loop, and its last completion
+//!   is picked behind the part's end. It takes one entry of the queue and opens no row: its completions are
+//!   counted apart from the stream's rows, on a line of their own behind the open part. A plan whose longest
+//!   object takes every command of the granted queue is refused with the plans the driver cannot run, ahead of
+//!   the samples file's creation, since that object would find no room beside the read. The minute of SPAN
+//!   runs for the read by its own completions and for a row's command by the rows' completions, so a read that
+//!   completes turn after turn does not cover a row's command that does not. No rate part holds the read. The
+//!   case holds the block the driver reports; how the volume serves that read is not the case's to state.
+//!   "In flight" is the host's custody from the submit, as a row's `start_us` is: the driver's queue pair
+//!   submits delayed, so the device takes a held read at the part's next pick, with that turn's rows. In an
+//!   open part with no row the first pick stands behind the part's end, so the held read can reach the device
+//!   behind the part's close, and the count of such a part says nothing of the device.
+//! - READS-ONLY: where `KESTRIKE_RAW_READS_ONLY` is `1`, the run writes nothing. It makes no prefill, runs of
+//!   the open section the rows of a key of the population alone, its reads, each at its tape row's offset, and
+//!   runs neither write part. Its reads lie in the plan's span as an earlier run left it: a default run of the
+//!   case on this volume, by a plan of this `volume_gib` or of a greater, prefilled every byte of the span. The
+//!   case reads the span as it stands and cannot tell a span that no run filled.
+//! - PAGE: the case asks the driver for the device's statistics page twice for each part, ahead of the part's
+//!   begin and behind its last completion, through the driver's sequenced reading of that page. No page is asked
+//!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
+//!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
+//!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
+//!   which it submits behind each page command that ended, stands outstanding across the part that follows
+//!   and is polled at the next reading's first service call: the case makes no service call inside a part,
+//!   so nothing is submitted to the admin queue and nothing is polled there. A pair's two readings stand
+//!   around the part with its
+//!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
+//!   reading that fails is written with its reason and ends nothing, but for one that finds the driver's
+//!   device lost: the run ends at that reading, between two parts, ahead of the next part's first submit. A
+//!   reading that does not return inside
+//!   [`PAGE_BOUND_US`], or that the driver publishes under another number than the next, ends nothing either:
+//!   the case asks no further page of the attachment, writes each later
+//!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
+//!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
+//!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
+//!   its rows, which no row shows.
+//! - GONE: a data command that the driver refuses for a lost device ends the run with that refusal where no
+//!   other command is outstanding, as a reading that finds the device lost does: the driver queued nothing
+//!   for the refused command, its queue entry goes back to the free ones, and with every entry free no
+//!   command's memory is the device's to reach. So a device lost between two parts, behind a boundary that
+//!   makes no call of the driver, ends the run at the next part's first submit and reaches the stop and the
+//!   teardown. The rig judges this by its queue entries and not by its count of rows: a split row is counted
+//!   only behind its submits, and the held read is marked as outstanding only behind its accepted submit. A
+//!   refusal for a lost device with a command outstanding, and every refusal of another reason, ends the
+//!   case in a panic as before, under the caller's abort. The case asks the driver nothing for this: no
+//!   page, no poll and no read of its state enters a part.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
@@ -63,8 +118,18 @@
 //! member `tape_sha256`, the SHA-256 of the tape file's bytes as the case read them, whole, ahead of the cut at
 //! `steady_s`. A key sets the device offset of its read and no row of the samples file carries the key, so the
 //! plan's digest binds the span and the sizes, and the tape's binds the keys: a reader that builds the tape of the
-//! workload and the header's seed again can tell whether the case read those keys. The parts `open`, `read-1`,
-//! `read`, `write-1` and `write` follow, each
+//! workload and the header's seed again can tell whether the case read those keys. Between the commands of the
+//! longest object and the two patch sets, the `facts` of a run that holds a read state `held_read_offset_bytes`,
+//! the byte of the device the held block starts at, and the `facts` of a run that writes nothing state
+//! `reads_only` as `true`, in that order. The default run's `facts` hold neither member. Ahead of
+//! `plan_sha256` the `facts` of every run state two patch sets of the native install, each a constant of the
+//! binding crate's library that this executable was built with, read from no file at the run:
+//! `install_patches`, the digest on the `Patches` line of the build record of the install the executable
+//! linked, or `null` where that install gave none, and `commit_patches`, the digest of the patch set in the
+//! commit the executable was built from. The tool `measure-raw-pair` refuses a file that lacks either member,
+//! states `null` for the first or states two digests that differ: it prints no line of record from a writer
+//! that linked an install of another patch set than its commit's. The parts `open`,
+//! `read-1`, `read`, `write-1` and `write` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
 //! tape's order, a key of the population as a read and a key above it as a write. A rate part holds its depth in
@@ -72,10 +137,27 @@
 //! holds its rows in the order they started, each intended at its start. It starts an object only on a turn
 //! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
 //! that turn, and its `end_us` is read behind the end of the last object in flight, so the depth holds over the
-//! first `saturation_s` of the part alone. The header and each part's lines are handed to the file and synced to
+//! first `saturation_s` of the part alone. A run that holds a read writes one line behind the open part's closing
+//! line and its close reading, `{"held_read":{"ok":N,"error":N}}`: the held reads that completed with success
+//! and those that completed
+//! with another status. A run that writes nothing writes the parts `open`, `read-1` and `read` alone, and its
+//! `open` holds the open section's reads. PAGE: the lines of a part's open reading stand ahead of its opening
+//! line and those of its close reading behind its closing line, outside the part's own lines. A reading that
+//! returned a page is three lines:
+//! `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,"time_us":N},"write":{"ops":N,"bytes":N,"time_us":N},"exceeded":{"volume_iops_us":N,"volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`,
+//! with `open` or `close` for `AT`, the clock at the request and behind the service call that returned the
+//! reading, and the driver's sequence number of the reading, and behind it
+//! `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, the bins of the
+//! page's two histograms in the page's order. The page's queue length is written nowhere. A page of 64 bins of
+//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. A reading
+//! that gave no page is the one line `{"page":AT,"failed":REASON}`, its reason in words. Behind a reading that
+//! did not return, one line stands ahead of each later part's open reading,
+//! `{"page_look":{"at_us":N,"command":WORD}}`: the clock behind the look, and `ended` or `not ended`. The
+//! header and each part's lines are handed to the file and synced to
 //! its device before the next part begins, so no part is timed while the samples file's own bytes are written
 //! back.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -89,8 +171,9 @@ use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec,
-    SpdkConfig, completion_is_durable,
+    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask,
+    PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure,
+    StatisticsHandle, SubmitRefusal, completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -105,7 +188,7 @@ const BUFFER: u32 = 256 << 10;
 /// case asks, and [`Shape::of`] judges the plan by the queue it granted.
 const QUEUE: u32 = 64;
 /// The commands the case asks the driver to hold for each object of the plan's concurrency: room for an object
-/// split in four, which takes the io2 workload's longest object, 241,059 bytes with its metadata, at any transfer
+/// split in four, which takes the io2-served workload's longest object, 241,059 bytes with its metadata, at any transfer
 /// from 61,440 bytes up. An object of more commands runs where the granted queue holds them, and [`Shape::of`]
 /// refuses it where the queue does not.
 const QUEUE_PER_OBJECT: u32 = 4;
@@ -122,6 +205,17 @@ const DURATION_MAX_S: u64 = 86_400;
 const CLASSES: usize = 255;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
+/// PAGE: how long the case waits for a reading of the statistics page, from its request, before it writes the
+/// reading as one that did not return. The bound is judged at the clock's read behind each service call of
+/// the driver and does not cut a call short. It stands far below the driver's own threshold for a slow admin
+/// command.
+const PAGE_BOUND_US: u64 = 1_000_000;
+/// PAGE: the reason of a reading the case did not ask.
+const UNASKED: &str =
+    "no page is asked behind a reading that did not return or came out of sequence";
+/// The refusal of a tape with a section that holds no row where a rate part draws its keys from it, or with a
+/// row of a class the plan lacks.
+const UNCLASSED: &str = "the tape holds an empty section or a row of no class of the plan";
 /// What the samples file's second name adds to its final name. The file stands under the second name while the
 /// case runs, and takes the final name once the case passed.
 const PENDING: &str = ".pending";
@@ -258,6 +352,70 @@ impl Plan {
     }
 }
 
+/// What a run does beside the default run, which sets neither member.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Arm {
+    /// HELD: one read of one logical block is in flight through the open part.
+    held_read: bool,
+    /// READS-ONLY: the run writes nothing.
+    reads_only: bool,
+}
+
+impl Arm {
+    /// Reads the arm from the two values a run may set, `KESTRIKE_RAW_HELD_READ` and `KESTRIKE_RAW_READS_ONLY`,
+    /// each as `value` gives it for its name, as [`std::env::var_os`] does: a value that is not set leaves its
+    /// member off, and `1` sets it.
+    ///
+    /// # Errors
+    ///
+    /// The first of the two values that is set to anything but `1`, by its name. No other spelling sets or
+    /// clears a member, so a run takes no arm its caller did not name.
+    fn read(value: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
+        let set = |name: &str| match value(name) {
+            None => Ok(false),
+            Some(value) if value == "1" => Ok(true),
+            Some(_) => Err(format!("{name} is set to another value than 1")),
+        };
+        Ok(Self {
+            held_read: set("KESTRIKE_RAW_HELD_READ")?,
+            reads_only: set("KESTRIKE_RAW_READS_ONLY")?,
+        })
+    }
+
+    /// HELD: whether a run of the arm finds room for every row beside the held read, in a queue of `entries`
+    /// commands. The read holds one entry through the open part, and a row starts only where the queue has a
+    /// free entry for each of its commands, so an object of the shape's most commands needs one entry more
+    /// than its own.
+    ///
+    /// # Errors
+    ///
+    /// In an arm that holds a read, a longest object that takes every command of the queue: beside the read
+    /// it would never start, and the open part would not end.
+    fn fits(self, shape: &Shape, entries: u32) -> Result<(), String> {
+        let commands = shape.large_commands;
+        if self.held_read && commands >= entries {
+            return Err(format!(
+                "the driver holds {entries} commands, and the longest object's {commands} leave none for the held read"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The members the arm adds to the samples header's `facts`, each led by a comma: `held_read_offset_bytes`,
+    /// the byte of the device the held block starts at, which is the end of a span of `span` bytes, and
+    /// `reads_only`. The default run adds no byte.
+    fn facts(self, span: u64) -> String {
+        let mut facts = String::new();
+        if self.held_read {
+            facts.push_str(&format!(",\"held_read_offset_bytes\":{span}"));
+        }
+        if self.reads_only {
+            facts.push_str(",\"reads_only\":true");
+        }
+        facts
+    }
+}
+
 /// One row of the tape: its offset in the open section, zero in the others, its key and its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Request {
@@ -367,6 +525,14 @@ impl Tape {
             saturation,
             sha256: sha256(text),
         })
+    }
+
+    /// READS-ONLY: the tape with the open section's reads alone. A row of a key at or above `population`,
+    /// which the open part runs as a write, is dropped, and the rows of a key below it keep their order and
+    /// their offsets. The rows stay in the memory the tape was read into.
+    fn without_writes(mut self, population: u64) -> Self {
+        self.open.retain(|row| row.key < population);
+        self
     }
 }
 
@@ -501,7 +667,8 @@ struct Shape {
     sector: u32,
     /// The longest command, a [`UNIT`] multiple of at most [`BUFFER`] bytes.
     transfer: u32,
-    /// The prefilled bytes from the device's start, which every range lies in.
+    /// The prefilled bytes from the device's start, which every row's range lies in. The held read's block
+    /// starts at their end.
     span: u64,
     /// Each class's range length.
     lengths: Vec<u32>,
@@ -569,9 +736,7 @@ impl Shape {
             || tape.saturation.is_empty()
             || rows.clone().any(|row| row.class >= lengths.len())
         {
-            return Err(
-                "the tape holds an empty section or a row of no class of the plan".to_owned(),
-            );
+            return Err(UNCLASSED.to_owned());
         }
         let large_commands = lengths
             .iter()
@@ -650,6 +815,96 @@ fn reserved(rows: usize) -> Result<Vec<Stamp>, String> {
     Ok(stamps)
 }
 
+/// HELD: the held read of a run that holds one, with its completions counted apart from the rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Held {
+    /// Whether the read is outstanding.
+    flying: bool,
+    /// The clock at the read's last completion, or at its first submit.
+    heard_us: u64,
+    /// The held reads that completed with success.
+    ok: u64,
+    /// The held reads that completed with another status.
+    failed: u64,
+}
+
+/// PAGE: the handle the case asks the driver's readings of the statistics page through, and what a reading
+/// that did not return or came out of sequence leaves behind.
+struct Pages {
+    handle: StatisticsHandle,
+    /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
+    /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
+    /// the number it came under. The look reads the case's unanswered command as ended once the driver
+    /// publishes a reading of a greater number; where another requester publishes through the handle's
+    /// state, as a reading out of sequence shows one did, that reading can be the other's, and no reading
+    /// tells the two apart. While this is set the case asks no page.
+    silent: Option<u64>,
+}
+
+/// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its reason in words.
+/// A reason holds no character a JSON text escapes.
+fn pageless(at: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n")
+}
+
+/// PAGE: why a reading the driver published holds no page, in words.
+fn unread(failure: StatisticsFailure) -> String {
+    match failure {
+        StatisticsFailure::Refused(code) => {
+            format!("the driver's submit of the page command was refused with the code {code}")
+        }
+        StatisticsFailure::Status(word) => {
+            format!("the page command completed with the status word {word:#06x}")
+        }
+        StatisticsFailure::Parse(StatisticsError::Magic(magic)) => {
+            format!("the page opens with {magic:#010x} and not with the statistics page's magic")
+        }
+        StatisticsFailure::Parse(StatisticsError::Bins(bins)) => {
+            format!("a histogram of the page names {bins} bins, more than a page holds")
+        }
+        StatisticsFailure::DeviceGone(None) => "the driver's device is gone".to_owned(),
+        StatisticsFailure::DeviceGone(Some(code)) => {
+            format!("the driver's device is gone with the code {code}")
+        }
+    }
+}
+
+/// PAGE: the three lines of a reading that returned `page`, `at` a part's `open` or `close`: the counters with
+/// the clock at the request and at the return and the reading's sequence number, reads and writes apart, then
+/// the bins of the read histogram and of the write histogram. The page's queue length is a state of the
+/// moment and is written nowhere.
+fn paged(
+    at: &str,
+    (asked_us, returned_us, sequence): (u64, u64, u64),
+    page: &EbsStatistics,
+) -> String {
+    let mut lines = format!(
+        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"write\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"exceeded\":{{\"volume_iops_us\":{},\"volume_throughput_us\":{},\"instance_iops_us\":{},\"instance_throughput_us\":{}}}}}\n",
+        page.read_ops,
+        page.read_bytes,
+        page.read_time_us,
+        page.write_ops,
+        page.write_bytes,
+        page.write_time_us,
+        page.volume_exceeded_iops_us,
+        page.volume_exceeded_throughput_us,
+        page.instance_exceeded_iops_us,
+        page.instance_exceeded_throughput_us,
+    );
+    let histograms = [
+        ("page_read_latency", page.read_latency.bins()),
+        ("page_write_latency", page.write_latency.bins()),
+    ];
+    for (name, bins) in histograms {
+        let bins: Vec<String> = bins
+            .iter()
+            .map(|bin| format!("[{},{},{}]", bin.lower_us, bin.upper_us, bin.count))
+            .collect();
+        lines.push_str(&format!("{{\"{name}\":[{}]}}\n", bins.join(",")));
+    }
+    lines
+}
+
 /// The driver, one buffer for each command its queue holds, and the storage of one part's rows.
 struct Rig<'d, 'a, D: Disk> {
     disk: &'d mut D,
@@ -668,8 +923,11 @@ struct Rig<'d, 'a, D: Disk> {
     live: usize,
     /// The next free start of a write, which every part's writes move on from.
     write_at: u64,
-    /// The clock at the last completion, or at the submit that ended an idle queue.
+    /// The clock at the last completion of a row's command, or at the submit that ended a queue with no row's
+    /// command outstanding.
     heard_us: u64,
+    /// HELD: the held read and its counts, and `None` in a run that holds no read.
+    held: Option<Held>,
 }
 
 impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
@@ -685,18 +943,19 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     /// `shape` is the value [`Shape::of`] gives for the geometry of `disk`, whole: its block, its transfer, its
     /// lengths and its span, or a span of fewer whole [`UNIT`]s that still takes every class. So each range the
     /// rig cuts, a class's and a chunk of the prefill's span, is a multiple of the device's block inside the
-    /// device. No command is outstanding on `disk` at the call, and no other code submits through `disk` until
+    /// device, and so is the held read's block at the span's end, which the shape leaves below the device's
+    /// capacity. No command is outstanding on `disk` at the call, and no other code submits through `disk` until
     /// every command of the rig ended, by a picked completion or a proven stop: the rig's tokens would repeat
     /// another's. When `disk` may read or write a command's memory behind the submit call, as a controller's DMA
     /// does and as a simulated device does that runs a command at a later step, the caller keeps that memory
     /// the command's until its completion is picked or a stop is proven. It drops the rig only once a method
     /// returned with no command outstanding, as [`prefill`](Self::prefill), [`open`](Self::open) and
-    /// [`closed`](Self::closed) return and [`start`](Self::start) does not, and it aborts the process on an
-    /// unwind out of any method of the rig, before any buffer of `arena` is acquired and before the arena is
-    /// released. A dropped rig hands its buffers back to the arena, and an unwind drops the rig with its
-    /// commands outstanding, in the frame that holds it and ahead of the caller's abort: until that abort no
-    /// code may acquire a buffer, since a command still outstanding would read or write memory the buffer's next
-    /// taker holds.
+    /// [`closed`](Self::closed) return and [`start`](Self::start) and [`hold`](Self::hold) do not, and it aborts
+    /// the process on an unwind out of any method of the rig, before any buffer of `arena` is acquired and before
+    /// the arena is released. A dropped rig hands its buffers back to the arena, and an unwind drops the rig
+    /// with its commands outstanding, in the frame that holds it and ahead of the caller's abort: until that
+    /// abort no code may acquire a buffer, since a command still outstanding would read or write memory the
+    /// buffer's next taker holds.
     unsafe fn new(
         disk: &'d mut D,
         arena: &'a BufferArena<TestPlatform>,
@@ -730,6 +989,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             live: 0,
             write_at: 0,
             heard_us: 0,
+            held: None,
         })
     }
 
@@ -749,17 +1009,25 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Panics
     ///
-    /// When a command is outstanding: its completion names a row of the storage.
+    /// When a command is outstanding: a row's, whose completion names a row of the storage, or the held read,
+    /// which counts for no row and holds a queue entry.
     fn renew(&mut self) {
         assert!(
             self.live == 0,
             "a part begins while a command of an earlier row is outstanding"
         );
+        let idle = self.free.len() == self.buffers.len();
+        assert!(idle, "a part begins while the held read is outstanding");
         self.rows.clear();
     }
 
     /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
     /// at the first submit. The caller found the rows' storage not [`full`](Self::full).
+    ///
+    /// # Errors
+    ///
+    /// GONE: the driver's refusal of the range's first command for a lost device with no command outstanding,
+    /// as [`command`](Self::command) returns it. No row is opened.
     ///
     /// # Panics
     ///
@@ -767,7 +1035,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     /// block, when the range takes more commands than the 255 a row counts, when `class` is above the 255 a row
     /// names, when the range ends behind the shape's span, which the prefill wrote and above which the volume
     /// holds blocks a run must not write, and when the queue has no [`room`](Self::room) for the range. Behind
-    /// them: when a command is outside the driver's form or the driver refuses a command it has a free entry for.
+    /// them: when a command is outside the driver's form or the driver refuses a command it has a free entry
+    /// for, but for the refusal this method returns.
     fn submit(
         &mut self,
         write: bool,
@@ -775,7 +1044,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         start: u64,
         len: u32,
         clock: &impl Fn() -> u64,
-    ) {
+    ) -> Result<(), SubmitRefusal> {
         let (transfer, sector) = (self.shape.transfer, self.shape.sector);
         assert!(
             len > 0 && len.is_multiple_of(sector),
@@ -798,39 +1067,13 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             self.room(len),
             "the queue has no free entry for each command of a range of {len} bytes"
         );
-        let (row, slots) = (self.rows.len() as u64, self.buffers.len() as u64);
+        let row = self.rows.len() as u64;
         let start_us = clock();
         for at in (0..len).step_by(transfer as usize) {
-            let bytes = (len - at).min(transfer);
-            let Some(slot) = self.free.pop() else {
-                unreachable!("the queue had room for each command of the range")
-            };
-            let range = DeviceRange::new(start + u64::from(at), bytes);
-            let memory = self.buffers[slot as usize].range(bytes);
-            let (Ok(range), Ok(memory)) = (range, memory) else {
-                panic!("a command of {bytes} bytes at {start} is outside the driver's form")
-            };
-            let token = CommandToken::from_raw(row * slots + u64::from(slot));
-            // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
-            // picked, so its buffer is this command's alone until then and no reference to the buffer's bytes
-            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: `len` is one
-            // by the check at this method's top, and every chunk is cut at the transfer, a multiple of the unit
-            // the block divides, by the shape `Rig::new`'s caller vouched for. The token names the row and the
-            // slot, which no other outstanding command of the rig holds, and by `Rig::new`'s contract the driver
-            // holds no command of other code. The buffer stays mapped and unread until the completion is picked:
-            // the rig holds it, and where the driver may reach the memory behind this call, `Rig::new`'s caller
-            // drops the rig only with no command outstanding and aborts the process on an unwind out of this
-            // method, before any buffer of the arena is acquired again.
-            let taken = unsafe {
-                match write {
-                    true => self.disk.submit_write(token, range, memory),
-                    false => self.disk.submit_read(token, range, memory),
-                }
-            };
-            if let Err(refusal) = taken {
-                panic!("the driver refused a command it had a free entry for: {refusal:?}");
-            }
-            self.lens[slot as usize] = bytes;
+            // SAFETY: a chunk is cut at the transfer, a multiple of the unit the block divides, from a length the
+            // check at this method's top found a positive multiple of the block. `row` is the row this call
+            // opens below, whose `left` counts each chunk, and the range lies in the span by the check above.
+            unsafe { self.command(row, write, start + u64::from(at), (len - at).min(transfer)) }?;
         }
         if self.live == 0 {
             self.heard_us = start_us;
@@ -844,53 +1087,188 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             write,
             failed: false,
         });
+        Ok(())
+    }
+
+    /// Submits one command, a read or a write of `bytes` bytes at the device's byte `at`, in a free entry of the
+    /// queue and under a token of `row` and of that entry, which holds the command's length until its completion
+    /// is picked. The caller found a free entry for the command.
+    ///
+    /// # Errors
+    ///
+    /// GONE: the driver's refusal of the command for a lost device, where no other command is outstanding.
+    /// The entry is free again, and with it every entry of the queue.
+    ///
+    /// # Panics
+    ///
+    /// Ahead of the entry's take: when `row` lies above the storage's bound, and when a write ends behind the
+    /// shape's span, EXTENT's rule, whatever the caller checked. Behind it: when the command is outside the
+    /// driver's form, when the driver refuses a command it has a free entry for with another reason than a
+    /// lost device, and when it refuses one for a lost device with another command outstanding.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is a positive multiple of the device's block. `row` is the row of the storage that counts the
+    /// command among its outstanding ones, or the storage's bound for the held read of a run that holds one, so
+    /// the token's product stays inside a `u64`, no other outstanding command holds the token, and the completion
+    /// ends the command its row counted. A write ends at or below the shape's span. The method asserts the row's
+    /// bound and the write's end; that the row counts the command is the caller's alone to hold.
+    unsafe fn command(
+        &mut self,
+        row: u64,
+        write: bool,
+        at: u64,
+        bytes: u32,
+    ) -> Result<(), SubmitRefusal> {
+        let (limit, span) = (self.limit as u64, self.shape.span);
+        assert!(
+            row <= limit,
+            "a command's row {row} lies above the storage's {limit}"
+        );
+        let ended = at.checked_add(u64::from(bytes));
+        assert!(
+            !write || ended.is_some_and(|end| end <= span),
+            "a write at {at} ends behind the span of {span} bytes"
+        );
+        let slots = self.buffers.len() as u64;
+        let Some(slot) = self.free.pop() else {
+            unreachable!("the caller found a free entry for the command")
+        };
+        let range = DeviceRange::new(at, bytes);
+        let memory = self.buffers[slot as usize].range(bytes);
+        let (Ok(range), Ok(memory)) = (range, memory) else {
+            panic!("a command of {bytes} bytes at {at} is outside the driver's form")
+        };
+        let token = CommandToken::from_raw(row * slots + u64::from(slot));
+        // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
+        // picked, or below where the driver refused the command and queued nothing, so its buffer is this
+        // command's alone until then and no reference to the buffer's bytes lives.
+        // The range and the memory hold `bytes` bytes, a multiple of the device's block by this method's
+        // contract. The token names `row` and the slot, which no other outstanding command of the rig holds,
+        // and by `Rig::new`'s contract the driver holds no command of other code. The buffer stays mapped and
+        // unread until the completion is picked: the rig holds it, and where the driver may reach the memory
+        // behind this call, `Rig::new`'s caller drops the rig only with no command outstanding and aborts the
+        // process on an unwind out of this method, before any buffer of the arena is acquired again.
+        let taken = unsafe {
+            match write {
+                true => self.disk.submit_write(token, range, memory),
+                false => self.disk.submit_read(token, range, memory),
+            }
+        };
+        if let Err(refusal) = taken {
+            // GONE: the driver queued nothing for a command it refused, so the entry and its buffer are the
+            // rig's again. With every entry free no command is outstanding, a row's, an earlier chunk of this
+            // row or the held read, and the refusal goes up to end the run. With one outstanding the device
+            // may still reach that command's memory, and the case ends here, under the caller's abort.
+            if refusal.reason == RefusalReason::DeviceGone {
+                self.free.push(slot);
+                if self.free.len() == self.buffers.len() {
+                    return Err(refusal);
+                }
+            }
+            panic!("the driver refused a command it had a free entry for: {refusal:?}");
+        }
+        self.lens[slot as usize] = bytes;
+        Ok(())
+    }
+
+    /// HELD: submits the held read, one read of the device's block at the span's end, the first block above
+    /// the stream's span. It takes a free entry of the queue, which the caller found: every entry is free where
+    /// a part begins, and the entry of the read's last completion is free on the turn that picked it. Its token
+    /// names the row behind the storage's last, which no row of a part is, so its completion ends no row and is
+    /// counted apart. The block's bytes land in the buffer of the entry the read takes, as a row's read does.
+    /// The read is marked as outstanding behind its accepted submit.
+    ///
+    /// # Errors
+    ///
+    /// GONE: as [`command`](Self::command), with no held read outstanding.
+    ///
+    /// # Panics
+    ///
+    /// When the run holds no read, when a held read is outstanding, and as [`command`](Self::command).
+    fn hold(&mut self) -> Result<(), SubmitRefusal> {
+        let Some(held) = &self.held else {
+            unreachable!("a run that holds no read submits none")
+        };
+        assert!(!held.flying, "a held read is submitted beside another");
+        let (row, at, block) = (self.limit as u64, self.shape.span, self.shape.sector);
+        // SAFETY: the read is one block of the device, by the shape `Rig::new`'s caller vouched for. Its row is
+        // the storage's bound, which `poll` reads back as the held read's, and it writes nothing.
+        unsafe { self.command(row, false, at, block) }?;
+        if let Some(held) = &mut self.held {
+            held.flying = true;
+        }
+        Ok(())
     }
 
     /// Submits one object, a read at its key's start or a write at the next free start, or returns `false` with
     /// nothing submitted and the next free start unmoved while the queue has no [`room`](Self::room) for it. The
     /// caller found the rows' storage not [`full`](Self::full).
-    fn start(&mut self, request: Request, write: bool, clock: &impl Fn() -> u64) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// GONE: as [`submit`](Self::submit).
+    fn start(
+        &mut self,
+        request: Request,
+        write: bool,
+        clock: &impl Fn() -> u64,
+    ) -> Result<bool, SubmitRefusal> {
         let len = self.shape.lengths[request.class];
         if !self.room(len) {
-            return false;
+            return Ok(false);
         }
         let start = match write {
             true => write_start(&mut self.write_at, len, self.shape.span),
             false => read_start(request.key, len, self.shape.span),
         };
-        self.submit(write, request.class, start, len, clock);
-        true
+        self.submit(write, request.class, start, len, clock)?;
+        Ok(true)
     }
 
     /// Picks completions once. The clock is read behind a pick that returned a completion, and that reading ends
-    /// each row whose last command the pick returned.
+    /// each row whose last command the pick returned. HELD: a completion of the held read ends no row and is
+    /// counted as the read's, by its status.
     ///
     /// # Panics
     ///
-    /// When `now_us` stands [`PATIENCE_US`] behind the last completion with a command outstanding, and when a
-    /// row ends more microseconds behind its start than its stamp's `u32` holds, so no row is written with an
-    /// earlier end than the clock read behind its last completion.
+    /// As [`patient`](Self::patient) states, judged at `now_us` behind a pick that returned nothing and at the
+    /// pick's own reading behind one that returned a completion; and when a row ends more microseconds behind
+    /// its start than its stamp's `u32` holds, so no row is written with an earlier end than the clock read
+    /// behind its last completion.
     fn poll(&mut self, now_us: u64, clock: &impl Fn() -> u64) {
         self.done.clear();
         let room = self.done.capacity();
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.done, room));
         if self.done.is_empty() {
-            let waited_us = now_us.saturating_sub(self.heard_us);
-            assert!(
-                self.live == 0 || waited_us < PATIENCE_US,
-                "a minute passed with a command outstanding and no completion"
-            );
+            self.patient(now_us);
             return;
         }
         let end_us = clock();
         let slots = self.buffers.len() as u64;
+        // Whether the pick returned the completion of a row's command.
+        let mut heard = false;
         for completion in &self.done {
             let token = completion.token.raw();
             let (row, slot) = ((token / slots) as usize, (token % slots) as usize);
             self.free.push(slot as u32);
+            let failed = completion.status.classify(self.lens[slot]) != Classification::Success;
+            // HELD: the held read's token names the row behind the storage's last.
+            if row == self.limit
+                && let Some(held) = &mut self.held
+            {
+                held.flying = false;
+                held.heard_us = end_us;
+                match failed {
+                    true => held.failed += 1,
+                    false => held.ok += 1,
+                }
+                continue;
+            }
+            heard = true;
             let stamp = &mut self.rows[row];
-            stamp.failed |= completion.status.classify(self.lens[slot]) != Classification::Success;
+            stamp.failed |= failed;
             stamp.left -= 1;
             if stamp.left == 0 {
                 let Ok(span_us) = u32::try_from(end_us - stamp.start_us) else {
@@ -900,7 +1278,29 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
                 self.live -= 1;
             }
         }
-        self.heard_us = end_us;
+        if heard {
+            self.heard_us = end_us;
+        }
+        self.patient(end_us);
+    }
+
+    /// SPAN: the minute of patience, judged at `now_us`. A row's command waits for a completion of a row's
+    /// command, and the held read for its own: a held read that completes turn after turn is no word from a
+    /// row's command that does not, nor a row's completion one from the held read.
+    ///
+    /// # Panics
+    ///
+    /// When `now_us` stands [`PATIENCE_US`] behind the last completion of a row's command with one outstanding,
+    /// or behind the held read's last completion with that read outstanding.
+    fn patient(&self, now_us: u64) {
+        let late = |heard_us: u64| now_us.saturating_sub(heard_us) >= PATIENCE_US;
+        let held = self
+            .held
+            .is_some_and(|held| held.flying && late(held.heard_us));
+        assert!(
+            !(self.live > 0 && late(self.heard_us)) && !held,
+            "a minute passed with a command outstanding and no completion"
+        );
     }
 }
 
@@ -909,7 +1309,8 @@ impl<D: Disk> Rig<'_, '_, D> {
     ///
     /// # Errors
     ///
-    /// A write that completes with another status than success.
+    /// A write that completes with another status than success, and GONE: the first write of a queue that
+    /// the driver refuses for a lost device.
     fn prefill(&mut self, clock: &impl Fn() -> u64) -> Result<(), String> {
         let (span, transfer) = (self.shape.span, u64::from(self.shape.transfer));
         let mut at = 0;
@@ -917,7 +1318,8 @@ impl<D: Disk> Rig<'_, '_, D> {
             self.renew();
             while at < span && !self.full() && self.room((span - at).min(transfer) as u32) {
                 let len = (span - at).min(transfer) as u32;
-                self.submit(true, 0, at, len, clock);
+                let submitted = self.submit(true, 0, at, len, clock);
+                submitted.map_err(|refusal| gone("the prefill", refusal))?;
                 at += u64::from(len);
             }
             while self.live > 0 {
@@ -933,30 +1335,57 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Runs the open part: row `i` of `rows` is submitted at the first turn at or behind its intended send, the
     /// part's begin plus its offset, on which the queue has room for it, a key below `population` as a read and
     /// any other as a write. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
+    /// HELD: a run that holds a read submits it ahead of the clock's read for the part's begin and again on
+    /// each turn whose pick returned its completion, reads the part's end with the read outstanding and picks
+    /// the read's last completion behind that, so the call returns with no command outstanding.
+    ///
+    /// # Errors
+    ///
+    /// GONE: the driver's refusal of a row's command or of the held read for a lost device with no command
+    /// outstanding, as [`start`](Self::start) and [`hold`](Self::hold) return it. The call then returns with
+    /// none outstanding as well.
     ///
     /// # Panics
     ///
     /// When the rows' storage holds fewer rows than `rows`, before the part's begin: a row without room in the
     /// storage would never start. And as [`renew`](Self::renew).
-    fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
+    fn open(
+        &mut self,
+        population: u64,
+        rows: &[Request],
+        clock: &impl Fn() -> u64,
+    ) -> Result<(u64, u64), SubmitRefusal> {
         assert!(
             rows.len() <= self.limit,
             "the rows' storage holds fewer rows than the open section"
         );
         self.renew();
+        if let Some(held) = &mut self.held {
+            // The minute of the read's patience runs from its first submit.
+            held.heard_us = clock();
+            self.hold()?;
+        }
         let begin_us = clock();
         let mut next = 0;
         while next < rows.len() || self.live > 0 {
             let now_us = clock();
             while next < rows.len() && begin_us + rows[next].offset_us <= now_us {
-                if !self.start(rows[next], rows[next].key >= population, clock) {
+                if !self.start(rows[next], rows[next].key >= population, clock)? {
                     break;
                 }
                 next += 1;
             }
             self.poll(now_us, clock);
+            if self.held.is_some_and(|held| !held.flying) {
+                self.hold()?;
+            }
         }
-        (begin_us, clock())
+        let end_us = clock();
+        // Behind the part's end the one command a part can leave outstanding is the held read.
+        while self.free.len() < self.buffers.len() {
+            self.poll(clock(), clock);
+        }
+        Ok((begin_us, end_us))
     }
 
     /// Runs a rate part: `depth` objects stay in flight for `duration_us`, each started as one before it ends,
@@ -964,6 +1393,11 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Returns the part's begin and end, with the rows in `self.rows` in the order they started. A part that
     /// fills the rows' storage starts no further object and returns once its last object ended, with the storage
     /// [`full`](Self::full).
+    ///
+    /// # Errors
+    ///
+    /// GONE: the driver's refusal of a row's command for a lost device with no command outstanding, as
+    /// [`start`](Self::start) returns it.
     ///
     /// # Panics
     ///
@@ -975,7 +1409,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         depth: usize,
         duration_us: u64,
         clock: &impl Fn() -> u64,
-    ) -> (u64, u64) {
+    ) -> Result<(u64, u64), SubmitRefusal> {
         self.renew();
         let begin_us = clock();
         loop {
@@ -986,17 +1420,126 @@ impl<D: Disk> Rig<'_, '_, D> {
             }
             while running && self.live < depth && !self.full() {
                 let request = section[self.rows.len() % section.len()];
-                if !self.start(request, write, clock) {
+                if !self.start(request, write, clock)? {
                     break;
                 }
             }
             self.poll(now_us, clock);
         }
-        (begin_us, clock())
+        Ok((begin_us, clock()))
+    }
+
+    /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
+    /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
+    /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
+    /// that reading's return to the next reading's first service call. So the driver submits the first
+    /// reading's page command at the first service call behind the request and a later reading's at the
+    /// second, behind the call that polls the list read, and publishes the reading at the service call that
+    /// finds the page command answered;
+    /// the clock is read ahead of the request and behind each service call, and the reading returned at the
+    /// read behind the call that published it.
+    ///
+    /// The bound is judged at each of those reads, ahead of the reading: a reading that the driver has not
+    /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
+    /// one that the call across the bound published among them, since a service call can last as long as the
+    /// device takes. A reading the driver publishes under another sequence number than the next answers
+    /// another request than this one and is written as out of sequence: the case's own command can then
+    /// still be outstanding. From either reading on the case asks no page: each later reading is written as
+    /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
+    /// call, at whether the driver has published a reading behind the one the case last saw.
+    ///
+    /// # Panics
+    ///
+    /// When a command is outstanding, a row's or the held read: a page is asked, and the unanswered command
+    /// looked at, only between the parts.
+    fn page(&mut self, pages: &mut Pages, at: &str, clock: &impl Fn() -> u64) -> String {
+        assert!(
+            self.live == 0 && self.free.len() == self.buffers.len(),
+            "a page is asked while a command is outstanding"
+        );
+        let published = |pages: &Pages| pages.handle.latest().map_or(0, |reading| reading.sequence);
+        if let Some(before) = pages.silent {
+            let mut lines = String::new();
+            if at == "open" {
+                self.disk.service();
+                let at_us = clock();
+                let command = match published(pages) > before {
+                    true => "ended",
+                    false => "not ended",
+                };
+                lines =
+                    format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n");
+            }
+            lines.push_str(&pageless(at, UNASKED));
+            return lines;
+        }
+        let before = published(pages);
+        let asked_us = clock();
+        pages.handle.request();
+        let (returned_us, reading) = loop {
+            self.disk.service();
+            let now_us = clock();
+            if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
+                pages.silent = Some(before);
+                return pageless(
+                    at,
+                    &format!(
+                        "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds"
+                    ),
+                );
+            }
+            let latest = pages.handle.latest();
+            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
+                break (now_us, reading);
+            }
+        };
+        let sequence = reading.sequence;
+        if sequence != before + 1 {
+            // The look's baseline is the number seen: a reading behind it is the first that can be the
+            // case's own command's.
+            pages.silent = Some(sequence);
+            return pageless(
+                at,
+                &format!(
+                    "the reading came out of sequence, as number {sequence} behind number {before}"
+                ),
+            );
+        }
+        match reading.outcome {
+            Ok(page) => paged(at, (asked_us, returned_us, sequence), &page),
+            Err(failure) => pageless(at, &unread(failure)),
+        }
+    }
+
+    /// PAGE: [`page`](Self::page) for the part `name`, `at` its `open` or its `close`, held to a driver
+    /// that still runs. A reading's page command or a look's poll can find the device lost; the run then
+    /// ends here, between two parts and with no command of a row outstanding, ahead of the first submit
+    /// of the part behind it.
+    ///
+    /// # Errors
+    ///
+    /// A driver that latched the loss of its device, by the reading it stands behind and that reading's
+    /// last line, which holds the driver's reason where the reading was asked.
+    fn reading(
+        &mut self,
+        pages: &mut Pages,
+        (name, at): (&str, &str),
+        clock: &impl Fn() -> u64,
+    ) -> Result<String, String> {
+        let lines = self.page(pages, at, clock);
+        match self.disk.lost() {
+            true => Err(format!(
+                "the driver's device is lost behind the {at} reading of the part {name}, which reads {}",
+                lines.lines().last().unwrap_or_default()
+            )),
+            false => Ok(lines),
+        }
     }
 }
 
-/// Writes one part: its opening line, one row for each stamp and its closing line, and flushes `out` behind them. A
+/// Writes one part: the lines of its open reading of the statistics page, its opening line, one row for each
+/// stamp, its closing line and the lines of its close reading, and flushes `out` behind them. `pages` holds
+/// the two readings' lines as [`Rig::page`] returned them. A
 /// row of the open part is intended at the part's begin plus its tape row's offset, a row of a rate part at its
 /// start.
 fn part(
@@ -1005,7 +1548,9 @@ fn part(
     (begin_us, end_us): (u64, u64),
     rows: &[Stamp],
     open: Option<&[Request]>,
+    pages: (&str, &str),
 ) -> std::io::Result<()> {
+    out.write_all(pages.0.as_bytes())?;
     writeln!(
         out,
         "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}}}"
@@ -1022,20 +1567,55 @@ fn part(
         )?;
     }
     writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")?;
+    out.write_all(pages.1.as_bytes())?;
     out.flush()
+}
+
+/// The two patch sets of the native install as the header's `facts` state them ahead of `plan_sha256`:
+/// `install_patches`, the digest `installed` or `null` for an install that gave none, and `commit_patches`,
+/// the digest `committed`.
+fn patch_sets(installed: Option<&str>, committed: &str) -> String {
+    let installed = installed.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")
+}
+
+/// GONE: the sentence of a run that ends in `place`, the prefill or a part, at a data command the driver
+/// refused for a lost device with no command outstanding, with the driver's code where it gave one.
+fn gone(place: &str, refusal: SubmitRefusal) -> String {
+    let code = refusal
+        .code
+        .map_or_else(String::new, |code| format!(" with the code {code}"));
+    format!(
+        "the driver's device is lost in {place}: the driver refused a command as gone{code}, with no command outstanding"
+    )
 }
 
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
 /// rows behind the part. `out` is flushed behind the header and behind each part, ahead of the next part's begin.
 /// The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or `Err`, with no
-/// command outstanding: the prefill and each part end with their last completion picked, and every refusal
-/// stands between them.
+/// row's command and no held read outstanding: the prefill and each part end with their last completion
+/// picked, and every refusal
+/// stands between them or, GONE, at a command the driver refused with every queue entry free. HELD: a run
+/// of an `arm` that holds a read keeps it in flight through the open part and
+/// writes the line of its counts behind that part, flushed as a part is. READS-ONLY: a run of an `arm` that
+/// writes nothing makes no prefill and runs the open part and the two read parts alone. PAGE: `pages` is the
+/// handle of `disk`'s statistics page, which the caller takes from that driver; the run takes a reading ahead
+/// of each part's begin and behind its last
+/// completion, with no row's command and no held read outstanding, and writes both with the part's lines. The
+/// page command of a reading that did not return or came out of sequence can still be outstanding at the
+/// return: it holds no buffer
+/// of the arena, the driver keeps its request until the command ends or the controller is detached, and the
+/// latch that stops the page requests is this run's, so the caller stops the controller ahead of any other
+/// run on the attachment.
 ///
 /// # Errors
 ///
-/// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, ahead of the
-/// prefill's first write, what the prefill refuses, a rate part that filled the storage of its rows, and a failed
-/// write to `out`.
+/// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, what
+/// [`Arm::fits`] refuses of the shape and the queue, and an open section with a row of a key at or above the
+/// population, a write, in a run that writes nothing, each ahead of the first command; what the prefill
+/// refuses, a rate part that filled the storage of its rows, a driver whose device a reading of the
+/// statistics page or a look found lost, GONE: a data command that the driver refused for a lost device with
+/// no command outstanding, by the prefill or the part it stood in, and a failed write to `out`.
 ///
 /// # Safety
 ///
@@ -1045,17 +1625,24 @@ fn part(
 /// call, before any buffer of `arena` is acquired and before the arena is released. The unwind drops the rig on
 /// its way, which hands the buffers of the commands outstanding back to the arena ahead of that abort.
 unsafe fn run<D: Disk>(
-    disk: &mut D,
+    (disk, pages): (&mut D, &StatisticsHandle),
     arena: &BufferArena<TestPlatform>,
     shape: Shape,
-    (plan, tape, commit): (&Plan, &Tape, &str),
+    (plan, tape, commit, arm): (&Plan, &Tape, &str, Arm),
     rows: Vec<Stamp>,
     clock: &impl Fn() -> u64,
     out: &mut impl Write,
 ) -> Result<(), String> {
     let header = format!(
-        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
-        tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256, tape.sha256
+        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{}{},{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
+        tape.members,
+        shape.sector,
+        shape.transfer,
+        shape.large_commands,
+        arm.facts(shape.span),
+        patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),
+        plan.sha256,
+        tape.sha256
     );
     // SAFETY: the caller's promise for this call is the rig's. The rig is dropped where the call returns, behind
     // the prefill's or a part's last completion, and on an unwind, ahead of the abort the caller promised.
@@ -1066,27 +1653,62 @@ unsafe fn run<D: Disk>(
             rig.limit
         ));
     }
-    rig.prefill(clock)?;
+    if arm.held_read {
+        arm.fits(&rig.shape, rig.buffers.len() as u32)?;
+        rig.held = Some(Held::default());
+    }
+    if arm.reads_only {
+        // READS-ONLY: the run makes no prefill, and its open part holds no row it would write.
+        let written = |row: &Request| row.key >= plan.population_objects;
+        if tape.open.iter().any(written) {
+            return Err(
+                "the tape's open section holds a row of a key at or above the population, a write, and the run writes nothing"
+                    .to_owned(),
+            );
+        }
+    } else {
+        rig.prefill(clock)?;
+    }
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
     headed.map_err(unwritten)?;
+    let mut pages = Pages {
+        handle: pages.clone(),
+        silent: None,
+    };
+    let opened = rig.reading(&mut pages, ("open", "open"), clock)?;
     let steady = rig.open(plan.population_objects, &tape.open, clock);
-    part(out, ("open", 0), steady, &rig.rows, Some(&tape.open)).map_err(unwritten)?;
+    let steady = steady.map_err(|refusal| gone("the part open", refusal))?;
+    let closed = rig.reading(&mut pages, ("open", "close"), clock)?;
+    let (rows, read) = (&rig.rows, (opened.as_str(), closed.as_str()));
+    part(out, ("open", 0), steady, rows, Some(&tape.open), read).map_err(unwritten)?;
+    if let Some(held) = rig.held.take() {
+        let (ok, failed) = (held.ok, held.failed);
+        let counted = writeln!(out, "{{\"held_read\":{{\"ok\":{ok},\"error\":{failed}}}}}");
+        counted.and_then(|()| out.flush()).map_err(unwritten)?;
+    }
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
-    for (name, section, write, depth) in [
+    let rates = [
         ("read-1", &tape.saturation, false, 1),
         ("read", &tape.saturation, false, plan.concurrency),
         ("write-1", &tape.load, true, 1),
         ("write", &tape.load, true, plan.concurrency),
-    ] {
+    ];
+    // READS-ONLY: neither write part runs.
+    let parts = rates.into_iter().filter(|rate| !(arm.reads_only && rate.2));
+    for (name, section, write, depth) in parts {
+        let opened = rig.reading(&mut pages, (name, "open"), clock)?;
         let span = rig.closed(section, write, depth as usize, duration_us, clock);
+        let span = span.map_err(|refusal| gone(&format!("the part {name}"), refusal))?;
         if rig.full() {
             return Err(format!(
                 "the part {name} filled the storage of its {} rows",
                 rig.limit
             ));
         }
-        part(out, (name, depth), span, &rig.rows, None).map_err(unwritten)?;
+        let closed = rig.reading(&mut pages, (name, "close"), clock)?;
+        let read = (opened.as_str(), closed.as_str());
+        part(out, (name, depth), span, &rig.rows, None, read).map_err(unwritten)?;
     }
     Ok(())
 }
@@ -1292,15 +1914,18 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 
 /// What the case does on the attached volume, between its attach and its stop. It refuses a volume without
 /// durable completions and a plan the driver cannot run, creates the samples file at `second`, its second name,
-/// behind the last of these refusals, and prefills the span, runs the five parts and writes the file. A refusal
-/// ahead of the creation leaves no entry at `second`, and a later one leaves the file there with the bytes
-/// written before it. No return gives the file its final name, which is [`concluded`]'s to give behind the
-/// case's verdict. The call returns, `Ok` or `Err`, with no command outstanding.
+/// behind the last of these refusals, and prefills the span, runs the five parts and writes the file, or what
+/// the run's arm makes of them, as [`run`] states it. A refusal ahead of the creation leaves no entry at
+/// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
+/// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
+/// with no row's command and no held read outstanding. PAGE: `pages` is the handle of `disk`'s statistics
+/// page, and the page command of a reading that did not return or came out of sequence can still be
+/// outstanding, as for [`run`].
 ///
 /// # Errors
 ///
-/// What [`durable`] and [`Shape::of`] refuse, a samples file that is not created, what [`run`] refuses, and a
-/// samples file that is not synced.
+/// What [`durable`], [`Shape::of`] and [`Arm::fits`] refuse, each ahead of the file's creation, a samples file
+/// that is not created, what [`run`] refuses, and a samples file that is not synced.
 ///
 /// # Safety
 ///
@@ -1308,21 +1933,22 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// call, as a controller's DMA does, the caller aborts the process on an unwind out of this call, before any
 /// buffer of `arena` is acquired and before the arena is released, as for [`run`].
 unsafe fn timed<D: Disk>(
-    disk: &mut D,
+    (disk, pages): (&mut D, &StatisticsHandle),
     arena: &BufferArena<TestPlatform>,
-    (plan, tape, commit): (&Plan, &Tape, &str),
+    (plan, tape, commit, arm): (&Plan, &Tape, &str, Arm),
     rows: Vec<Stamp>,
     second: &Path,
     clock: &impl Fn() -> u64,
 ) -> Result<(), String> {
     durable(disk)?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
+    arm.fits(&shape, disk.geometry().queue_depth)?;
     let file = created(second);
     let file = file.map_err(|error| format!("the samples file is not created: {error}"))?;
     let mut out = Settled(std::io::BufWriter::new(file));
-    let inputs = (plan, tape, commit);
+    let inputs = (plan, tape, commit, arm);
     // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
-    unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
+    unsafe { run((disk, pages), arena, shape, inputs, rows, clock, &mut out) }?;
     // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
     // of the data may leave, once, behind the last timed part.
     let synced = out.0.get_ref().sync_all();
@@ -1334,18 +1960,22 @@ unsafe fn timed<D: Disk>(
 /// storage of [`part_rows`] for that tape, plan and queue. `plan` and `tape` load the two texts, as [`loaded`]
 /// does. The plan's text is loaded, read and judged ahead of the tape's load, so a plan out of form is refused
 /// whatever stands at the tape's path, and each text is dropped where its reading ends, the tape's ahead of the
-/// reservation of the rows' storage.
+/// reservation of the rows' storage. READS-ONLY: for an `arm` that writes nothing the tape is the one
+/// [`Tape::without_writes`] leaves, and the rows' storage is reserved for its open section. The cut drops rows
+/// ahead of [`Shape::of`], which holds each row to the plan's classes, so the open section is held to them here,
+/// whole and ahead of the cut.
 ///
 /// # Errors
 ///
 /// In this order: a plan's text that `plan` does not load and what [`Plan::read`] refuses of it, a tape's text
 /// that `tape` does not load and what [`Tape::of`] refuses of it, a `commit` that is not 40 lowercase
-/// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no memory for
-/// the rows.
+/// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, in an arm that writes
+/// nothing a tape whose open section holds a row of no class of the plan, and no memory for the rows.
 fn admitted(
     plan: impl FnOnce() -> Result<String, String>,
     tape: impl FnOnce() -> Result<String, String>,
     commit: &str,
+    arm: Arm,
 ) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
     // Each text lives to the end of its statement: the plan's is read and dropped ahead of the tape's load, and
     // the tape's ahead of the reservation below.
@@ -1357,6 +1987,17 @@ fn admitted(
     if plan.raw_flush {
         return Err("the plan sets raw_flush, and the driver holds no flush command".to_owned());
     }
+    let tape = match arm.reads_only {
+        true if tape
+            .open
+            .iter()
+            .any(|row| row.class >= plan.object_bytes.len()) =>
+        {
+            return Err(UNCLASSED.to_owned());
+        }
+        true => tape.without_writes(plan.population_objects),
+        false => tape,
+    };
     let depth = queue(plan.concurrency);
     let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth))?;
     Ok((plan, tape, depth, rows))
@@ -1410,9 +2051,11 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 }
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
-/// rate parts run against the driver alone, and the samples file holds a row for each object. The case checks the
+/// rate parts run against the driver alone, and the samples file holds a row for each object and, around each
+/// part, the two readings of the statistics page that PAGE states. The case checks the
 /// samples path and the file's second name, paths with no entry below directories no other user owns or can
-/// write, reads its inputs and reserves the rows' storage, as [`admitted`] does, before it attaches the volume. It
+/// write, reads the run's arm, as [`Arm::read`] does, and its inputs, and reserves the rows' storage, as
+/// [`admitted`] does, before it attaches the volume. It
 /// refuses a volume without durable completions and a plan the driver cannot run, and behind the last of these
 /// refusals it creates the samples file under its second name, ahead of the prefill. The file takes its final
 /// name as the case's last act, behind the stop, the teardown and the case's last line, as [`concluded`] gives
@@ -1422,7 +2065,8 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
 /// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
 /// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
-/// abort there is the measuring cell's to order. A refusal behind the attach returns with no command
+/// abort there is the measuring cell's to order. A refusal behind the attach returns with no row's command
+/// and no held read
 /// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
 /// sentence.
 #[test]
@@ -1434,6 +2078,8 @@ fn the_raw_volume_is_timed() {
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     let second = placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let arm = Arm::read(|name| std::env::var_os(name));
+    let arm = arm.unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
     let (plan, tape) = (var("KESTRIKE_RAW_PLAN"), var("KESTRIKE_RAW_TAPE"));
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
@@ -1442,6 +2088,7 @@ fn the_raw_volume_is_timed() {
         || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan), false),
         || loaded("KESTRIKE_RAW_TAPE", Path::new(&tape), true),
         &commit,
+        arm,
     );
     let (plan, tape, depth, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let (lock, env) = bound();
@@ -1454,14 +2101,17 @@ fn the_raw_volume_is_timed() {
     let guard = AbortOnUnwind;
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;
-    let inputs = (&plan, &tape, commit.as_str());
+    let inputs = (&plan, &tape, commit.as_str(), arm);
+    let pages = disk.statistics();
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
     // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
     // the arena again or releases the arena.
-    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &second, &clock) };
+    let ended = unsafe { timed((&mut disk, &pages), &arena, inputs, rows, &second, &clock) };
     drop(guard);
-    // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
-    // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and
+    // The call returned with no row's command and no held read outstanding, so a refusal reaches the stop and
+    // the teardown as a whole run does; a page command that a reading left unanswered holds no buffer of the
+    // arena and ends with the stop. The refusal's sentence is written first, since a stop that fails panics
+    // ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {
