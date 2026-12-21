@@ -1099,7 +1099,14 @@ The model abstracts these things, and each bounds what a pass shows:
   the same tick, inside one survey of one loop. A commit that lands in the
   window leaves what the relisting limit below states: the relisted owner
   on the displaced volume, its entry ended by the retirement behind the
-  flip, until the retirement's detach takes effect.
+  flip, until the retirement's detach takes effect. Under DETACH-RELEASE
+  the relisted owner's process released the device before a listing
+  omitted it, so each device read of its tenure precedes the flip and the
+  spare's first acknowledged INVALIDATE: a GET that it answers behind the
+  flip reads no device and hands out no byte. Where that premise fails,
+  its Reports keep passing and it serves until its first poll that reads
+  either record while its store reads answer (POLL-WITHIN-WINDOW), or else
+  until the leftover detach takes effect, plus delta.
 - The return-to-post-pass window. A return of the step behind the named
   spare that writes no barrier (`Bare`) leaves the barrier to the tick's
   post-pass (`ZoneLoop::unplanned_barriers`); `LfNoLandBehindReturn` reaches
@@ -1121,11 +1128,11 @@ The model abstracts these things, and each bounds what a pass shows:
   as a detach sent just ahead of the hold keeps them (line numbers are
   those of the code at this text's last change):
   - The hold's own effect. `Reconciler::latch`
-    (`crates/kestrike/src/failover/reconcile.rs` line 2437) writes the
+    (`crates/kestrike/src/failover/reconcile.rs` line 2464) writes the
     receipt held by an exact-version write and then writes the shard record
-    back behind it (HOLD-BARRIER, `hold_barrier`, line 2468). `flip_to` then
-    refuses the witness's receipt read at the moved version (line 2949) and
-    the held receipt behind the displaced write (`unheld`, line 3181), a
+    back behind it (HOLD-BARRIER, `hold_barrier`, line 2495). `flip_to` then
+    refuses the witness's receipt read at the moved version (line 2976) and
+    the held receipt behind the displaced write (`unheld`, line 3208), a
     commit parked at an earlier shard read fails its condition, and each
     later survey of the shard waits `Held`
     (`crates/kestrike/src/failover/zone_loop/replace.rs` line 456). No flip
@@ -1134,14 +1141,14 @@ The model abstracts these things, and each bounds what a pass shows:
     generation moves past the displaced volume.
   - The receipt's next reread. Ahead of each later request of the batch the
     step rereads the shard record and the receipt at the barrier's versions
-    (`Reconciler::barred_stands`, reconcile.rs line 1938, called at
-    replace.rs line 1268). The hold moved the receipt, so the reread refuses
+    (`Reconciler::barred_stands`, reconcile.rs line 1963, called at
+    replace.rs line 1258). The hold moved the receipt, so the reread refuses
     `Conflict` and the batch stops behind its first request.
   - The request itself. It is one graceful detach call (`Attacher::detach`,
     `crates/kestrike/src/failover/zone_loop/sources.rs` line 131, sent at
-    replace.rs line 1277; a `DetachVolume` with no force,
+    replace.rs line 1267; a `DetachVolume` with no force,
     `crates/kestrike-aws/src/ec2/actions.rs` line 467), and `fence_sent`
-    (`crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1096) writes
+    (`crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1113) writes
     the loop's memory alone. The shard record still names the displaced
     volume active under its owner, the receipt stays held and the displaced
     record keeps the owner's entry as it stood; on the device the request
@@ -1162,12 +1169,12 @@ The model abstracts these things, and each bounds what a pass shows:
   - The volume. The flip's mark ends the entries of the hosts outside the
     owner and the hosts it keeps, and keeps the owner's live entry
     (FLIP-MARK, `marked`, `crates/kestrike/src/failover/reconcile.rs` line
-    4078). The retirement behind the flip (RETIRE-DISPLACED,
-    `Reconciler::retire`, line 3313) writes the volume retired and ends that
-    entry with its instance (RETIRE-ENDS, `ended_live`, line 4145), and
+    4123). The retirement behind the flip (RETIRE-DISPLACED,
+    `Reconciler::retire`, line 3340) writes the volume retired and ends that
+    entry with its instance (RETIRE-ENDS, `ended_live`, line 4190), and
     LEFTOVER-DETACH sends the graceful detach of each instance a survey
     lists on the retired volume (`ZoneLoop::leftovers`,
-    `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 458). The
+    `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 464). The
     relisted owner stays attached to the displaced volume, its entry ended
     from the retirement's write on, until that detach takes effect: the next
     clean listing and the reconciliation retire it.
@@ -1177,7 +1184,7 @@ The model abstracts these things, and each bounds what a pass shows:
     534, read at line 558 and returned as `Verdict::Withdraw` at line 369)
     and is `Deposed` where that record reads retired and the poll read no
     shard record (line 355); its restart refuses `Local::Ended`
-    (`crates/kestrike/src/failover/restart.rs` lines 275, 838 and 912), a
+    (`crates/kestrike/src/failover/restart.rs` lines 275, 837 and 911), a
     takeover refuses it (`crates/kestrike/src/failover/takeover.rs` line
     544), its planned transfer refuses `Stale(Target)`
     (`crates/kestrike/src/host/lane.rs` line 123), and the judges admit its
@@ -1195,7 +1202,40 @@ The model abstracts these things, and each bounds what a pass shows:
     record, its serving machine admits I/O within its serving window
     (WINDOW-IS-AVAILABILITY, `crates/kestrike/src/failover/serving.rs`
     line 5), on the displaced volume, which the shard record names in no
-    role.
+    role. That window ends at most one Report window, delta, behind its
+    last Report ahead of the flip (`Machine::renew`, serving.rs line 829),
+    a bound of the window and none of bytes: the zone loop's loss flip
+    serves shared-reach shards alone, since it provisions through
+    `loss::decide` (`crates/kestrike/src/failover/loss.rs` line 119), which
+    retains a single-reach record, their tenures renew their windows by
+    Reports, and the provider premise DETACH-RELEASE of
+    `docs/storage-assumptions.md` places that last Report ahead of the
+    flip, since the fence's settled listings omit the owner's instance
+    only once its process has released the volume's device.
+  - The exposure of an acknowledged invalidation (I1). No rule orders the
+    spare's first acknowledged INVALIDATE behind the end of that window.
+    The spare's fresh start (`crates/kestrike/src/failover/fresh.rs` lines
+    1 to 11) runs on the flip's record and its own volume: the bump, the
+    reservation's Register, Acquire and Report there, the activation
+    record, Confirm and the fence of every coverage page. Its first
+    acknowledged INVALIDATE is a coverage-page compare-and-swap behind that
+    fence (ACK-ON-COMMIT,
+    `crates/kestrike/src/storage/cache/coverage.rs` line 18). No step of
+    the start reads or waits on the displaced owner's window, and the
+    spare's volume holds no reservation of the owner's. A GET hit reads no
+    coverage page, so the newer fence withdraws the owner only at a
+    coverage-page result of its own (`Cause::NewerFence`, serving.rs line
+    132), and the withhold that refuses hits carries no safety
+    (AVAILABILITY-ONLY, `crates/kestrike/src/failover/withhold.rs` line 5).
+    Under DETACH-RELEASE the relisted owner's process released the device
+    before a listing omitted it, so each device read of its tenure
+    precedes the flip and the spare's first acknowledged INVALIDATE: a GET
+    that it answers behind the flip reads no device and hands out no byte.
+    Where that premise fails, its Reports keep passing and it serves until
+    its first poll that reads either record while its store reads answer
+    (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs` line 137),
+    or else until the leftover detach takes effect, plus delta. No case
+    measures that failure, the forced half of DETACH-RELEASE.
 - A wait reads no witness: its barrier writes over the fence's stored
   witness, which `Witness`, a committed barrier and the restage alone
   refresh, over a witness read again where a shard record or receipt write
@@ -1240,12 +1280,12 @@ The model abstracts these things, and each bounds what a pass shows:
   (`ZoneLoop::ahead_of_fence`,
   `crates/kestrike/src/failover/zone_loop/replace.rs` line 676, over
   `ZoneLoop::fence_lingers`,
-  `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1250, and the
-  bound `Fencing::overdue`, line 159), and at once behind the loop's own
-  detach (`ZoneLoop::fence_detached`, line 1196). Three steps raise it at
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1267, and the
+  bound `Fencing::overdue`, line 161), and at once behind the loop's own
+  detach (`ZoneLoop::fence_detached`, line 1213). Three steps raise it at
   no bound: a wait over a clean listing; a wait of a loop that holds no
   fence, for which no bound counts and `fence_detached` reads the receipt's
-  fence mark alone (line 1203), a mark the receipt format this build writes
+  fence mark alone (line 1220), a mark the receipt format this build writes
   does not hold (`RECEIPT_WRITE_MAX`,
   `crates/kestrike/src/failover/loss.rs` line 379); and a return behind the
   named spare that writes no barrier (`Bare`, such as the `Wait(Moved)` of

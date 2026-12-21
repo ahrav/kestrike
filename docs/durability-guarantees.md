@@ -99,13 +99,39 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   active volume: no cell of the grid and no row of the losses speaks of what a displaced volume held.
   The loss route's fence holds the flip behind the displaced volume's detach and commits it only at the shard
   record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
-  parked across that relisting commits where it lands before any reconciler lists the relisting and no shard
-  write moved the version it expects. No bound of one tick holds for that window; the next clean listing and
+  parked across that relisting commits where it lands before the first barrier a reconciler writes behind a
+  listing of the relisting and no shard write moved the version it expects. That barrier is the shard
+  write-back of the step that took the listing, or the tick's post-pass where that step returned with no barrier.
+  No bound of one tick holds for that window; the next clean listing and
   the reconciliation behind the flip retire the relisted instance, the reconciliation by a detach of the
   instance from the retired volume that the loop which retired it, or any loop whose survey lists the
   attachment, sends, and a commit that lands behind a
   reconciler's fence step that sees the relisted instance meets the write-back that step commits and reads not
   committed; a step whose write-back does not commit leaves the window open until a write-back lands.
+  A commit in that window leaves the relisted owner attached to the displaced volume until the retirement's
+  detach of the instances listed on the retired volume takes effect
+  (`crates/kestrike/src/failover/zone_loop/reclaim.rs`, the documentation of `ZoneLoop::leftovers`:
+  "LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It"),
+  and ENDED-GRANTS-NOTHING denies it the shard once the retirement ends its entry
+  (`crates/kestrike/src/failover/poll.rs`, the documentation of `Contradiction::Ended`:
+  "ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and"
+  "both restart and takeover refuse admission."). Until a poll of it reads the flip's shard record or the
+  retired volume record, its serving machine admits I/O on the displaced volume within its serving window, and no
+  rule orders the spare's first acknowledged INVALIDATE behind the end of that window: the spare's volume holds no
+  reservation of the displaced owner's. The window ends at most one Report window, delta, behind the relisted
+  owner's last Report ahead of the flip
+  (`crates/kestrike/src/failover/serving.rs`, the module's invariants:
+  "WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`"), a bound of the window
+  and none of bytes, and the provider premise DETACH-RELEASE places that Report ahead of the flip
+  (`docs/storage-assumptions.md`, the row DETACH-RELEASE:
+  "Behind a graceful detach of an instance, the control plane's listing of the volume keeps that instance's").
+  Under DETACH-RELEASE the relisted owner's process released the device before a listing omitted it, so each
+  device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE: a GET that it
+  answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep
+  passing and it serves until its first poll that reads either record while its store reads answer
+  (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, the module's invariants:
+  "[`Periods::new`] admits only periods under which that poll completes inside the window."), or else until
+  the leftover detach takes effect, plus delta.
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
   shard record's version its barrier and its write-back after the detach's return moved, never by the other's
   clock, so a reconciler that stops between its two write-backs leaves its return unread, and the settle counts
