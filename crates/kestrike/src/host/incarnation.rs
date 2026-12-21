@@ -28,7 +28,11 @@
 //!   the role read returned such a pair, and a retired role behind it ([`Unbegun::foreign`]), the park
 //!   publishes from its start. Behind a restart's end ahead of a tenure, whose sequence can meet a name that
 //!   landed behind its role read, the park publishes from the first of its own role reads that returns such a
-//!   pair, which stand behind the caller's stop (STOP-BEFORE-WAIT). A standby's wait that ends ahead
+//!   pair, which stand behind the caller's stop (STOP-BEFORE-WAIT). A status the park took so stays its status
+//!   for the park's life. Where the name then leaves the volume's record while the shard record still names
+//!   this host owner, the role read returns the role the park waits in, so the park stays and goes on
+//!   publishing, and the process's restart is its supervisor's or an operator's act. A standby's wait that
+//!   ends ahead
 //!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
@@ -1245,8 +1249,10 @@ pub struct Ending<S, L, Z, T> {
     /// The final status whose hand-over failed on every try, for the supervisor's hand-over before the volume's
     /// next incarnation starts. Behind a park that publishes it is the parked status, which is built on the final
     /// status and stands for it: `None` once the cell took that status, and the parked status itself where the
-    /// cell took it at no publication. A park behind duties with no status link, and the retirement park of a
-    /// fresh acquisition or of a short bring-up, has no final status to build on: its parked status is built
+    /// cell took it at no publication. A park behind duties with no status link, the retirement park of a
+    /// fresh acquisition or of a short bring-up, and a park behind another shard's name (a retired role's from
+    /// its start, a restart's from the role read of the park that returned the name) has no final status to
+    /// build on: its parked status is built
     /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way.
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
@@ -2004,7 +2010,8 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 }
 
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
-/// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing),
+/// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing as it begins, and
+/// the paragraph on `named` says what it may take later),
 /// to `cell` as the park begins and again ahead of each call of `park`, since that status exempts the process
 /// from the agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
@@ -2020,11 +2027,11 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// A park that begins with no parked status takes `named` as its parked status, where its caller gave one, at
 /// the first of its role reads that returns another shard's name on the volume this host still owns as active
 /// ([`named_elsewhere`]), and publishes it ahead of each call of `park` from then on; the first such call
-/// follows that read with no store request between. The park issues no read for that judgment: its role reads
-/// stand behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A read that fails and a
+/// follows that read with no store request between. The judgment uses the park's own role reads, which stand
+/// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A read that fails and a
 /// read that returns any other pair set nothing, a later read is judged as the first, and a status the park
-/// took stays its status. A park that reads no role, one that begins with the `stop` set among them, takes
-/// none.
+/// took stays its status for the park's life, also where a later read returns no such pair (ONE-EXIT). A park
+/// that reads no role, one that begins with the `stop` set among them, takes none.
 ///
 /// Returns how the park ended and the parked status it published, where it published one, with whether the
 /// cell took that status.
@@ -2040,7 +2047,7 @@ fn parked<S: Store, L: WatermarkLog>(
     // The parked status is published as the park begins and again ahead of each call of `park`, taken or not.
     // The agent seals a report's entries from statuses newer than its staleness bound alone, so a status
     // published once a view period would age out of the host's reports, with its flip request, under a view
-    // period longer than that bound. A park with no parked status publishes nothing.
+    // period longer than that bound. A park with no parked status publishes nothing until it takes one (`seen`).
     let status = Cell::new(status);
     let publish = || status.get().is_some_and(|status| cell.publish(status));
     let taken = Cell::new(publish());
