@@ -9929,6 +9929,44 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         one(false, counted((1, 0)), &rowless).is_ok(),
         "the control: one acknowledged act that the loss does not owe, with no row, is judged"
     );
+    // The pattern's fourth act is an invalidation of key 0, which the ledger lacks behind three rows of the
+    // session, as the flight rule reads it. The standing result is of a recovery that served the version that
+    // the invalidation covers: the standing rule on a hit reads no row of it, and the flight only excuses a miss.
+    let invalidating = |loss: Option<Lost>| {
+        let ledger = fills(3);
+        let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (&ledger, stream(&ledger), Some(Lacking::Flight(3, 0)));
+        let starts = [behind(false, loss)];
+        let opens = opens_of(&starts, &ledger);
+        let judged = ruled(
+            (&starts, &opens),
+            None,
+            read,
+            &BTreeSet::new(),
+            (result, report),
+        );
+        judged.1.map(|result| result["reason_code"].clone())
+    };
+    assert_eq!(
+        invalidating(counted((4, 3))),
+        Err(
+            "the ledger holds 3 rows of the session of start 1, one below the 4 acts that its loss record \
+             counts as acknowledged, and the act that the ledger lacks is an invalidation, which binds \
+             and left no row"
+                .to_owned()
+        ),
+        "an invalidation that the loss record counts as acknowledged and that left no row is no result"
+    );
+    let carried = counted((3, 3)).map(|mut loss| {
+        loss.taken = 4;
+        loss
+    });
+    assert_eq!(
+        invalidating(carried),
+        Ok(json!("opened warm")),
+        "the control: an invalidation that a frame carried and no acknowledgment ended stays in flight"
+    );
     // An older interrupted start whose loss states no count, behind a later one with no row and no arm.
     let two = |older: Interrupted, missed: &[u64]| {
         let later = Interrupted {

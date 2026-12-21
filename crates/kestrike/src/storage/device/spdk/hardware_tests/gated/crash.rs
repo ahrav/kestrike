@@ -46,7 +46,8 @@
 //!   `loss` and neither its loss record nor an answer of its owner that counts every act the loss record
 //!   acknowledges as owed states a count of owed acts; where the rows of a session that was armed with `loss`
 //!   number more than its loss record's acknowledged acts or fewer than its owed acts, since a loss costs the
-//!   ledger no row; where
+//!   ledger no row, or one fewer than its acknowledged acts where the act that the ledger lacks is an
+//!   invalidation, which the loss record then counts as acknowledged with no row; where
 //!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
@@ -2190,7 +2191,10 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// acknowledged acts for the rules on its rows is [`Interrupted::acked`]. Rows of such a session above the loss
 /// record's acknowledged acts are placed nowhere, as rows above a hold's are. Rows fewer than the loss record's
 /// owed acts are no result, at one row as at more and whether the lacking key hits or misses: a loss
-/// interrupts no fill, so a ledger short of what the loss owed is of a cycle whose fill did not end whole. An
+/// interrupts no fill, so a ledger short of what the loss owed is of a cycle whose fill did not end whole.
+/// Rows one fewer than the loss record's acknowledged acts are no result too where the pattern's first act
+/// that the ledger lacks is an invalidation and the session wrote the pattern's last row: the loss record
+/// counts that invalidation as acknowledged, so it binds, and no rule behind this one reads a row for it. An
 /// interrupted session that holds rows is no result too where no record states what it owes: its owner left
 /// none, or its loss record states no count and no answer of its owner states it. A loss record that counts an
 /// acknowledged act and states no count is no result with no row of its session as well: the reply of that act
@@ -2332,6 +2336,19 @@ pub(super) fn ruled(
         let owed = start.lost().and_then(|_| start.owed()).unwrap_or(0);
         if rows < owed {
             return Some(format!("{held}, whose loss counts {owed} owed acts"));
+        }
+        // An invalidation that the loss record counts as acknowledged binds, and it left the ledger no row: the
+        // standing rule on a hit reads no row of it and the flight only excuses a miss of its key, so a recovery
+        // that serves the version it covers would pass. The act that the ledger lacks is this session's where
+        // the session wrote the pattern's last row, or the ledger holds no row of the pattern.
+        let last = (stream.written.checked_sub(1))
+            .and_then(|last| ledger.lines.get(usize::try_from(last).ok()?));
+        let own = last.is_none_or(|line| Some(line.session) == start.session);
+        if start.lost().is_some() && flight.is_some() && own && rows + 1 == acked {
+            return Some(format!(
+                "{held}, one below the {acked} acts that its loss record counts as acknowledged, and the act \
+                 that the ledger lacks is an invalidation, which binds and left no row"
+            ));
         }
         match (rows + 1).cmp(&acked) {
             std::cmp::Ordering::Less => Some(format!(
