@@ -563,7 +563,8 @@
         "host::incarnation::tests::a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_starting",
         "host::incarnation::tests::a_stop_request_set_inside_a_view_period_ends_the_park_between_two_calls_of_park",
         "host::incarnation::tests::a_final_status_the_cell_refuses_at_its_first_tries_is_handed_over_on_a_later_try",
-        "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds"
+        "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds",
+        "host::incarnation::tests::a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_healthy_while_holds_and_silence_count"
       ],
       "controls": [
         {
