@@ -461,6 +461,145 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
     }
 }
 
+/// The variable under which [`a_scratch_child_takes_a_directory_and_prints_it`] runs its body.
+const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
+
+/// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
+/// `statx` calls the C library's and, behind a read of `/`, changes the status as
+/// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
+/// plus one, and under `root` its owner is 0 and it has the sticky bit and a write bit for
+/// others, as a shared temporary directory has. `fs::metadata` reads a status through the C
+/// library's `statx`, so a walk in a process under this library reads `/` as changed. The
+/// process needs a loader that takes `LD_PRELOAD` and a C library with a `statx` of its own, as
+/// glibc has from 2.28: the library calls the next `statx` and has no other read. `stx_uid` and
+/// `stx_gid` are the sixth and seventh `u32` of the kernel's `struct statx`, and `stx_mode` is
+/// its fifteenth `u16`.
+const ANSWERED: &str = r#"
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn getuid() -> u32 {
+    std::env::var("SPDK_SYS_SCRATCH_USER").unwrap().parse().unwrap()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn statx(
+    dir: c_int,
+    path: *const c_char,
+    flags: c_int,
+    mask: c_uint,
+    status: *mut u32,
+) -> c_int {
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"statx".as_ptr()) };
+    let next: unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut u32) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    let read = unsafe { next(dir, path, flags, mask, status) };
+    if read == 0 && !path.is_null() && unsafe { CStr::from_ptr(path) }.to_bytes() == b"/" {
+        match std::env::var("SPDK_SYS_SCRATCH_SLASH").as_deref() {
+            Ok("group") => unsafe { *status.add(6) = getuid() + 1 },
+            Ok("root") => unsafe {
+                *status.add(5) = 0;
+                *status.cast::<u16>().add(14) |= 0o1002;
+            },
+            _ => {}
+        }
+    }
+    read
+}
+"#;
+
+/// Where `SCRATCH_CHILD` is set, in a child of the case below, this case takes a directory from
+/// [`scratch`] under the label `child`, prints its path and removes it.
+#[test]
+fn a_scratch_child_takes_a_directory_and_prints_it() {
+    if std::env::var_os(SCRATCH_CHILD).is_some() {
+        let dir = scratch("child");
+        std::println!("{}", dir.display());
+        fs::remove_dir(&dir).unwrap();
+    }
+}
+
+/// [`scratch`] judges the lineage of `OUT_DIR`, which passes for the run's user in every case of
+/// this process. The case starts this test binary on the child case above, once a row, under the
+/// preloaded library [`ANSWERED`], and `user` is the id that owns the case's own directory.
+///
+/// - As `user`, the child takes a directory in the resolved output directory.
+/// - As `user`, with `/` read under another group id than its owner's, the child takes one too:
+///   the walk compares the owner of a directory and not its group.
+/// - As `user`, with `/` read as a sticky directory of root that others can write, the child is
+///   refused by `/`: the walk reads the write bits of a directory of root as it reads any
+///   other's, sticky or not. This row also shows that the walk reads `/` through the library.
+/// - As `user` plus one, the child is refused by the first directory, from `/` down to the
+///   resolved output directory, that neither that id nor root owns. Where root owns every
+///   directory of that lineage, as in a run by root, the rule refuses no id and the child takes
+///   its directory.
+///
+/// A refused child fails with the refusal's text on a line of its own, and the output directory
+/// then holds no directory of the child's label and process id.
+#[test]
+fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
+    use std::process::Stdio;
+    let dir = scratch("entry");
+    let out = dir.parent().unwrap();
+    built(&dir, "cdylib", "answered", ANSWERED);
+    let user = fs::metadata(&dir).unwrap().uid();
+    let other = user + 1;
+    let down: Vec<&Path> = out.ancestors().collect();
+    let first = down.into_iter().rev().find(|directory| {
+        let its = fs::metadata(directory).unwrap().uid();
+        ![other, 0].contains(&its)
+    });
+    for (id, slash, refused) in [
+        (user, "", None),
+        (user, "group", None),
+        (user, "root", Some(Path::new("/"))),
+        (other, "", first),
+    ] {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&dir)
+            .args(["--exact", "--nocapture"])
+            .arg("generators_tests::a_scratch_child_takes_a_directory_and_prints_it")
+            .env(SCRATCH_CHILD, "1")
+            .env("SPDK_SYS_SCRATCH_USER", id.to_string())
+            .env("SPDK_SYS_SCRATCH_SLASH", slash)
+            .env("LD_PRELOAD", "./libanswered.so")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let name = format!("generators-child-{}-", child.id());
+        let output = child.wait_with_output().unwrap();
+        let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+        let said = said.join("\n");
+        let row = format!("as the user id {id}, `/` read as {slash:?}:\n{said}");
+        let Some(refused) = refused else {
+            let taken = out.join(&name).display().to_string();
+            assert!(
+                output.status.success() && said.lines().any(|line| line.starts_with(&taken)),
+                "the child took no directory {row}"
+            );
+            continue;
+        };
+        let refusal = format!(
+            "another user owns or can write {:?}; build under a target directory of your own and \
+             a umask that clears 022",
+            [refused]
+        );
+        assert!(
+            !output.status.success() && said.lines().any(|line| line == refusal),
+            "the child was not refused {row}"
+        );
+        let left = fs::read_dir(out).unwrap().filter(|entry| {
+            let entry = entry.as_ref().unwrap().file_name();
+            entry.to_string_lossy().starts_with(&name)
+        });
+        assert_eq!(left.count(), 0, "the refused child left a directory {row}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Runs `program` in this process and returns its exit code and standard error.
 fn started(program: &str, args: &[OsString], limit: u64) -> (u8, String) {
     let mut stderr = Vec::new();
