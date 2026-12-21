@@ -653,8 +653,9 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
             put(&path, V3);
             let source = std::fs::metadata(&path).unwrap().mode() & 0o7777;
             assert_eq!(source, 0o600, "the format 3 file's mode");
-            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
-            unsafe { libc::umask(0o200) };
+            // The mask narrows a create in this directory: its default ACL is gone, and a file created under the
+            // mask reads mode 0400.
+            crate::bind::mappings_tests::narrowing_mask(&directory);
             // The staging file's mode as each rename of a record finds it.
             let renamed = Rc::new(RefCell::new(Vec::new()));
             let seen = Rc::clone(&renamed);
@@ -719,8 +720,8 @@ fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_wi
             let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
             put(&path, V3);
             let read = inode(&path);
-            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
-            unsafe { libc::umask(0o200) };
+            // The mask narrows a create in this directory, as in the control.
+            crate::bind::mappings_tests::narrowing_mask(&directory);
             let mut log = FileLog::new(path.clone()).unwrap();
             MODE_KEPT.set(true);
             let refused = log.reload();
