@@ -1137,13 +1137,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn loss_kept(
-        &self,
-        tick: &Tick<'_>,
-        shard: Shard,
-        held: &ShardRecords,
-        needed: u32,
-    ) -> bool {
+    pub(super) fn loss_kept(&self, shard: Shard, held: &ShardRecords, needed: u32) -> bool {
         let fencing = self
             .fences
             .get(&shard)
@@ -1151,12 +1145,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(fencing) = fencing.filter(|fencing| !fencing.sent.is_empty()) else {
             return false;
         };
-        marked(held).is_some_and(|mark| {
-            mark.volume == fencing.witness.volume()
-                && mark.streak >= needed
-                && mark.origin_us <= fencing.origin
-                && mark.origin_us <= tick.surveyed_us
-        })
+        marked(held)
+            .is_some_and(|mark| mark.volume == fencing.witness.volume() && mark.streak >= needed)
     }
 
     pub(super) fn fence_mark(&self, tick: &Tick<'_>, shard: Shard) -> Option<FenceMark> {

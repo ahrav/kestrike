@@ -1841,6 +1841,12 @@ fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
 /// displaced volume in use, the spare in `warning`, or a spare whose attachment listing fails. `cell`'s loop lists
 /// the displaced volume in `error` and the spare in its condition from the start of the tick.
 fn flip_behind_a_peer_s_detach(ahead: Option<Ahead>) -> (u64, u64, Vec<Verdict>) {
+    flip_behind_a_peer_s_detach_by(ahead, false)
+}
+
+const SKEW_US: u64 = 40 * S;
+
+fn flip_behind_a_peer_s_detach_by(ahead: Option<Ahead>, skew: bool) -> (u64, u64, Vec<Verdict>) {
     use super::super::actuate::{After, Faults, Hook};
     use super::super::observe::error;
     let (mut cell, lost) = lost_zone();
@@ -1876,9 +1882,10 @@ fn flip_behind_a_peer_s_detach(ahead: Option<Ahead>) -> (u64, u64, Vec<Verdict>)
         }
         let from = world.events().len();
         let directory = Ok(cell.fixture.directory());
-        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let clock = cell.now_us - if skew { SKEW_US } else { 0 };
+        let theirs = second.survey(directory, &mut cell.fixture.world, clock);
         let world = &mut cell.fixture.world;
-        let outcomes = second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        let outcomes = second.actuate(&gate, &theirs, clock, world).unwrap();
         world.volume(lost.active, error());
         if let Some((spare, condition)) = stood {
             world.volume(spare, condition);
@@ -2074,4 +2081,14 @@ fn a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_the_loo
         "the loop writes the barrier once"
     );
     assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evidence() {
+    let (detached, flip_at, behind) =
+        flip_behind_a_peer_s_detach_by(Some(Ahead::Unconfirmed), true);
+    let fence = Verdict::Alarm(Reason::Fence);
+    assert!(!behind.is_empty());
+    assert!(!behind.contains(&fence), "{behind:?}");
+    assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }

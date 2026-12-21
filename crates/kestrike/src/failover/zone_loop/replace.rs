@@ -471,7 +471,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 );
             }
         };
-        let admitted = admitted || self.loss_kept(tick, shard, records, needed);
+        let kept = !admitted && self.loss_kept(shard, records, needed);
+        if kept && others > 0 && !receipt.released {
+            return self.latch(gate, receipt.request, budget);
+        }
+        let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {

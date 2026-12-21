@@ -3315,3 +3315,35 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_fli
     generation_once(&cell, &lost);
     cell.clean();
 }
+
+#[test]
+fn kept_loss_evidence_beside_an_impaired_volume_latches_the_hold_until_its_release() {
+    use crate::failover::reconcile::OperatorRelease;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    kept(&mut cell);
+    cell.fixture.world.volume(lost.active, in_use());
+    cell.fixture
+        .world
+        .volume(lost.other.active, super::warning());
+    for _ in 0..FLIP_TICKS {
+        turn(&mut cell);
+        if flipped(&cell, &lost) || receipt(&cell, 1).is_some_and(|held| held.held) {
+            break;
+        }
+    }
+    assert!(
+        !flipped(&cell, &lost),
+        "the flip commits beside an impaired volume"
+    );
+    let held = receipt(&cell, 1).unwrap();
+    assert!(
+        held.held,
+        "the kept evidence beside an impaired volume latches the hold"
+    );
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), held.request);
+    assert!(released.unwrap().value().released);
+    turns_to_flip(&mut cell, &lost);
+    generation_once(&cell, &lost);
+}
