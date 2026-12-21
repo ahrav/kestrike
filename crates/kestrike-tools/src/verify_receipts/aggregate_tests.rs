@@ -370,23 +370,28 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
     assert!(children.judged.is_empty());
 }
 
-/// Judges the lane of `job`, selected over `NAMES`, from one artifact named for the run and
-/// attempt of its receipt. The children answer the artifact's read with a document that holds
-/// a receipt covering `NAMES` and `refusals` as its list, and refuse nothing where the
-/// aggregate starts a second judgment. Returns the verdict and the children, which hold the
-/// judgments the aggregate started.
-fn judged_from_a_document(job: &'static str, refusals: &str) -> (Verdict, Planted) {
+/// Judges the lanes of `jobs`, each selected over `NAMES`, from one artifact a lane, named for
+/// the run and attempt of its receipt. The children answer an artifact's read with a document
+/// that holds a receipt covering `NAMES` and `refusals` as its list, and refuse nothing where
+/// the aggregate starts a second judgment. Returns the verdict and the children, which hold
+/// the judgments the aggregate started.
+fn judged_from_documents(jobs: &[&'static str], refusals: &str) -> (Verdict, Planted) {
     let scratch = Scratch::new("aggregate");
     let lanes = &scratch.0;
-    let document = format!(
-        r#"{{"receipt": {}, "refusals": {refusals}}}"#,
-        receipt(job, None, NAMES, 2)
-    );
-    let artifact = format!("evidence-{job}-77-2");
-    plant(lanes, &artifact, &[("document", &document)]);
-    let domains = domains(&[(job, None, Some(NAMES), None)]);
+    for job in jobs {
+        let document = format!(
+            r#"{{"receipt": {}, "refusals": {refusals}}}"#,
+            receipt(job, None, NAMES, 2)
+        );
+        let artifact = format!("evidence-{job}-77-2");
+        plant(lanes, &artifact, &[("document", &document)]);
+    }
+    let selected: Vec<Selected> = jobs
+        .iter()
+        .map(|job| (*job, None, Some(NAMES), None))
+        .collect();
     let mut children = Planted::new();
-    let verdict = judged(lanes, &domains, &mut children).unwrap();
+    let verdict = judged(lanes, &domains(&selected), &mut children).unwrap();
     (verdict, children)
 }
 
@@ -395,10 +400,13 @@ fn judged_from_a_document(job: &'static str, refusals: &str) -> (Verdict, Plante
 /// shard runs or of the cases of a lane that has no checker: each lane is refused under the
 /// code of a judgment that returned no list, and no second judgment starts. A crashed second
 /// judgment gives the same reason, so the case also holds that the aggregate asked for none.
+/// The rule turns on the lane and not on what the event selects: with the barrier lane
+/// selected beside the Quint lane, the barrier lane's empty list stands and the Quint lane's
+/// is refused.
 #[test]
 fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_incomplete() {
     for job in ["quint", "campaigns"] {
-        let (verdict, children) = judged_from_a_document(job, "[]");
+        let (verdict, children) = judged_from_documents(&[job], "[]");
         assert_eq!(
             reason(&verdict, job),
             "credit refused: ['unbound-input']",
@@ -407,6 +415,13 @@ fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_inc
         assert!(!verdict.complete, "{job}");
         assert!(children.judged.is_empty(), "{job}");
     }
+    let (verdict, children) = judged_from_documents(&["barriers", "quint"], "[]");
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert_eq!(
+        reason(&verdict, "quint"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(children.judged.is_empty());
 }
 
 /// A null list marks a receipt that credit has yet to judge. The same Quint receipt in the
@@ -414,7 +429,7 @@ fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_inc
 /// refuses nothing, so the refusal of the empty list rests on the list and on no other rule.
 #[test]
 fn a_null_list_of_the_read_child_starts_the_lanes_second_judgment() {
-    let (verdict, children) = judged_from_a_document("quint", "null");
+    let (verdict, children) = judged_from_documents(&["quint"], "null");
     assert_eq!(reason(&verdict, "quint"), "complete");
     assert!(verdict.complete);
     assert_eq!(children.judged, [("evidence-quint-77-2".to_owned(), 300)]);
@@ -424,7 +439,7 @@ fn a_null_list_of_the_read_child_starts_the_lanes_second_judgment() {
 /// empty list is that lane's finished judgment: the lane is complete with no second judgment.
 #[test]
 fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
-    let (verdict, children) = judged_from_a_document("barriers", "[]");
+    let (verdict, children) = judged_from_documents(&["barriers"], "[]");
     assert_eq!(reason(&verdict, "barriers"), "complete");
     assert!(verdict.complete);
     assert!(children.judged.is_empty());
