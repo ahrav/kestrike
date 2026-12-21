@@ -97,8 +97,6 @@ use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, Vo
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
-#[cfg(any(test, kestrike_lab))]
-use crate::storage::store::LOAD_LIMIT;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
     Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -1573,7 +1571,8 @@ fn reset_order(
 /// absent shard's mark, and one that does not load. Three refusals of the next open rest on another entry,
 /// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
 /// in the store directory or under a local record's name, for which the client refuses to open over the
-/// watermark; a staging entry of the watermark's that the sweep of that open keeps ([`staging_kept`]), for
+/// watermark; a staging entry of the watermark's that the sweep of that open keeps (the look's
+/// `staging_kept`), for
 /// which the open refuses ahead of its load of the log; and a first coverage page that the session's create
 /// of the shard refuses, which is one the
 /// store does not load, its owner, its mode and its link count among what the load reads, or one that is
@@ -1612,6 +1611,36 @@ fn unguarded(
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
     use crate::failover::records::{CoveragePage, Record};
+
+    /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
+    /// of the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load
+    /// of the log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
+    /// The look opens the entry for reading alone: it unlinks nothing and syncs nothing.
+    ///
+    /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
+    /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
+    /// watermark with marks beside a log that loads. It keeps every other entry whose name reads as a staging
+    /// name of the log's, another spelling of it among them. The look holds the entry's user to the user of
+    /// the store's records and counts an entry it cannot read as kept, so where it differs from the sweep it
+    /// refuses a plan and passes none the sweep's rule refuses.
+    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> bool {
+        let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
+        if !staged_record(name.as_bytes()).is_some_and(log) {
+            return false;
+        }
+        if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
+            return true;
+        }
+        let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
+        let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
+            .and_then(|file| FileLog::staged_bytes(&file, own));
+        let Ok(bytes) = read else { return true };
+        match Watermark::decode(&bytes) {
+            Ok(staged) => staged != Watermark::default() && !loads,
+            Err(_) => !bytes.is_empty(),
+        }
+    }
+
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
     let second = watermark.and_then(|file| {
         let (names, listed) = stored;
@@ -1668,36 +1697,6 @@ fn unguarded(
     Err(format!(
         "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
     ))
-}
-
-/// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep of
-/// the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load of the
-/// log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look. The look
-/// opens the entry for reading alone: it unlinks nothing and syncs nothing.
-///
-/// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
-/// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
-/// watermark with marks beside a log that loads. It keeps every other entry whose name reads as a staging
-/// name of the log's, another spelling of it among them. The look holds the entry's user to the user of the
-/// store's records and counts an entry it cannot read as kept, so where it differs from the sweep it refuses
-/// a plan and passes none the sweep's rule refuses.
-#[cfg(any(test, kestrike_lab))]
-fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> bool {
-    let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
-    if !staged_record(name.as_bytes()).is_some_and(log) {
-        return false;
-    }
-    if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
-        return true;
-    }
-    let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
-    let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
-        .and_then(|file| Mappings::read_opened(&file, LOAD_LIMIT, own));
-    let Ok(bytes) = read else { return true };
-    match Watermark::decode(&bytes) {
-        Ok(staged) => staged != Watermark::default() && !loads,
-        Err(_) => !bytes.is_empty(),
-    }
 }
 
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,

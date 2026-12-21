@@ -4279,13 +4279,19 @@ fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan()
 }
 
 /// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps
-/// or removes it (`staging_kept`), and this case holds the two to each other on eight images of the store
-/// directory. On each, the look counts the entry as kept exactly where the opener's constructor, which
-/// sweeps, refuses. The sweep removes an empty file, a whole watermark of no mark, and a whole watermark with
-/// marks beside a log that loads; it keeps a watermark with marks beside no log, a file of two names, and
-/// bytes that decode as no watermark, beside a log and beside none.
+/// or removes it (`staging_kept` of `unguarded`), and this case holds the two to each other on nine images
+/// of the store directory. On each, the look over the store's own listing, with the load it makes of the log
+/// beside the entry, refuses the plan for the entry exactly where the opener's constructor, which sweeps,
+/// refuses. The sweep removes an empty file, a whole watermark of no mark, and a whole watermark with
+/// marks beside a log that loads; it keeps a watermark with marks beside no log and beside a log that stands
+/// and does not load, a file of two names, and bytes that decode as no watermark, beside a log and beside
+/// none. The log that does not load fails the lookup of its user, in the look's load and in the sweep's. No
+/// image holds a shard record, a marked log or a first coverage page, so the look refuses for nothing but
+/// the entry.
 #[test]
 fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_open_does() {
+    use crate::storage::store::OWNER_ERRNO;
+
     // A watermark with a mark, as the store of a first session holds it.
     let first = state("look-marked");
     let mut session = lock(&first);
@@ -4297,16 +4303,45 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
     assert_ne!(marked, unmarked, "the session's watermark holds a mark");
     let cut = &b"a cut watermark"[..];
     // Each image: the staged bytes, the log's bytes where a log stands, whether the staged file has a second
-    // name, and whether the sweep keeps the entry.
-    for (what, stage, log, linked, kept) in [
-        ("empty", &b""[..], Some(&unmarked), false, false),
-        ("no mark", &unmarked[..], Some(&unmarked), false, false),
-        ("no mark, no log", &unmarked[..], None, false, false),
-        ("marks, a log", &marked[..], Some(&unmarked), false, false),
-        ("marks, no log", &marked[..], None, false, true),
-        ("two names", &unmarked[..], Some(&unmarked), true, true),
-        ("cut", cut, Some(&unmarked), false, true),
-        ("cut, no log", cut, None, false, true),
+    // name, whether the lookup of the log's user fails, and whether the sweep keeps the entry.
+    for (what, stage, log, linked, unlooked, kept) in [
+        ("empty", &b""[..], Some(&unmarked), false, false, false),
+        (
+            "no mark",
+            &unmarked[..],
+            Some(&unmarked),
+            false,
+            false,
+            false,
+        ),
+        ("no mark, no log", &unmarked[..], None, false, false, false),
+        (
+            "marks, a log",
+            &marked[..],
+            Some(&unmarked),
+            false,
+            false,
+            false,
+        ),
+        ("marks, no log", &marked[..], None, false, false, true),
+        (
+            "marks, a log that does not load",
+            &marked[..],
+            Some(&unmarked),
+            false,
+            true,
+            true,
+        ),
+        (
+            "two names",
+            &unmarked[..],
+            Some(&unmarked),
+            true,
+            false,
+            true,
+        ),
+        ("cut", cut, Some(&unmarked), false, false, true),
+        ("cut, no log", cut, None, false, false, true),
     ] {
         let state = state("look-staging");
         let lock = lock(&state);
@@ -4320,11 +4355,27 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
             fs::hard_link(directory.join("watermark.tmp"), state.join("second")).unwrap();
         }
         let store = LocalStore::over(dir.clone(), owner).unwrap();
-        let loads = FileLog::new(dir.at("watermark")).and_then(|log| log.load());
-        let looked = staging_kept(&store, "watermark.tmp", loads.is_ok());
+        // The store directory as the reset lists it: each name with its device and inode, and what the
+        // watermark's name resolves to.
+        let file = |name: &str| {
+            let entry = fs::symlink_metadata(dir.at(name)).ok()?;
+            Some((entry.dev(), entry.ino()))
+        };
+        let names = dir.names().unwrap();
+        let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
+        // The lookup's failure, where the image has one, and whether the call it is set ahead of ran it.
+        let fail = || OWNER_ERRNO.set(unlooked.then_some(libc::ENOENT));
+        fail();
+        let looked = unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+        assert_eq!(OWNER_ERRNO.take(), None, "{what}: the look's load");
         drop(store);
-        assert_eq!(looked, kept, "{what}: the look");
+        let for_entry = "the staging entry \"watermark.tmp\" of its watermark";
+        let looked = looked.map_err(|refusal| refusal.contains(for_entry));
+        let expected = if kept { Err(true) } else { Ok(()) };
+        assert_eq!(looked, expected, "{what}: the look");
+        fail();
         let refused = HeldLog::in_dir(&dir).is_err();
+        assert_eq!(OWNER_ERRNO.take(), None, "{what}: the sweep's load");
         assert_eq!(refused, kept, "{what}: the opener's sweep");
         assert_eq!(directory.join("watermark.tmp").exists(), kept, "{what}");
         drop(lock);

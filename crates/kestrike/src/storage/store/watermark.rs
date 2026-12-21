@@ -748,6 +748,21 @@ struct Table {
 }
 
 impl FileLog {
+    /// The bytes of `file`, a staged file of the log's, as the sweep of an open reads them: at most the longest
+    /// log file, behind `accept`'s look at the opened file's metadata. A caller that judges a staging entry as
+    /// the sweep does reads it through this, so the two share one read and one bound.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` where `file` is no regular file, where `accept` refuses it, where it is longer than the
+    /// longest log file, and where the read returns fewer bytes than the length looked at; else the read's error.
+    pub(crate) fn staged_bytes(
+        file: &File,
+        accept: impl FnOnce(&std::fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
+        crate::bind::Mappings::read_opened(file, LOAD_LIMIT, accept)
+    }
+
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
     /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
     /// same checks as [`load`](WatermarkLog::load) and a sync of the log's file through the descriptor that read it
@@ -761,7 +776,7 @@ impl FileLog {
             // The staged file's bytes and the watermark they decode to end with this block, so neither stands
             // beside the log's bytes while the log loads.
             let marked = {
-                let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+                let bytes = Self::staged_bytes(file, |_| true)?;
                 match Watermark::decode(&bytes) {
                     Ok(staged) => staged != Watermark::default(),
                     Err(_) => return Ok(false),

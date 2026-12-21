@@ -29,7 +29,7 @@ pub use client::{
 };
 pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
-#[cfg(any(test, kestrike_lab))]
+#[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
 pub(crate) use watermark::Linked;
 #[cfg(test)]
