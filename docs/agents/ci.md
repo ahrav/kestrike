@@ -3646,8 +3646,10 @@ under a umask of 002, run
 build. The cases of `spdk-sys` that take their directory from `scratch` of
 `crates/spdk-sys/src/generators_tests.rs` judge every directory from `/` down
 to the build's output directory and change no mode, so a host runs the lanes
-that build that crate's tests under a umask that clears 022; the hand step
-above the target directory stays as it is.
+that build that crate's tests under a umask that clears 022. The umask governs
+the directories that Cargo makes from then on, so a host that built under a
+umask of 002 removes the lane's target directory once. The hand step above the
+target directory stays as it is.
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
