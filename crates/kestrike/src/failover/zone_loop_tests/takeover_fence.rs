@@ -1774,6 +1774,92 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
     }
 }
 
+/// The owner stays live when the standby's wait reports `NO_ATTEMPT` or a `Stale` refusal.
+/// An `Unfenced` refusal, or a takeover attempt left `Running`, ends the owner's attach.
+#[test]
+fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
+    use crate::failover::poll::Holder;
+    use crate::failover::report::{RecoveryCheck, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::takeover::{Check, Refused};
+    let refused = |check| {
+        RecoveryRefusal::from(&Refused {
+            check,
+            recovery: None,
+        })
+    };
+    let states = [
+        (None, false),
+        (Some(Some(refused(Check::Stale))), false),
+        (Some(Some(refused(Check::Unfenced))), true),
+        (Some(None), true),
+    ];
+    for (attempt, fences) in states {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let record = cell.shard(1);
+        let mut recovery = RecoveryStatus::NO_ATTEMPT;
+        let started_us = cell.now_us;
+        if let Some(refusal) = attempt {
+            recovery.start_takeover(Target::of(&record), started_us);
+            if let Some(refusal) = refusal {
+                recovery.refuse(refusal);
+            }
+        }
+        let holder = Holder {
+            volume: record.active,
+            host: standby,
+            instance: instance(standby.get()),
+        };
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let run = crate::host::link::tests::run(7);
+            let (volume, now_us) = (cell.volume(1), cell.now_us.max(started_us + 1));
+            let shard = record.shard;
+            let published = recovery.takeover(now_us);
+            let status = crate::host::recover::standing(
+                (&holder, shard, run),
+                (&volume, &record),
+                published,
+            );
+            let entry = VolumeEntry {
+                phase: Some(status.phase),
+                ended: status.ended,
+                ..status.entry.unwrap()
+            };
+            assert_eq!(entry.role, Some(RecordedRole::Standby), "{entry:?}");
+            let survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            outcomes.extend(cell.actuate(&survey));
+            cell.after_actuate();
+        }
+        let check = recovery
+            .takeover(cell.now_us)
+            .and_then(|(part, _)| part.check);
+        assert_eq!(
+            check.is_some(),
+            matches!(attempt, Some(Some(_))),
+            "{check:?}"
+        );
+        assert!(
+            check.is_none_or(
+                |check| [RecoveryCheck::Stale, RecoveryCheck::Unfenced].contains(&check)
+            )
+        );
+        assert_eq!(
+            outcomes.iter().any(advanced_end(owner)),
+            fences,
+            "{check:?}: {outcomes:?}"
+        );
+        if !fences {
+            assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+            assert!(cell.volume(1).live(owner).is_some());
+        }
+        cell.clean();
+    }
+}
+
 /// After an unanswered read, the standby's first advance has no measured gap and its second advance plans the End.
 /// With every read answered, the advance at `report_period_us + tick_us` plans the End. For a gap one tick past that
 /// bound, the following advance plans the End.
