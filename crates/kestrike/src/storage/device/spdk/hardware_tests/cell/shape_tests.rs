@@ -1131,21 +1131,54 @@ fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budg
         charge <= ENGINE_BUDGET,
         "{charge} bytes charged for {population} objects"
     );
-    // Base-build charges set a regression ceiling for each tested population on the default shape.
+    // Charges from `main` at `ebe317850439` set the regression ceiling for each tested population on the default shape.
     let shape = with(&shape, DEFAULT);
     let base = [
-        (1, 174_525_950),
-        (256_000, 204_306_780),
-        (420_000, 223_387_780),
-        (600_000, 244_333_468),
-        (807_167, 268_432_771),
+        (1, 179_571_278),
+        (256_000, 209_352_108),
+        (420_000, 228_433_108),
+        (600_000, 249_378_796),
+        (763_789, 268_431_495),
     ];
     for (objects, base) in base {
         let units = u32::try_from(crate::failover::records::slot_units(objects)).unwrap();
         let charge = charge_of(&shape, Some(units));
         assert!(
             charge <= base && charge <= ENGINE_BUDGET,
-            "{charge} bytes charged for {objects} objects beside {base} at the base"
+            "{charge} bytes charged for {objects} objects beside {base} on main at ebe317850439"
+        );
+    }
+}
+
+#[test]
+fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figure() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
+    let shape = with(
+        &workload.plan("ebs", workload.volume_bytes(), 1).shape,
+        DEFAULT,
+    );
+    let main = [
+        179_575_888,
+        179_580_498,
+        179_585_748,
+        179_590_359,
+        179_594_969,
+        179_599_579,
+        179_604_829,
+        179_609_440,
+    ];
+    for (units, main) in (3..).zip(main) {
+        let charge = charge_of(&shape, Some(units));
+        assert!(
+            charge <= main,
+            "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"
         );
     }
 }

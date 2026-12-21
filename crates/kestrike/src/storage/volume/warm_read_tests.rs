@@ -2635,6 +2635,33 @@ fn split_compact(
         slot.complete(range, &bytes[start..start + range.byte_len() as usize]);
     }
     let estimate = slot.bytes();
+    let reader = super::super::super::checkpoint::SlotReader::estimate;
+    let charged = (&planned.limits, planned.destinations);
+    let whole = reader(&layout, (named, 0, &[]), charged, planned.read_len);
+    assert_eq!(
+        whole,
+        Ok(estimate),
+        "the stage charges the reader's estimate"
+    );
+    let wide = Layout {
+        slot_units: 1000,
+        ..layout
+    };
+    let at = |units: u32| {
+        let named = NamedCheckpoint { units, ..named };
+        reader(&wide, (named, 0, &[]), charged, planned.read_len).unwrap() as i128
+    };
+    let step = |units: u32| at(units + 1) - at(units);
+    let window = super::super::super::recovery::checkpoint::chunk_bytes(
+        (1, wide.slot_units),
+        planned.destinations,
+        u128::from(planned.read_len),
+    ) as i128;
+    assert_eq!(
+        (step(7) - step(12), step(10) - step(12)),
+        (window, -8 * window),
+        "the reader's estimate counts a second window for each read `split_reads` counts"
+    );
     let load = slot.load();
     let held = HELD.take().unwrap();
     let splits = held.iter().filter(|&&(_, skip, _)| skip > 0).count();
