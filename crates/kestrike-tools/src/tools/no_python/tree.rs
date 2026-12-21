@@ -17,7 +17,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::rule::{Finding, bounded, faults, listed, scanned, shown, source};
+use super::rule::{Finding, SCRATCH, Spent, bounded, faults, listed, scanned, shown, source};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
@@ -627,9 +627,15 @@ fn replied(
             None if list => return Err(format!("{LEFT_PATH} is no regular file")),
             None => None,
         };
-        let found = bounded(path, bytes.as_deref(), &mut room);
-        let found = found.ok_or_else(|| {
-            format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+        let found = bounded(path, bytes.as_deref(), &mut room).map_err(|spent| match spent {
+            Spent::Room => {
+                format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+            }
+            Spent::Scratch => format!(
+                "{}: the pieces of the Rust source take more than the {SCRATCH} bytes the rule \
+                 holds for one file",
+                shown(path)
+            ),
         })?;
         held.found.extend(found);
         if list {

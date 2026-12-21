@@ -1,7 +1,7 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    Finding, LEFT, LEFT_PATH, faults, findings, listed, scanned, starts,
+    Finding, LEFT, LEFT_PATH, faults, faults_within, findings, launches, listed, scanned, starts,
 };
 
 #[test]
@@ -794,7 +794,7 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
             &["    <Command>::new(\"python3\");"],
         ),
         (
-            "const PROGRAM: &str = \"python3\";\n\nfn run() {\n    \
+            "impl<T> Runner<T> {\n    const PROGRAM: &'static str = \"python3\";\n}\n\nfn run() {\n    \
              Command::new(Runner::<u8>::PROGRAM);\n}\n",
             &["    Command::new(Runner::<u8>::PROGRAM);"],
         ),
@@ -822,6 +822,75 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
         .map(|(source, _)| *source)
         .collect();
     assert_eq!(lost, [] as [&str; 0]);
+}
+
+/// A path names the scope that declares its constant, and a bare name the constant of the
+/// nearest scope around the start. Each source holds a constant that names the interpreter
+/// beside one of the same name that names another program, and the expected lines are written
+/// by hand: a reader that takes a constant by the last word of its path alone refuses the
+/// starts of `git` as well.
+#[test]
+fn a_start_names_the_constant_of_the_scope_its_path_names() {
+    let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                   const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::PROGRAM);\n    \
+                   Command::new(fixture::PROGRAM);\n}\n";
+    assert_eq!(launched(modules), ["    Command::new(fixture::PROGRAM);"]);
+    let impls = "impl Git {\n    const NAME: &'static str = \"git\";\n\n    fn run() {\n        \
+                 Command::new(Self::NAME);\n    }\n}\n\nimpl Fixture {\n    const NAME: &'static str = \
+                 \"python3\";\n\n    fn run() {\n        Command::new(Self::NAME).arg(\"-V\");\n    }\n}\n";
+    assert_eq!(
+        launched(impls),
+        ["        Command::new(Self::NAME).arg(\"-V\");"]
+    );
+    let nearer = "const PROGRAM: &str = \"python3\";\n\nmod vcs {\n    const PROGRAM: &str = \
+                  \"git\";\n\n    fn run() {\n        Command::new(PROGRAM);\n    }\n}\n";
+    assert_eq!(launched(nearer), [] as [&str; 0]);
+    // A name that no scope around the start declares is a constant that a `use` may bring.
+    let brought = "use fixture::PROGRAM;\n\nmod fixture {\n    pub const PROGRAM: &str = \
+                   \"python3\";\n}\n\nfn run() {\n    Command::new(PROGRAM);\n}\n";
+    assert_eq!(launched(brought), ["    Command::new(PROGRAM);"]);
+    // A path to a scope that the source does not hold tells no scope either, and fails closed.
+    let elsewhere = "const PROGRAM: &str = \"python3\";\n\nfn run() {\n    \
+                     Command::new(elsewhere::PROGRAM);\n}\n";
+    assert_eq!(
+        launched(elsewhere),
+        ["    Command::new(elsewhere::PROGRAM);"]
+    );
+}
+
+/// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
+/// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
+/// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four
+/// bytes are left out. A writer that escapes the whole line shows all twenty.
+#[test]
+fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
+    let code = "    Command::new(\"python3\"); //";
+    let held = [launching(
+        "crates/a/src/b.rs",
+        &format!("{code}{}", "\t".repeat(20)),
+    )];
+    let fault = format!(
+        "crates/a/src/b.rs: the line of Rust source names a Python interpreter as a program to \
+         start: {code}{} [4 more bytes]",
+        "\\t".repeat(16)
+    );
+    assert_eq!(faults_within(&held, &[], 64), [fault]);
+    // A line within the bound is shown whole, as `faults` shows it.
+    let short = [launching("crates/a/src/b.rs", code)];
+    assert_eq!(faults_within(&short, &[], 64), faults(&short, &[]));
+}
+
+/// The pieces of a source are held to a limit in bytes. A source that the search ahead of the
+/// reader selects gives its line where the limit holds its pieces and no list where it does
+/// not; a reader that charges its pieces to nothing gives the line under any limit. A source
+/// that the search does not select needs no piece.
+#[test]
+fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
+    let source = b"fn run() {\n    Command::new(\"python3\");\n}\n";
+    let line: &[u8] = b"    Command::new(\"python3\");";
+    assert_eq!(launches(source, 1 << 16), Some(vec![line]));
+    assert_eq!(launches(source, 8), None);
+    assert_eq!(launches(b"fn run() {}\n", 8), Some(Vec::new()));
 }
 
 #[test]

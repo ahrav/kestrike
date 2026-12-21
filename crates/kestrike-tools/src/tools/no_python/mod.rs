@@ -32,7 +32,8 @@ use std::process::Stdio;
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
 pub use rule::{
-    ENDINGS, Finding, bounded, faults, findings, launches, listed, scanned, source, starts,
+    ENDINGS, Finding, bounded, faults, faults_within, findings, launches, listed, scanned, source,
+    starts,
 };
 use tree::STALL;
 pub use tree::{

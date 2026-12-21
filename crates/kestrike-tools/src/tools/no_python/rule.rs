@@ -177,8 +177,10 @@ fn blank(rest: &[u8]) -> usize {
 /// aside. A comment or a string literal that never closes runs to the end of the source, and a
 /// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
 /// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
-/// among it. A raw identifier is the word behind its `r#`.
-fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
+/// among it. A raw identifier is the word behind its `r#`. The pieces take `most` bytes at the
+/// most: the room for them is charged and reserved ahead of each turn, and a spent limit or a
+/// refused reserve gives `None`.
+fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
     // The length of the word that opens `text`, which ends at white space outside ASCII as well.
     let run = |text: &[u8]| {
@@ -195,9 +197,18 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
             length
         }
     };
-    let mut found = Vec::new();
+    let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
     while let Some(&byte) = held.get(at) {
+        // A turn adds two pieces at the most.
+        if found.capacity() - found.len() < 2 {
+            let more = found.len().max(32);
+            let room = found.len().checked_add(more)?;
+            if room.checked_mul(size_of::<(usize, Piece<'_>)>())? > most {
+                return None;
+            }
+            found.try_reserve_exact(more).ok()?;
+        }
         let rest = &held[at..];
         if rest.starts_with(b"//") {
             let line = rest.iter().position(|&byte| byte == b'\n');
@@ -262,7 +273,7 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
             at += 1;
         }
     }
-    found
+    Some(found)
 }
 
 /// `spelled` returns the bytes a string literal holds: `text` as it stands where the literal is
@@ -380,7 +391,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal, named alone or as the last word of a path. `<Command>::new` is the same
+///   such a literal, named alone or by a path to its scope. `<Command>::new` is the same
 ///   start, and so is one with a generic list behind `new` or in the constant's path;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
@@ -396,7 +407,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// a script's text with no `#!` line, a line of a script's text that the shell itself joins
 /// with the next, a literal in parentheses, and the code of a doctest, which stands in a
 /// comment. An `exec` in a comment of a script's text is refused as one in its code is.
-pub fn launches(held: &[u8]) -> Vec<&[u8]> {
+///
+/// The pieces of the source take `most` bytes at the most, [`SCRATCH`] for a tree: a source
+/// whose pieces take more has no list of lines, `None`, and so has one for whose pieces the
+/// memory is refused.
+pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case
     // with or without a continuation between the two. A source that spells neither, its
@@ -405,19 +420,67 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
     let (alone, path) = spells(held);
     let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
     if !(path || alone && starts()) {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let pieces = pieces(held);
+    let pieces = pieces(held, most)?;
     let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
     let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
     let text = |index: usize| match at(index) {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
-    let mut constants = BTreeSet::new();
+    // A named scope is the block of a `mod` or of an `impl`. `opened` holds each one with the
+    // scope around it and its name, the module's or the implemented type's, behind the source
+    // itself at index 0; `open` holds the brace depth and the index of each one that stands open.
+    let mut opened: Vec<(usize, &[u8])> = vec![(0, b"")];
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let (mut braces, mut opening) = (0_usize, None);
+    // The type that the `impl` at `index` implements: the last word outside angle brackets
+    // ahead of its block, behind a `for` where one stands.
+    let implemented = |index: usize| {
+        let (mut angles, mut name) = (0_usize, None);
+        for (_, piece) in &pieces[index + 1..] {
+            match piece {
+                Piece::Mark(b'<') => angles += 1,
+                Piece::Mark(b'>') => angles = angles.saturating_sub(1),
+                Piece::Mark(b'{' | b';') => break,
+                Piece::Word(b"where") if angles == 0 => break,
+                Piece::Word(b"for") if angles == 0 => name = None,
+                Piece::Word(word) if angles == 0 => name = Some(*word),
+                _ => {}
+            }
+        }
+        name
+    };
+    // Each constant and static with its scope and whether its value names the interpreter, and
+    // the scope of each word `Command`.
+    let mut declared: Vec<(usize, &[u8], bool)> = Vec::new();
+    let mut sites = BTreeMap::new();
     let mut named = BTreeSet::new();
     for (index, (offset, piece)) in pieces.iter().enumerate() {
+        let scope = open.last().map_or(0, |(_, scope)| *scope);
         match piece {
+            Piece::Mark(b'{') => {
+                braces += 1;
+                if let Some(name) = opening.take() {
+                    opened.push((scope, name));
+                    open.push((braces, opened.len() - 1));
+                }
+            }
+            Piece::Mark(b'}') => {
+                if open.last().is_some_and(|(depth, _)| *depth == braces) {
+                    open.pop();
+                }
+                braces = braces.saturating_sub(1);
+            }
+            Piece::Mark(b';') => opening = None,
+            Piece::Word(b"mod") => {
+                if let Some(Piece::Word(name)) = at(index + 1) {
+                    opening = Some(name);
+                }
+            }
+            Piece::Word(b"impl") => opening = implemented(index),
+            Piece::Word(b"Command") => drop(sites.insert(index, scope)),
             // `'static` names a lifetime and declares nothing.
             Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
                 let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
@@ -441,14 +504,13 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
                     continue;
                 };
                 let value = name + equals + 1;
-                if !mark(name + 1, b':') || !mark(value - 1, b'=') || !mark(value + 1, b';') {
+                if !mark(name + 1, b':') || !mark(value - 1, b'=') {
                     continue;
                 }
-                if let Some(path) = text(value).filter(|path| program(path)) {
-                    constants.insert(constant);
-                    if path.starts_with(b"/") {
-                        named.insert(pieces[value].0);
-                    }
+                let path = text(value).filter(|path| mark(value + 1, b';') && program(path));
+                declared.push((scope, constant, path.is_some()));
+                if path.is_some_and(|path| path.starts_with(b"/")) {
+                    named.insert(pieces[value].0);
                 }
             }
             // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
@@ -479,6 +541,43 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
             .flatten();
         closed.map_or(index, |end| end + 1)
     };
+    // Whether the constant that a start in the scope `site` names by `name`, behind the last
+    // word `qualifier` of a path, holds the interpreter's name. A path names the scope that
+    // declares the constant, and `Self` the scope around the start. A bare name, and one behind
+    // `self`, `crate` or `super` alone, is the constant of the nearest scope around the start
+    // that declares the name and, where none does, a constant of any scope, which a `use` may
+    // bring. A path to a scope that the source does not hold tells no scope either: the start
+    // is one where any constant of the source under that name holds the interpreter's name.
+    let resolved = |site: usize, qualifier: Option<&[u8]>, name: &[u8]| {
+        let holds = |within: &dyn Fn(usize) -> bool| {
+            let named = |(scope, constant, python): &(usize, &[u8], bool)| {
+                *python && *constant == name && within(*scope)
+            };
+            declared.iter().any(named)
+        };
+        match qualifier {
+            Some(b"self" | b"crate" | b"super") | None => {
+                let mut around = site;
+                loop {
+                    let here = |(scope, constant, _): &&(usize, &[u8], bool)| {
+                        *scope == around && *constant == name
+                    };
+                    if let Some((_, _, python)) = declared.iter().find(here) {
+                        return *python;
+                    }
+                    if around == 0 {
+                        return holds(&|_| true);
+                    }
+                    around = opened[around].0;
+                }
+            }
+            Some(b"Self") => holds(&|scope| scope == site),
+            Some(module) if opened.iter().any(|(_, scope)| *scope == module) => {
+                holds(&|scope| opened[scope].1 == module)
+            }
+            Some(_) => holds(&|_| true),
+        }
+    };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -498,16 +597,18 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
             given += 1;
         }
         // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
-        // word names it.
-        while matches!(at(given), Some(Piece::Word(_))) {
+        // word names the constant and the word ahead of it the constant's scope.
+        let mut qualifier = None;
+        while let Some(Piece::Word(word)) = at(given) {
             let behind = generics(given + 1);
             if !(mark(behind, b':') && mark(behind + 1, b':')) {
                 break;
             }
-            given = behind + 2;
+            (qualifier, given) = (Some(word), behind + 2);
         }
+        let site = sites.get(&index).copied().unwrap_or_default();
         let started = match at(given) {
-            Some(Piece::Word(constant)) => constants.contains(constant),
+            Some(Piece::Word(constant)) => resolved(site, qualifier, constant),
             _ => text(given).is_some_and(program),
         };
         // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
@@ -525,7 +626,19 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
         let length = held[from..].iter().position(|&byte| byte == b'\n');
         &held[from..from + length.unwrap_or(held.len() - from)]
     };
-    lines.into_iter().map(line).collect()
+    Some(lines.into_iter().map(line).collect())
+}
+
+/// The most bytes that the pieces of one Rust source take while the rule reads it.
+pub const SCRATCH: usize = 1 << 27;
+
+/// Why [`bounded`] gives no findings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spent {
+    /// The findings take more than the room given.
+    Room,
+    /// The pieces of a Rust source take more than [`SCRATCH`] bytes, or their memory is refused.
+    Scratch,
 }
 
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
@@ -544,14 +657,17 @@ const ALLOCATION: usize = 32;
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
-/// `bounded` returns `None` at the first finding whose charge exceeds `room`.
+/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
+/// [`Spent::Scratch`] for a Rust source whose pieces [`launches`] does not hold.
 /// On failure, `room` retains only the deductions for earlier findings.
-pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<Finding>> {
-    let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok()?;
-    let mut charged = |bytes: usize| -> Option<()> {
-        let cost = record.checked_add(u64::try_from(bytes).ok()?)?;
-        *room = room.checked_sub(cost)?;
-        Some(())
+pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
+    let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
+    let mut charged = |bytes: usize| -> Result<(), Spent> {
+        let cost = record.and_then(|record| record.checked_add(u64::try_from(bytes).ok()?));
+        *room = cost
+            .and_then(|cost| room.checked_sub(cost))
+            .ok_or(Spent::Room)?;
+        Ok(())
     };
     let mut found = Vec::new();
     let named = |ending: &&str| {
@@ -567,7 +683,7 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
             charged(path.len())?;
             found.push(Finding::Shell(path.to_vec()));
         }
-        return Some(found);
+        return Ok(found);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
@@ -579,14 +695,14 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
     if scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
-                charged(path.len().checked_add(line.len())?)?;
+                charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
                 found.push(Finding::Starts(path.to_vec(), line.to_vec()));
             }
         }
     }
     if source(path) {
-        for line in launches(held) {
-            charged(path.len().checked_add(line.len())?)?;
+        for line in launches(held, SCRATCH).ok_or(Spent::Scratch)? {
+            charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
             found.push(Finding::Launches(path.to_vec(), line.to_vec()));
         }
     }
@@ -594,19 +710,50 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
         charged(path.len())?;
         found.push(Finding::Shell(path.to_vec()));
     }
-    Some(found)
+    Ok(found)
 }
 
 /// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each
 /// control character as its escape.
 pub fn shown(bytes: &[u8]) -> String {
+    preview(bytes, usize::MAX)
+}
+
+/// The most bytes of a line that a fault shows.
+pub const SHOWN: usize = 4096;
+
+/// `preview` writes the start of `bytes` as [`shown`] writes the whole: as many characters as
+/// keep the text within `most` bytes, and behind a cut the count of the bytes it leaves out. It
+/// holds no copy of `bytes`.
+fn preview(bytes: &[u8], most: usize) -> String {
     let mut line = String::new();
-    for character in String::from_utf8_lossy(bytes).chars() {
-        if character.is_control() {
-            line.extend(character.escape_default());
-        } else {
-            line.push(character);
+    let mut read = 0;
+    'cut: for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            let escaped = character.is_control();
+            let length = match escaped {
+                true => character.escape_default().count(),
+                false => character.len_utf8(),
+            };
+            if line.len() + length > most {
+                break 'cut;
+            }
+            match escaped {
+                true => line.extend(character.escape_default()),
+                false => line.push(character),
+            }
+            read += character.len_utf8();
         }
+        if !chunk.invalid().is_empty() {
+            if line.len() + char::REPLACEMENT_CHARACTER.len_utf8() > most {
+                break;
+            }
+            line.push(char::REPLACEMENT_CHARACTER);
+            read += chunk.invalid().len();
+        }
+    }
+    if read < bytes.len() {
+        line.push_str(&format!(" [{} more bytes]", bytes.len() - read));
     }
     line
 }
@@ -614,8 +761,16 @@ pub fn shown(bytes: &[u8]) -> String {
 /// `faults` returns one line for each fault of the tree whose entries gave `found`, in the order
 /// of the paths' bytes. `left` is the port list, [`super::left::LEFT`] for a tree of the
 /// repository: a starting line passes where the list holds a row of its path and its bytes that
-/// no other line of the file has taken, and each row that no line takes is a fault.
+/// no other line of the file has taken, and each row that no line takes is a fault. A fault shows
+/// its line within [`SHOWN`] bytes.
 pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
+    faults_within(found, left, SHOWN)
+}
+
+/// `faults_within` is [`faults`] with `most` as the bytes of a line that a fault shows: a longer
+/// line is cut while it is written, with the count of the bytes left out behind it.
+pub fn faults_within(found: &[Finding], left: &[(&str, &str)], most: usize) -> Vec<String> {
+    let shown_line = |line: &[u8]| preview(line, most);
     let mut rows: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
     for (path, line) in left {
         *rows.entry((path.as_bytes(), line.as_bytes())).or_default() += 1;
@@ -637,7 +792,7 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
                     }
                     _ => (
                         path,
-                        format!("the line starts a Python interpreter: {}", shown(line)),
+                        format!("the line starts a Python interpreter: {}", shown_line(line)),
                     ),
                 }
             }
@@ -645,7 +800,7 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
                 path,
                 format!(
                     "the line of Rust source names a Python interpreter as a program to start: {}",
-                    shown(line)
+                    shown_line(line)
                 ),
             ),
         };
@@ -658,7 +813,7 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
                 format!(
                     "the port list names a line the file does not hold; remove its row from \
                      the list: {}",
-                    shown(line)
+                    shown_line(line)
                 ),
             ));
         }
