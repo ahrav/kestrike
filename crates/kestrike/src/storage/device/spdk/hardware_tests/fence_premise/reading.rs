@@ -18,8 +18,10 @@ pub(super) enum Word {
     /// behind the writer's first refused completion.
     Landing,
     /// No landing and no failure, which are read first, and no write that ended with success ahead of the
-    /// fence's meeting, no witness among the writes in flight at the meeting, or a write among them that
-    /// something beside the fence ended: the trial is counted apart. The witness is a write that the fence
+    /// fence's meeting, no witness among the writes in flight at the meeting, a write among them that
+    /// something beside the fence ended, or a veto, a write that the restart's stop returned so in its first
+    /// poll, ahead of the disable, which the meeting's counts do not hold: the trial is counted apart. The
+    /// witness is a write that the fence
     /// aborted in the other keys' form, and a write with no end at the controller's disable in the restart's
     /// form. Its meeting's counts say what the writes in flight ended with: conflicts alone, a success with
     /// no abort, no end, none in flight, or a status other than success, the preempt's abort and a
@@ -29,7 +31,8 @@ pub(super) enum Word {
     /// One side's word alone, by what that side recorded. For a side that wrote, it places a success ahead of
     /// the round that met the fence, a witness among the writes in flight at the meeting, and no write in
     /// flight there that ended with a status other than success, the preempt's abort or a reservation
-    /// conflict. The witness is a write that the fence aborted in the other
+    /// conflict; in the restart's form it also places no veto, a write that the stop's first poll returned
+    /// with such a status ahead of the disable. The witness is a write that the fence aborted in the other
     /// keys' form, and in the restart's form a write that had no end when the
     /// controller's disable met it, which shows no status of the fence. For a side that sent the fence and wrote
     /// nothing, the issuer of the other keys' form, it says that the fence completed, that a Report confirmed

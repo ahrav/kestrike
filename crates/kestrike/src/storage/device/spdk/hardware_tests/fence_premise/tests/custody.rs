@@ -26,6 +26,7 @@ use super::super::record::standard_output;
 use super::super::reserve::STEP;
 use super::super::session::{holding, pair, settle};
 use super::super::stamp::Form;
+use super::super::writer::Class;
 use super::refusals::at_descriptor_1;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
@@ -1181,31 +1182,32 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
     );
 }
 
-/// In the restart's form the meeting is the earlier incarnation's disable, and a write there that something
-/// beside the fence ended takes the trial's credit as well. Of two kept writes the stop ends one, which has
-/// no end and is the form's witness, and the stop's first poll returns the other as ended, at the stop's own
+/// In the restart's form the meeting is the earlier incarnation's disable, and a write that something
+/// beside the fence ended in the stop's first poll takes the trial's credit, though the disable's census
+/// does not hold it. Of two kept writes, the trial's third and fourth, the stop ends the fourth, which has
+/// no end and is the form's witness, and the stop's first poll returns the third as ended, at the stop's own
 /// reading of the clock: by a controller's event, an abort request, generic code 0x07, or a submission
 /// queue's deletion, generic code 0x08, or with another status that is no success and that the fence did
 /// not give, the abort for a power loss notification, generic code 0x05, a data transfer error, generic
 /// code 0x04, an internal error, generic code 0x06, or a write fault, which is no generic status. That
-/// write counts as in flight at the disable, under `event` for the first two and under `other` for the
-/// rest, and the trial reads `apart`, where the witness alone would count it. A disable that took its
-/// statuses from a list would hold the witness alone for a status the list lacks, and the trial would read
-/// `counted`.
+/// write ended ahead of the disable: the meeting holds the witness alone, with nothing under `event` or
+/// under `other`, the returned write's row reads `failed` with its status, and the writer's veto names it
+/// by its sequence number, 2. The trial reads `apart`, where the witness alone would count it. A disable
+/// that took its statuses from a list would hold no veto for a status the list lacks, and the trial would
+/// read `counted`; one that counted the returned write would hold two writes in flight.
 #[test]
 fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
-    // The ending of the write the stop's first poll returns, by its name and its status, and its count
-    // under `event` and under `other`.
+    // The ending of the write the stop's first poll returns, by its name and its status.
     let ends = [
-        ("abort request", 0x07, (1, 0)),
-        ("queue deletion", 0x08, (1, 0)),
-        ("power loss abort", 0x05, (0, 1)),
-        ("transfer error", 0x04, (0, 1)),
-        ("internal error", 0x06, (0, 1)),
-        ("write fault", WRITE_FAULT, (0, 1)),
+        ("abort request", 0x07),
+        ("queue deletion", 0x08),
+        ("power loss abort", 0x05),
+        ("transfer error", 0x04),
+        ("internal error", 0x06),
+        ("write fault", WRITE_FAULT),
     ];
     let mut read = Vec::new();
-    for (name, end, _) in ends {
+    for (name, end) in ends {
         let (rig, [holder, _]) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         side.form = Form::Restart;
@@ -1232,12 +1234,19 @@ fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
         writer.stopped(terminals, 50 * MS).unwrap();
         let met = writer.met.expect("the disable meets the writer");
         let endings = writer.endings();
+        let returned = &writer.writes[2];
+        let row = (returned.class(), returned.end.map(|(_, status)| status));
+        let veto = writer.veto.clone();
         trial.writes = Some(writer);
         let held = (met.in_flight, endings.none, (endings.event, endings.other));
-        read.push((name, met.ready, held, trial.word()));
+        read.push((name, met.ready, held, (veto, row), trial.word()));
     }
-    // The meeting holds both writes, the witness with no end and the other under its count.
-    let expected = ends.map(|(name, _, counts)| (name, true, (2, 1, counts), Word::Apart));
+    // The meeting holds the witness alone, with no end; the returned write is the veto, and its row keeps
+    // its status.
+    let expected = ends.map(|(name, end)| {
+        let vetoed = (vec![2], (Class::Failed, Some(status(end))));
+        (name, true, (1, 1, (0, 0)), vetoed, Word::Apart)
+    });
     assert_eq!(read, expected);
 }
 
