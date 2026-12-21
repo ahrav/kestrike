@@ -21,7 +21,7 @@ use super::shape::{
 use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
@@ -98,6 +98,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         buffer_bytes: 16384,
         table_depth: 8,
         metadata_commands: 1,
+        write_join: 0,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -230,7 +231,9 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
             hits.filter(|row| row[5].as_u64() >= Some(body)).count() > 0,
             "{samples}"
         );
-        let short = |row: &&serde_json::Value| row[6] == "refused" || row[6] == "error";
+        let short = |row: &&serde_json::Value| {
+            row[6] == "refused" || row[6] == "error" || row[6] == "mismatched"
+        };
         let named = |row: &serde_json::Value| (row[3].clone(), row[4].clone(), row[6].clone());
         let short: Vec<_> = rows.iter().filter(short).map(named).collect();
         let refused = [(json!("fill"), json!(9), json!("refused"))];
@@ -525,6 +528,46 @@ fn a_member_at_the_largest_value_of_its_type_reads_that_value_and_one_above_it_i
 }
 
 #[test]
+fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero()
+ {
+    super::binding::head_form! {
+        let scratch = Scratch::new();
+        let absent = plan().shape;
+        let plain = with(&absent, DEFAULT);
+        let joined = with(&absent, &member(DEFAULT, "write_join", "16384"));
+        assert_eq!(
+            (plain.values().write_join, joined.values().write_join),
+            (0, 16384)
+        );
+        for (shape, join) in [(&plain, 0), (&joined, 16384)] {
+            let (_, validated, _) = shape.plan(false).unwrap();
+            assert_eq!(validated.volume().write_join, join);
+        }
+        let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
+        assert_eq!(json(&plain).get("write_join"), None);
+        assert_eq!(json(&joined)["write_join"], 16384);
+        assert_eq!(dry_checked(&joined), Ok(()));
+        let named = Some(format!("{REFUSED}: WriteJoin"));
+        for join in ["6144", "20480"] {
+            let off = member(DEFAULT, "write_join", join);
+            assert_eq!(refused_as(&scratch, &off), named, "{join}");
+        }
+        let above = Record::parse(member(DEFAULT, "write_join", "4294967296").as_bytes()).err();
+        let why = "write_join: is not an integer from 0 to 4294967295";
+        assert!(
+            above.as_ref().is_some_and(|text| text.ends_with(why)),
+            "{above:?}"
+        );
+        let unknown = Record::parse(member(DEFAULT, "write_joins", "0").as_bytes()).err();
+        let why = "write_joins: the key is unknown";
+        assert!(
+            unknown.as_ref().is_some_and(|text| text.ends_with(why)),
+            "{unknown:?}"
+        );
+    }
+}
+
+#[test]
 fn a_record_without_one_of_its_six_members_is_refused_by_that_member_s_name() {
     let names = [
         "read_ops",
@@ -787,9 +830,10 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
-        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.".to_owned(),
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and cell-owner-scope kept where it stands.".to_owned(),
         "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
         "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
+        "A run whose RECORD holds `unstopped` ended with a driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that failed, or found the stop mark of such a run of this boot".to_owned(),
     ] {
         assert!(folded.contains(&sentence), "{sentence}");
     }
@@ -876,11 +920,15 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         (device, "            requested(self.depth),\n"),
         (
             device,
-            "io_shape(storage, self.arena, self.depth, reserved)",
+            "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",
         ),
         (
             device,
-            "            authority,\n            self.depth,\n            TICK,",
+            "io_shape(storage, self.arena, table_depth, reserved)",
+        ),
+        (
+            device,
+            "            authority,\n            table_depth,\n            tick,\n            &mut budget,",
         ),
     ];
     for (source, line) in carried {

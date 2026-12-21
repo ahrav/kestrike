@@ -122,9 +122,9 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{Observation, ZoneView};
+use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, hold_due, inert, need_of, next_generation,
+    Moves, Plan, Step, Survey, complete_loss, created, hold_due, inert, need_of, next_generation,
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
@@ -296,15 +296,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let reopened = self.deploy.take();
-        if reopened.is_some() {
-            self.survey.revoke();
-        }
-        let gate = match &reopened {
-            Some(deploy) => Gate::succeeding(bounds, &deploy.gate),
-            None => Gate::new(bounds),
+        let (gate, commands) = match self.deploy.take() {
+            Some(reopened) => {
+                self.survey.revoke();
+                (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
+            }
+            None => (Gate::new(bounds), Vec::new()),
         };
-        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
             gate,
             started_s,
@@ -685,7 +683,14 @@ fn designating(survey: &Survey, needed: u32) -> bool {
                 || !complete_loss(&records.judgement, needed)
                 || admits(view, &records.record, host).is_some()
         });
-        inert(records, host) || waits
+        let made = pending(records).and_then(|receipt| receipt.phase.volume());
+        let fenced = made.is_some_and(|made| {
+            let attacher = created(records, made).and_then(debtor);
+            let named = records.record.spare == Some((made, host)) && attacher == Some(host);
+            let displaced = view.listing(records.record.active);
+            named && displaced.is_none_or(|ids| !ids.is_empty())
+        });
+        inert(records, host) || waits || fenced
     };
     (survey.plan().steps.iter()).any(|step| match *step {
         Step::Designate { .. } => true,

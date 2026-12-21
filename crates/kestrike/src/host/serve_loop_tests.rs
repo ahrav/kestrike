@@ -82,11 +82,29 @@ pub(crate) struct Rounds<'w> {
     pub(crate) skip: Cell<u64>,
 }
 
+/// The `u64` argument is the round number.
+pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
+
+thread_local! {
+    pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+}
+
+pub(crate) type RefusedObserver =
+    Box<dyn for<'s, 'a, 'm> FnMut(&mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>)>;
+
+thread_local! {
+    pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
     Accept,
     Refuse,
+    /// Answers `Interrupted`, which `write_all` retries with no bound.
+    Interrupt,
+    /// Takes the first byte alone, which `write_all` follows with the rest.
+    Short,
     Unwind,
     /// Unwinds with a [`Bomb`] payload.
     Bomb,
@@ -98,9 +116,20 @@ struct Sink<'r, 'w>(&'r Rounds<'w>);
 impl std::io::Write for Sink<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.writes.set(self.0.writes.get() + 1);
+        // A write that is offered again with no bound ends here, as an unwind of the turn.
+        assert!(
+            self.0.writes.get() <= 100,
+            "the sink was offered its line past a hundred times"
+        );
         match self.0.sink.get() {
             Answer::Accept => self.0.record.borrow_mut().extend_from_slice(bytes),
             Answer::Refuse => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            Answer::Interrupt => return Err(std::io::ErrorKind::Interrupted.into()),
+            Answer::Short => {
+                let taken = bytes.len().min(1);
+                (self.0.record.borrow_mut()).extend_from_slice(&bytes[..taken]);
+                return Ok(taken);
+            }
             Answer::Unwind => panic!("a sink that unwinds"),
             Answer::Bomb => std::panic::panic_any(Bomb(self.0.dropped.clone())),
         }
@@ -117,6 +146,11 @@ impl Rounds<'_> {
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
         assert!(turn < 20_000, "the tenure never ended");
+        ROUND_START.with(|observer| {
+            if let Some(observer) = observer.borrow_mut().as_mut() {
+                observer(turn, &self.control);
+            }
+        });
         let now = turn * ROUND_US + self.skip.get();
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
@@ -311,11 +345,21 @@ pub(crate) fn staged_restart_as<R>(
     (volume, registry): ((Shared, Media), Control),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_restart_as_on(identity, (volume, registry), || storage(1), body)
+}
+
+/// [`staged_restart_as`] over the storage `make` builds.
+pub(crate) fn staged_restart_as_on<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
@@ -478,7 +522,12 @@ fn staged_reading_by<R>(
     });
     let owner = match owner {
         Ok(owner) => owner,
-        Err(unbrought) => {
+        Err(mut unbrought) => {
+            REFUSED.with(|observer| {
+                if let Some(observer) = observer.borrow_mut().as_mut() {
+                    observer(&mut unbrought);
+                }
+            });
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
             eprintln!("the bring-up ended {exit:?} with {outcome:?}");
@@ -571,7 +620,7 @@ impl<'w> Stage<'w> {
 
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
-fn take_over(registry: &Control, media: &Media, store: &Shared) {
+pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
@@ -650,6 +699,13 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         assert_eq!(gets[1].1, content(2, 0xee), "the suffix's replacement");
         let lines = stage.rounds.lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
+        // The accepting sink was offered the line in one write: the whole line with its newline.
+        assert_eq!(stage.rounds.writes.get(), 1, "one write for the tenure");
+        assert_eq!(
+            *stage.rounds.record.borrow(),
+            format!("{}\n", lines[0]).into_bytes(),
+            "the one write held the whole line and its newline"
+        );
         // The head, then six fields a phase, then a label and a value for each warm count.
         const HEAD: usize = 5;
         const PHASE: usize = 6;
@@ -722,24 +778,32 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
 }
 
 /// A duty that unwinds on the turn whose poll closed the first-safe-hit span ends the tenure `Rerun(Unwound)`, and
-/// that turn still writes the line.
+/// that turn still writes the line: an accepting sink holds it, whole, after one write. A sink that answers
+/// `Interrupted` is offered the line in that one write too and holds nothing; the exit and the teardown are the
+/// same.
 #[test]
 fn a_turn_that_unwinds_after_closing_the_first_safe_hit_still_writes_the_line() {
-    staged(|mut stage| {
-        let mut sent = false;
-        let served = stage.serve(
-            |rounds, _, _| {
-                if !sent && rounds.client.borrow().state() == SessionState::Active {
-                    rounds.get(1);
-                    sent = true;
-                }
-            },
-            |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
-        );
-        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
-        assert!(served.teardown.is_ok());
-        assert_eq!(stage.rounds.lines().len(), 1);
-    });
+    for (answer, held) in [(Answer::Accept, 1), (Answer::Interrupt, 0)] {
+        staged(|mut stage| {
+            stage.rounds.sink.set(answer);
+            let mut sent = false;
+            let served = stage.serve(
+                |rounds, _, _| {
+                    if !sent && rounds.client.borrow().state() == SessionState::Active {
+                        rounds.get(1);
+                        sent = true;
+                    }
+                },
+                |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
+            );
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+            assert!(served.teardown.is_ok());
+            assert_eq!(stage.rounds.writes.get(), 1, "one write, with no retry");
+            assert_eq!(stage.rounds.lines().len(), held);
+            let record = stage.rounds.record.borrow();
+            assert_eq!(record.ends_with(b"\n"), held == 1, "a whole line or none");
+        });
+    }
 }
 
 /// NoPredecessorEffectAfterFB: a stop request while a GET's read is outstanding at the device ends the serving
@@ -1613,12 +1677,82 @@ fn an_owner_poisoned_before_its_serving_turn_reruns() {
     });
 }
 
+/// A turn whose poll unwinds ahead of the volume's tick, over a device that was lost since the turn before,
+/// leaves the owner poisoned with the loss unread: the storage's readiness still reads `Live`. The readings
+/// behind the unwound turn read the loss all the same and withdraw that readiness ahead of the teardown, where
+/// the exit reading of a completed turn returns for the poisoned owner ahead of the loss. The rows with a sink
+/// serve one GET first, so the line stands unwritten at the unwound turn: the line is attempted, and a sink
+/// that unwinds under it keeps the loss's reading, which has an unwind boundary of its own.
+#[test]
+fn a_poll_that_unwinds_ahead_of_the_volume_s_tick_still_reads_a_lost_device() {
+    use crate::net::owner_tests::RECLAIM_UNWINDS;
+    use crate::storage::Readiness;
+    for (sink, written) in [
+        (None, 0),
+        (Some(Answer::Accept), 1),
+        (Some(Answer::Unwind), 0),
+    ] {
+        staged(|mut stage| {
+            let mut owner = stage.owner.take().unwrap();
+            let now = stage.rounds.round();
+            owner.poll(now);
+            if let Some(answer) = sink {
+                stage.rounds.sink.set(answer);
+                let mut get = None;
+                while get.is_none_or(|id| stage.rounds.fetched(id, &mut Vec::new()).is_none()) {
+                    let now = stage.rounds.round();
+                    owner.poll(now);
+                    let active = stage.rounds.client.borrow().state() == SessionState::Active;
+                    if active && get.is_none() {
+                        get = Some(stage.rounds.get(1));
+                    }
+                }
+            }
+            assert_eq!(super::recovery_line(&owner).is_some(), sink.is_some());
+            assert_eq!(owner.readiness(), Readiness::Live);
+            stage.rounds.control.set_gone();
+            RECLAIM_UNWINDS.set(true);
+            let now = stage.rounds.round();
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.poll(now)));
+            assert!(unwound.is_err());
+            assert_eq!(super::ended(&owner), Some(Exit::Rerun(Rerun::Poisoned)));
+            assert_eq!(
+                owner.readiness(),
+                Readiness::Live,
+                "the poll unwound ahead of the volume's tick, so nothing read the loss"
+            );
+            let mut recorded = false;
+            let exit = super::unwound(&owner, (&mut recorded, &mut Sink(&stage.rounds)));
+            assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+            assert_eq!(recorded, sink.is_some(), "the line's one attempt");
+            assert_eq!(stage.rounds.writes.get(), u32::from(sink.is_some()));
+            assert_eq!(stage.rounds.lines().len(), written);
+            assert_ne!(
+                owner.readiness(),
+                Readiness::Live,
+                "the loss reading withdrew the storage's readiness"
+            );
+        });
+    }
+}
+
 /// A record sink that refuses the line takes one write attempt for the tenure: a second completed GET adds none,
-/// and the refusal changes neither the exit nor the teardown.
+/// and the refusal changes neither the exit nor the teardown. A sink that answers `Interrupted`, and one that
+/// takes a part of the line, are offered the line once too: the write is one `write` call, where `write_all`
+/// would offer the line again for as long as the sink answers so. The write's outcome changes no serving
+/// decision: the tenure serves the second GET whole and ends on its stop request. The sink of this stage fails
+/// the tenure's rounds where a write goes on past a hundred calls.
 #[test]
 fn a_refused_recovery_line_is_attempted_once() {
+    for answer in [Answer::Refuse, Answer::Interrupt, Answer::Short] {
+        attempted_once(answer);
+    }
+}
+
+fn attempted_once(answer: Answer) {
     staged(|mut stage| {
-        stage.rounds.sink.set(Answer::Refuse);
+        stage.rounds.sink.set(answer);
         let mut gets: Vec<RequestId> = Vec::new();
         let mut done = 0;
         let served = stage.serve(
@@ -1628,8 +1762,13 @@ fn a_refused_recovery_line_is_attempted_once() {
                     gets.push(rounds.get(1 + done as u8));
                 }
                 if let Some(id) = gets.get(done)
-                    && rounds.fetched(*id, &mut Vec::new()).is_some()
+                    && let Some(outcome) = rounds.fetched(*id, &mut Vec::new())
                 {
+                    assert_eq!(
+                        outcome,
+                        Fetched::Complete,
+                        "the tenure served on behind the write"
+                    );
                     done += 1;
                 }
                 if done == 2 {
@@ -1639,9 +1778,14 @@ fn a_refused_recovery_line_is_attempted_once() {
             idle,
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            done, 2,
+            "the stop request ended the tenure, behind both GETs"
+        );
         assert!(served.teardown.is_ok());
         assert_eq!(stage.rounds.writes.get(), 1, "one attempt, with no retry");
-        assert!(stage.rounds.lines().is_empty());
+        let whole = stage.rounds.lines().iter().any(|line| line.len() > 1);
+        assert!(!whole, "the sink took no whole line");
     });
 }
 

@@ -180,7 +180,8 @@ fn directory() -> PathBuf {
 
 /// `Scratch::new` creates a directory of its own under the temporary directory, with mode `0o700`, and records it
 /// as the calling thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory,
-/// including during panic unwinding, and ignores removal errors.
+/// including during panic unwinding, and ignores removal errors. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -459,7 +460,7 @@ fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
             .read::<CoveragePage>(Key::Page(shard(), page))
             .unwrap();
     }
-    let file = reader.watermark().encode();
+    let file = reader.watermark().encode().unwrap();
     assert_eq!(slots(&file)[..3], [(1, 1), (2, 1), (0, 0)]);
     for slot in [SLOT, 2 * SLOT] {
         for byte in slot + 1..slot + 5 {

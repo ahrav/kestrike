@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use super::{Archive, crc32, member};
 use crate::json::{self, Value};
-use crate::tla_check::recorded_support::{self, Raised, Row, text_of};
+use crate::tla_check::recorded_support::{self, Raised, Row, hex, text_of};
 
 const NAME: &str = "archive_recorded.json";
 const DOCUMENT: &str = include_str!("archive_recorded.json");
@@ -24,22 +24,6 @@ const RECORDED: [&str; 3] = ["BadZipFile", "KeyError", "OSError"];
 
 /// The words zlib writes ahead of its reason for an invalid deflate stream.
 const ZLIB: &str = "Error -3 while decompressing data: ";
-
-fn hex(text: &str) -> Vec<u8> {
-    assert!(
-        text.len().is_multiple_of(2),
-        "{text} has an odd count of digits"
-    );
-    assert!(
-        text.bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-        "{text} holds a character outside the lowercase hexadecimal digits"
-    );
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hexadecimal byte"))
-        .collect()
-}
 
 fn count(value: &Value) -> usize {
     match value {

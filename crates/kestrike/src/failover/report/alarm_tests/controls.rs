@@ -15,10 +15,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Damage, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, HostState, LoadRefusal,
-    Members, Reader, RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext,
-    RecoveryOutcome, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry,
-    Watermark, Withdrawal, Writer, WriterId,
+    Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, HostState,
+    LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart, Retention,
+    StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -493,8 +493,7 @@ pub(crate) fn host_silent() -> Twin<Members> {
     }
 }
 
-pub(crate) fn budget_attempts() -> Twin<Members> {
-    let limit = u64::from(crate::failover::records::ATTEMPTS_MAX);
+fn nine_tenths(limit: u64) -> Twin<Members> {
     let at = (limit * 9).div_ceil(10);
     Twin {
         fault: members(at, limit),
@@ -502,13 +501,16 @@ pub(crate) fn budget_attempts() -> Twin<Members> {
     }
 }
 
+pub(crate) fn budget_attempts() -> Twin<Members> {
+    nine_tenths(u64::from(crate::failover::records::ATTEMPTS_MAX))
+}
+
 pub(crate) fn budget_generation() -> Twin<Members> {
-    let limit = u64::from(u32::MAX) - 1;
-    let at = (limit * 9).div_ceil(10);
-    Twin {
-        fault: members(at, limit),
-        clean: members(at - 1, limit),
-    }
+    nine_tenths(u64::from(u32::MAX) - 1)
+}
+
+pub(crate) fn budget_lsn() -> Twin<Members> {
+    nine_tenths(crate::storage::LSN_LIMIT + 1)
 }
 
 pub(crate) fn store_regression_reconciler() -> Twin<StoreAlarm> {
@@ -576,6 +578,67 @@ pub(crate) fn warm_up_unended() -> Twin<bool> {
     Twin {
         fault: true,
         clean: false,
+    }
+}
+
+/// The recovery part of a fresh acquisition whose first check refused a volume of foreign creation, ahead of its
+/// bump, which requests the flip at `E = 0`, and of one that acquired its tenure.
+pub(crate) fn retirement_parked_fresh() -> Twin<Recovery> {
+    let fault = refused(
+        RecoveryKind::Fresh,
+        RecoveryCheck::Origin,
+        RecoveryNext::Flip,
+        None,
+    );
+    let clean = Recovery {
+        kind: Some(RecoveryKind::Fresh),
+        ..completed()
+    };
+    Twin { fault, clean }
+}
+
+/// The recovery part of a fresh acquisition whose record read the store failed, ahead of its bump and with no flip
+/// request, and of one whose coverage fencing refused a page cap behind its acknowledged bump: the sequence names
+/// the same-host restart at `E = 1` as its next step, and the host parks that refusal.
+pub(crate) fn fresh_refused() -> Twin<Recovery> {
+    let fault = refused(
+        RecoveryKind::Fresh,
+        RecoveryCheck::Records,
+        RecoveryNext::Stop,
+        Some(StoreClass::Unavailable),
+    );
+    let clean = refused(
+        RecoveryKind::Fresh,
+        RecoveryCheck::Fencing,
+        RecoveryNext::Restart,
+        None,
+    );
+    Twin { fault, clean }
+}
+
+/// The served counts of two successive reports of one tenure: no read completed between them, and one did.
+pub(crate) fn owner_stalled() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [1, 1],
+        clean: [0, 1],
+    }
+}
+
+/// The label of an incarnation that ended on a fault, and of one that ended for a rerun.
+pub(crate) fn owner_ended_fault() -> Twin<Option<Ended>> {
+    Twin {
+        fault: Some(Ended::Fault),
+        clean: Some(Ended::Rerun),
+    }
+}
+
+/// The metadata outcome of an attach that found a block of another encoding version, which this build reads as
+/// foreign: a root whose version field was damaged, or a whole root of another version beside a valid root of
+/// this one. The clean twin's is that of an attach that opened.
+pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::Unsupported),
+        clean: Some(Metadata::Open),
     }
 }
 
@@ -666,10 +729,10 @@ fn zones(n: u64, edit: impl Fn(u64, &mut ZonePart)) -> Vec<Step> {
         .collect()
 }
 
-/// The records a row needs to meet its window: its report count, or enough records one step apart to span its
-/// duration, and at least three.
+/// The records a row needs to meet its window: its report count, and one more under `flat`, or enough records one
+/// step apart to span its duration, and at least three.
 fn span(row: &Value) -> u64 {
-    let reports = row["window"]["reports"].as_u64();
+    let reports = super::records_to_fire(row);
     let us = row["window"]["us"].as_u64();
     reports.or(us.map(|us| us / STEP + 2)).unwrap_or(1).max(3)
 }
@@ -683,7 +746,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 65] = [
+    let rows: [(&'static str, Build); 71] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -983,6 +1046,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let generation = budget_generation().pick(f);
             zones(span(row), |_, z| z.budgets.generation = generation)
         }),
+        ("budget_lsn", |row, f| {
+            let lsn = budget_lsn().pick(f);
+            zones(span(row), |_, z| z.budgets.lsn = lsn)
+        }),
         ("store_regression_reconciler", |row, f| {
             let alarm = store_regression_reconciler().pick(f);
             zones(span(row), |_, z| z.store.alarm = alarm)
@@ -1057,6 +1124,48 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
                 z.enrolling_past = past;
+            })
+        }),
+        ("retirement_parked_fresh", |row, f| {
+            // Both histories read the label of a request to retire on a parked entry of a fresh acquisition. The
+            // control's acquisition refused with a request for the flip, so it served nothing and its entry holds no
+            // serving state and no flag. The clean twin's acquired its tenure, and its serving authority requested
+            // the flip, which `retirement-requested` reads.
+            entries(span(row), |_, e| {
+                e.recovery = retirement_parked_fresh().pick(f);
+                (e.phase, e.ended) = (Some(Phase::Parked), Some(Ended::Retire));
+                match f {
+                    true => (e.tenure, e.serving) = (None, None),
+                    false => {
+                        e.serving = Some(State::Withdrawn);
+                        (e.flip, e.withdrawal) = retirement_requested().fault;
+                    }
+                }
+            })
+        }),
+        ("fresh_refused", |row, f| {
+            entries(span(row), |_, e| {
+                e.recovery = fresh_refused().pick(f);
+                (e.tenure, e.serving) = (None, None);
+            })
+        }),
+        ("owner_stalled", |row, f| {
+            // A baseline report and the row's window of reports behind it. The control's count never rises; the
+            // clean twin's rises on the report that would fill the window.
+            let records = super::records_to_fire(row).unwrap();
+            let counts = owner_stalled().pick(f);
+            entries(records, |at, e| {
+                e.phase = Some(Phase::Serving);
+                e.served = Some(counts[usize::from(at + 1 == records)]);
+            })
+        }),
+        ("owner_ended_fault", |row, f| {
+            entries(span(row), |_, e| e.ended = owner_ended_fault().pick(f))
+        }),
+        ("metadata_unsupported", |row, f| {
+            entries(span(row), |_, e| {
+                e.metadata = metadata_unsupported().pick(f);
+                (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
             })
         }),
     ];

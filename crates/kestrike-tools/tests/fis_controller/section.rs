@@ -9,7 +9,7 @@ use kestrike_tools::fis_controller::{
 use kestrike_tools::json::{self, Integer, Object, Text, Value};
 use kestrike_tools::python::repr;
 
-use crate::fis_support::Scratch;
+use crate::fis_support::Folder;
 
 /// Each row: the verdict before, whether an `effect_window` stands, the diagnostic before (`None` for
 /// none), the rule, then the verdict, `first_failure`, `diagnostic` and `status` after. The rule
@@ -193,7 +193,7 @@ fn each_verdict_under_each_rule_records_the_rule_s_outcome() {
 /// keys and an indent of two, the kernel's timeout stripped and its line ends read as `\n`.
 #[test]
 fn the_section_before_any_phase_holds_its_opening_members() {
-    let scratch = Scratch::new("opening");
+    let scratch = Folder::new("opening");
     let kernel = scratch.path().join("io_timeout");
     for (bytes, timeout) in [
         (None, "null"),

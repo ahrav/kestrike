@@ -423,7 +423,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
      "stdout": "",
      "written": {}
     }
@@ -459,7 +459,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
      "stdout": "",
      "written": {}
     }
@@ -495,7 +495,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
      "stdout": "",
      "written": {}
     }
@@ -533,7 +533,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
      "stdout": "",
      "written": {}
     }
@@ -573,7 +573,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
      "stdout": "",
      "written": {}
     }

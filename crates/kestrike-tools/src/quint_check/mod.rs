@@ -8,7 +8,7 @@ mod allowance;
 mod binder;
 mod board;
 mod burst;
-mod capture;
+pub(crate) mod capture;
 mod case;
 mod claims;
 #[cfg(target_os = "linux")]
@@ -58,6 +58,7 @@ mod session_cases;
 mod settings;
 mod settle;
 pub mod standbys;
+mod starting;
 mod suffix;
 pub mod tenure;
 mod traces;
@@ -73,7 +74,7 @@ mod detect_witness_recorded_tests;
 #[cfg(test)]
 mod forms_tests;
 #[cfg(test)]
-mod names_tests;
+pub(crate) mod names_tests;
 #[cfg(test)]
 mod recorded_tests;
 #[cfg(test)]

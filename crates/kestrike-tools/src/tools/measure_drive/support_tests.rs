@@ -1,4 +1,4 @@
-//! What the driver's cases share: a small workload of kind `io2` with its tape and its plan, a rig
+//! What the driver's cases share: a small workload of kind `io2-served` with its tape and its plan, a rig
 //! around the stand-in that plants faults and records what the driver asked of the client, and a
 //! reader of the samples file the driver wrote.
 //!
@@ -30,7 +30,7 @@ pub(super) const POPULATION: u64 = 12;
 /// second of saturation. The tape's open section holds 90 rows, half more than the steady phase
 /// takes.
 pub(super) const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {
   "object_bytes": [64, 123, 1883, 63],
@@ -128,6 +128,7 @@ impl Case {
             workload.concurrency(),
             workload.steady_s(),
             workload.saturation_s(),
+            workload.sha256(),
         )
         .expect("the plan holds the workload's values");
         let tape = Tape::read(&tape_text, plan).expect("the tape reads");
@@ -213,7 +214,7 @@ impl Case {
 
 /// The driver on `rig`, writing to `out`.
 pub(super) fn drive(rig: &mut Rig, tape: &Tape, out: &mut Vec<u8>) -> Result<(), Stop> {
-    super::drive(rig, tape, out)
+    super::drive(rig, tape, false, None, out)
 }
 
 /// A second copy of the content rule: byte `at` of the stream of `key` is byte `at % 8`, in little
@@ -241,6 +242,20 @@ pub(super) fn owner(key: u64) -> Option<u64> {
     (key % 4 != 3).then_some(key % 4)
 }
 
+/// The microseconds behind a call's admission at which the rig's engine admits its request.
+pub(super) const ENGINE_US: u64 = 7;
+
+/// How far behind a call's admission the rig reports its engine's admission of a request of
+/// `key`: two turns later, behind the end of a request the rig decides at once, for one key in
+/// four, no instant for another, and inside the request's turn for the other two.
+pub(super) fn engine(key: u64) -> Option<u64> {
+    match key % 4 {
+        1 => Some(2 * TURN_US + ENGINE_US),
+        2 => None,
+        _ => Some(ENGINE_US),
+    }
+}
+
 /// What a rig does to one decision of the stand-in.
 #[derive(Clone, Debug)]
 pub(super) enum Change {
@@ -254,12 +269,17 @@ pub(super) enum Change {
     ShortMetadata,
     /// Adds one byte behind a hit's metadata, the body's first, and leaves the body whole.
     LongMetadata,
+    /// Moves the last byte of a hit's metadata to the head of its body: the returned bytes are
+    /// the content's, split one byte early, so both parts differ from the content's.
+    SplitEarly,
     /// Hands this decision over in the stand-in's place. The stand-in's store stays as the
     /// request left it: a PUT handed over as refused or failed is published there, and a later
     /// GET of its key hits.
     To(Decision),
     /// Hands the decision over this many turns late.
     Hold(u64),
+    /// Reports this reading of the rig's clock as the instant of the engine's admission.
+    Engine(u64),
 }
 
 /// The operation of a call.
@@ -304,14 +324,18 @@ pub(super) struct Rig {
     pub(super) gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
+    /// Each admitted call in the order of admission: its operation, its key and the count of
+    /// requests the rig held admitted directly behind its admission, itself among them.
+    pub(super) admissions: Vec<(Call, u64, usize)>,
     /// The clock at each turn's start and the count of requests in flight there.
     pub(super) turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
     pub(super) turn_ends: Vec<u64>,
     /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
     written_us: Rc<Cell<u64>>,
-    /// The requests the stand-in has yet to decide, by their tokens.
-    named: HashMap<u64, Named>,
+    /// The requests the stand-in has yet to decide, by their tokens, each with the rig's clock
+    /// at its admission.
+    named: HashMap<u64, (Named, u64)>,
     places: HashMap<(Call, u64), usize>,
     /// The decisions the rig holds back, each with the clock that hands it over.
     held: Vec<(u64, Decided)>,
@@ -384,8 +408,10 @@ impl Rig {
             place: *place,
         };
         *place += 1;
-        let shared = self.named.insert(token, named);
+        let shared = self.named.insert(token, (named, self.now_us()));
         assert_eq!(shared, None, "two requests in flight share token {token}");
+        let held = self.named.len() + self.held.len();
+        self.admissions.push((call, key, held));
         Admission::Admitted
     }
 }
@@ -458,13 +484,15 @@ impl Client for Rig {
         self.turn_ends.push(now_us + self.written_us.get());
         for mut one in fresh {
             let request = self.named.remove(&one.token);
-            let request = request.expect("the stand-in decides a request in flight");
+            let (request, admitted_us) = request.expect("the stand-in decides a request in flight");
             one.owner = owner(request.key);
+            one.engine_us = engine(request.key).map(|behind| admitted_us + behind);
             let change = self.changes.iter().find(|(named, _)| *named == request);
             self.changed += usize::from(change.is_some());
             match (change.map(|(_, change)| change), &mut one.decision) {
                 (None, _) => {}
                 (Some(Change::To(to)), decision) => *decision = to.clone(),
+                (Some(Change::Engine(at_us)), _) => one.engine_us = Some(*at_us),
                 (Some(Change::Hold(turns)), _) => {
                     self.held.push((now_us + turns * TURN_US, one));
                     continue;
@@ -483,6 +511,9 @@ impl Client for Rig {
                 }
                 (Some(Change::LongMetadata), Decision::Hit { metadata, body }) => {
                     metadata.push(body[0]);
+                }
+                (Some(Change::SplitEarly), Decision::Hit { metadata, body }) => {
+                    body.insert(0, metadata.pop().expect("the hit holds metadata"));
                 }
                 (Some(change), decision) => panic!("{change:?} meets {decision:?}"),
             }
@@ -521,6 +552,9 @@ pub(super) struct Sample {
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
+    pub(super) order: u64,
+    pub(super) in_flight: u64,
+    pub(super) engine_us: Option<u64>,
     pub(super) line: String,
 }
 
@@ -549,7 +583,7 @@ impl File {
             if at == 0 {
                 assert!(member(&value, "form").is_some(), "{line} is no header");
             } else if let Value::Array(row) = &value {
-                assert_eq!(row.len(), 10, "{line}");
+                assert_eq!(row.len(), 13, "{line}");
                 let span = spans.last_mut().expect("a row stands in a phase");
                 assert_eq!(span.end_us, None, "a row stands in an open phase");
                 span.rows.push(Sample {
@@ -563,6 +597,9 @@ impl File {
                     compared: or_null(&row[7]),
                     attempted_us: whole(&row[8]),
                     owner: or_null(&row[9]),
+                    order: whole(&row[10]),
+                    in_flight: whole(&row[11]),
+                    engine_us: or_null(&row[12]),
                     line: line.clone(),
                 });
             } else if let Some(name) = member(&value, "phase") {
@@ -642,9 +679,11 @@ pub(super) fn stops_at(file: &File, phase: &str, key: u64, offset: usize) {
 
 /// The ways a returned object differs from the content of `asked`, each with the first offset at
 /// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a wrong last
-/// byte of the body, a short body, a long body, and a metadata one byte short and one byte long
-/// over a whole body.
-pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
+/// byte of the body, a short body, a long body, a metadata one byte short and one byte long
+/// over a whole body, and the content split one byte early. The last differs in both parts: its
+/// metadata lacks its last byte and its body holds a byte more, and the first offset is the
+/// metadata's, which is judged ahead of the body.
+pub(super) fn differences(asked: &Asked) -> [(Change, usize); 8] {
     assert!(asked.metadata > 0, "the object's class holds metadata");
     let (body_at, whole) = (asked.metadata + 9, asked.metadata + asked.body);
     [
@@ -655,6 +694,7 @@ pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
         (Change::Long, whole),
         (Change::ShortMetadata, asked.metadata - 1),
         (Change::LongMetadata, asked.metadata),
+        (Change::SplitEarly, asked.metadata - 1),
     ]
 }
 

@@ -3,6 +3,28 @@
 //! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
 //! clock, which reads 0 as the driver starts.
 //!
+//! The header's last member, `debug_assertions`, states the driver's build: `true` where the
+//! crate that compiles the driver was built with debug assertions on. The command that starts
+//! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
+//! value, since no file of the driver names a build configuration; a reader of the file tells
+//! a rehearsal from a run of the kind by it.
+//!
+//! The member ahead of it, `caller`, states how the driver takes the client's decisions: the
+//! word `polling`, since the driver's own thread turns the client's poll in a loop that neither
+//! sleeps nor waits blocked between two turns. The word is [`CALLER`], one constant that no
+//! option and no caller sets.
+//!
+//! The member ahead of `caller`, `patches`, reaches the header as `debug_assertions` does, a
+//! value of the caller's: `null` where the caller states that its program linked no native
+//! install, and otherwise the [`Patches`] the caller states.
+//!
+//! A row holds thirteen members: `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,
+//! attempted_us,owner,order,in_flight,engine_us]`. `order` is the count of calls of the run that
+//! the client admitted ahead of the row's, the read-backs among them, which write no row.
+//! `in_flight` is the count of requests the client held admitted directly behind the row's
+//! admission, the row's own among them. `engine_us` is the instant of the engine's admission on
+//! the sample clock, as the client reported it, and `null` where it reported none.
+//!
 //! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
 //! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
 //! `acked`. `read_back` is the count of acknowledged steady fills, each read back once; the bytes a
@@ -11,7 +33,61 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use super::plan::{DIGEST_DIGITS, digest_formed};
+
 pub const FORM: u64 = 2;
+
+/// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
+/// client's poll, in the closed loops and in the steady loop alike, and neither sleeps nor
+/// waits blocked between two turns.
+const CALLER: &str = "polling";
+
+/// The two digests of the patch set that one program states: `install`, the one its native
+/// install gave, `None` where the install gave none, and `commit`, the one of the commit the
+/// program was built from. Each is [`DIGEST_DIGITS`] lowercase hexadecimal digits. The fields
+/// are private, so a `Pair` comes from [`Pair::new`] alone and the header holds no other text
+/// in a digest's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair {
+    install: Option<String>,
+    commit: String,
+}
+
+impl Pair {
+    /// # Errors
+    ///
+    /// A sentence that names the first digest outside its form, the install's ahead of the
+    /// commit's.
+    pub fn new(install: Option<&str>, commit: &str) -> Result<Pair, String> {
+        let formed = |name: &str, digest: &str| match digest_formed(digest) {
+            true => Ok(digest.to_owned()),
+            false => Err(format!(
+                "{name} is not {DIGEST_DIGITS} lowercase hexadecimal digits"
+            )),
+        };
+        Ok(Pair {
+            install: install
+                .map(|digest| formed("install", digest))
+                .transpose()?,
+            commit: formed("commit", commit)?,
+        })
+    }
+
+    fn text(&self) -> String {
+        let install = self.install.as_ref();
+        let install = install.map_or("null".to_owned(), |digest| format!("\"{digest}\""));
+        format!("{{\"install\":{install},\"commit\":\"{}\"}}", self.commit)
+    }
+}
+
+/// The header's `patches` of a program that linked a native install: the client's pair, the
+/// program's own, and the owner's pair as the run's order states it, `None` where the order
+/// states none. The driver writes both as its caller states them and compares neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patches {
+    pub client: Pair,
+    pub owner: Option<Pair>,
+}
 
 /// `ReadBack` names the GETs behind the steady phase in a failed line; it opens no phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +150,8 @@ pub(super) enum Outcome {
 
 /// One request or one fill: `intended_us <= attempted_us <= start_us <= end_us`. `bytes` is the
 /// body size of the key's class, and `compared` the count of returned bytes compared with the
-/// key's content for a hit and `None` for every other outcome.
+/// key's content for a hit and `None` for every other outcome. `order`, `in_flight` and
+/// `engine_us` are as the module states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
     pub(super) intended_us: u64,
@@ -87,6 +164,9 @@ pub(super) struct Row {
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
+    pub(super) order: u64,
+    pub(super) in_flight: u64,
+    pub(super) engine_us: Option<u64>,
 }
 
 fn quoted(text: &str) -> String {
@@ -110,15 +190,26 @@ fn or_null(value: Option<u64>) -> String {
 /// The writer counts the rows it writes, so the closing line holds the counts the rows give.
 pub(super) struct Samples<W> {
     out: W,
+    /// Whether the driver was built with debug assertions on, as its caller states it.
+    debug_assertions: bool,
+    /// The text of the header's `patches`, as the driver's caller states them.
+    patches: String,
     hits: u64,
     compared_bytes: u64,
     fills: u64,
 }
 
 impl<W: Write> Samples<W> {
-    pub(super) fn new(out: W) -> Self {
+    pub(super) fn new(out: W, debug_assertions: bool, patches: Option<&Patches>) -> Self {
+        let pair = |pair: &Option<Pair>| pair.as_ref().map_or("null".to_owned(), Pair::text);
+        let patches = patches.map_or("null".to_owned(), |patches| {
+            let (client, owner) = (patches.client.text(), pair(&patches.owner));
+            format!("{{\"client\":{client},\"owner\":{owner}}}")
+        });
         Samples {
             out,
+            debug_assertions,
+            patches,
             hits: 0,
             compared_bytes: 0,
             fills: 0,
@@ -140,11 +231,13 @@ impl<W: Write> Samples<W> {
             .collect();
         writeln!(
             self.out,
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us}}}",
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"patches\":{},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
             quoted(run),
-            members.join(",")
+            members.join(","),
+            self.patches,
+            self.debug_assertions
         )
     }
 
@@ -173,7 +266,7 @@ impl<W: Write> Samples<W> {
         self.fills += u64::from(row.outcome == Outcome::Acked);
         writeln!(
             self.out,
-            "[{},{},{},\"{op}\",{},{},\"{outcome}\",{},{},{}]",
+            "[{},{},{},\"{op}\",{},{},\"{outcome}\",{},{},{},{},{},{}]",
             row.intended_us,
             row.start_us,
             row.end_us,
@@ -181,7 +274,10 @@ impl<W: Write> Samples<W> {
             row.bytes,
             or_null(row.compared),
             row.attempted_us,
-            or_null(row.owner)
+            or_null(row.owner),
+            row.order,
+            row.in_flight,
+            or_null(row.engine_us)
         )
     }
 

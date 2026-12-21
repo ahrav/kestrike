@@ -9,15 +9,16 @@ use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::failover::takeover::tests::{c_pair, rewrite};
-use crate::host::recover_tests::own_holds;
+use crate::host::recover_tests::{Identity, own_holds, restarted_as, tenure};
 use crate::host::serve::tests::{
-    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume, warm_volume_with,
+    Wire, attachment, endpoint, host_over, inline, release, restarted, turns, warm_volume,
+    warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
-use crate::storage::gate_fixture::{Control, Reserving, Ticking, arena_with, foreign};
+use crate::storage::gate_fixture::{Control, Reserving, Ticking, ZeroClock, arena_with, foreign};
 use crate::storage::page_coverage::{Coverage, Interval, page_of};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::sim::Shared;
@@ -32,12 +33,14 @@ use crate::storage::{
 
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
-/// Each `Host` runs one restart sequence and one `bring_up` over `storage`.
+/// Each `Host` runs one restart sequence and one `bring_up` over `storage`: the restart fixtures' first host, or the
+/// host of [`Host::restarting_as`].
 pub(crate) struct Host<'w> {
     store: &'w Shared,
     registry: &'w Control,
     media: &'w Media,
     storage: &'w Storage<TestPlatform>,
+    identity: Option<Identity>,
     failing: Option<u32>,
     physical: Box<dyn PhysicalClock>,
     change: fn(&Control),
@@ -53,9 +56,19 @@ impl<'w> Host<'w> {
             registry,
             media,
             storage,
+            identity: None,
             failing: None,
             physical: ScriptedClock::trusted(),
             change: |_| {},
+        }
+    }
+
+    /// The restart runs as the host of `identity`, with its pair and its local record, in place of the first host:
+    /// the named standby's restart over a record a transfer left naming it owner.
+    pub(crate) fn restarting_as(self, identity: Identity) -> Self {
+        Self {
+            identity: Some(identity),
+            ..self
         }
     }
 
@@ -80,7 +93,15 @@ impl<'w> Host<'w> {
     ) -> R {
         let (arena, clock) = (arena_with(16, 9), Ticking::default());
         let world = (self.store, self.registry, self.media);
-        let (tenure, control) = restarted(world, &arena, &clock);
+        let (tenure, control) = match self.identity {
+            None => restarted(world, &arena, &clock),
+            Some(identity) => {
+                let (disk, control) = host_over(self.registry, self.media, identity.pair);
+                let device = (disk, &arena, &clock as &dyn crate::storage::ServingClock);
+                let recovery = restarted_as(identity, self.store, device, Box::new(ZeroClock));
+                (tenure(recovery), control)
+            }
+        };
         let named = tenure.named().cloned().expect("the restart's read");
         (self.change)(self.registry);
         let wire = Wire::new();
@@ -123,6 +144,47 @@ impl<'w> Host<'w> {
         };
         drop(release(custody, &control));
         result
+    }
+
+    /// One restart of this host over `store` and `media` with its pair holding the shared reservation, its bring-up
+    /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns the session of the
+    /// restarted host's tenure, which is the fence its restart wrote on each coverage page of `store` ahead of the
+    /// bring-up, which installs that fencing in its owner, how the load ended, the cause its report names and how
+    /// the fallback ended. `storage` is fresh: no volume was attached over it.
+    ///
+    /// The reservation is `own_holds`: the restart fixture's pair holds it and C's recorded pair is registered. So
+    /// `store` is a restart fixture's whose volume record records C's pair, as
+    /// `crate::failover::takeover::tests::with_c` builds it. The requirement on `media` is the driver's and not the
+    /// reservation's: the host attaches the volume fixture's simulated device over `media` (`host_over`), so `media`
+    /// holds at least that device's capacity in bytes.
+    ///
+    /// # Panics
+    ///
+    /// When the restart acquires no tenure, as it does over a `store` whose volume record does not record C's exact
+    /// pair: the restart refuses C's registration unless the record holds that pair. When the bring-up reaches
+    /// `Live`, since a fallback runs only over a bring-up that ended short of it, or ends with no owner in custody,
+    /// as it does over a storage that a volume was attached over before.
+    pub(crate) fn fallen(
+        (store, media): (&Shared, &Media),
+        storage: &Storage<TestPlatform>,
+    ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
+        let registry = own_holds();
+        Host::over((store, &registry, media), storage).run(|brought, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("the load reached Live");
+            };
+            let owner = owner(unbrought);
+            let fence = owner.tenure().get();
+            let ended = owner.volume_metadata_outcome();
+            let cause = owner.recovery_report().warm.cause;
+            let fallen = fall_back(
+                &HostGate::qualified(),
+                unbrought,
+                &mut client(store),
+                &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
+            );
+            (fence, ended, cause, fallen)
+        })
     }
 }
 

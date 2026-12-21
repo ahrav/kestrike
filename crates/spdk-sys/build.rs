@@ -16,6 +16,51 @@
 //! The build checks the installed NVMe and environment archives for
 //! patch-specific symbols.
 //!
+//! The build hands the crate two digests of a patch set, which the library
+//! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
+//! `Patches` line of the build record `native/install.sh build` wrote into
+//! the install, `share/spdk-sys/build.txt` under a prefix whose `lib` is the
+//! library directory the archives link from, and an install that gives none
+//! is no failure of the build. The build names the record's directory and
+//! the record as rerun inputs, and Cargo reruns it for a named path whose
+//! modification time is newer than its last run: a record written, changed
+//! or removed is read at the next build, and so is one exchanged by a
+//! rename, which moves its directory's time. One that keeps an older time,
+//! written in place and set back to it or made unreadable, is read at the
+//! script's next rerun, which a new target directory
+//! brings. Where the install holds no such directory at
+//! the build's run and holds `share`, the build names `share`, so it reads a
+//! record that is created later; an install
+//! that holds no `share` either names no such input. The build hands the
+//! digest on only where the record describes the linked archives: where the
+//! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
+//! SHA-256 of the record's `Archive: ` lines is that value, and with the
+//! variable unset, or set to a value that is no UTF-8, which Cargo keys as
+//! unset, the record is bound to the archives by its place under the
+//! prefix alone. Under either, the digest is handed on only where the
+//! library directory resolves, through links, to the `lib` of the resolved
+//! prefix and each linked archive to a file under it, as does each archive
+//! in that directory of a library the link takes by a bare name. The link
+//! searches that directory at every link, and the script reads it at its
+//! run alone: ahead of that read the build names each such archive that
+//! stands as a rerun input and keeps, for each that does not, a link to its
+//! place in a directory of its own that it names, so an archive that
+//! appears there behind that look reruns the script at the next build,
+//! which holds it to the prefix's `lib` as the others. The prefix
+//! is resolved once, ahead of the record's read: the record's file is
+//! resolved under it, with each link followed, and read only where the
+//! resolved file stands under the resolved prefix, the archives are staged
+//! from the files that check resolved, and the digest is handed on behind
+//! the staging. The second,
+//! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
+//! files of the checkout it runs in and no commit's objects, by the rule of
+//! the tool `native-install`, which
+//! gives that line, and has no absent form: the build fails, naming the
+//! path, where that directory or a patch in it cannot be read, where a
+//! selected entry is no regular file, and where a selected name is no UTF-8
+//! or holds a carriage return, in a bindings-only build as well. The build
+//! compares the two digests with nothing and refuses no install for them.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's
@@ -43,7 +88,8 @@
 //! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
-//! sanitizer, and a library that does not exist.
+//! sanitizer, the commit's patch set with no install's, and a library that
+//! does not exist.
 
 use std::env;
 use std::fmt::Write as _;
@@ -52,11 +98,19 @@ use std::io::{self, Read as _};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 #[path = "native/metadata.rs"]
 mod metadata;
 #[path = "native/select.rs"]
 mod select;
+// `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
+// holds the form of an install's digest by a rule of its own, since the library's cases compile
+// that file with no `sha256` module beside it.
+#[expect(dead_code)]
+#[path = "../kestrike-tools/src/measure/sha256.rs"]
+mod sha256;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
@@ -64,9 +118,18 @@ const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bu
      (see crates/spdk-sys/src/lib.rs)";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
+/// The patch set the build reads, relative to the crate: the checkout's files, which are its commit's
+/// where the checkout holds no other patch.
+const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
+/// The directory under `OUT_DIR` that holds, for each library the link takes by a bare name whose
+/// archive does not stand in the library directory, a link to that archive's place: [`watch`].
+const CANDIDATES: &str = "candidates";
+/// The longest [`watch`] waits, in seconds, for the clock that stamps the output directory to pass
+/// the time of its directory's making.
+const TICK_SECONDS: u64 = 5;
 
 struct Archive {
     copy: PathBuf,
@@ -77,9 +140,16 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
-    for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
+    // `native` holds the patch directory, which is named as an input of its own beside it: Cargo reads
+    // the time of a directory it may search and not list and of nothing under it, and a patch
+    // rewritten in place under such a `native` reruns the script by the patch directory's own line.
+    for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
+    println!(
+        "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES={}",
+        commit_patches()
+    );
     let target = env::var("TARGET").unwrap_or_default();
     if let Ok(name) = env::var("SPDK_SYS_BINDINGS_ONLY") {
         return bindings_only(&name, &target);
@@ -109,6 +179,7 @@ fn main() {
         dpdk_libs,
         module_dirs,
     } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
+    let record = select::record_directory(&prefix, &libdir);
     let libdir = PathBuf::from(libdir);
     metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
@@ -129,6 +200,60 @@ fn main() {
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
     );
+    // Cargo reruns the script for a named path whose modification time is newer than the script's
+    // last run, and on every build for a named path that is missing. So the script names what stands:
+    // the record's directory and, since a directory the build's user may search and not list shows
+    // Cargo its own time alone, the record in it; or, where the install holds no such directory,
+    // `share` above it, so that a record created there later reruns the script. Cargo scans a named
+    // directory, with all it holds, at each build. The script names no directory above `share`: the
+    // prefix holds the archives' directory, and a change of that directory would rerun the checks of
+    // a warm build for an archive replaced by an older file. A record that keeps an older time is
+    // read at the script's next rerun: one written in place and set back to its old time, and one
+    // made unreadable. One exchanged by a rename moves its directory's time and reruns the script.
+    // The record is read in the one arm that names it as
+    // a rerun input and nowhere else, behind the one check of its directory, so no digest comes from
+    // a place Cargo was not told of.
+    //
+    // The install is resolved once, ahead of the record's read: its prefix, which stands two levels
+    // above the record's directory, with each link followed. The record's file is resolved once
+    // under that place, each link at `share`, at the record's directory and at `build.txt` followed,
+    // and the resolved file is the one read, only where it stands under the resolved prefix: a record
+    // that a link leads to outside the prefix gives no digest and fails no build. The library
+    // directory and each archive are held to the prefix below, and the archives are staged from the
+    // resolved paths that check read. A prefix or an archive that is a link, turned to another
+    // install between two reads of one run, then gives no digest of the one for archives of the
+    // other.
+    let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
+    let root = directory.and_then(|directory| {
+        let prefix = Path::new(directory).ancestors().nth(2)?;
+        let below = Path::new(directory).strip_prefix(prefix).ok()?;
+        let root = fs::canonicalize(prefix).ok()?;
+        let record = root.join(below);
+        Some((root, record))
+    });
+    let recorded = match directory {
+        Some(directory) => {
+            println!("cargo::rerun-if-changed={directory}");
+            let file = select::record_file(directory);
+            if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
+                println!("cargo::rerun-if-changed={file}");
+                let held = root.as_ref().and_then(|(root, record)| {
+                    let file = fs::canonicalize(select::record_file(record.to_str()?)).ok()?;
+                    file.starts_with(root).then_some(file)
+                });
+                held.as_deref().and_then(select::install_patches)
+            } else {
+                None
+            }
+        }
+        None => {
+            let share = record.as_deref().and_then(|held| Path::new(held).parent());
+            if let Some(share) = share.filter(|share| share.is_dir()) {
+                println!("cargo::rerun-if-changed={}", share.display());
+            }
+            None
+        }
+    };
     let version = Path::new(&includedir).join("spdk/version.h");
     let declared = fs::read_to_string(&version)
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
@@ -147,8 +272,51 @@ fn main() {
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
+    // The watch for the archives of bare names is armed ahead of the check that reads them below: an
+    // archive that stands at the watch's look is read by the check, and one that appears behind the
+    // look, ahead of the check's read or behind it, reruns the script at the next build.
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    let staged = staged_archives(&libdir, &plan, &out);
+    watch(&libdir, &plan.system, &out)
+        .unwrap_or_else(|e| fail(&format!("watching {} for archives: {e}", libdir.display())));
+    // The record under the prefix describes the linked archives only where they are the prefix's
+    // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
+    // each archive of the link plan to a file under it. A library the plan names bare is left to the
+    // linker where the library directory, which is a search path of the link, holds no archive of its
+    // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
+    // archive is. Each planned archive is resolved once here, and the staging copies from the paths
+    // this check read.
+    let named = |name: &String| libdir.join(format!("lib{name}.a"));
+    let planned = plan.archives.iter().chain(&plan.bundled);
+    let sources: Vec<Option<PathBuf>> = planned
+        .map(|name| fs::canonicalize(named(name)).ok())
+        .collect();
+    let own = root.as_ref().is_some_and(|(root, _)| {
+        let lib = root.join("lib");
+        let inside = |file: &Option<PathBuf>| {
+            let file = file.as_ref();
+            file.is_some_and(|file| file.starts_with(&lib))
+        };
+        let searched = |name: &&String| fs::symlink_metadata(named(name)).is_ok();
+        let mut bare = plan.system.iter().filter(searched);
+        fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == lib)
+            && sources.iter().all(inside)
+            && bare.all(|name| inside(&fs::canonicalize(named(name)).ok()))
+    });
+    // The lane's measure of the linked archives, where the lane states one, is held to the record's
+    // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
+    // keys the rerun on it.
+    let measured = env::var_os("SPDK_SYS_ARCHIVES");
+    let installed = recorded.filter(|_| own).and_then(|recorded| {
+        let archives = recorded.archives.as_bytes();
+        let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
+        select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
+    });
+    let staged = staged_archives(&libdir, &plan, &sources, &out);
+    // The digest is handed on behind the staging: a run that fails at a step ahead hands on none.
+    println!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
+        installed.unwrap_or_default()
+    );
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
@@ -217,7 +385,127 @@ fn copy_file(archive: &str) -> String {
     format!("lib{}.a", metadata::checked_name(archive))
 }
 
-fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
+/// Names to Cargo what reruns the script for an archive in `libdir` of a library of `system`, which
+/// the link takes by a bare name: the library directory is a search path of the link, which finds
+/// such an archive there ahead of the system's directories at every link, and the check of the
+/// prefix's own archives reads it at the script's run alone. An archive that resolves to a file is
+/// named itself. For one that does not, a link to its place stands in [`CANDIDATES`], a directory
+/// of the script's own, which is named in its place: Cargo reruns the script at every build for a
+/// named path that is missing, and in a named directory it passes over a link while that leads
+/// nowhere and takes the link's own time once it leads to a file. That time is later than the
+/// directory's making in this run, by the clock that stamps the output directory, which is no
+/// earlier than the script's start as Cargo holds it there; the directory's own time, which the
+/// making of its links moved, is set to the epoch's start. So a warm build reruns no script while
+/// no such archive appears, and one that appears behind this look reruns it at the next build,
+/// whatever its own time, where the check reads it. One that stands and is exchanged for a file of
+/// an older time reruns no script.
+///
+/// # Errors
+///
+/// The system's error for the directory or a link that is not made, and a sentence of its own
+/// where a link's time has not passed the directory's making within [`TICK_SECONDS`].
+fn watch(libdir: &Path, system: &[String], out: &Path) -> io::Result<()> {
+    let watched = out.join(CANDIDATES);
+    match fs::remove_dir_all(&watched) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    fs::create_dir(&watched)?;
+    let made = fs::metadata(&watched)?.modified()?;
+    let limit = Instant::now() + Duration::from_secs(TICK_SECONDS);
+    for name in system {
+        let file = format!("lib{name}.a");
+        let candidate = libdir.join(&file);
+        if fs::metadata(&candidate).is_ok() {
+            println!("cargo::rerun-if-changed={}", candidate.display());
+            continue;
+        }
+        let link = watched.join(&file);
+        std::os::unix::fs::symlink(&candidate, &link)?;
+        // The file system stamps a link with the time of its last clock tick: a link made within
+        // the tick of the directory's making is made again behind it.
+        while fs::symlink_metadata(&link)?.modified()? <= made {
+            if Instant::now() > limit {
+                return Err(io::Error::other(format!(
+                    "a link made in {} still bears the time of that directory's making after \
+                     {TICK_SECONDS} seconds: the clock that stamps the output directory does not \
+                     advance, so Cargo would rerun no build for an archive that appears",
+                    watched.display()
+                )));
+            }
+            thread::sleep(Duration::from_millis(1));
+            fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&candidate, &link)?;
+        }
+    }
+    fs::File::open(&watched)?.set_modified(SystemTime::UNIX_EPOCH)?;
+    println!("cargo::rerun-if-changed={}", watched.display());
+    Ok(())
+}
+
+/// The digest of the patch set the build reads, by the rule of the word `patches` of the tool
+/// `native-install`, which gives an install's `Patches` line: the SHA-256 of one line for each
+/// entry of [`PATCHES`] whose name ends in `.patch` and opens with no dot, in the byte order of
+/// the names. A line is the SHA-256 of the file, two spaces, `patches/` with the name, and a
+/// line feed; a name that holds a backslash or a line feed stands with both escaped, behind a
+/// backslash that opens the line. As the word refuses them, the build fails for a selected name
+/// that is no UTF-8 or holds a carriage return and for a selected entry that is no regular
+/// file, with the path: no digest stands for a directory the word gives none for.
+fn commit_patches() -> String {
+    let unread = |path: &Path, reason: &dyn std::fmt::Display| -> ! {
+        fail(&format!("reading {}: {reason}", path.display()))
+    };
+    let directory = Path::new(PATCHES);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory).unwrap_or_else(|error| unread(directory, &error)) {
+        let name = entry
+            .unwrap_or_else(|error| unread(directory, &error))
+            .file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
+            continue;
+        }
+        match name.to_str() {
+            Some(name) if !name.contains('\r') => names.push(name.to_owned()),
+            _ => unread(
+                &directory.join(&name),
+                &"the name is no UTF-8 or holds a carriage return",
+            ),
+        }
+    }
+    names.sort_unstable();
+    let mut lines = String::new();
+    for name in &names {
+        let file = directory.join(name);
+        let mut patch = Vec::new();
+        let read = match select::regular(&file) {
+            Ok(Some(mut opened)) => opened.read_to_end(&mut patch),
+            Ok(None) => unread(&file, &"the entry is no regular file"),
+            Err(error) => unread(&file, &error),
+        };
+        read.unwrap_or_else(|error| unread(&file, &error));
+        let digest = sha256::hex(&patch);
+        let _ = match name.contains(['\\', '\n']) {
+            true => {
+                let escaped = name.replace('\\', "\\\\").replace('\n', "\\n");
+                writeln!(lines, "\\{digest}  patches/{escaped}")
+            }
+            false => writeln!(lines, "{digest}  patches/{name}"),
+        };
+    }
+    sha256::hex(lines.as_bytes())
+}
+
+/// Copies each planned archive into a new staging directory under `out`. `sources` holds, in the
+/// plan's order, the file each archive's name resolved to at the build's one check of it, and the
+/// copy is taken from that file: an archive's link turned elsewhere behind the check stages the
+/// checked file. An archive that resolved to no file is copied by its name, which fails as before.
+fn staged_archives(
+    libdir: &Path,
+    plan: &metadata::LinkPlan,
+    sources: &[Option<PathBuf>],
+    out: &Path,
+) -> PathBuf {
     let staged = out.join(STAGED);
     match fs::remove_dir_all(&staged) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -226,12 +514,14 @@ fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> Path
         _ => {}
     }
     fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
-    for archive in plan.archives.iter().chain(&plan.bundled) {
+    let planned = plan.archives.iter().chain(&plan.bundled);
+    for (archive, source) in planned.zip(sources) {
         let installed = libdir.join(format!("lib{archive}.a"));
+        let source = source.as_deref().unwrap_or(&installed);
         let copy = staged.join(copy_file(archive));
-        let copied = fs::metadata(&installed)
+        let copied = fs::metadata(source)
             .and_then(|entry| entry.modified())
-            .and_then(|modified| fs::copy(&installed, &copy).map(|_| modified))
+            .and_then(|modified| fs::copy(source, &copy).map(|_| modified))
             .and_then(|modified| {
                 let mut opening = [0; 8];
                 let mut file = fs::File::open(&copy)?;
@@ -279,6 +569,7 @@ fn bindings_only(name: &str, target: &str) {
     emit_sanitizer(target, select::recorded_sanitizer(install));
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
+    println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
@@ -470,7 +761,7 @@ fn rustflags() -> Vec<String> {
 /// The one record under `src/generated/installs` of `target`, `sanitizer`
 /// and the install's compile flags, its include root normalized. An aarch64
 /// install's flags name the core DPDK compiled for (`-mcpu=neoverse-v1` on
-/// Graviton3, `-mcpu=neoverse-v2` on Graviton4 and on Graviton5, which share
+/// Graviton3; Graviton4 and Graviton5 builds with `-mcpu=neoverse-v2` share
 /// one record) and an x86_64 install's name
 /// `-march=native` or the portable `-march=x86-64-v2`, and an ASan install
 /// records its sanitizer, so each keeps its own record; the header digest is
