@@ -16,6 +16,9 @@
 //! - [`stop_port`] proves the port's DMA off; its proof releases the packet
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
+//! - [`PATCHES`] states the patch set of the native install this build
+//!   linked: the install's digest and the commit's, as the binding crate's
+//!   library holds them.
 //!
 //! Datagrams to a peer leave from [`SOURCE_PORTS`] consecutive ports at this
 //! host's base port, addressed to the peer's base port through the next-hop
@@ -118,6 +121,14 @@ impl fmt::Display for StartupReport {
         Ok(())
     }
 }
+
+/// The two digests of the patch set of the native install this build linked,
+/// as the binding crate's library holds them: the digest the install's build
+/// record states, `None` where the install gave none, ahead of the digest of
+/// the patch set the build read in its checkout. Each digest is 64 lowercase
+/// hexadecimal digits. The build compared the two with nothing, so a build
+/// against an install of another patch set holds two digests that differ.
+pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
 
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]

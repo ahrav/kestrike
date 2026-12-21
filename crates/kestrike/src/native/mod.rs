@@ -37,7 +37,8 @@
 //!   its DMA stop by clearing bus mastering before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
-//!   ([`StartupReport`]).
+//!   ([`StartupReport`]), and [`PATCHES`] states the patch set of the native
+//!   install the build linked.
 //! - [`bring_up`] composes those pieces for one process from one
 //!   [`DataplaneConfig`]: the arena ahead of the environment, then the
 //!   registration, the caller's own device ([`CallerStage`]), the port, the
@@ -167,7 +168,7 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
     stations, stop_port,
 };
 #[cfg(test)]

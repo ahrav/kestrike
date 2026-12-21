@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::os::unix::fs::MetadataExt;
 
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortReport};
@@ -206,6 +206,29 @@ fn the_startup_report_records_every_setting() {
     assert!(
         arithmetic.starts_with("configured: 2 owners; Enis demand 2 of budget 2 ENIs"),
         "the arithmetic is its own last line: {arithmetic}"
+    );
+}
+
+/// [`PATCHES`] is the binding crate's two constants, the install's ahead of the commit's. A build against an
+/// install of the checkout's own patch set holds one digest in both, where an item that stated the commit's
+/// digest twice has the same value: the code of the item's file names the two constants on the item's one line
+/// and on no other.
+#[test]
+fn the_linked_patch_set_is_the_binding_crate_s_two_constants_the_install_s_first() {
+    assert_eq!(
+        PATCHES,
+        (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
+    );
+    let named: Vec<&str> = include_str!("dataplane.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//") && line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);"
+        ]
     );
 }
 
