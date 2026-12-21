@@ -46,7 +46,7 @@ pub enum Outcome {
     Unknown = 8,
     /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
-    /// An operation its deadline ended ahead of any terminal, but for a put the engine never admitted where the driver's turn ends it, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
+    /// An operation its deadline ended ahead of any terminal, but for a put that the engine never admitted where the driver's turn ends it, or that still waited in its entry of a hosted handle's completion table, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
