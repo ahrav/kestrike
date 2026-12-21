@@ -52,7 +52,8 @@ dry runs the driver on a stand-in client and creates the samples file of form 2 
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
 workload: dry refuses a tape whose header names another workload digest than the plan's last
 line. The samples header's last member, debug_assertions, is true where this tool was built with
-debug assertions on; measure-pair prints no line of the kind from such a file. The header's
+debug assertions on; measure-pair prints no line of the kind from such a file, and a dry run of
+such a build says so in one line on standard error as it starts, ahead of its reads. The header's
 patches is null: this tool links no native install, and measure-pair carries the mark no_install
 in each line it prints from such a file. Its two other marks are of other files: owner_unstated
 of a driver's file whose header states no pair for the owner, and no_digests of the hit gate's
@@ -97,6 +98,12 @@ error; where the block fails as well, that line is written under the action SIGX
 command's start.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 samples file, a plan or a line samples_sha256 at the limit is exit 1.";
+
+/// What a dry run of a build with debug assertions says on standard error as it starts: the
+/// run takes minutes on the kind's workload, and its samples file gives no line, which the
+/// build knows ahead of the run and `measure-pair` says behind it.
+const REHEARSAL: &str = "this build has debug assertions on, so the run is a rehearsal: \
+                         measure-pair prints no line of the kind from its samples file";
 
 enum Word {
     Plan {
@@ -340,7 +347,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     // The text goes to a duplicate of the descriptor: the standard library's handle takes a
     // write to a descriptor that is open for no writing as done.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    match told(args, out, File::sync_data, close) {
+    let note = |notice: &str| {
+        let _ = writeln!(io::stderr(), "{NAME}: {notice}");
+    };
+    match told(args, note, out, File::sync_data, close) {
         Ok(()) => 0,
         Err((status, reason)) => {
             let _ = writeln!(err, "{NAME}: {reason}");
@@ -351,7 +361,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 
 /// What [`run`] does behind the catch of SIGXFSZ: reads the words, makes the text of the
 /// word, and prints it through [`printed`] to the file `out` gives, with `sync` and `close` as
-/// that print's two steps behind its write.
+/// that print's two steps behind its write. Ahead of a dry run's reads, in a build with debug
+/// assertions, it hands `note` the one line that says the run is a rehearsal.
 ///
 /// # Errors
 ///
@@ -360,6 +371,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// `out` gives no file or the write, the sync or the close fails.
 pub(super) fn told(
     args: &[OsString],
+    note: impl FnOnce(&str),
     out: impl FnOnce() -> io::Result<File>,
     sync: impl FnOnce(&File) -> io::Result<()>,
     close: impl FnOnce(File) -> io::Result<()>,
@@ -377,7 +389,12 @@ pub(super) fn told(
             plan,
             tape,
             samples,
-        } => (dry(plan, tape, samples), "the line samples_sha256"),
+        } => {
+            if cfg!(debug_assertions) {
+                note(REHEARSAL);
+            }
+            (dry(plan, tape, samples), "the line samples_sha256")
+        }
     };
     let text = text?;
     let printed = out().and_then(|out| printed(out, &text, sync, close));

@@ -43,6 +43,22 @@ use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// What a dry run of the binary writes on standard error as it starts: the binary is built
+/// as this test is, and a build with debug assertions says that its run is a rehearsal.
+const REHEARSAL: &str = match cfg!(debug_assertions) {
+    true => {
+        "measure-drive: this build has debug assertions on, so the run is a rehearsal: \
+         measure-pair prints no line of the kind from its samples file\n"
+    }
+    false => "",
+};
+
+/// What a dry run's standard error `notes` holds behind [`REHEARSAL`], with which it opens.
+fn said(notes: &str) -> &str {
+    let behind = notes.strip_prefix(REHEARSAL);
+    behind.unwrap_or_else(|| panic!("the dry run's standard error opens otherwise: {notes}"))
+}
 /// `WITHIN` bounds one run of the binary.
 const WITHIN: Duration = Duration::from_secs(120);
 /// `LIMIT` is the limited arm's soft file size limit, in bytes.
@@ -406,7 +422,7 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{notes}");
     let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
-    assert!(notes.starts_with(unwritten), "{notes}");
+    assert!(said(&notes).starts_with(unwritten), "{notes}");
     assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
 
     // So does a dry run whose standard output is open for reading alone, whose refusal of a
@@ -426,7 +442,7 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let output = bounded(refused, WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{notes}");
-    assert!(notes.starts_with(unwritten), "{notes}");
+    assert!(said(&notes).starts_with(unwritten), "{notes}");
     assert_eq!(fs::read(&unwritable).expect("the file stands"), bytes);
 
     // The digest is read through the handle the run created the file with, so a mask that
@@ -475,7 +491,7 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let status = output.status;
     assert_eq!(status.signal(), None, "a signal ended the run: {status}");
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
-    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    let too_large = format!("{REHEARSAL}{unwritten}File too large (os error 27)\n");
     assert_eq!((status.code(), notes), (Some(1), too_large));
     let length = fs::metadata(&printed).expect("the output file's length reads");
     assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
@@ -506,7 +522,7 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     assert_eq!(status.signal(), None, "a signal ended the run: {status}");
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     let unwritten = "measure-drive: the samples file is not written whole: ";
-    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    let too_large = format!("{REHEARSAL}{unwritten}File too large (os error 27)\n");
     assert_eq!((status.code(), notes), (Some(1), too_large));
     assert_eq!(output.stdout, b"", "no line is printed");
     let held = fs::read(&cut).expect("the cut file stands");

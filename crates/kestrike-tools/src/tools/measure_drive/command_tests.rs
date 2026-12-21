@@ -343,12 +343,18 @@ fn a_regular_file_whose_sync_fails_is_not_printed_whole() {
     let made = |name: &str| fs::File::create(scratch.0.join(name));
     let refused = |_: &fs::File| Err(io::Error::other("refused at the sync"));
     let close = crate::fixtures::close;
-    let told = command::told(&words, || made("unsynced"), refused, close);
+    let told = command::told(&words, |_| (), || made("unsynced"), refused, close);
     let unsynced = "the plan is not printed whole: refused at the sync".to_owned();
     assert_eq!(told, Err((1, unsynced)));
     let held = fs::read_to_string(scratch.0.join("unsynced")).expect("the file reads");
     assert_eq!(held, plan);
-    let told = command::told(&words, || made("synced"), fs::File::sync_data, close);
+    let told = command::told(
+        &words,
+        |_| (),
+        || made("synced"),
+        fs::File::sync_data,
+        close,
+    );
     assert_eq!(told, Ok(()));
     let held = fs::read_to_string(scratch.0.join("synced")).expect("the file reads");
     assert_eq!(held, plan);
@@ -386,6 +392,7 @@ fn the_entry_gives_exit_1_where_the_close_of_its_output_fails() {
     let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
     let told = command::told(
         &words,
+        |_| (),
         || fs::File::create(&path),
         fs::File::sync_data,
         refused,
@@ -393,6 +400,54 @@ fn the_entry_gives_exit_1_where_the_close_of_its_output_fails() {
     let unclosed = "the plan is not printed whole: refused at the close".to_owned();
     assert_eq!(told, Err((1, unclosed)));
     assert_eq!(fs::read_to_string(&path).expect("the file reads"), plan);
+}
+
+/// A dry run of a build with debug assertions says as it starts that it is a rehearsal whose
+/// samples file gives no line. In a test build with debug assertions the body hands its note
+/// that one line once, while the samples path still names no entry, and the samples header
+/// then states `debug_assertions` as `true`; in a build without them it hands none, and the
+/// header states `false`. For `plan` the body hands none in either build.
+///
+/// The case rejects a body that says the line behind the run, when the samples file stands,
+/// one that says it for a plan, and one whose line and whose samples header differ on the
+/// build.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dry_run_of_a_build_with_debug_assertions_says_as_it_starts_that_it_gives_no_line() {
+    let scratch = Scratch::new("measure-drive-rehearsal");
+    let plan = written(&scratch.0, "plan.txt", PLAN);
+    let tape = written(&scratch.0, "tape.jsonl", &tape_text());
+    let samples = scratch.0.join("samples.jsonl");
+    let flags = ["--plan", "--tape", "--samples"].map(std::ffi::OsString::from);
+    let paths = [&plan, &tape, &samples].map(|path| path.clone().into_os_string());
+    let mut words = vec![std::ffi::OsString::from("dry")];
+    words.extend(
+        flags
+            .into_iter()
+            .zip(paths)
+            .flat_map(|(flag, path)| [flag, path]),
+    );
+    let close = crate::fixtures::close;
+    let mut noted = Vec::new();
+    let note = |notice: &str| noted.push((notice.to_owned(), samples.exists()));
+    let out = || fs::File::create(scratch.0.join("line"));
+    let told = command::told(&words, note, out, fs::File::sync_data, close);
+    assert_eq!(told, Ok(()));
+    let debug = cfg!(debug_assertions);
+    let said = "this build has debug assertions on, so the run is a rehearsal: measure-pair \
+                prints no line of the kind from its samples file";
+    let expected = debug.then(|| (said.to_owned(), false));
+    assert_eq!(noted, Vec::from_iter(expected));
+    let text = fs::read_to_string(&samples).expect("the samples file reads");
+    let header = text.lines().next().expect("a header");
+    let stated = format!("\"debug_assertions\":{debug}}}");
+    assert!(header.ends_with(&stated), "{header}");
+
+    let (words, _) = plan_words(&scratch);
+    let mut notes = 0;
+    let out = || fs::File::create(scratch.0.join("plan-out"));
+    let told = command::told(&words, |_| notes += 1, out, fs::File::sync_data, close);
+    assert_eq!((told, notes), (Ok(()), 0));
 }
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was
