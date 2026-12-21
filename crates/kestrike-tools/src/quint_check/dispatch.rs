@@ -225,8 +225,8 @@ impl Dispatch {
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
-    /// to `top` and normalized by `paths::pure_bytes`, against the models under `source` before the
-    /// family reads its input texts.
+    /// to the lexical parent of `source` and normalized by `paths::pure_bytes`, against the models under
+    /// `source`, before the family reads its input texts.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();

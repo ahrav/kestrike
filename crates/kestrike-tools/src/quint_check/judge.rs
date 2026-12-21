@@ -133,7 +133,7 @@ patterns! {
     ERROR = "(?i)error";
     CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
-    LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
+    LENGTHS = r"(?m)^Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
     SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states[ \t]+generated";
@@ -215,6 +215,11 @@ struct Trace<'l> {
     unnumbered: Option<&'l str>,
 }
 
+/// `blocks` keeps the last state text for each state number.
+/// A state's text ends at the first `TRAILER` line below its header, at the next header, or at the end of `log`.
+/// When `invariant` is false, a stuttering marker in the final header sets `Ending::Stuttering` if its number is one greater than the preceding header's number.
+/// A header whose line is one action label, as `<Initial predicate>`, needs nonblank text below that line.
+/// Other headers, including `<<` tuple headers, require nonblank text after `State N: `.
 fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
@@ -384,6 +389,7 @@ fn listed(names: &BTreeSet<&str>) -> String {
 /// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
 /// block number. It requires one peer whose events show the displaced pending handshake in the prefix or
 /// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
+/// `lasso` requires one `Back to state` line, directly below the last state's text.
 fn lasso(log: &str, trace: &Trace<'_>) -> Result<Value, Refused> {
     let one = BACK.find_iter(log).count() == 1;
     let states = &trace.states;
@@ -413,6 +419,23 @@ fn lasso(log: &str, trace: &Trace<'_>) -> Result<Value, Refused> {
     Ok(Value::Array(pair.into()))
 }
 
+/// `judge` returns the facts of the run of `case` that `log` and `status` record.
+/// A core replay returns `traces` and `actions`; the Connect replay adds `longest` and `per_action`.
+/// A simulation returns `traces`, `lengths` and `witnessed`.
+/// A TLC result contains `states` and `depth` and can also contain `trace` (a state count) and `lasso`.
+/// A typecheck returns an empty object when `status` is the integer 0 and `log` is free of a `(?i)\berror\b` match.
+/// For TLC state counts, `judge` selects the last line of `log` whose prefix matches `SUMMARY` and requires the entire line to match `STATES`.
+/// `judge` checks the line immediately after the summary: a `DEPTH` match supplies the captured integer, a `SEARCHED`-only match triggers `Mismatch`, and all other cases yield null for `depth`.
+/// `judge` normalizes `\r\n` and lone `\r` to `\n` before checking any lines in `log`.
+///
+/// # Errors
+///
+/// `judge` returns [`Refused::Incomplete`] for an integer `status` outside `0..=255` or equal to 124, 130, 137 or 143.
+/// `judge` returns [`Refused::Value`] for a family the dispatch refuses only after `status` passes validation.
+/// For a TLC case, `judge` returns [`Refused::Mismatch`] when `summary(log)` returns `Err` or `Ok(None)`, or when the summary reports zero distinct states or fewer generated states than distinct states.
+/// For a violation trace, `judge` returns the first applicable refusal in this order: [`Refused::Mismatch`] for a `stray_header` match, an error from `blocks`, an error from `violated`, or [`Refused::Mismatch`] for an unnumbered state header.
+/// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
+/// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -512,7 +535,7 @@ type Facts = Result<Object, Refused>;
 
 fn reported<'l>(pattern: &Regex, log: &'l str, passed: bool) -> Option<regex::Captures<'l>> {
     let report = pattern.captures(log);
-    report.filter(|_| passed && log.contains("test result: ok. 1 passed;"))
+    report.filter(|_| passed && marked(log, "test result: ok. 1 passed;"))
 }
 
 fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
@@ -560,7 +583,7 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
 }
 
 fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {
-    if !passed || !log.contains("[ok] No violation found") {
+    if !passed || !marked(log, "[ok] No violation found") {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
     let lengths = LENGTHS.captures(log);
