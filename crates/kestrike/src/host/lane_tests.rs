@@ -1316,8 +1316,8 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
 /// another shard's name landed on the active volume's record behind C's enrollment, the job still commits C as
 /// owner of that volume at the next `E`, in its volume read and its shard write. C's role read over the store the
 /// job left then returns `Retired`, in its volume read and its shard read with no write, so C runs no sequence
-/// and sends the volume no command. With no shard named on the record, the same transfer leaves C the restart
-/// role.
+/// and sends the volume no command. With no shard named on the record, or with the shard's own, the same transfer
+/// leaves C the restart role.
 #[test]
 fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target_the_retired_role()
 {
@@ -1327,7 +1327,12 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target
     use crate::storage::Session;
     use crate::storage::store::Outgoing;
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
-    for (named, by_the_role_read) in [(None, Role::Restart), (Some(another), Role::Retired)] {
+    let rows = [
+        (None, Role::Restart),
+        (Some(shard()), Role::Restart),
+        (Some(another), Role::Retired),
+    ];
+    for (named, by_the_role_read) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
         if named.is_some() {
             let mut writer = client(&shared);
@@ -1340,6 +1345,10 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target
             };
             writer.replace(&held, next).unwrap();
         }
+        let stored = client(&shared)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        assert_eq!(stored.value().shard, named, "the name the record holds");
         let mut owner = client(&shared);
         let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         let session = Session::activate(owner.bump(&read).unwrap()).unwrap();

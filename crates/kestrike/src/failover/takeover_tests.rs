@@ -4691,10 +4691,11 @@ fn a_transfer_and_a_takeover_over_one_version_commit_exactly_one() {
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the takeover, over one shard record that names C standby and one retained volume. A
-/// volume record that names another shard refuses at step 1 as a volume contradiction with no recovery tenure,
-/// before the takeover's compare-and-swap and every device command, with the shard record at its version and the
-/// volume record as it was. The same volume with no shard named, as a shard's first volume has it, and with its own
-/// shard named is taken over: the shard record names C at `E + 1` and the device takes the full sequence.
+/// volume record that names another shard refuses at step 1 as a volume contradiction with no recovery tenure, before
+/// the read of the local record, the takeover's compare-and-swap and every device command, with the shard record at
+/// its version and the volume record as it was. The same volume with no shard named, as a shard's first volume has
+/// it, and with its own shard named is taken over: the shard record names C at `E + 1` and the device takes the
+/// full sequence.
 #[test]
 fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
@@ -4706,7 +4707,15 @@ fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas()
         let store = restart_tests::store(shard_record(), held.clone());
         let before = stored(&store);
         let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
-        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+        let local_read = Rc::new(std::cell::Cell::new(false));
+        let flag = local_read.clone();
+        let local = hooked(stored_c(), move || flag.set(true));
+        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &local, &mut card);
+        assert_eq!(
+            local_read.get(),
+            takes_over,
+            "naming {named:?}: step 1 judges the volume ahead of the local record's read"
+        );
         assert_eq!(volume_now(&store), held, "naming {named:?}");
         if takes_over {
             let taken_over = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));

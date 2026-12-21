@@ -487,7 +487,8 @@ mod tests {
     }
 
     /// HOLD-UNDER-NAMED-SHARD: `volume_state` refuses a volume record that names another shard in every state,
-    /// for the volume the shard record names active and for one it does not, ahead of the two other mismatches.
+    /// for the volume the shard record names active, for its spare and for a volume it names in neither place, ahead
+    /// of the two other mismatches.
     /// The same record with no shard named, as a shard's first volume has it, and with the shard record's own shard
     /// named reads as the two records alone decide: active where the shard record names it and its record is short
     /// of retired, `RetiredNamedActive` where it names a retired or deleted one, `ActiveElsewhere` for an active
@@ -498,6 +499,8 @@ mod tests {
         let shard = record();
         let another = Shard::new(shard.shard.get() + 1).unwrap();
         let spare = shard.spare.unwrap().0;
+        let unnamed = VolumeId::new("vol-0c").unwrap();
+        assert!(unnamed != shard.active && unnamed != spare);
         let rows = [
             (shard.active, Provisioning, Ok(Active)),
             (shard.active, Fresh, Ok(Active)),
@@ -517,6 +520,11 @@ mod tests {
             (spare, Active, Err(VolumeMismatch::ActiveElsewhere)),
             (spare, Retired, Ok(Retired)),
             (spare, Deleted, Ok(Deleted)),
+            (unnamed, Provisioning, Ok(Provisioning)),
+            (unnamed, Fresh, Ok(Fresh)),
+            (unnamed, Active, Err(VolumeMismatch::ActiveElsewhere)),
+            (unnamed, Retired, Ok(Retired)),
+            (unnamed, Deleted, Ok(Deleted)),
         ];
         for (volume, state, by_the_two_records) in rows {
             let held = |named| VolumeRecord {
