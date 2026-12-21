@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use super::{QUINT, QuintDeclaration};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+use super::{QUINT_DECLARATION, QuintDeclaration};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
@@ -14,7 +16,7 @@ use crate::paths::tests::Scratch;
 #[test]
 fn a_second_call_takes_the_first_read_s_parse_or_its_failure() {
     let scratch = Scratch::new("verify-receipts-quint-declaration");
-    let file = scratch.0.join(QUINT);
+    let file = scratch.0.join(QUINT_DECLARATION);
     fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     let absent = QuintDeclaration::new(&scratch.0);
     assert_eq!(absent.standing(), Ok(None));
@@ -32,4 +34,25 @@ fn a_second_call_takes_the_first_read_s_parse_or_its_failure() {
     assert_eq!(read.standing(), Ok(Some(&first)));
     fs::remove_file(&file).expect("the declaration is removed");
     assert_eq!(read.value(), Ok::<&Value, _>(&first));
+}
+
+/// A declaration that stands and cannot be opened is no absent one: a socket at the path fails
+/// the open with `ENXIO`, for every user, and both calls return the crash. A reader that took
+/// every failed open for an absent file would hold no `blocked` mapping of such a checkout to
+/// the lane's validation under an upload that lists the directory of the shard runs.
+#[test]
+fn a_file_that_stands_and_cannot_be_opened_is_unreadable_and_not_absent() {
+    let scratch = Scratch::new("verify-receipts-quint-declaration");
+    let file = scratch.0.join(QUINT_DECLARATION);
+    fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    mknodat(CWD, &file, FileType::Socket, Mode::from_raw_mode(0o600), 0).expect("a socket");
+    let unopened = QuintDeclaration::new(&scratch.0);
+    for fault in [
+        unopened.standing().map(|_| ()),
+        unopened.value().map(|_| ()),
+    ] {
+        let reason = fault.expect_err("a socket gives no value").to_string();
+        assert!(reason.starts_with("Crash: unreadable "), "{reason}");
+        assert!(reason.contains("[Errno 6] "), "{reason}");
+    }
 }

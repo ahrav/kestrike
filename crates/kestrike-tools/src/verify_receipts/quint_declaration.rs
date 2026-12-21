@@ -11,15 +11,15 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened};
-use crate::json::{self, Unfit, Value};
+use crate::json::{self, Value};
 use crate::ownership::ignored;
 
 /// The declaration's path below a checkout's top.
-pub(super) const QUINT: &str = "verification/quint/expected.json";
+pub(super) const QUINT_DECLARATION: &str = "verification/quint/expected.json";
 
 /// A read that gave no declaration: the crash that says why, and whether the open found no
 /// file at the path.
-struct Unread {
+struct Unparsed {
     crash: Crash,
     absent: bool,
 }
@@ -27,7 +27,7 @@ struct Unread {
 /// The Quint declaration of the checkout at `top`, read at most once.
 pub(super) struct QuintDeclaration<'a> {
     top: &'a Path,
-    read: OnceCell<Result<Value, Unread>>,
+    read: OnceCell<Result<Value, Unparsed>>,
 }
 
 impl<'a> QuintDeclaration<'a> {
@@ -40,17 +40,18 @@ impl<'a> QuintDeclaration<'a> {
 
     /// `read` is the one read of the file: the first call opens the path with its links
     /// followed, reads it under the limits of [`super::shared::read_json`] and parses it with
-    /// [`json::try_parse_unique`]. A path that is absent by [`ignored`], the errors for which a
-    /// status of the path finds no file, is an absent declaration.
-    fn read(&self) -> &Result<Value, Unread> {
+    /// [`json::try_parse_unique`], the parser the Quint judge reads the declaration with. A
+    /// path that is absent by [`ignored`], the errors for which a status of the path finds no
+    /// file, is an absent declaration.
+    fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
-            let path = spelled(&self.top.join(QUINT));
-            let file = File::open(&path).map_err(|error| Unread {
+            let path = spelled(&self.top.join(QUINT_DECLARATION));
+            let file = File::open(&path).map_err(|error| Unparsed {
                 crash: unopened(&path, &error),
                 absent: ignored(&error),
             })?;
-            let read = read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, unique);
-            read.map_err(|crash| Unread {
+            let parse = json::try_parse_unique;
+            read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(|crash| Unparsed {
                 crash,
                 absent: false,
             })
@@ -61,34 +62,27 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// # Errors
     ///
-    /// `value` returns the crash `unreadable <path>: <reason>` of
-    /// [`super::shared::read_json`] for a file that cannot be opened, an absent one among
-    /// them, or read, and for a text that is no JSON value. For an object that repeats a
-    /// member the reason is `repeated member <name>`.
+    /// `value` returns each crash of [`super::shared::read_json`], `unreadable <path>:
+    /// <reason>`, that of a failed open of an absent file among them, with the reason
+    /// `repeated member <name>` for an object that repeats a member.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
-        read.map_err(|unread| unread.crash.clone().into())
+        read.map_err(|unparsed| unparsed.crash.clone().into())
     }
 
     /// `standing` is the parsed declaration, and `None` for a checkout that holds none.
     ///
     /// # Errors
     ///
-    /// `standing` returns the crash of [`Self::value`] for a declaration that stands and gives
-    /// no value.
+    /// `standing` returns the crash of [`Self::value`] for every failed read but an open that
+    /// fails with an error of [`ignored`].
     pub(super) fn standing(&self) -> Result<Option<&Value>, Fault> {
         match self.read() {
             Ok(value) => Ok(Some(value)),
-            Err(unread) if unread.absent => Ok(None),
-            Err(unread) => Err(unread.crash.clone().into()),
+            Err(unparsed) if unparsed.absent => Ok(None),
+            Err(unparsed) => Err(unparsed.crash.clone().into()),
         }
     }
-}
-
-/// `unique` parses `text` as the Quint judge parses the declaration: one JSON value in which
-/// no object repeats a member, or the parser's words for the text it refuses.
-fn unique(text: &str) -> Result<Result<Value, String>, Unfit> {
-    Ok(json::try_parse_unique(text)?.map_err(|refused| refused.to_string()))
 }
 
 #[cfg(test)]

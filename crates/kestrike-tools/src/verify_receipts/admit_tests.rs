@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{
-    Checkout, QUINT, QuintDeclaration, WORKFLOW, limited, quint_shards_uploaded, read_strict,
-    saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, limited, quint_shards_uploaded,
+    read_strict, saved_join_only,
 };
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -667,7 +667,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
     assert_eq!(uploaded(&checkout()), Ok(true));
     let scratch = Scratch::new("verify-receipts-admit");
-    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
     for file in [&workflow, &declaration] {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }
@@ -952,7 +952,7 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
-    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
     for file in [&workflow, &declaration] {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }

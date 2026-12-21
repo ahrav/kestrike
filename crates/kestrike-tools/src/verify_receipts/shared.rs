@@ -199,9 +199,7 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
 /// and `number` caps the longest run of `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
 pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result<Value, Crash> {
     let file = File::open(spelled(path)).map_err(|error| unopened(path, &error))?;
-    read_opened(file, path, limit, number, |text| {
-        Ok(json::try_parse(text)?.map_err(|error| error.to_string()))
-    })
+    read_opened(file, path, limit, number, json::try_parse)
 }
 
 /// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
@@ -221,19 +219,21 @@ pub(super) fn unopened(path: &Path, error: &io::Error) -> Crash {
 
 /// `read_opened` reads `file`, which its caller opened at `path`, once, closes it and decodes
 /// the bytes as UTF-8 and then with `parse`, under the byte limits of [`read_json_within`].
-/// `parse` returns the value, the words of its refusal of the text, or a reservation that its
-/// allocator refused.
+/// `parse` returns the value, its refusal of the text, or a reservation that its allocator
+/// refused.
 ///
 /// # Errors
 ///
-/// `read_opened` returns each crash of [`read_json`] but that of a failed open, with the words
-/// of `parse` as the reason for a text it refuses.
-pub(super) fn read_opened(
+/// `read_opened` returns each crash of [`read_json`] but that of a failed open, with `limit`
+/// in the place of [`READ_LIMIT`], and the crash `unreadable <path>: it holds a number of more
+/// than <number> bytes`. The text of the refusal of `parse` is the reason for a text it
+/// refuses.
+pub(super) fn read_opened<E: fmt::Display>(
     file: File,
     path: &Path,
     limit: u64,
     number: usize,
-    parse: impl FnOnce(&str) -> Result<Result<Value, String>, json::Unfit>,
+    parse: impl FnOnce(&str) -> Result<Result<Value, E>, json::Unfit>,
 ) -> Result<Value, Crash> {
     let crash = |reason: &str| unreadable(path, reason);
     let read = read_at_most(&file, limit);
@@ -251,7 +251,7 @@ pub(super) fn read_opened(
     }
     let value = parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
-        .map_err(|refused| crash(&refused))?;
+        .map_err(|refused| crash(&refused.to_string()))?;
     if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
     }

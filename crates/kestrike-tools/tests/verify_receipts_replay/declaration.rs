@@ -1,6 +1,6 @@
 //! The admission's one parse of the Quint declaration, at the command line. Each case builds
-//! the pointer cases' fixture, whose catalog cites one Quint record, with the case's text as
-//! the Quint declaration, commits it as a repository's root under the name `origin/main` and
+//! the pointer cases' fixture, whose catalog holds one Quint record, with the case's text as
+//! the Quint declaration, commits it as a repository's one commit under the name `origin/main` and
 //! runs the built tool's `admit --base origin/main` on it. The catalog's lookup of the names
 //! that record may cite reads the declaration ahead of the admission's first question to Git,
 //! which asks for the base, and the check of the declaration's `blocked` mapping stands behind
@@ -13,7 +13,7 @@ use std::path::Path;
 
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED, WORKFLOW};
-use super::runner::{Seam, git};
+use super::runner::{Seam, committed};
 use super::{CRASH, CommandLine};
 
 /// A case that the fixture's Quint record cites and the checkout's declaration lists.
@@ -75,22 +75,7 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
         pointer::write(&top, WORKFLOW, &unlisted);
     }
     pointer::write(&top, EXPECTED, first);
-    let root: [&[&str]; 4] = [
-        &[
-            "init",
-            "-q",
-            "-b",
-            "main",
-            "--object-format=sha1",
-            "--template=",
-        ],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "the root"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ];
-    for words in root {
-        git(&top, words).expect("git runs in the checkout");
-    }
+    committed(&top).expect("the fixture is committed as the base");
     let (declared, aside) = (top.join(EXPECTED), scratch.join("aside.json"));
     let mut search = OsString::from("/usr/bin:/bin");
     if let Some(between) = &between {
@@ -156,7 +141,8 @@ fn the_admission_judges_the_declaration_it_read_where_the_file_is_removed_behind
 /// mapping with an empty gate and last as a valid empty mapping: a parse that kept the last
 /// value would admit the checkout, and one that kept the first would end in the lane's fault
 /// for the gate. The run ends in the crash of an unreadable declaration that names the member,
-/// whether or not the upload lists the directory of the shard runs.
+/// whether or not the upload lists the directory of the shard runs: the catalog's lookup is the
+/// first use to ask for the file in both runs, and the crash is that one read's.
 #[test]
 fn the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable() {
     let last = declaration(&[("blocked", "{}")]);

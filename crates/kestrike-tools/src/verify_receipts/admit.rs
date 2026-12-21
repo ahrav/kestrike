@@ -19,7 +19,7 @@ use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
 use super::models::Models;
 use super::quint_cases::Runner;
-use super::quint_declaration::{QUINT, QuintDeclaration};
+use super::quint_declaration::{QUINT_DECLARATION, QuintDeclaration};
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
 use super::register::strict_json;
@@ -59,7 +59,7 @@ pub(super) struct Checkout<'a> {
     pub top: &'a Path,
     /// The Quint runner's cases, started from the image this process runs.
     pub quint: Runner,
-    /// The Quint declaration, parsed at most once for the command.
+    /// The Quint declaration's parse, which the catalog's lookup and [`saved_join_only`] share.
     pub declaration: QuintDeclaration<'a>,
     pub catalog: Value,
     pub inventory: Value,
@@ -293,13 +293,14 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 
 /// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
 /// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
-/// It reads the declaration at its path under `top`, apart from the one parse of an admission.
+/// Each call reads the declaration at its path under `top` with [`read_json`], which keeps the
+/// last value of a repeated member; an admission's [`QuintDeclaration`] is a separate read.
 ///
 /// # Errors
 ///
 /// `quint_blocks` returns the crash of an unreadable declaration and the faults of [`blocks`].
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    blocks(&read_json(&path(top, QUINT))?, catalog)
+    blocks(&read_json(&path(top, QUINT_DECLARATION))?, catalog)
 }
 
 /// `blocks` is the mapping of [`quint_blocks`] over the Quint declaration `declared`.
@@ -461,7 +462,7 @@ fn action_trims(here: char) -> bool {
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
 /// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
 /// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
-/// `blocked` mapping of `declaration`, the command's one parse of the Quint declaration, to
+/// `blocked` mapping of `declaration`, the parse that the catalog's lookup also takes, to
 /// [`quint_gates`]: through [`blocks`] where the upload answers false, and over a declaration
 /// the checkout holds where it answers true, so a checkout with no declaration names no id
 /// under an upload that lists the directory.
@@ -469,10 +470,11 @@ fn action_trims(here: char) -> bool {
 /// # Errors
 ///
 /// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
-/// answers true, it returns the crash of a declaration that stands and cannot be read, and
-/// the fault of [`quint_gates`]. Where the upload answers false, it propagates the fault of
-/// [`records_of`], the crash of a declaration that cannot be read, an absent one among them,
-/// and the faults of [`blocks`].
+/// answers true, it returns the crash of [`QuintDeclaration::standing`], for a declaration
+/// whose open fails with another error than an absent file's or that gives no value once
+/// opened, and the fault of [`quint_gates`]. Where the upload answers false, it propagates the
+/// fault of [`records_of`], the crash of [`QuintDeclaration::value`], that of an absent
+/// declaration among them, and the faults of [`blocks`].
 pub(super) fn saved_join_only(
     top: &Path,
     declaration: &QuintDeclaration<'_>,

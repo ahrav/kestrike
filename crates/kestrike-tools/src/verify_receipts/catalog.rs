@@ -232,8 +232,8 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
-/// The Quint declaration is the one parse its command lends it, which that command's other
-/// uses of the declaration read too.
+/// The Quint declaration is the one parse its command lends it, which the admission's check of
+/// the `blocked` mapping reads too.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
