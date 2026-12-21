@@ -13525,7 +13525,7 @@
       "id": "mc-reserve-transcription",
       "property": "mc-reserve-transcription",
       "transition": "the kernel's return of a zero-count slot and its next claim",
-      "invariant": "the return clear is the production Relaxed fetch_and with the mask FLAGS | VISITED | STATE | POLICY | MARKER, and the next claim is the production compare-exchange from the previous incarnation to the next Filling word with Release success and Relaxed failure, ordered after the clear; the bind's fingerprint store is the production Relaxed store and its Filling to Resident flip is the production word::move_state Relaxed fetch_xor, in that order; the publication's install is the production compare-exchange with Release success and Relaxed failure",
+      "invariant": "the return clear is the production Relaxed fetch_and with the mask FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED, and the next claim is the production compare-exchange from the previous incarnation to the next Filling word with Release success and Relaxed failure, ordered after the clear; the bind's fingerprint store is the production Relaxed store and its Filling to Resident flip is the production word::move_state Relaxed fetch_xor, in that order; the publication's install is the production compare-exchange with Release success and Relaxed failure",
       "job": "genmc",
       "module": "pr",
       "tests": [
