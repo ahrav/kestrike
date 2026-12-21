@@ -7,7 +7,7 @@
 //! from the top, and compares standard output, standard error, the exit and every file written,
 //! changed or removed.
 //!
-//! [`record`] and [`replay`] apply the same substitutions: `{root}` for the scratch root and `{top}`
+//! The recording and [`replay`] apply the same substitutions: `{root}` for the scratch root and `{top}`
 //! for the top; `{sha256 <path>}` for the SHA-256 of each file whose bytes hold the root; and
 //! `{sha256 top <path>}` for the digests of the files used only for their receipt digests
 //! (`scripts/test-inventory.json`, `scripts/test-registry.json` and
@@ -15,10 +15,10 @@
 //! without `--revision` records `null`, and clear environment variables whose names start with
 //! `GITHUB_`.
 //!
-//! [`record`] regenerates the document from its stored cases. It exports `tla/`, `verification/` and
-//! `scripts/` of [`BASE`] with `git --no-replace-objects archive`, checks the script's blob id, and
-//! runs `python3 -B` on the exported script with `PYTHONDONTWRITEBYTECODE=1`. [`record`] trusts the
-//! interpreter `python3` on the `PATH`, the Git object store and `tar`.
+//! The document was recorded from the script of [`BASE`], exported with `tla/`, `verification/` and
+//! `scripts/` of that commit and run under `python3 -B` with `PYTHONDONTWRITEBYTECODE=1`; its head
+//! names the interpreter's release. No code of the tree records the document again: a case that must
+//! change takes an expectation worked by hand, and that change states the difference.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -73,19 +73,17 @@ struct Outcome {
 #[derive(Clone, Debug)]
 struct Case {
     name: String,
-    source: String,
     words: Vec<String>,
     tree: BTreeMap<String, Entry>,
     recorded: Option<Outcome>,
     difference: Option<Difference>,
 }
 
-/// `fields` names the case fields where the tool intentionally differs from the script; `reason`
-/// explains why.
+/// `fields` names the case fields where the tool intentionally differs from the script; the
+/// document's `reason` explains why.
 #[derive(Clone, Debug)]
 struct Difference {
     fields: Vec<String>,
-    reason: String,
 }
 
 fn bytes_of(value: &Value) -> Vec<u8> {
@@ -95,41 +93,10 @@ fn bytes_of(value: &Value) -> Vec<u8> {
     }
 }
 
-fn text_of(bytes: &[u8]) -> Value {
-    Value::String(Text::from_os(OsStr::from_bytes(bytes)))
-}
-
 fn member<'v>(object: &'v Object, key: &str) -> &'v Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("the record holds {key}"))
-}
-
-/// `pieces` splits `bytes` after each line feed and ahead of each `{"case": `, and joins the pieces
-/// into chunks that end ahead of each `{"case": `, where a piece's SHA-256 starts with a byte
-/// divisible by 32, where a chunk reaches or exceeds 32 KiB at a piece boundary, or at the end of
-/// `bytes`.
-fn pieces(bytes: &[u8]) -> Vec<&[u8]> {
-    const RESULT: &[u8] = b"{\"case\": ";
-    let mut cuts = Vec::new();
-    for at in 1..bytes.len() {
-        if bytes[at - 1] == b'\n' || bytes[at..].starts_with(RESULT) {
-            cuts.push(at);
-        }
-    }
-    cuts.push(bytes.len());
-    let (mut chunks, mut start, mut from) = (Vec::new(), 0, 0);
-    for cut in cuts {
-        let token = &bytes[from..cut];
-        from = cut;
-        let first = u8::from_str_radix(&hexdigest(token)[..2], 16).expect("hex");
-        let result = bytes[cut..].starts_with(RESULT);
-        if result || first.is_multiple_of(32) || cut - start >= 32 * 1024 || cut == bytes.len() {
-            chunks.push(&bytes[start..cut]);
-            start = cut;
-        }
-    }
-    chunks
 }
 
 /// `chunks` maps chunk IDs to bytes; `files` maps file IDs to ordered lists of chunk IDs.
@@ -140,28 +107,6 @@ struct Chunks {
 }
 
 impl Chunks {
-    fn put(&mut self, bytes: &[u8]) -> Value {
-        Value::Array(
-            pieces(bytes)
-                .into_iter()
-                .map(|chunk| {
-                    let id = hexdigest(chunk)[..16].to_owned();
-                    self.chunks.insert(id.clone(), chunk.to_vec());
-                    Value::String(Text::from(id.as_str()))
-                })
-                .collect(),
-        )
-    }
-
-    fn put_file(&mut self, bytes: &[u8]) -> Value {
-        let id = hexdigest(bytes)[..16].to_owned();
-        if !self.files.contains_key(&id) {
-            let ids = self.put(bytes);
-            self.files.insert(id.clone(), ids);
-        }
-        Value::String(Text::from(id.as_str()))
-    }
-
     /// `get` panics where `ids` is no list of texts or names a chunk the document lacks.
     fn get(&self, ids: &Value) -> Vec<u8> {
         let Value::Array(ids) = ids else {
@@ -211,29 +156,8 @@ fn entry_of(value: &Value, chunks: &Chunks) -> Entry {
     }
 }
 
-fn entry_value(entry: &Entry, chunks: &mut Chunks) -> Value {
-    let mut object = Object::new();
-    let (kind, mode) = match entry {
-        Entry::Dir(mode) => ("dir", Some(*mode)),
-        Entry::File(mode, bytes) => {
-            object.insert("file", chunks.put_file(bytes));
-            ("file", Some(*mode))
-        }
-        Entry::Link(target) => {
-            object.insert("target", text_of(target));
-            ("link", None)
-        }
-    };
-    object.insert("kind", Value::String(Text::from(kind)));
-    if let Some(mode) = mode {
-        object.insert("mode", Value::Integer(u64::from(mode).into()));
-    }
-    Value::Object(object)
-}
-
 #[derive(Clone, Copy)]
 enum Program {
-    Script,
     Tool,
     Launcher,
 }
@@ -349,14 +273,6 @@ fn run(program: Program, top: &Path, case: &Case) -> Outcome {
         .map(|word| OsStr::from_bytes(&replaced(word.as_bytes(), b"{root}", &actual)).to_owned())
         .collect();
     let mut command = match program {
-        Program::Script => {
-            let mut command = Command::new("python3");
-            command
-                .arg("-B")
-                .arg(top.join(SCRIPT))
-                .env("PYTHONDONTWRITEBYTECODE", "1");
-            command
-        }
         Program::Tool => {
             let mut command = Command::new(BINARY);
             command.arg(top).arg("judge-tlc");
@@ -436,67 +352,6 @@ fn run(program: Program, top: &Path, case: &Case) -> Outcome {
     }
 }
 
-fn texts(items: &[String]) -> Value {
-    Value::Array(
-        items
-            .iter()
-            .map(|item| Value::String(Text::from(item.as_str())))
-            .collect(),
-    )
-}
-
-fn case_value(case: &Case, reference: &BTreeMap<String, Entry>, chunks: &mut Chunks) -> Value {
-    let mut object = Object::new();
-    object.insert("name", Value::String(Text::from(case.name.as_str())));
-    object.insert("source", Value::String(Text::from(case.source.as_str())));
-    object.insert("words", texts(&case.words));
-    let mut set = Object::new();
-    for (name, entry) in &case.tree {
-        if reference.get(name) != Some(entry) {
-            set.insert(name.as_str(), entry_value(entry, chunks));
-        }
-    }
-    let unset: Vec<String> = reference
-        .keys()
-        .filter(|name| !case.tree.contains_key(*name))
-        .cloned()
-        .collect();
-    let mut tree = Object::new();
-    tree.insert("set", Value::Object(set));
-    tree.insert("unset", texts(&unset));
-    object.insert("tree", Value::Object(tree));
-    let outcome = case.recorded.as_ref().expect("the case is recorded");
-    object.insert(
-        "code",
-        outcome.code.map_or(Value::Null, |code| {
-            Value::Integer(u64::try_from(code).expect("an exit status").into())
-        }),
-    );
-    object.insert("stdout", chunks.put(&outcome.stdout));
-    object.insert("stderr", chunks.put(&outcome.stderr));
-    let mut written = Object::new();
-    for (name, entry) in &outcome.written {
-        let value = entry
-            .as_ref()
-            .map_or(Value::Null, |entry| entry_value(entry, chunks));
-        written.insert(name.as_str(), value);
-    }
-    object.insert("written", Value::Object(written));
-    object.insert(
-        "difference",
-        case.difference.as_ref().map_or(Value::Null, |difference| {
-            let mut stated = Object::new();
-            stated.insert("fields", texts(&difference.fields));
-            stated.insert(
-                "reason",
-                Value::String(Text::from(difference.reason.as_str())),
-            );
-            Value::Object(stated)
-        }),
-    );
-    Value::Object(object)
-}
-
 fn text_list(value: &Value) -> Result<Vec<String>, String> {
     let Value::Array(items) = value else {
         return Err(format!("a list of texts, not {value:?}"));
@@ -543,17 +398,23 @@ fn case_of(
         Value::Null => None,
         other => Some(i32::try_from(int(other)).map_err(|error| error.to_string())?),
     };
+    // The document states each case's source and each difference's reason; the replay holds a
+    // case to their presence and reads neither.
+    let stated = |held: &Value| String::from_utf8(bytes_of(held)).map_err(|e| e.to_string());
     let difference = match field("difference")? {
         Value::Null => None,
-        Value::Object(stated) => Some(Difference {
-            fields: text_list(stated.get("fields").ok_or("a difference lacks fields")?)?,
-            reason: String::from_utf8(bytes_of(member(stated, "reason")))
-                .map_err(|e| e.to_string())?,
-        }),
+        Value::Object(difference) => {
+            let fields = difference
+                .get("fields")
+                .ok_or("a difference lacks fields")?;
+            let fields = text_list(fields)?;
+            stated(member(difference, "reason"))?;
+            Some(Difference { fields })
+        }
         other => return Err(format!("{name}: a difference, not {other:?}")),
     };
+    stated(field("source")?)?;
     Ok(Case {
-        source: String::from_utf8(bytes_of(field("source")?)).map_err(|e| e.to_string())?,
         words: text_list(field("words")?)?,
         tree,
         recorded: Some(Outcome {
@@ -693,190 +554,6 @@ fn shared_document() -> &'static Document {
         .expect("the document is admitted")
 }
 
-/// `written_document` lays the document out one member per line: `recorded`, each case, each
-/// command and each chunk.
-fn written_document(recorded: &Object, cases: &[Case], commands: &[Case]) -> String {
-    let mut chunks = Chunks::default();
-    let mut out = format!(
-        "{{\n\"recorded\": {},\n",
-        json::line(&Value::Object(recorded.clone()))
-    );
-    let reference = cases
-        .first()
-        .map(|case| case.tree.clone())
-        .unwrap_or_default();
-    let mut held = Object::new();
-    for (name, entry) in &reference {
-        held.insert(name.as_str(), entry_value(entry, &mut chunks));
-    }
-    out.push_str(&format!(
-        "\"reference\": {},\n",
-        json::line(&Value::Object(held))
-    ));
-    for (key, rows) in [("cases", cases), ("commands", commands)] {
-        let lines: Vec<String> = rows
-            .iter()
-            .map(|case| json::line(&case_value(case, &reference, &mut chunks)))
-            .collect();
-        out.push_str(&format!("\"{key}\": [\n{}\n],\n", lines.join(",\n")));
-    }
-    let lines: Vec<String> = chunks
-        .files
-        .iter()
-        .map(|(id, ids)| format!("\"{id}\": {}", json::line(ids)))
-        .collect();
-    out.push_str(&format!("\"files\": {{\n{}\n}},\n", lines.join(",\n")));
-    let lines: Vec<String> = chunks
-        .chunks
-        .iter()
-        .map(|(id, bytes)| format!("\"{id}\": {}", json::line(&text_of(bytes))))
-        .collect();
-    out.push_str(&format!("\"chunks\": {{\n{}\n}}\n}}\n", lines.join(",\n")));
-    out
-}
-
-/// `corpus` reads the cases of a corpus file: a list `cases` of objects with `name`, `source`, `words`
-/// and `tree`. Each file entry names a member of `blobs`. Each blob object supplies bytes through its
-/// `text` field or, when `text` is absent, through its `hex` field.
-fn corpus(path: &Path) -> Vec<Case> {
-    let Value::Object(corpus) = json::parse(&fs::read_to_string(path).expect("the corpus reads"))
-        .expect("the corpus is JSON")
-    else {
-        panic!("the corpus is an object");
-    };
-    let Value::Object(blobs) = member(&corpus, "blobs") else {
-        panic!("blobs is an object");
-    };
-    let blob = |id: &Value| -> Vec<u8> {
-        let Value::Object(held) = member(blobs, &String::from_utf8(bytes_of(id)).expect("an id"))
-        else {
-            panic!("a blob is an object");
-        };
-        match (held.get("text"), held.get("hex")) {
-            (Some(text), _) => bytes_of(text),
-            (None, Some(hex)) => {
-                let hex = bytes_of(hex);
-                (0..hex.len() / 2)
-                    .map(|at| {
-                        let pair = std::str::from_utf8(&hex[2 * at..2 * at + 2]).expect("hex");
-                        u8::from_str_radix(pair, 16).expect("hex")
-                    })
-                    .collect()
-            }
-            _ => panic!("a blob holds text or hex"),
-        }
-    };
-    let Value::Array(cases) = member(&corpus, "cases") else {
-        panic!("cases is a list");
-    };
-    cases
-        .iter()
-        .map(|case| {
-            let Value::Object(case) = case else {
-                panic!("a case is an object");
-            };
-            let Value::Array(entries) = member(case, "tree") else {
-                panic!("a tree is a list");
-            };
-            let tree = entries
-                .iter()
-                .filter_map(|entry| {
-                    let Value::Object(entry) = entry else {
-                        panic!("an entry is an object");
-                    };
-                    let path = String::from_utf8(bytes_of(member(entry, "path"))).expect("a path");
-                    let made = match bytes_of(member(entry, "kind")).as_slice() {
-                        b"dir" => Entry::Dir(int(member(entry, "mode"))),
-                        b"file" => Entry::File(
-                            int(member(entry, "mode")),
-                            blob(member(entry, "blob")).into(),
-                        ),
-                        b"link" => Entry::Link(bytes_of(member(entry, "target"))),
-                        _ => return None,
-                    };
-                    Some((path, made))
-                })
-                .collect();
-            Case {
-                name: String::from_utf8(bytes_of(member(case, "name"))).expect("a name"),
-                source: String::from_utf8(bytes_of(member(case, "source"))).expect("a source"),
-                words: text_list(member(case, "words")).expect("the words"),
-                tree,
-                recorded: None,
-                difference: None,
-            }
-        })
-        .collect()
-}
-
-/// `exported` writes `tla/`, `verification/` and `scripts/` of [`BASE`] under a new scratch top. It
-/// panics before creating the scratch directory if `BASE:SCRIPT` resolves to a blob ID other than
-/// [`BLOB`].
-fn exported() -> PathBuf {
-    let top = &checkout().top;
-    let git = |words: &[&str]| {
-        let output = bounded(
-            {
-                let mut command = Command::new("git");
-                command
-                    .arg("--no-replace-objects")
-                    .arg("-C")
-                    .arg(top)
-                    .args(words);
-                command
-            },
-            WITHIN,
-        );
-        assert!(
-            output.status.success(),
-            "git {words:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    };
-    let blob = git(&["rev-parse", &format!("{BASE}:{SCRIPT}")]);
-    assert_eq!(
-        String::from_utf8_lossy(&blob).trim(),
-        BLOB,
-        "the script's blob at the base"
-    );
-    let scratch = make_temp_dir("judge-tlc-base-", scratch_root()).expect("the scratch is made");
-    let archive = scratch.join("base.tar");
-    let archive_word = archive.to_str().expect("a UTF-8 path").to_owned();
-    git(&[
-        "archive",
-        "-o",
-        &archive_word,
-        BASE,
-        "tla",
-        "verification",
-        "scripts",
-    ]);
-    let exported = scratch.join("top");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&exported)
-        .expect("the top is made");
-    let mut tar = Command::new("tar");
-    tar.arg("-xf").arg(&archive).arg("-C").arg(&exported);
-    assert!(
-        bounded(tar, WITHIN).status.success(),
-        "tar extracts the base"
-    );
-    exported
-}
-
-/// The corpus cases the launcher replay copies: a passing and a refusing run of each word that
-/// `scripts/tool.sh judge-tlc` serves for the lane and the script served on its command line.
-const COMMANDS: [&str; 6] = [
-    "lane: identity with the pinned JDK's java and the jar",
-    "generated: identity with a jar that is no zip",
-    "lane: judge --profile pr with no --revision, as the lane starts it",
-    "generated: judge on an empty evidence directory",
-    "JudgeTlc.test_pins_prints_the_committed_entry_of_each_case_of_the_run#0",
-    "JudgeTlc.test_pins_prints_no_entry_for_a_run_the_judge_refuses#0",
-];
-
 /// `compared` names each of the exit, standard output, standard error and the written files where
 /// `got` differs from the case's record, leaving out the fields the case's stated difference names;
 /// `None` where none differs.
@@ -913,84 +590,6 @@ fn compared(case: &Case, got: &Outcome) -> Option<String> {
         differing.push(format!("written files differ at {names:?}"));
     }
     (!differing.is_empty()).then(|| format!("{}: {}", case.name, differing.join("; ")))
-}
-
-fn python_release() -> String {
-    let mut command = Command::new("python3");
-    command.arg("--version");
-    let output = bounded(command, WITHIN);
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
-/// `record` runs the exported script on each case and writes the document. It reads the cases from
-/// the corpus file `JUDGE_TLC_REPLAY_CORPUS` names, else from the document; each case keeps the
-/// stated difference the document holds under its name. When `JUDGE_TLC_REPLAY_CORPUS` is set, the
-/// launcher cases copy the corpus's cases [`COMMANDS`] names.
-#[test]
-#[ignore = "records src/judge_tlc/replay_recorded.json from the script at BASE"]
-fn record() {
-    let held = fs::metadata(document_path())
-        .is_ok()
-        .then(|| admitted(&parsed_document()).expect("the held document is admitted"));
-    let stated: BTreeMap<String, Difference> = held
-        .iter()
-        .flat_map(|document| document.cases.iter().chain(&document.commands))
-        .filter_map(|case| Some((case.name.clone(), case.difference.clone()?)))
-        .collect();
-    let (mut cases, mut commands) = match std::env::var_os("JUDGE_TLC_REPLAY_CORPUS") {
-        Some(path) => {
-            let cases = corpus(Path::new(&path));
-            let commands = COMMANDS
-                .iter()
-                .map(|name| {
-                    let mut case = cases
-                        .iter()
-                        .find(|case| case.name == *name)
-                        .unwrap_or_else(|| panic!("the corpus holds {name}"))
-                        .clone();
-                    case.name = format!("command: {}", case.name);
-                    case
-                })
-                .collect();
-            (cases, commands)
-        }
-        None => {
-            let document = held.expect("a document or a corpus");
-            (document.cases, document.commands)
-        }
-    };
-    let top = exported();
-    for case in cases.iter_mut().chain(commands.iter_mut()) {
-        case.recorded = Some(run(Program::Script, &top, case));
-        case.difference = stated.get(&case.name).cloned();
-    }
-    removed(top.parent().expect("the export's scratch"));
-    let mut recorded = Object::new();
-    let text = |words: &str| Value::String(Text::from(words));
-    recorded.insert("commit", text(BASE));
-    recorded.insert("blob", text(BLOB));
-    recorded.insert("script", text(SCRIPT));
-    let mut blobs = Object::new();
-    blobs.insert(SCRIPT, text(BLOB));
-    recorded.insert("blobs", Value::Object(blobs));
-    recorded.insert("python", text(&python_release()));
-    recorded.insert(
-        "command",
-        text("cargo test -p kestrike-tools --test tools -- judge_tlc::replay::record --ignored --exact, with JUDGE_TLC_REPLAY_CORPUS naming a corpus file to record one"),
-    );
-    recorded.insert("count", Value::Integer(cases.len().into()));
-    recorded.insert("commands_count", Value::Integer(commands.len().into()));
-    let mut sources = Object::new();
-    for source in ["self-test", "starter", "generated"] {
-        let count = cases.iter().filter(|case| case.source == source).count();
-        sources.insert(source, Value::Integer(count.into()));
-    }
-    recorded.insert("sources", Value::Object(sources));
-    fs::write(
-        document_path(),
-        written_document(&recorded, &cases, &commands),
-    )
-    .expect("the document is written");
 }
 
 /// Translate the frozen runner's command and source pins while retaining the recorded verdicts.
