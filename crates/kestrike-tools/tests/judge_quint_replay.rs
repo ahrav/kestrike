@@ -168,8 +168,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "bf61a99097a9a63dccbe5c12b2e9fa8076a46b3b2bfa354b7175f4d58dd3f294";
-const ENTRIES_SHA256: &str = "6ab44d29490a60c4158ecc01928fbb8e58125d243e02bb49351b086a8f06d5fa";
+const REGISTRY_SHA256: &str = "e66674a649213b2b00df470584358160fec9bbbe108cb9f1a72a07a2877d4998";
+const ENTRIES_SHA256: &str = "8bace8f8d73f9c1b48e8391c03410b5bc6a01ee1a22367f41ac4f94180228916";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -182,7 +182,7 @@ const LOSS_CHECK: (&str, &str) = (
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "80a9e78ecedcf2830c4cefcceb8d336b09e518e6c7c02b3028cd4aa0b5126997";
+const RECORDED_SHA256: &str = "e9ab5eefeef9c7f812ffcc207fd0c467e187105ef5b5431560daba6eda7ef1c4";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -3877,11 +3877,11 @@ fn recorded_listing(raw: &str, shard: usize) -> Result<Held, String> {
 fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
     let document = recorded();
     let mut fixture = document.fixture.clone();
-    assert_eq!(fixture.cases.len(), 2722);
+    assert_eq!(fixture.cases.len(), 2735);
     assert_eq!(rostered(&fixture), Ok(()));
     let recorded_shard_1 = Held::Digest {
-        bytes: 47_848,
-        sha256: "6d892202eab9f8d808c3f00bf6cb528b927b390eef0b614888e2d983fd82e1b4".into(),
+        bytes: 48_290,
+        sha256: "0ed4face8ff51bcceac1c3b07239b853c0169d3a948aecf5ae9a7dc744484018".into(),
     };
     assert!(MOVED.contains(&"shard_1_lists_its_cases"));
     for (shard, row) in ["shard_0_lists_its_cases", "shard_1_lists_its_cases"]
@@ -4606,7 +4606,7 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
             let (document, moved) = at_declared_length(&frozen);
             let floored = |(name, ..): &(String, usize, usize)| name.starts_with("reach-");
             let (reaches, twins): (Vec<_>, Vec<_>) = moved.iter().cloned().partition(floored);
-            assert_eq!(twins.len(), 161, "{twins:?}");
+            assert_eq!(twins.len(), 164, "{twins:?}");
             for (name, held, declared) in &twins {
                 let twin = name.ends_with("-reached") && *held == 4;
                 assert!(twin, "{name}: {held} and {declared}");

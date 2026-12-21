@@ -1555,7 +1555,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
+        ("watermark", include_str!("watermark_recorded.json"), 146),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
@@ -1599,7 +1599,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let documents = [
         ("report", include_str!("report_recorded.json"), 56),
         ("saturation", include_str!("saturation_recorded.json"), 26),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
+        ("watermark", include_str!("watermark_recorded.json"), 146),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let dir = Scratch::new("retired-report-module");

@@ -16,7 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
+const RECORD_SHA256: &str = "201acd7a5caeaa3a8495c81d8ef9595e8bc03c9316613426188ee049b5d75a99";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -188,7 +188,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     };
     let listed = recorded_only(listed);
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2723);
+    assert_eq!(recorded.len(), 2736);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let (mut twins, mut floored) = (0, 0);

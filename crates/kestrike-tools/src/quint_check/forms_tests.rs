@@ -207,7 +207,8 @@ fn declared(name: &str) -> CaseFields {
 }
 
 /// The count of directed reach twins the runner lists for each of the 30 families whose frozen rows hold a
-/// null trace for them: 150 twins.
+/// null trace for them: 154 twins, of which the frozen rows of 150 hold a null trace and the four that the
+/// watermark family gained since hold the trace the runner declares.
 const REACH_TWINS: [(&str, usize); 30] = [
     ("allowance", 2),
     ("board", 2),
@@ -237,7 +238,7 @@ const REACH_TWINS: [(&str, usize); 30] = [
     ("settle", 5),
     ("visit", 2),
     ("watchdog", 2),
-    ("watermark", 26),
+    ("watermark", 30),
     ("window", 7),
 ];
 
@@ -296,7 +297,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
     assert_eq!(found.collect::<Vec<_>>(), families);
     assert!(twins.values().all(|(_, refused_on_two)| *refused_on_two));
     let changed: usize = REACH_TWINS.iter().map(|(_, count)| count).sum();
-    assert_eq!(changed, 150);
+    assert_eq!(changed, 154);
     let mut outside: Vec<_> = listed
         .iter()
         .map(Case::fields)

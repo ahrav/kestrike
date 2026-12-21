@@ -877,7 +877,7 @@
         "WithdrawnIsSilent",
         "safety"
       ],
-      "sha256": "44bc221de409610ffd196d7c4202251c31da2101de329120cd3aa1c10c257b9f"
+      "sha256": "cf6c82395434416eef7b9028b57de453ad972e8e3d6a18805c3afa83535f0606"
     },
     "window.qnt": {
       "properties": [
@@ -894,7 +894,7 @@
   "recorded": {
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well.",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watermark family changed once more behind the overlay: quint/watermark.qnt stands at blob f9f99cce8e8f11864d31a1a64f658a356e453b2e, the model that logs the last observation of the client. No Python program read that model: its row holds the SHA-256 of that file, taken with sha256sum, and its properties as the overlay recorded them, which the same reader gives for that model as well. The members command, python, runner and over do not cover that digest, and every other row stands as recorded.",
     "over": {
       "changed": [
         "quint/watermark.qnt"
