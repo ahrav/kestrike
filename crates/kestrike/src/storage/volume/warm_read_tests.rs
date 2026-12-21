@@ -129,7 +129,8 @@ fn checkpointed(
             done,
             super::super::checkpoint::UnitDone::Written {
                 slot: stage.slot(),
-                unit
+                unit,
+                count: 1
             }
         );
     }
