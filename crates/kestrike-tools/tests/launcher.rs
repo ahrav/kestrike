@@ -765,9 +765,10 @@ fn counting(
 }
 
 /// The rows of the case below, each with the name that a run of its own carries under [`ROW`].
-const ROWS: [(&str, fn()); 4] = [
+const ROWS: [(&str, fn()); 5] = [
     ("kills", kills_through_the_handle),
     ("waits", waits_through_the_handle),
+    ("waits by the handle", waits_name_the_handle),
     ("first look", || a_first_look_that_fails(libc::ECHILD)),
     ("first look, another error", || {
         a_first_look_that_fails(libc::EPERM)
@@ -987,6 +988,74 @@ fn waits_through_the_handle() {
             Some(Leader::Reaped)
         ),
         "the panic of a call whose leader runs at the limit, the `wait4` calls that the filter had met at that panic, and the leader behind it"
+    );
+}
+
+/// The row of the waits' names. Each `waitid` call of the helper names its process by a pidfd,
+/// the helper's handle, and none names the leader by its number: the look and the poll of a call
+/// that returns, and the two looks and the wait of a call whose leader still runs at a limit of
+/// zero. A wait by the number has the same answer as one through the handle while the number is
+/// the leader's, so the row reads how each call names its process. The filter reports each
+/// `waitid` call of the helper's thread, and that thread stands in the call until the listener
+/// answers: the listener reads the call's first argument, the kind of the id, from the thread's
+/// record in the process file system, and lets the call run. Behind both calls the row reads
+/// the second leader by its number, with [`leader`], and the listener must read that one call as
+/// a call by a process's number.
+fn waits_name_the_handle() {
+    let record = fs::read_link("/proc/thread-self").expect("the row's thread has a record");
+    let record = Path::new("/proc").join(record).join("syscall");
+    let (tell, told) = std::sync::mpsc::channel();
+    drop(answering(libc::SYS_waitid, move |_| {
+        // The record shows the call's number and arguments once the reported thread has blocked
+        // in the call, which it does at the latest a moment behind its report.
+        let mut kind = None;
+        waited(|| {
+            let call = fs::read_to_string(&record).unwrap_or_default();
+            let mut words = call.split_whitespace();
+            let number = words.next().and_then(|number| number.parse().ok());
+            let first = words.next().and_then(|first| first.strip_prefix("0x"));
+            kind = first.and_then(|first| libc::idtype_t::from_str_radix(first, 16).ok());
+            number == Some(libc::SYS_waitid)
+        });
+        let _ = tell.send(kind);
+        continued()
+    }));
+    let mut command = Command::new(bash());
+    command
+        .args(["-c", "echo early; exit 7"])
+        .env_clear()
+        .env("PATH", PATH_TAIL);
+    let output = finish_within(command, b"", LIMIT, |group| {
+        panic!("the limit of {LIMIT:?} signals the group {group}")
+    });
+    let mut hang = Command::new(bash());
+    hang.args(["-c", "exec sleep 5"])
+        .env_clear()
+        .env("PATH", PATH_TAIL);
+    let mut reached = None;
+    let hung = catch_unwind(AssertUnwindSafe(|| {
+        finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+    }));
+    let mut kinds: Vec<_> = told.try_iter().collect();
+    kinds.dedup();
+    let behind = reached.map(leader);
+    let own: Vec<_> = told.try_iter().collect();
+    let hung = hung
+        .err()
+        .and_then(|payload| payload.downcast_ref::<String>().cloned());
+    assert_eq!(
+        (output.status.code(), hung.as_deref(), behind),
+        (
+            Some(7),
+            Some(format!("the call ran past {:?}", Duration::ZERO).as_str()),
+            Some(Leader::Reaped)
+        ),
+        "premise: the first call's exit code, the panic of the call whose leader runs at the limit, and that leader behind the panic"
+    );
+    assert_eq!(
+        (kinds, own),
+        (vec![Some(libc::P_PIDFD)], vec![Some(libc::P_PID)]),
+        "the kinds of id by which the `waitid` calls of the helper's two calls name their process, and the kind of the row's own read of a leader by its number; `None` where the thread's record does not show the call"
     );
 }
 
@@ -1373,7 +1442,8 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
 /// ahead by. A leader that a signal ends returns that signal as its status, and no exit code. A
 /// traced child's stop at an exec, where its tracer has set `PTRACE_O_TRACEEXEC`, keeps the
 /// event's bits: for that report the helper builds the word that `waitpid` gives for it,
-/// `(SIGTRAP | PTRACE_EVENT_EXEC << 8) << 8 | 0x7f`.
+/// `(SIGTRAP | PTRACE_EVENT_EXEC << 8) << 8 | 0x7f`. For the report of a dump the helper builds
+/// the signal's number in the word's low seven bits with the bit of the dump, `0x80`, above them.
 #[test]
 fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
     for limit in [LIMIT, Duration::MAX] {
@@ -1416,6 +1486,11 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
         status((libc::CLD_TRAPPED, stop)).into_raw(),
         0x0004_057f,
         "the status of a traced child's stop at an exec"
+    );
+    assert_eq!(
+        status((libc::CLD_DUMPED, libc::SIGSEGV)).into_raw(),
+        0x8b,
+        "the status of a leader that `SIGSEGV`, signal 11, ends with a dump"
     );
 }
 
