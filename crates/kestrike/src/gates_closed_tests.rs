@@ -142,8 +142,11 @@
 //! function's body it counts directly behind `[`, whatever follows it, and behind `,` directly ahead of `]`,
 //! where an element of a bracketed list stands, and directly behind `:` and ahead of `,` or `}`, where a
 //! field's value stands, outside the parameter list of a closure: the tokens between a `|` that stands
-//! directly behind `(`, `[`, `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move` or `return` and the next `|`
-//! of the same group. And it counts directly ahead of `as`. `Self` inside an
+//! directly behind `(`, `[`, `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return` and the
+//! next `|`
+//! of the same group; a `|` directly behind `,` opens none where a `|` that none of those tokens leads
+//! stands ahead of it in the group, since it can close the list that one opened. And it counts directly
+//! ahead of `as`. `Self` inside an
 //! `impl` of the subject counts there in those places of a function's body as the name does, and beside them
 //! wherever it stands outside an item header and a return type, which a walk back over a path, a reference,
 //! a pointer, a lifetime, a generic list and a bound reads up to `impl`, `struct` or `->`, the place
@@ -226,7 +229,9 @@
 //! ahead of the `as` of a qualified path; inside a function's body a
 //! subject's name or `Self`, directly or behind one `&` and one `mut`, directly behind `[`, as an array's or
 //! a slice's type and an index hold it; and there a closure's typed parameter ahead of a comma where the
-//! closure's `|` stands behind another token than those the paragraph above lists. The `compile_fail` doctests on the gate
+//! closure's `|` stands behind another token than those the paragraph above lists, or behind a comma where
+//! a `|` that none of those tokens leads stands ahead of it in the group, as in
+//! `call(low | high, |gate: &HostGate, more: u8| more)`. The `compile_fail` doctests on the gate
 //! types and in the three libraries' documentation hold the default build from outside the crate, and
 //! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text, and [`HOST_VALUE`] and [`HOST_LAB`] hold the
 //! host gate's value type and its lab constructor to theirs. The pinned stable toolchain's doc-test run
@@ -984,11 +989,15 @@ fn in_length(tokens: &[&str], at: usize) -> bool {
 
 /// Whether the token at `at` stands in the parameter list of a closure, where a `:` opens a parameter's type
 /// and no field's value: among the tokens of the innermost group around it, a `|` directly behind `(`, `[`,
-/// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move` or `return` opens such a list, where no operand ends
+/// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return` opens such a list, where no operand
+/// ends
 /// ahead of it, and the next `|` of that group closes it. A `|` behind any other token opens none, so a `|`
-/// between two operands hides no field behind it.
+/// between two operands hides no field behind it. Such a `|` can also open a list that the scan does not
+/// read, and that list's closing `|` can stand directly behind a comma: a `|` directly behind `,` with such
+/// a one ahead of it in the group closes that list and opens none.
 fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
     let mut listed = false;
+    let mut unread = false;
     let mut place = holder(tokens, at).map_or(0, |open| open + 1);
     while place < at {
         let ahead = |back: usize| place.checked_sub(back).map_or("", |before| tokens[before]);
@@ -998,9 +1007,22 @@ fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
             "|" => {
                 let opens = matches!(
                     ahead(1),
-                    "(" | "[" | "{" | "," | ";" | "=" | ":" | "&" | "mut" | "move" | "return"
+                    "(" | "["
+                        | "{"
+                        | ","
+                        | ";"
+                        | "="
+                        | ":"
+                        | "&"
+                        | "mut"
+                        | "move"
+                        | "async"
+                        | "return"
                 );
-                listed = opens || (ahead(1) == ">" && ahead(2) == "=");
+                let led = opens || (ahead(1) == ">" && ahead(2) == "=");
+                let closes = led && unread && ahead(1) == ",";
+                listed = led && !closes;
+                unread = !led || (unread && !closes);
             }
             _ => {}
         }
@@ -4973,8 +4995,12 @@ fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root
 /// field's value directly behind `:`; inside a function's body it reads the name, behind `&` and `mut` or
 /// not, as a field's value and as an element of a bracketed list, the last one with a comma behind it or
 /// none. A field's value counts behind an earlier field that holds a closure or a `|` between two
-/// operands, for the name and for `Self`, and a closure's typed parameter is none: of `Self`, of a
-/// reference to the name, and of the name behind `move`. A name behind `&` in a function's signature, in a
+/// operands, for the name and for `Self`, and behind a closure whose list ends in a comma: one that `async`
+/// leads, one that the `..` of a range leads, for the name behind `&` as well, and one that an operator
+/// leads. A
+/// closure's typed parameter is none: of `Self`, behind `async` as well, of a
+/// reference to the name, and of the name behind `move`; it is one where the closure stands behind a comma
+/// and a `|` between two operands ahead of it. A name behind `&` in a function's signature, in a
 /// bound of a parameter or of a generic parameter and
 /// in a declaration with no body, is none; in the length expression of an array type there it is one, and
 /// behind `&` as a static's value it is one. In every other file
@@ -5149,6 +5175,10 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "fn opened() -> HostGate { [first, &mut HostGate][1](()) }",
         "fn opened() -> HostGate { (Two { first: |q: u8| q, make: HostGate }.make)(()) }",
         "fn opened() -> HostGate { (Two { first: low | high, make: HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { first: async |q: u8,| q, make: HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { first: ..|q: u8,| q, make: HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { first: ..|q: u8,| q, make: &HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { first: low + |q: u8,| q, make: HostGate }.make)(()) }",
     ];
     for valued in positions {
         let site = held("HostGate", "opened", &[], "");
@@ -5169,6 +5199,7 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "impl HostGate { fn held(self) { let _ = |_: Self, _: u8| (); } }",
         "fn reads() { let read = |gate: &HostGate, more: u8| more; }",
         "fn reads() { call(move |gate: HostGate, more: u8| more); }",
+        "impl HostGate { fn held(self) { let _ = async |_: Self, _: u8| (); } }",
     ];
     for typed in types {
         assert_eq!(constructions(GATE, typed), [], "{typed}");
@@ -5190,6 +5221,12 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         [held("HostGate", "HostGate::opened", &[], "")]
     );
     assert_eq!(constructions(RECONCILE, guarded), []);
+    let unread = "fn reads() { call(low | high, |gate: &HostGate, more: u8| more); }";
+    assert_eq!(
+        constructions(GATE, unread),
+        [held("HostGate", "reads", &[], "")]
+    );
+    assert_eq!(constructions(RECONCILE, unread), []);
     let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
     assert_eq!(
         constructions(RECONCILE, owned),
