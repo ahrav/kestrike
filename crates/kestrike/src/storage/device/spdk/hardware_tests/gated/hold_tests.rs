@@ -16,7 +16,8 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    Header, HoldAt, Journal, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes, standing,
+    Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes,
+    pending, standing,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -865,16 +866,18 @@ fn a_refusal_whose_line_does_not_sync_passes_on_and_latches() {
     assert!(stated(&durable, "refused").is_empty(), "{durable:?}");
 }
 
-/// A submit that unwinds in the inner driver leaves the wrapper usable: its line stands, later commands pass and
-/// complete, and a proven stop still ends it. A later write under the token of the write that unwound, of one
-/// that completed or of one the device refused is stated under its own number.
+/// After a submit unwinds in the inner driver, its write line remains in the record, and the wrapper still
+/// passes later writes and hands on their completions. When a later write reuses the token of a completed
+/// or refused write, the wrapper records the later write under a new number. A write under the token of the
+/// write that unwound latches the record, since the driver may hold that write: the wrapper refuses it ahead
+/// of the device, and the record's bytes stay unchanged.
 #[test]
-fn a_submit_that_unwinds_leaves_the_wrapper_usable() {
+fn a_submit_that_unwinds_leaves_the_wrapper_usable_until_its_token_is_submitted_again() {
     let Wrapped {
         mut held,
         control,
         kept,
-        ..
+        writes,
     } = wrapped(config_for(29));
     let arena = arena();
     let buffers: Vec<_> = (0..2)
@@ -893,24 +896,31 @@ fn a_submit_that_unwinds_leaves_the_wrapper_usable() {
         reason: RefusalReason::QueueFull,
         code: Some(7),
     };
-    // The device queued no command of the write that unwound, so its token is free; each later write takes the
-    // token again once the write before it completed or was refused.
     for (at, refused) in (10..).zip([false, true, false]) {
         if refused {
             control.refuse_next(full);
         }
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and each accepted write is picked ahead of the next submit.
-        let submitted = unsafe { held.submit_write(token(1), units(at, 1), memory) };
+        let submitted = unsafe { held.submit_write(token(2), units(at, 1), memory) };
         assert_eq!(submitted.is_err(), refused, "{submitted:?}");
         control.tick(64);
         held.pick_completions(&mut CompletionSink::new(&mut out, 4));
     }
     let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
-    assert_eq!(tokens, [token(1); 2]);
+    assert_eq!(tokens, [token(2); 2]);
     let durable = kept.durable();
     assert_eq!(stated(&durable, "write").len(), 4, "{durable:?}");
     assert_eq!(stated(&durable, "completed"), [&json!(1), &json!(3)]);
     assert_eq!(stated(&durable, "refused"), [&json!(2)]);
+    assert!(!writes.borrow().latched() && !held.lost());
+    let appended = kept.bytes.borrow().len();
+    let taken = control.accepted(Operation::Write);
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and a refused submit leaves the buffer with the caller.
+    let again = unsafe { held.submit_write(token(1), units(13, 1), memory) };
+    assert_eq!(again, Err(GONE), "the token of the write that unwound");
+    assert!(writes.borrow().latched() && held.lost());
+    assert_eq!(kept.bytes.borrow().len(), appended, "no line");
+    assert_eq!(control.accepted(Operation::Write), taken, "no write");
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
 }
@@ -1660,6 +1670,36 @@ fn a_recorded_tenure_opens_and_stops_clean_and_its_file_states_what_the_medium_h
     assert!(held > 0, "a write no later write covers");
 }
 
+/// A record that arms a hold states, in one line behind its header and ahead of its first attach's
+/// line, the regions the hold was armed by: the first byte of the delta region and of the payload under
+/// the arming's layout, with the record's instant. A record that arms no hold states nothing.
+#[test]
+fn a_record_that_arms_a_hold_states_the_hold_s_regions_behind_its_header() {
+    let scratch = Scratch::new();
+    let mut plain = Writes::begin(scratch.path(), &header()).unwrap();
+    assert!(!plain.regioned(), "no hold armed");
+    assert!(
+        !plain.latched() && filed(scratch.path()).is_empty(),
+        "and no line"
+    );
+    let holding = holding(Instant::SuffixLanded);
+    let lines = holding.lines();
+    let regions = json!({ "armed": {
+        "instant": "suffix-landed", "delta": 21 * UNIT, "payload": 32 * UNIT,
+    } });
+    assert_eq!(
+        lines.first(),
+        Some(&regions),
+        "the regions of the cases' layout"
+    );
+    let (armed, attaches) = (stated(&lines, "armed"), stated(&lines, "attach"));
+    assert_eq!((armed.len(), attaches.len()), (1, 1), "{lines:?}");
+    assert!(
+        lines[1].get("attach").is_some(),
+        "ahead of the attach's line"
+    );
+}
+
 /// The gated tenure composes the record once: it begins the record through `recorded`, runs the recorded tenure
 /// through `hold::tenured`, and counts a latched record as a tenure that did not serve.
 #[test]
@@ -1674,7 +1714,7 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     let parked = at("let held = |arming| holding(arming, shape, pattern, instants::parked());");
     let begun = at("recorded(base, ordinal, armed).map(held)");
     assert!(parked < begun, "{body}");
-    let arms = "writes.arm(&sized.layout, park);";
+    let arms = "writes.arm(&sized.layout, park)";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
     let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
@@ -1735,6 +1775,8 @@ fn holding_over<D: Disk>(
     let park = Box::new(move || parked.set(parked.get() + 1));
     let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
     hold.turn = Box::new(move || turn(&device));
+    // The command that arms a record's hold has the record state that hold's regions.
+    assert!(writes.regioned(), "the line of the hold's regions");
     let writes = Rc::new(RefCell::new(writes));
     let held = HoldAt::new(inner(disk), Rc::clone(&writes));
     Holding {
@@ -1897,8 +1939,9 @@ fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
 
 /// A landed write's arming ends as well where its completion cannot come: at a stop of the driver ahead of
 /// it, and at a later submit under its token behind a submit that unwound. Each leaves its `unheld` line
-/// and no trip record and calls no park, and the read submitted under the token completes and is handed
-/// on with no hold behind it. A pick that unwinds while the read at the hold is outstanding leaves the
+/// and no trip record and calls no park. The read submitted under the token latches the record behind that
+/// line: the wrapper returns `Err(GONE)` before the read reaches the device, because the driver may hold
+/// the write that unwound. A pick that unwinds while the read at the hold is outstanding leaves the
 /// record latched, with no line of a hold.
 #[test]
 fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwound_read_latches() {
@@ -1930,8 +1973,10 @@ fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwoun
             None => case.stopped(),
             Some((1, _)) => {
                 // SAFETY: as above; the device queued no command of the write that unwound.
-                unsafe { case.held.submit_read(token(1), units(44, 1), memory) }.unwrap();
-                assert_eq!(case.picked(), [1], "{why}: the read's completion");
+                let again = unsafe { case.held.submit_read(token(1), units(44, 1), memory) };
+                assert_eq!(again, Err(GONE), "{why}: the read under the token");
+                assert!(case.writes.borrow().latched(), "{why}");
+                assert_eq!(case.picked(), [0_u64; 0], "{why}");
             }
             Some(_) => {}
         }
@@ -2192,37 +2237,61 @@ fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() 
     case.stopped();
 }
 
-/// The trip record is synced and installed ahead of the park. Over a record that was begun, the publish
-/// reaches its file's sync, its rename and its directory's sync in that order, each passing, each behind
-/// the hold's line and each ahead of the park. A step of the publish that fails leaves no park and no
-/// trip record, whichever step it is; so does a hold's line that does not append, here over a record that
-/// left its name, which leaves no line of a hold either.
+/// The trip record is published behind the mark of a pending publish and ahead of the park. Over a
+/// record that was begun, the wrapper reaches in this order, each passing, each behind the hold's line
+/// and each ahead of the park: the sync of the directory behind the mark's install, the trip record's
+/// file sync, its rename and its directory's sync, and the unlink and the directory's sync of the mark's
+/// removal. The mark stands at the rename, and at the park no entry stands at its name. A step that
+/// fails ahead of the mark's removal leaves no park. Where the mark is not proven durable, no rename is
+/// reached and no trip record is installed. Where a step of the trip record's own publish fails, no
+/// trip record stands and the mark does. Where a step of the mark's removal fails behind a publish that
+/// returned, the mark has left its name and the owner has parked behind the trip record: behind the
+/// sync that failed a reader takes the record, and behind the unlink that failed the mark stands
+/// aside and a reader refuses the record beside it. A hold's line that does not append, here over a
+/// record that left its name, leaves no line of a hold, no mark and no trip record.
 #[test]
-fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_parks() {
+fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_beside_no_mark() {
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(UNIT as u32).unwrap();
     let eio = Scripted::Errno(libc::EIO);
+    let sync = RecordStep::DirectorySync;
     let steps = [
+        sync,
         RecordStep::FileSync,
         RecordStep::Rename,
-        RecordStep::DirectorySync,
+        sync,
+        RecordStep::Unlink,
+        sync,
     ];
-    for failing in [None, Some(0), Some(1), Some(2)] {
+    for failing in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)] {
         let mut case = holding(Instant::ActivationWrite);
-        let (parks, record) = (Rc::clone(&case.parks), case.scratch.path().join(WRITES));
+        let dir = case.scratch.path().to_path_buf();
+        let (parks, record) = (Rc::clone(&case.parks), dir.join(WRITES));
         let seen: Rc<RefCell<Vec<(u32, bool)>>> = Rc::default();
-        let noted = Rc::clone(&seen);
-        // The script stands only behind the record's creation, so its steps are the trip record's. At
-        // each step it notes the count of the park's calls and whether the hold's line stands.
+        let marked: Rc<Cell<Option<bool>>> = Rc::default();
+        let (noted, at_rename, mark) = (Rc::clone(&seen), Rc::clone(&marked), dir.join(PENDING));
+        // The script fails the step numbered `failing` at its own occurrence: the occurrences of its
+        // kind ahead of it pass.
+        let outcomes = failing.map_or_else(Vec::new, |at| {
+            let ahead = steps[..at].iter().filter(|step| **step == steps[at]);
+            let passes = ahead.map(|step| (*step, Scripted::Pass));
+            passes.chain([(steps[at], eio)]).collect()
+        });
+        // The script stands only behind the record's creation, so its steps are the hold's publish.
+        // At each step it notes the count of the park's calls and whether the hold's line stands, and
+        // at the rename whether the mark stands.
         SCRIPT.set(Some(Script {
-            outcomes: failing.map(|at| (steps[at], eio)).into_iter().collect(),
+            outcomes,
             reached: Vec::new(),
-            observe: Box::new(move |_| {
+            observe: Box::new(move |step| {
                 let held = std::fs::read_to_string(&record)
                     .unwrap()
                     .contains("\"held\"");
                 noted.borrow_mut().push((parks.get(), held));
+                if step == RecordStep::Rename {
+                    at_rename.set(Some(mark.exists()));
+                }
             }),
         }));
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
@@ -2234,18 +2303,53 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
         let met: Vec<_> = (reached.iter())
             .filter(|(step, _)| steps.contains(step))
             .collect();
+        let renamed = reached.iter().any(|(step, _)| *step == RecordStep::Rename);
+        let at_rename = marked.get();
+        assert_eq!(
+            at_rename,
+            renamed.then_some(true),
+            "{failing:?}: {reached:?}"
+        );
+        let stands = (case.stands(), pending(&dir));
         match failing {
             None => {
                 let passed = steps.map(|step| (step, None));
                 assert_eq!(met, passed.iter().collect::<Vec<_>>(), "{reached:?}");
-                assert_eq!(case.stands(), (true, true, 1));
+                assert_eq!(stands, ((true, true, 1), Ok(false)));
                 assert!(case.trip().is_some());
             }
             Some(at) => {
                 let failed = (steps[at], Some(eio));
                 assert!(met.contains(&&failed), "premise: {reached:?}");
-                assert_eq!(case.stands(), (true, false, 0), "{failing:?}");
-                assert_eq!(case.trip(), None, "{failing:?}: no trip record stands");
+                // A step of the mark's removal fails behind the mark's leaving its name.
+                let parked = at > 3;
+                let stood = (true, parked, u32::from(parked));
+                assert_eq!(stands.0, stood, "{failing:?}");
+                // The trip record's rename is reached only behind a mark that is proven durable.
+                assert_eq!(renamed, at > 1, "{failing:?}: {reached:?}");
+                match at {
+                    0 => assert!(!dir.join(TRIP).exists(), "no trip record is installed"),
+                    1..=3 => {
+                        assert_eq!(stands.1, Ok(true), "{failing:?}: the mark stays");
+                        let refused = Trip::standing(&dir);
+                        assert!(!matches!(refused, Ok(Some(_))), "{failing:?}: {refused:?}");
+                        let entry = std::fs::read(dir.join(TRIP)).ok();
+                        assert_eq!(entry, None, "{failing:?}: no trip record stands");
+                    }
+                    _ => {
+                        // The cell's removal moved the mark from its name ahead of the step that
+                        // failed, so the owner has parked. Behind the sync that failed the mark
+                        // is unlinked and a reader takes the trip record; behind the unlink that
+                        // failed the mark stands aside and a reader refuses the record.
+                        assert_eq!(stands.1, Ok(false), "{failing:?}: the mark left its name");
+                        let taken = Trip::standing(&dir);
+                        let aside = format!("beside {PENDING}.{}.aside,", std::process::id());
+                        match taken {
+                            Ok(taken) => assert!(at == 5 && taken.is_some(), "{failing:?}"),
+                            Err(why) => assert!(at == 4 && why.contains(&aside), "{why}"),
+                        }
+                    }
+                }
             }
         }
         let lines = case.lines();
@@ -2260,8 +2364,395 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
     let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
     assert_eq!(kept, Err(GONE), "the hold's line did not append");
     assert_eq!((case.trip(), case.stands()), (None, (true, false, 0)));
+    assert_eq!(pending(&dir), Ok(false), "no mark behind no hold's line");
     let left = std::fs::read_to_string(dir.join("moved")).unwrap();
     assert!(!left.contains("\"held\""), "{left}");
+    case.stopped();
+}
+
+/// A trip record that a reader takes has a park behind it, whatever the mark's removal and the
+/// withdrawal give. Behind a publish that returned, the mark's removal is failed behind the step that
+/// takes the mark from its name: at the unlink of the entry it moved aside, and at the directory's sync
+/// behind that unlink. The withdrawal of the trip record is kept from both of its steps: another name
+/// holds the record's file, as where an operator kept it by a hard link, so the cut refuses it, and the
+/// unlink of the record's name fails. No entry then stands at the mark's name and the whole trip record
+/// stands: the owner has parked. Behind the sync that failed, the mark is unlinked and a reader takes
+/// the record. Behind the unlink that failed, the mark stands at the name the removal moved it to, and
+/// a reader refuses the record beside it, with a reason that names that entry; the park stands behind
+/// the record all the same. Where another writer's entry stands at the
+/// mark's name when the removal is reached, the removal leaves it and the owner does not park. The
+/// withdrawal there moved the trip record's file from its name ahead of the unlink that failed, so no
+/// record stands at that name and a reader takes none; the file is whole under its other names.
+#[test]
+fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_removal_gives() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Row {
+        Unlink,
+        Sync,
+        Replaced,
+    }
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    let (unlink, sync) = (RecordStep::Unlink, RecordStep::DirectorySync);
+    let other = b"another writer's\n";
+    for row in [Row::Unlink, Row::Sync, Row::Replaced] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (trip, kept_at, mark) = (dir.join(TRIP), dir.join("kept"), dir.join(PENDING));
+        // The directory syncs ahead of the removal's are the mark's install and the trip record's
+        // publish. An unlink is the removal's own of the entry it moved aside, or the withdrawal's of
+        // the trip record's name.
+        let outcomes = match row {
+            Row::Unlink => vec![(unlink, eio), (unlink, eio)],
+            Row::Sync => {
+                let passed = Scripted::Pass;
+                let syncs = [(sync, passed), (sync, passed), (sync, eio)];
+                let unlinks = [(unlink, passed), (unlink, eio)];
+                [&syncs[..], &unlinks[..]].concat()
+            }
+            Row::Replaced => vec![(unlink, eio)],
+        };
+        let linked = Cell::new(false);
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                // Behind the trip record's own publish: another name takes the record's file, and in
+                // the last row another writer's file takes the mark's name.
+                if step == sync && trip.exists() && !linked.replace(true) {
+                    std::fs::hard_link(&trip, &kept_at).unwrap();
+                    if row == Row::Replaced {
+                        std::fs::remove_file(&mark).unwrap();
+                        std::fs::write(&mark, other).unwrap();
+                    }
+                }
+            }),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "{row:?}: the write is kept");
+        let failed = reached.iter().filter(|(_, outcome)| *outcome == Some(eio));
+        let failed: Vec<_> = failed.map(|(step, _)| *step).collect();
+        let whole = Trip::parse(&std::fs::read_to_string(dir.join("kept")).unwrap());
+        assert!(
+            whole.is_some(),
+            "{row:?}: premise: the trip record's file stands whole"
+        );
+        let (taken, parks) = (Trip::standing(&dir), case.stands().2);
+        match row {
+            Row::Unlink | Row::Sync => {
+                assert_eq!(pending(&dir), Ok(false), "{row:?}: premise: {reached:?}");
+                let step = if row == Row::Unlink { unlink } else { sync };
+                assert_eq!(failed.first(), Some(&step), "{row:?}: premise: {reached:?}");
+                if row == Row::Sync {
+                    assert_eq!(taken, Ok(whole), "{row:?}: a reader takes the record");
+                } else {
+                    let aside = format!("{PENDING}.{}.aside", std::process::id());
+                    assert!(dir.join(&aside).exists(), "premise: the mark stays aside");
+                    let refused = taken.expect_err("a reader refuses beside the mark moved aside");
+                    assert!(refused.contains(&format!("beside {aside},")), "{refused}");
+                }
+                assert_eq!(
+                    parks, 1,
+                    "{row:?}: the record a reader takes has a park behind it"
+                );
+                assert_eq!(case.stands(), (true, true, 1), "{row:?}");
+            }
+            Row::Replaced => {
+                assert_eq!(
+                    failed,
+                    [unlink],
+                    "premise: the withdrawal's unlink: {reached:?}"
+                );
+                assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
+                assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
+                assert_eq!(taken, Ok(None), "no record stands at its name");
+            }
+        }
+        case.stopped();
+    }
+}
+
+/// No reader takes a trip record while a removal of its mark can still return the mark. The cell's
+/// removal moves the mark aside ahead of its comparison, and returns an entry to the mark's name where
+/// that comparison fails: between the two the mark's name is empty. A reader asked there refuses the
+/// whole record, with a reason that names the mark moved aside, which also holds the name a reader
+/// looks for to the name the cell's removal makes. Behind a removal that returned, a reader takes the
+/// record and the owner has parked, once. In the second row another writer's file takes the name the
+/// mark was moved to, so the removal returns that file to the mark's name and fails: the owner sees
+/// the entry, does not park and withdraws the record, which no reader took. A reader that looked at
+/// the record's name in the span, and looks for the mark behind it, refuses beside the entry at the
+/// mark's name, and a reader behind the withdrawal finds no record.
+#[test]
+fn no_reader_takes_a_trip_record_while_the_mark_s_removal_holds_the_mark_aside() {
+    use super::super::cell::state::COMPARING;
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for returned in [false, true] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let name = format!("{PENDING}.{}.aside", std::process::id());
+        type Asked = (
+            Result<Option<(String, Option<Trip>)>, String>,
+            Result<Option<Trip>, String>,
+        );
+        let asked: Rc<RefCell<Option<Asked>>> = Rc::default();
+        let (answer, at, aside) = (Rc::clone(&asked), dir.clone(), dir.join(&name));
+        COMPARING.set(Some(Box::new(move || {
+            assert_eq!(pending(&at), Ok(false), "premise: the mark's name is empty");
+            *answer.borrow_mut() = Some((Trip::found(&at), Trip::standing(&at)));
+            if returned {
+                std::fs::remove_file(&aside).unwrap();
+                std::fs::write(&aside, b"another writer's\n").unwrap();
+            }
+        })));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        assert!(kept.is_err(), "returned {returned}: the write is kept");
+        assert!(COMPARING.take().is_none(), "premise: the comparison");
+        let (found, inside) = asked.borrow_mut().take().expect("a reader was asked");
+        let whole = Trip::stated(found.clone()).expect("the record's name reads");
+        assert!(
+            whole.is_some(),
+            "premise: the whole record stood in the span"
+        );
+        let refused = inside.expect_err("a reader in the span refuses the record");
+        assert!(refused.contains(&format!("beside {name},")), "{refused}");
+        let behind = Trip::standing(&dir);
+        if returned {
+            assert_eq!(pending(&dir), Ok(true), "an entry is returned to the name");
+            assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
+            let late = Trip::confirmed(&dir, found).expect_err("beside the returned entry");
+            assert!(late.contains(&format!("beside {PENDING}:")), "{late}");
+            assert_eq!(behind, Ok(None), "the record is withdrawn");
+        } else {
+            assert_eq!(behind, Ok(whole), "a reader takes the record");
+            assert_eq!(case.stands(), (true, true, 1), "a park behind it");
+        }
+        case.stopped();
+    }
+}
+
+/// The look for a mark moved aside reads no more of the state directory than a scan of the cell does,
+/// and counts as the cell counts: the directory's two lock files are left out, and the first other
+/// entry past the cell's bound refuses the trip record with the quota's error. Behind a hold whose
+/// publish returned, the whole trip record stands beside no mark. With the cell's bound of other
+/// entries a reader takes it, and takes it still once the two lock files stand beside them, which
+/// holds the filter. One entry more, and a reader refuses: a listing that was cut shows no mark's
+/// absence.
+#[test]
+fn the_look_for_a_mark_moved_aside_is_counted_and_bounded_as_a_scan_of_the_cell_is() {
+    use super::super::cell::commands::LIFECYCLE;
+    use super::super::cell::exercise::{OWNER_LOCK, SCAN_ENTRIES};
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    assert!(kept.is_err(), "the write is kept");
+    assert_eq!(case.stands(), (true, true, 1), "premise: the hold parked");
+    let locks = [LIFECYCLE, OWNER_LOCK];
+    let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+    let others = || {
+        let entries = std::fs::read_dir(&dir).unwrap().map(Result::unwrap);
+        entries.filter(|entry| !lock(entry)).count()
+    };
+    assert_eq!(pending(&dir), Ok(false), "premise: no mark");
+    let stood = others();
+    for filler in stood..SCAN_ENTRIES {
+        std::fs::File::create(dir.join(format!("other.{filler}"))).unwrap();
+    }
+    assert_eq!(
+        others(),
+        SCAN_ENTRIES,
+        "premise: the cell's bound of other entries"
+    );
+    let whole = Trip::standing(&dir).expect("at the bound a reader takes the record");
+    assert!(whole.is_some(), "the whole record");
+    for lock in locks {
+        std::fs::write(dir.join(lock), b"").unwrap();
+    }
+    let all = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(
+        all,
+        SCAN_ENTRIES + 2,
+        "premise: both lock files beside the bound"
+    );
+    let beside = Trip::standing(&dir);
+    assert_eq!(beside, Ok(whole), "the two lock files are not counted");
+    std::fs::File::create(dir.join("one-more")).unwrap();
+    let refused = Trip::standing(&dir).expect_err("one entry past the bound refuses");
+    assert!(refused.contains("(QuotaExceeded)"), "{refused}");
+    assert!(
+        refused.starts_with(&format!("{TRIP} stands and")),
+        "{refused}"
+    );
+    case.stopped();
+}
+
+/// The withdrawal of a trip record acts on the file its hold published, and on no other. Behind a
+/// publish that returned, the removal's unlink of the mark it moved aside fails, and another writer's
+/// file has taken the mark's name: the owner does not park, and withdraws. Where another writer's file
+/// has taken the trip record's name as well, that file stays as it was, and no step of a removal is
+/// reached for it. Where the name still holds the published file, the withdrawal cuts it to no byte
+/// ahead of the removal: with the removal's unlink failed behind the step that moved the file from its
+/// name, the file stands at the name it was moved to with no byte, and no entry stands at the record's
+/// name.
+#[test]
+fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let (eio, unlink) = (Scripted::Errno(libc::EIO), RecordStep::Unlink);
+    let other = b"another writer's\n";
+    for foreign in [true, false] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
+        let placed = Cell::new(false);
+        // The unlinks are the removal's of the mark it moved aside and the withdrawal's of the trip
+        // record's file it moved aside.
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(unlink, eio), (unlink, eio)],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                // At the removal's unlink the mark has left its name, which another writer's file
+                // takes; in the first row another writer's file takes the trip record's name too.
+                if step == unlink && !placed.replace(true) {
+                    std::fs::write(&mark, other).unwrap();
+                    if foreign {
+                        std::fs::remove_file(&trip).unwrap();
+                        std::fs::write(&trip, other).unwrap();
+                    }
+                }
+            }),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "foreign {foreign}: the write is kept");
+        assert_eq!(
+            case.stands(),
+            (true, false, 0),
+            "foreign {foreign}: no park"
+        );
+        assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
+        let unlinks = reached.iter().filter(|(step, _)| *step == unlink);
+        let entry = std::fs::symlink_metadata(dir.join(TRIP)).map_err(|error| error.kind());
+        if foreign {
+            let stays = std::fs::read(dir.join(TRIP)).unwrap();
+            assert_eq!(stays, other, "the other writer's file stays as it was");
+            assert_eq!(unlinks.count(), 1, "no removal of that file: {reached:?}");
+        } else {
+            assert_eq!(unlinks.count(), 2, "premise: {reached:?}");
+            assert_eq!(
+                entry.err(),
+                Some(io::ErrorKind::NotFound),
+                "no entry at the name"
+            );
+            let moved = dir.join(format!("{TRIP}.{}.aside", std::process::id()));
+            let left = std::fs::metadata(&moved).map(|file| file.len());
+            assert_eq!(left.ok(), Some(0), "the published file, cut to no byte");
+        }
+        case.stopped();
+    }
+}
+
+/// An entry that another writer left at the name of the pending mark is none the wrapper takes for its
+/// own mark or takes away, and no hold parks beside it. Where a link to nothing, or a regular file,
+/// stands there ahead of the hold, the hold's line is written and the record latches; no step of a trip
+/// record's publish is reached, no trip record stands and no park is called; the entry stands as it
+/// was, and a look for the mark finds one. Where the wrapper's own mark is replaced by another file
+/// between its install and the publish's return, the removal leaves that file: no park is called, and
+/// no trip record stands. Beside a published trip record, a reader takes the record only where the
+/// mark's name reads and holds no entry: it refuses it beside a link to nothing there and beside a
+/// name that does not read.
+#[test]
+fn an_entry_of_another_writer_at_the_mark_s_name_stays_and_no_hold_parks_beside_it() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let other = b"another writer's\n";
+    let no_entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind());
+        entry.err() == Some(io::ErrorKind::NotFound)
+    };
+    let scripted = |observe: Box<dyn FnMut(RecordStep)>| {
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe,
+        }));
+    };
+    for linked in [true, false] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (mark, nothing) = (dir.join(PENDING), dir.join("nothing"));
+        if linked {
+            std::os::unix::fs::symlink(&nothing, &mark).unwrap();
+        } else {
+            std::fs::write(&mark, other).unwrap();
+        }
+        scripted(Box::new(|_| {}));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "linked {linked}: the write is kept");
+        assert_eq!(reached, [], "linked {linked}: no step of a publish");
+        assert_eq!(case.stands(), (true, false, 0), "linked {linked}");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "linked {linked}: {lines:?}");
+        assert!(no_entry(&dir.join(TRIP)), "linked {linked}: no trip record");
+        assert_eq!(pending(&dir), Ok(true), "linked {linked}: a mark is found");
+        if linked {
+            assert_eq!(std::fs::read_link(&mark).unwrap(), nothing);
+        } else {
+            assert_eq!(std::fs::read(&mark).unwrap(), other);
+        }
+        case.stopped();
+    }
+    // The wrapper's own mark gives way to another writer's file once the trip record's rename is reached.
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    let mark = dir.join(PENDING);
+    let replaced = mark.clone();
+    scripted(Box::new(move |step| {
+        if step == RecordStep::Rename {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::write(&replaced, other).unwrap();
+        }
+    }));
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    let renamed = reached.iter().any(|(step, _)| *step == RecordStep::Rename);
+    assert!(kept.is_err() && renamed, "premise: {reached:?}");
+    assert_eq!(case.stands(), (true, false, 0), "no park beside that file");
+    assert_eq!(std::fs::read(&mark).unwrap(), other, "the other file stays");
+    assert!(no_entry(&dir.join(TRIP)), "no trip record stands");
+    case.stopped();
+    // A published trip record, beside no mark, and what a reader takes of it.
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    assert!(kept.is_err(), "the write is kept");
+    assert_eq!((case.stands(), pending(&dir)), ((true, true, 1), Ok(false)));
+    assert!(case.trip().is_some(), "beside no mark");
+    // A name under a regular file does not read: the look fails otherwise than for no entry.
+    let unread = Trip::confirmed(&dir.join(WRITES), Trip::found(&dir));
+    let why = unread.expect_err("beside a name that does not read");
+    assert!(why.contains("does not read"), "{why}");
+    std::os::unix::fs::symlink(dir.join("nothing"), dir.join(PENDING)).unwrap();
+    let beside = Trip::standing(&dir).expect_err("beside a link to nothing");
+    assert!(beside.contains("is not confirmed"), "{beside}");
     case.stopped();
 }
 
@@ -2375,7 +2866,7 @@ fn a_record_arms_only_ahead_of_its_first_attach() {
 }
 
 /// A write counts among the writes ahead of the hold's only once the driver took it, and the second root
-/// slot is told by its start. Under `root-slot-landed` a first slot's write that the driver refused, or
+/// slot is told by its start beside the first slot's width. Under `root-slot-landed` a first slot's write that the driver refused, or
 /// that the device failed, and that is submitted again at its start is not held: the hold stands at the
 /// other slot's write, which the trip record names. Under `suffix-write` a payload write that the driver
 /// refused is no fill: a write into the delta region behind it passes on, and the one behind the payload
@@ -2713,7 +3204,8 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
 /// publish renames ahead of its directory sync: where that sync fails the record stands whole behind the
 /// rename, and the wrapper cuts it to no byte and removes its name. Where the removal's own directory
 /// sync fails as well, what stands at the name, if anything stands, is no trip record. In both rows the
-/// hold's line stands, the record is latched and no park is called.
+/// hold's line stands, the record is latched, no park is called, and the mark of the pending publish
+/// stays, since only a publish that returned takes it away.
 #[test]
 fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
     let arena = arena();
@@ -2723,9 +3215,12 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
     for removal_fails in [false, true] {
         let mut case = holding(Instant::ActivationWrite);
         let syncs = 1 + usize::from(removal_fails);
-        // The script stands only behind the record's creation, so its steps are the trip record's.
+        // The script stands only behind the record's creation, so its steps are the hold's publish:
+        // the sync behind the mark's install passes, and the trip record's own directory sync fails.
+        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass)];
+        outcomes.extend(vec![(RecordStep::DirectorySync, eio); syncs]);
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::DirectorySync, eio); syncs],
+            outcomes,
             reached: Vec::new(),
             observe: Box::new(|_| {}),
         }));
@@ -2752,6 +3247,8 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
             (record.latched(), record.parked(), case.parks.get())
         };
         assert_eq!(stood, (true, false, 0), "removal fails {removal_fails}");
+        let marked = pending(case.scratch.path());
+        assert_eq!(marked, Ok(true), "the mark of the pending publish stays");
         let lines = case.lines();
         let last = lines.last().and_then(|line| line.get("held"));
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
@@ -2775,24 +3272,35 @@ const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_
 ///
 /// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
 /// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
-/// record stands at its name, and the owner says once, by the record's name, that it must be removed
-/// ahead of the next start.
+/// record stands at its name beside the mark of the pending publish, which no reader takes, and the
+/// owner says once, by the record's name, that it must be removed ahead of the next start. The child
+/// holds the cell's deferral of an owner's lines open around the hold, as the cell's owner does around
+/// its tenure, and writes a line of its own ahead of that deferral's end: the owner's notice stands
+/// ahead of that line, written while the deferral was open, and the line that tells the cleanup's
+/// steps, which is queued, stands behind it. An owner that is ended inside its tenure has so printed
+/// the notice and no queued line.
 #[test]
 fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() {
-    use super::super::cell::state;
+    use super::super::cell::{said, state};
     let eio = Scripted::Errno(libc::EIO);
+    // What the child writes while its deferral is still open.
+    let open = "the deferral of the owner's lines is still open";
     // The script of one row: the publish fails at its directory's sync, where the entry gains a second
-    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry.
-    let scripted = |dir: &Path, linked: bool, left: bool| {
+    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry. Behind a
+    // mark's install, whose directory sync comes first, that sync passes.
+    let scripted = |dir: &Path, marked: bool, linked: bool, left: bool| {
         let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
-        let mut outcomes = vec![(RecordStep::DirectorySync, eio)];
+        let mut outcomes = Vec::new();
+        outcomes.extend(marked.then_some((RecordStep::DirectorySync, Scripted::Pass)));
+        outcomes.push((RecordStep::DirectorySync, eio));
         outcomes.extend(left.then_some((RecordStep::Unlink, eio)));
-        let mut link = linked;
+        let (mut link, mut renamed) = (linked, false);
         SCRIPT.set(Some(Script {
             outcomes,
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::DirectorySync && std::mem::take(&mut link) {
+                renamed |= step == RecordStep::Rename;
+                if step == RecordStep::DirectorySync && renamed && std::mem::take(&mut link) {
                     std::fs::hard_link(&entry, &other).unwrap();
                 }
             }),
@@ -2804,25 +3312,30 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
         renamed.is_some() && renamed < at((RecordStep::DirectorySync, Some(eio)))
     };
     if crate::exact_child::is_child(STRANDED_CASE) {
+        // The cell's owner queues its lines from ahead of its tenure until that tenure returns.
+        let deferred = said::Deferred::begin();
         let arena = arena();
         let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let memory = buffer.range(UNIT as u32).unwrap();
         let mut case = holding(Instant::ActivationWrite);
-        scripted(case.scratch.path(), true, true);
+        scripted(case.scratch.path(), true, true, true);
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
         let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
         let reached = SCRIPT.take().expect("the script this case set").reached;
         assert!(kept.is_err(), "the write is kept behind the hold's line");
         assert!(behind_rename(&reached), "premise: {reached:?}");
-        let stands = Trip::standing(case.scratch.path());
-        assert!(
-            matches!(stands, Ok(Some(_))),
-            "the whole record: {stands:?}"
-        );
+        let dir = case.scratch.path();
+        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&whole).is_some(), "the whole record: {whole}");
+        assert_eq!(pending(dir), Ok(true), "the mark of the pending publish");
+        let refused = Trip::standing(dir).expect_err("a trip record beside the mark");
+        assert!(refused.contains(PENDING), "{refused}");
         assert_eq!(case.stands(), (true, false, 0), "latched, and no park");
         let lines = case.lines();
         let last = lines.last().and_then(|line| line.get("held"));
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        said::written(&open);
+        drop(deferred);
         case.stopped();
         return;
     }
@@ -2835,7 +3348,7 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
     for (what, linked, left, stands) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        scripted(dir, linked, left);
+        scripted(dir, false, linked, left);
         let failed = state::publish(dir, TRIP, line).expect_err("the publish fails");
         let gone = super::hold::unpublished(dir, &failed);
         let reached = SCRIPT.take().expect("the script this row set").reached;
@@ -2864,6 +3377,12 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
     let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
                  the name Err(";
     assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");
+    // The notice stands ahead of the child's own line, which it wrote with its deferral open, and the
+    // queued line of the cleanup's steps behind it.
+    let at = |text: &str| stderr.iter().position(|line| line.contains(text));
+    let order = [at(STRANDED), at(open), at(steps)];
+    let ordered = order.iter().all(Option::is_some) && order.is_sorted();
+    assert!(ordered, "{order:?}: {stderr:?}");
 }
 
 /// The hold's regions are the tenure's. The gated owner tells its adapter the layout of the volume record
@@ -3010,6 +3529,7 @@ fn a_stored_layout_whose_regions_are_no_bytes_of_a_device_voids_the_arming_and_a
 #[test]
 fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none() {
     let digest = sha256_of(b"a piece");
+    let held = |len: u64| vec![0x5a_u8; len as usize];
     let stated = |instant: Instant, start: u64, len: u64| Trip {
         of: Header {
             instant,
@@ -3018,8 +3538,12 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
         kept: instant.keeps(),
         start,
         len: len as u32,
-        old: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+        old: held(len).chunks(PIECE).map(sha256_of).collect(),
         new: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+        prefixes: match instant.keeps() {
+            true => Vec::new(),
+            false => Trip::prefixes(&held(len)),
+        },
     };
     let whole = stated(Instant::ActivationWrite, 8 * UNIT, UNIT);
     assert_eq!(Trip::parse(&whole.line()), Some(whole.clone()));
@@ -3050,6 +3574,7 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             "a landed write under a state that keeps its write",
             Trip {
                 kept: false,
+                prefixes: Trip::prefixes(&held(UNIT)),
                 ..whole.clone()
             },
         ),
@@ -3140,6 +3665,146 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
     let later = super::hold::armed(Some(whole.of.instant), scratch.path(), tenure);
     let first = super::hold::Armed::Later(whole.of.instant, whole.of.ordinal);
     assert_eq!(later, Ok(first));
+}
+
+/// A landed hold's trip record states, for each piece of its range in the device's order, the digest of
+/// the piece's first bytes at each multiple of 512 below the piece's length, in rising length, and its
+/// reader takes exactly that list: a piece of 4,096 bytes has seven entries, and a last piece of 512
+/// bytes has none. Over two whole pieces the list holds fourteen entries, seven at each piece's offset,
+/// and the second piece's are digests of that piece's own first bytes. A list with an entry missing,
+/// one twice, two swapped, a length of the whole piece
+/// or of no whole sector, an offset past the range or a digest of another form is no trip record's,
+/// and neither is a kept hold's that states an entry.
+#[test]
+fn a_trip_record_s_prefixes_are_exactly_the_shorter_lengths_of_a_landed_hold_s_pieces() {
+    use super::hold::Prefix;
+    let bytes: Vec<u8> = (0..PIECE).map(|at| (at / 512) as u8).collect();
+    let landed = Trip {
+        of: Header {
+            instant: Instant::SuffixLanded,
+            ..header()
+        },
+        kept: false,
+        start: 22 * UNIT,
+        len: UNIT as u32,
+        old: vec![sha256_of(&bytes)],
+        new: vec![sha256_of(b"the held write's bytes")],
+        prefixes: Trip::prefixes(&bytes),
+    };
+    let entries = &landed.prefixes;
+    let places: Vec<(u64, u32)> = (entries.iter())
+        .map(|entry| (entry.offset, entry.len))
+        .collect();
+    let seven: Vec<(u64, u32)> = (1..8).map(|sectors| (0, sectors * 512)).collect();
+    assert_eq!(places, seven);
+    let digests: Vec<String> = (1..8).map(|at| sha256_of(&bytes[..at * 512])).collect();
+    let stated: Vec<&String> = entries.iter().map(|entry| &entry.sha256).collect();
+    assert_eq!(stated, digests.iter().collect::<Vec<_>>());
+    assert_eq!(Trip::parse(&landed.line()), Some(landed.clone()));
+    let entry = |offset: u64, len: u32| Prefix {
+        offset,
+        len,
+        sha256: sha256_of(&bytes[..len as usize]),
+    };
+    let and = |entry: Prefix| [&entries[..], &[entry]].concat();
+    let first = |entry: Prefix| [&[entry], &entries[1..]].concat();
+    let mut swapped = entries.clone();
+    swapped.swap(2, 3);
+    let unformed = Prefix {
+        sha256: "A".repeat(64),
+        ..entries[0].clone()
+    };
+    let rows = [
+        ("no entry", Vec::new()),
+        ("one entry missing", [&entries[..3], &entries[4..]].concat()),
+        ("one entry twice", [&entries[..4], &entries[3..]].concat()),
+        ("two entries swapped", swapped),
+        ("a length of the whole piece", and(entry(0, 4096))),
+        ("a length of 600 bytes", first(entry(0, 600))),
+        ("an offset of 4,096 bytes", and(entry(4096, 512))),
+        ("a digest of another form", first(unformed)),
+    ];
+    for (what, prefixes) in rows {
+        let trip = Trip {
+            prefixes,
+            ..landed.clone()
+        };
+        assert_eq!(Trip::parse(&trip.line()), None, "{what}");
+    }
+    let line = landed.line();
+    let fourth = line.replacen("\"len\":512,", "\"len\":512,\"more\":0,", 1);
+    let two = line.replacen("\"len\":512,", "", 1);
+    assert!(fourth != line && two != line, "premise: {line}");
+    assert_eq!(Trip::parse(&fourth), None, "an entry of four members");
+    assert_eq!(Trip::parse(&two), None, "an entry of two members");
+    let kept = Trip {
+        of: Header {
+            instant: Instant::SuffixWrite,
+            ..header()
+        },
+        kept: true,
+        prefixes: Vec::new(),
+        ..landed.clone()
+    };
+    assert_eq!(Trip::parse(&kept.line()), Some(kept.clone()));
+    let stating = Trip {
+        prefixes: vec![entries[0].clone()],
+        ..kept.clone()
+    };
+    assert_eq!(Trip::parse(&stating.line()), None, "a kept hold's entry");
+    let long = [&bytes[..], &[0x77; 512][..]].concat();
+    let tail = Trip {
+        of: Header {
+            instant: Instant::SegmentLanded,
+            ..header()
+        },
+        start: 40 * UNIT,
+        len: long.len() as u32,
+        old: long.chunks(PIECE).map(sha256_of).collect(),
+        new: vec![sha256_of(b"the held write's bytes"); 2],
+        prefixes: Trip::prefixes(&long),
+        ..landed.clone()
+    };
+    assert_eq!(tail.prefixes, landed.prefixes, "a last piece of 512 bytes");
+    assert_eq!(Trip::parse(&tail.line()), Some(tail.clone()));
+    let whole = Prefix {
+        offset: UNIT,
+        len: 512,
+        sha256: sha256_of(&long[PIECE..]),
+    };
+    let stating = Trip {
+        prefixes: [&tail.prefixes[..], &[whole]].concat(),
+        ..tail.clone()
+    };
+    assert_eq!(Trip::parse(&stating.line()), None, "the last piece's entry");
+    // Two whole pieces, each sector of bytes of its own: the fourteen places by their figures, and
+    // the second piece's entries as digests of that piece's bytes from its own first byte.
+    let two: Vec<u8> = (0..2 * PIECE).map(|at| (at / 512) as u8 + 1).collect();
+    let stated = Trip::prefixes(&two);
+    let places: Vec<(u64, u32)> = (stated.iter())
+        .map(|entry| (entry.offset, entry.len))
+        .collect();
+    let fourteen = [
+        (0, 512),
+        (0, 1024),
+        (0, 1536),
+        (0, 2048),
+        (0, 2560),
+        (0, 3072),
+        (0, 3584),
+        (4096, 512),
+        (4096, 1024),
+        (4096, 1536),
+        (4096, 2048),
+        (4096, 2560),
+        (4096, 3072),
+        (4096, 3584),
+    ];
+    assert_eq!(places, fourteen, "two whole pieces");
+    let (shortest, longest) = (sha256_of(&two[4096..4608]), sha256_of(&two[4096..7680]));
+    assert_eq!(stated[7].sha256, shortest, "the second piece at 512 bytes");
+    assert_eq!(stated[13].sha256, longest, "the second piece at 3,584");
+    assert_ne!(stated[7].sha256, stated[0].sha256, "premise");
 }
 
 /// The hold takes a write only in the shape of its state's. Under `activation-write` a write of two units
@@ -3247,6 +3912,60 @@ fn a_write_across_the_root_area_s_end_is_no_slot_s_write_and_leaves_the_first_sl
     }
 }
 
+/// A root-shaped write spans at most 16,384 bytes and starts at offset zero or at an offset equal to
+/// its length. The driver's first root-shaped write sets the slot width. `root-slot-landed` withholds
+/// the completion of the next root-shaped write of that width at another start, in either order of the
+/// slots. The wrapper forwards an intervening root-shaped write of another width and hands its
+/// completion on. The case picks each completion before the next submit, so the hold is still armed at
+/// each write that overlaps an earlier one.
+#[test]
+fn a_root_write_of_another_width_than_the_first_is_not_held_as_the_other_slot_s() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let submit = |case: &mut Holding, number: u64, (at, count): (u64, u64)| {
+        let memory = buffers[number as usize - 1].range((count * UNIT) as u32);
+        // SAFETY: The simulated device accesses buffers only on this thread during driver and control calls. Each row uses distinct buffers for its writes, the driver stops before buffer reuse, and `buffers` outlives `case`.
+        unsafe {
+            case.held
+                .submit_write(token(number), units(at, count), memory.unwrap())
+        }
+    };
+    let (slot_a, slot_b) = ((0_u64, 4_u64), (4_u64, 4_u64));
+    let rows = [
+        (slot_a, (1_u64, 1_u64), slot_b),
+        (slot_b, (1, 1), slot_a),
+        (slot_b, (2, 2), slot_a),
+    ];
+    for (first, stray, other) in rows {
+        let row = format!("the units and counts {first:?}, {stray:?}, {other:?}");
+        let mut case = holding(Instant::RootSlotLanded);
+        let slot = submit(&mut case, 1, first);
+        assert_eq!(slot, Ok(()), "{row}: the first slot's block passes on");
+        assert_eq!(case.picked(), [1], "{row}: the first slot's completion");
+        let passed = submit(&mut case, 2, stray);
+        assert_eq!(passed, Ok(()), "{row}: the stray block passes on");
+        assert_eq!(case.picked(), [2], "{row}: the stray block's completion");
+        let lines = case.lines();
+        assert!(stated(&lines, "held").is_empty(), "{row}: {lines:?}");
+        let stands = (case.trip(), case.parks.get());
+        assert_eq!(stands, (None, 0), "{row}: no hold at the stray block");
+        let landed = submit(&mut case, 3, other);
+        assert_eq!(landed, Ok(()), "{row}: the other slot's block passes on");
+        assert_eq!(case.picked(), [0_u64; 0], "{row}: its completion");
+        let (start, len) = (other.0 * UNIT, other.1 * UNIT);
+        let held = case.trip().map(|trip| (trip.start, trip.len, trip.kept));
+        assert_eq!(held, Some((start, len as u32, false)), "{row}");
+        let lines = case.lines();
+        let last = &lines.last().expect("the hold's line")["held"];
+        let named = (last["start"].as_u64(), last["len"].as_u64());
+        assert_eq!(named, (Some(start), Some(len)), "{row}: {lines:?}");
+        assert_eq!(case.parks.get(), 1, "{row}: one park");
+        case.stopped();
+    }
+}
+
 /// No hold stands whose trip record its readers could not read. With the record's bound below the trip
 /// record's line, which states the tenure and a digest more than a write's line, the arming ends behind
 /// the read at the hold: the write passes on behind its own line and its completion is handed on, the
@@ -3319,8 +4038,11 @@ fn a_command_under_a_landed_write_s_token_is_refused_where_the_arming_s_end_does
 /// write on each side of the sized layout's payload edge shows whose regions the hold has: under
 /// `segment-write`, with the driver refusing the read at the hold, the write of the last unit below the
 /// payload passes on with no line of an arming, and the write of the payload's first unit ends the arming
-/// behind an `unheld` line at its start. An arming of no record comes back as it went in, and over a
-/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line.
+/// behind an `unheld` line at its start. The record the command armed states that hold's regions in its
+/// first line behind the header, ahead of its attach's line. An arming of no record comes back as it
+/// went in, and over a
+/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line,
+/// and the record states no regions.
 #[test]
 fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
     use super::hold::Arming;
@@ -3380,6 +4102,20 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
             Vec::new()
         };
         assert_eq!(unheld, ended, "armed {armed}: {lines:?}");
+        // The command has the record it armed state the hold's regions, once: the line is the record's
+        // first behind its header, ahead of the attach's line, under the header's instant and with
+        // the sized layout's payload edge. A record it did not arm states none.
+        let stated = |at: &usize| lines[*at].get("armed").is_some();
+        let stated: Vec<usize> = (0..lines.len()).filter(stated).collect();
+        let first = if armed { vec![0] } else { Vec::new() };
+        assert_eq!(stated, first, "armed {armed}: {lines:?}");
+        if armed {
+            let regions = &lines[0]["armed"];
+            let of = (regions["instant"].as_str(), regions["payload"].as_u64());
+            let sized = (Some(Instant::SegmentWrite.name()), Some(edge * UNIT));
+            assert_eq!(of, sized, "{lines:?}");
+            assert!(lines[1].get("attach").is_some(), "{lines:?}");
+        }
         control.set_quiesce(QuiesceMode::Reset);
         assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
     }
