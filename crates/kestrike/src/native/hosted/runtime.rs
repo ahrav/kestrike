@@ -955,14 +955,14 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
+    // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the board stands in this frame, ahead of the driver that holds the loan, and the loan writes its second word there.
+    let board = PortBoard::new(shell);
+    let transport = transport.over(&board);
     let slots = source_slots(parts.arena);
     let sources = (sources(parts.arena, slots, budget))
         .map_err(|refused| memory(Failure::Sources(refused)))?;
     let routes = ShardRoutes::new(std::num::NonZeroU32::MIN, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
-    // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the board stands in this frame, ahead of the driver that holds the loan, and the loan writes its second word there.
-    let board = PortBoard::new(shell);
-    let transport = transport.over(&board);
     let mut driver = Driver::new(
         DriverConfig {
             client,
