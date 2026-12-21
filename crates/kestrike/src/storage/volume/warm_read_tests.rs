@@ -1055,7 +1055,8 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
 /// `Unreadable` with `warm.cause == None`. The first suffix block adds two entries to the slot's three, exceeding the
 /// cap of four, so a suffix of that block alone ends `Entries` with `LoadCause::Limit`. When both suffix reads succeed,
 /// the same load ends `Entries` with `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with
-/// `LoadCause::Limit` beside the failed read.
+/// `LoadCause::Limit` beside the failed read. When the final set passes the cap and `warm.suffix_tail_unreadable`
+/// counts the only failed read, the load ends `Entries` with `LoadCause::Limit`.
 #[test]
 fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() {
     use super::super::super::recovery::LoadCause;
@@ -1081,12 +1082,13 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
         certified: 2,
         end: 2,
     };
-    let loaded = |cap: u32, suffix: Suffix, fails: bool| {
+    let loaded = |cap: u32, ancestry: &[Suffix], fails: bool| {
         let capped = Layout {
             entries: cap,
             ..layout
         };
-        let source = naming(named, capped, vec![suffix]);
+        let suffix = ancestry[0];
+        let source = naming(named, capped, ancestry.to_vec());
         relaunch_sourced(&store, 1, source, |_, volume, control| {
             let mut faulted = 0;
             for _ in 0..128 {
@@ -1114,7 +1116,11 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
                 warm.slot_superseded, 0,
                 "cap {cap}: every insert names a key and a slot of its own"
             );
-            (volume.metadata_outcome(), warm.cause, warm.suffix_missed)
+            (
+                volume.metadata_outcome(),
+                warm.cause,
+                (warm.suffix_missed, warm.suffix_tail_unreadable),
+            )
         })
     };
     let refused = |refusal| MetadataOutcome::Unloadable(refusal);
@@ -1124,24 +1130,57 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
         ..whole
     };
     assert_eq!(
-        loaded(4, first_block, false),
-        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
+        loaded(4, &[first_block], false),
+        (
+            refused(LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            (0, 0)
+        ),
         "three slot entries and the first block's two inserts pass a cap of four"
     );
     assert_eq!(
-        loaded(4, whole, true),
-        (refused(LoadRefusal::Unreadable), None, 1),
+        loaded(4, &[whole], true),
+        (refused(LoadRefusal::Unreadable), None, (1, 0)),
         "three slot entries and two suffix inserts pass a cap of four behind the failed read"
     );
     assert_eq!(
-        loaded(4, whole, false),
-        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
+        loaded(4, &[whole], false),
+        (
+            refused(LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            (0, 0)
+        ),
         "the load read whole"
     );
     assert_eq!(
-        loaded(2, whole, true),
-        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 1),
+        loaded(2, &[whole], true),
+        (
+            refused(LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            (1, 0)
+        ),
         "three slot entries pass a cap of two beside the failed read"
+    );
+    let followed = [
+        Suffix {
+            certified: 1,
+            ..whole
+        },
+        Suffix {
+            session: session + 2,
+            start: 2,
+            certified: 2,
+            end: 3,
+        },
+    ];
+    assert_eq!(
+        loaded(4, &followed, true),
+        (
+            refused(LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            (1, 1)
+        ),
+        "the failed read is of a block at the certified end of a suffix that a later suffix follows"
     );
 }
 
