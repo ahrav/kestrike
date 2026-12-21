@@ -19,6 +19,8 @@ pub(crate) struct Setup {
     host: Fixture,
     root: PathBuf,
     pub(crate) state: PathBuf,
+    /// When present, `stand_in` holds the calling thread's registration of stand-in volatile roots.
+    stand_in: Option<Roots>,
 }
 impl Setup {
     pub(crate) fn new() -> Self {
@@ -35,6 +37,7 @@ impl Setup {
         let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let stand_in = stand_in_roots(&state);
         let mut lock = OwnerLock::acquire(&state).unwrap();
         mappings_tests::sample(None)
             .write(&state.join("mappings"))
@@ -50,6 +53,7 @@ impl Setup {
             root,
             state,
             lock,
+            stand_in,
         }
     }
     pub(crate) fn host(&self) -> &super::Host {
@@ -82,6 +86,15 @@ pub(crate) fn states(owner: u32) -> PathBuf {
         .join(".tmp/kestrike-authority-tests");
     super::prepare_state_dir(&states, owner).unwrap();
     states
+}
+/// The host's scratch directory can reside on tmpfs.
+fn stand_in_roots(state: &Path) -> Option<Roots> {
+    use std::os::fd::AsFd;
+    let held = fs::File::open(state).unwrap();
+    let kind = super::local_fs::type_of(held.as_fd()).unwrap();
+    let named = super::authority::STAND_IN_ROOTS.with_borrow(Option::is_some);
+    (!super::authority::kept_across_reboot(kind) && !named)
+        .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
 fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
@@ -6566,4 +6579,89 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
         "{reached:?}"
     );
     assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
+}
+
+/// Removing `authority` after the `E = 0` commit makes connect preparation return `Record` with `mappings`,
+/// `host.key` and `assignment` restored. At `E = 1` and `E = 7`, the fresh path returns `AttemptConsumed` and
+/// stops before the first record step.
+#[test]
+fn a_state_directory_emptied_behind_an_activated_attachment_refuses_the_connect_and_the_fresh_path()
+{
+    let mut setup = Setup::earlier();
+    setup.fresh(0).0.unwrap();
+    assert!(drawn(&local(&setup).unwrap()));
+    setup
+        .prepare()
+        .expect("premise: the connect preparation admits the record the fresh path wrote");
+    for name in ["authority", "mappings", "host.key", "assignment"] {
+        fs::remove_file(setup.state.join(name)).unwrap();
+    }
+    mappings_tests::sample(None)
+        .write(&setup.state.join("mappings"))
+        .unwrap();
+    private(&setup.state.join("host.key"), &HOST_KEY);
+    private(
+        &setup.state.join("assignment"),
+        &sample().sign(&HOST_KEY).unwrap(),
+    );
+    assert_eq!(setup.prepare().unwrap_err(), AdmissionError::Record);
+    for attempt in [1, 7] {
+        let steps = reached(|| {
+            assert_eq!(
+                setup.lock.prepare_fresh_verified(
+                    &setup.host.host,
+                    &Placement,
+                    &assignment(),
+                    attempt,
+                    crate::failover::identity::Key::attachment(assignment().fields().incarnation),
+                    || -> Result<(), ()> { panic!("compare-and-swap at E > 0") },
+                ),
+                Err(FreshError::Admission(AdmissionError::AttemptConsumed))
+            );
+        });
+        assert!(steps.is_empty(), "{steps:?}");
+    }
+    assert!(!setup.state.join("authority").exists());
+    assert!(!setup.state.join("authority.tmp").exists());
+}
+
+/// The type override uses the state directory's device and inode so both checks see the same file system type.
+#[test]
+fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
+    let setup = Setup::new();
+    assert!(
+        setup.stand_in.is_none(),
+        "premise: the scratch directory's own type passes the rule"
+    );
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let meta = fs::metadata(&setup.state).unwrap();
+    let checked = |answer: Option<TypeAnswer>| {
+        DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
+        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let checked = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        super::binder::STAND_IN_TYPE.set(None);
+        DIRECTORY_TYPE.set(None);
+        checked
+    };
+    let (admitted, refused) = (
+        (Ok(owner), Ok(owner)),
+        (
+            Err(AdmissionError::StateDirectory),
+            Err(AdmissionError::StateDirectory),
+        ),
+    );
+    assert_eq!(
+        [
+            checked(None),
+            checked(Some(Ok(libc::TMPFS_MAGIC))),
+            checked(Some(Ok(super::authority::RAMFS_MAGIC))),
+            checked(Some(Ok(libc::EXT4_SUPER_MAGIC))),
+        ],
+        [admitted, refused, refused, admitted],
+        "(the path's rule, the held directory's check) with the directory read as its own type, tmpfs, ramfs \
+         and ext4"
+    );
 }
