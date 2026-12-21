@@ -1628,12 +1628,14 @@ fn gone(place: &str, refusal: SubmitRefusal) -> String {
 /// writes nothing makes no prefill and runs the open part and the two read parts alone. PAGE: `pages` is the
 /// handle of `disk`'s statistics page, which the caller takes from that driver; the run takes a reading ahead
 /// of each part's begin and behind its last
-/// completion, with no row's command and no held read outstanding, and writes both with the part's lines. The
-/// page command of a reading that did not return or came out of sequence can still be outstanding at the
-/// return: it holds no buffer
-/// of the arena, the driver keeps its request until the command ends or the controller is detached, and the
-/// latch that stops the page requests is this run's, so the caller stops the controller ahead of any other
-/// run on the attachment.
+/// completion, with no row's command and no held read outstanding, and writes both with the part's lines. A
+/// page request can still stand with the driver at the return: the command of a reading that did not return
+/// or came out of sequence, which can still be outstanding, and the command that was outstanding where a
+/// reading or a look found the driver's device lost, which the driver then abandoned. Such a request holds
+/// no buffer of the arena. The driver frees the request of a command whose answer a service call of the
+/// running driver takes, and keeps every other until an accepted detach: no stop and no refused detach
+/// frees it. The latch that stops the page requests is this run's, so the caller stops the controller ahead
+/// of any other run on the attachment.
 ///
 /// # Errors
 ///
@@ -1946,8 +1948,8 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
 /// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
 /// with no row's command and no held read outstanding. PAGE: `pages` is the handle of `disk`'s statistics
-/// page, and the page command of a reading that did not return or came out of sequence can still be
-/// outstanding, as for [`run`].
+/// page, and a page request can still stand with the driver at the return, left by a reading that did not
+/// return, came out of sequence or found the device lost, and kept until an accepted detach, as for [`run`].
 ///
 /// # Errors
 ///
@@ -2136,9 +2138,10 @@ fn the_raw_volume_is_timed() {
     let ended = unsafe { timed((&mut disk, &pages), &arena, inputs, rows, &second, &clock) };
     drop(guard);
     // The call returned with no row's command and no held read outstanding, so a refusal reaches the stop and
-    // the teardown as a whole run does; a page command that a reading left unanswered holds no buffer of the
-    // arena and ends with the stop. The refusal's sentence is written first, since a stop that fails panics
-    // ahead of the report below, and
+    // the teardown as a whole run does; a page request that a reading left with the driver, one that did not
+    // return, came out of sequence or found the device lost, holds no buffer of the arena, and the driver
+    // keeps it over the stop until the teardown's detach is accepted. The refusal's sentence is written
+    // first, since a stop that fails panics ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {
