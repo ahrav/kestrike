@@ -824,8 +824,8 @@ impl<'m> Scene<'_, 'm> {
     fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
         let mut seen = Vec::new();
         let terminal = end_noting(self, id, rounds, &mut seen);
-        let of_kind = seen.into_iter().filter(|(sent, _)| *sent == kind);
-        (terminal, of_kind.map(|(_, status)| status).collect())
+        let of_kind = seen.into_iter().filter(|frame| frame.kind == kind);
+        (terminal, of_kind.map(|frame| frame.status).collect())
     }
 
     fn cancel(&mut self, id: OperationId) -> bool {
@@ -3441,11 +3441,10 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     );
 }
 
-/// Adds to `seen` the kind and the status of each frame the owner sent toward the driver in the round before, read while the frames stand on the link: what the owner sends in a round is in flight toward the driver until the next round's turn.
-fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<(Kind, u16)>) {
+/// Adds to `seen` the header of each frame the owner sent toward the driver in the round before, read while the frames stand on the link: what the owner sends in a round is in flight toward the driver until the next round's turn.
+fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
     scene.net.borrow_mut().retain(0, |bytes| {
-        let header = Message::decode(0, 0, 0, bytes).header;
-        seen.extend(header.map(|header| (header.kind, header.status)));
+        seen.extend(Message::decode(0, 0, 0, bytes).header);
         true
     });
 }
@@ -3455,7 +3454,7 @@ fn end_noting(
     scene: &mut Scene<'_, '_>,
     id: OperationId,
     rounds: u64,
-    seen: &mut Vec<(Kind, u16)>,
+    seen: &mut Vec<super::frame::Header>,
 ) -> Terminal {
     for _ in 0..rounds {
         scene.round();
@@ -3467,7 +3466,7 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
-/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required, and requires both readings of the log behind the call: required and unopened under the hold, and neither behind its lift, since lifting the hold withdraws the requirement and nothing opens this scene's log. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
+/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required, and requires both readings of the log behind the call: required and unopened under the hold, unrequired and still unopened behind its lift, since lifting the hold withdraws the requirement and nothing opens this scene's log. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
 fn hold_log(scene: &Scene<'_, '_>, held: bool) {
     (scene.storage)
         .with_suffix(|log| log.hold(held))
@@ -3516,13 +3515,13 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             "only the deadline ends an invalidate the owner declined"
         );
         let answers = (seen.iter())
-            .filter(|(kind, _)| *kind == Kind::Invalidated)
+            .filter(|frame| frame.kind == Kind::Invalidated)
             .count();
         assert_eq!(
             answers, 0,
             "the owner answered no INVALIDATE up to that turn"
         );
-        let later = end_noting(&mut scene, behind, 300, &mut seen);
+        let later = scene.end(behind, 300);
         assert_eq!(
             (later.outcome, later.admitted_us),
             (Outcome::Acknowledged, Some(ended.decided_us)),
@@ -3553,14 +3552,24 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
             "a log that cannot record the publication reads as a full index"
         );
-        let at = |kind: Kind| seen.iter().position(|(sent, _)| *sent == kind);
+        let at = |kind: Kind| seen.iter().position(|frame| frame.kind == kind);
         let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
+        // Each frame as a failure prints it: its kind, its status, and its index beside its fragment count, which for a PUT ACK is its receipt base.
+        let shown: Vec<_> = (seen.iter())
+            .map(|frame| (frame.kind, frame.status, frame.index, frame.count))
+            .collect();
         assert!(
             matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
-            "the owner reserved and took the upload ahead of its refusal: {seen:?}"
+            "the owner reserved and took the upload ahead of its refusal: {shown:?}"
+        );
+        let whole =
+            |frame: &super::frame::Header| frame.kind == Kind::PutAck && frame.index == frame.count;
+        assert!(
+            error.is_some_and(|error| seen[..error].iter().any(whole)),
+            "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
         );
         assert_eq!(
-            error.map(|at| seen[at].1),
+            error.map(|at| seen[at].status),
             Some(Status::ObjectPressure as u16),
             "the refusal on the wire"
         );

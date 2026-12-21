@@ -441,10 +441,12 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     if !*prepared {
                         *prepared = client.prepare(*id, 0, 0, 60_000).is_ok();
                     }
-                    if outcomes[at].is_none() {
-                        outcomes[at] = client.put_outcome(*id).map(|outcome| (since, outcome));
+                    if outcomes[at].is_none()
+                        && let Some(outcome) = client.put_outcome(*id)
+                    {
+                        outcomes[at] = Some((since, outcome));
                         // A decided upload gives its request slot back.
-                        let _ = outcomes[at].is_some() && client.retire(*id);
+                        let _ = client.retire(*id);
                     }
                 }
                 if since >= HELD {
@@ -462,10 +464,11 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     duties.lane.inline_mut().release();
                 } else {
                     let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                    let waiting = (duties.open, duties.lane.inline_mut().held());
                     assert_eq!(
-                        (duties.open, duties.lane.inline_mut().held(), log),
-                        (Open::Viewing, 1, Ok((true, false))),
-                        "the lane holds the View's completion, and the log is required and closed"
+                        (waiting, log, owner.held_invalidations()),
+                        ((Open::Viewing, 1), Ok((true, false)), 0),
+                        "the lane holds the View's completion, the log is required and closed, and the owner holds no INVALIDATE"
                     );
                 }
                 if !opened.get() && log_open(storage) {
