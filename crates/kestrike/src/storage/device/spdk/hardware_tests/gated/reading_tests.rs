@@ -38,7 +38,8 @@ use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, REFUSAL, Tenured};
 use super::owner_tests::{
-    Doubled, Run, rig, shape, shard_record, stepped_clock, stepped_ticks, tenured_by,
+    Doubled, Run, STEPPED_PATIENCE_US, rig, shape, shard_record, stepped_clock, stepped_ticks,
+    tenured_by,
 };
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
@@ -8448,7 +8449,8 @@ fn entries_of(dir: &Path) -> Vec<String> {
 ///
 /// The fixture steps the tenure's turn clock and its serving authority's clock ([`stepped_ticks`]): stepped
 /// time passes only while the owner polls, so a stall of the owner's own thread passes none, and a wait on
-/// another thread's work is counted in polls.
+/// another thread's work is counted in polls. The teardown's patience is a count of its polls
+/// ([`STEPPED_PATIENCE_US`]).
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&shape(), counted(&acts), &BOUNDS).unwrap();
@@ -8512,7 +8514,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             pattern,
             stop: Some(&stop),
             stops_at_open: instant.opens(),
-            patience_us: 200_000,
+            patience_us: STEPPED_PATIENCE_US,
             ticks_ns: &ticks,
             authority_clock: &clock,
             ..Run::of(1)

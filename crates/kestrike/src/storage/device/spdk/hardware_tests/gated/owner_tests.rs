@@ -274,6 +274,13 @@ pub(super) fn stepped_ticks(elapsed: &Cell<u64>) -> Option<u64> {
     elapsed.get().checked_mul(1_000)
 }
 
+/// The teardown's patience of a tenure whose fixture steps its clocks, in microseconds of the stepped clock:
+/// 10,000 polls of the teardown, which polls the owner alone and turns no duties, so it waits on no other
+/// thread's work, and in which a command that the fixture does not hold completes within a few polls. The
+/// figure is no fewer polls than 0.2 s of the host's clock hold in an unoptimized build, 3,300 to 6,700, and
+/// a teardown that runs its whole patience, as one with a held command does, takes under a second there.
+pub(super) const STEPPED_PATIENCE_US: u64 = 10_000;
+
 /// The serving authority's clock over `elapsed`: it reads the microseconds [`stepped_ticks`] left there, and no
 /// reading of it moves them.
 pub(super) fn stepped_clock(elapsed: &Rc<Cell<u64>>) -> Box<dyn ServingClock> {

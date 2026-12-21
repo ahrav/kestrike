@@ -21,7 +21,7 @@ use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, REFUSAL, REPORT_PERIOD_US, SERVICING, Tenured};
 use super::owner_tests::{
-    Doubled, Run, SEED, rig, shape, stepped_clock, stepped_ticks, tenured_by,
+    Doubled, Run, SEED, STEPPED_PATIENCE_US, rig, shape, stepped_clock, stepped_ticks, tenured_by,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -220,7 +220,7 @@ impl Stall {
 /// pattern on a client's thread and cut by a kill with the pattern's last act in flight. The fixture steps the
 /// tenure's turn clock and its serving authority's clock ([`stepped_ticks`]): stepped time passes only while
 /// the owner polls, so a stall of the owner's own thread passes none, and a wait on another thread's work is
-/// counted in polls.
+/// counted in polls. The teardown's patience is a count of its polls ([`STEPPED_PATIENCE_US`]).
 pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     setup: &Setup,
     rig: &mut Sim<'a>,
@@ -313,7 +313,7 @@ fn kill<'a, W: Inside<'a, Sim<'a>>>(
             pattern,
             stop: Some(&stop),
             stops_at_open: false,
-            patience_us: 200_000,
+            patience_us: STEPPED_PATIENCE_US,
             ticks_ns: &ticks,
             authority_clock: &clock,
             ..Run::of(1)
