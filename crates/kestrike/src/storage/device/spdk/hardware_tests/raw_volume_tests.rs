@@ -4,17 +4,20 @@
 
 use std::cell::{Cell, RefCell};
 
+use super::super::super::connect;
+use super::super::super::disk::attached;
 use super::super::super::disk_tests::{
     ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, identify_pages, script_accepted,
 };
 use super::super::super::limits::NamespaceFacts;
+use super::super::super::stop_tests::unproven_registers;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
     Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
     length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
-    reserved, run, sha256, timed, vacant, write_start,
+    reserved, run, sha256, stopped, timed, vacant, write_start,
 };
-use crate::native::Unregistered;
+use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -3483,8 +3486,9 @@ fn outer_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
-/// name the SHA-256 that digests the plan's and the tape's text, the parent's attach and teardown, the
-/// private-directory check, the seeded generator and the driver's own types: no type of the cache's volume,
+/// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
+/// and patience, the private-directory check, the arena's registration, the seeded generator and the driver's
+/// own types: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
 /// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
 /// crate's two constants of a patch set, which the header states; the case reads
@@ -3493,10 +3497,12 @@ fn outer_uses(text: &str) -> Vec<String> {
 fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
     let named = "use sha2::{Digest, Sha256};
-use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use super::super::connect;
+use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
+use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
@@ -5235,6 +5241,63 @@ fn a_device_lost_beside_an_outstanding_page_command_ends_the_run_at_the_next_par
         (asked(), disk.statistics().latest(), answered),
         (1, None, 0),
         "the page command stands outstanding behind the refusal"
+    );
+}
+
+/// The case's end behind a reading that did not return, on a controller that does not disable. The script
+/// holds the one page command, so the rig's reading does not return and the command stands with the driver,
+/// and each read of the controller's registers that the script holds is short of the proof of a disable. The
+/// case's end, [`stopped`], goes through the driver's own stop path, which starts the disable and then parks
+/// its thread for good: the case reads the park through the connect module's held hook, on the end's own
+/// thread, by the hold's words. At the park the disable is started, the queue pair is not freed and the
+/// controller is not detached, its address is still attached, and the page command still stands: the driver
+/// took one, and no callback of the admin queue has run. An end that panics at its patience unwinds there
+/// instead, and drops the driver, the registration and the arena with that command outstanding. The
+/// registration is another arena's: the stop parks ahead of every use of it. The case runs in a child of its
+/// own, which ends, with its parked thread, once the case's own thread returned.
+#[test]
+fn the_case_s_end_parks_where_the_stop_stays_unproven_behind_an_unanswered_page_command() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::raw_volume::tests::the_case_s_end_parks_where_the_stop_stays_unproven_behind_an_unanswered_page_command",
+        std::time::Duration::from_secs(60),
+        || {
+            let (held, parked) = std::sync::mpsc::channel();
+            let ended = std::thread::spawn(move || {
+                let (arena, mut disk) = scripted("unproven-stop", 256 << 10);
+                SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+                let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+                let unanswered = rig.page(&mut pages, "close", &stepped());
+                assert!(unanswered.starts_with("{\"page\":\"close\",\"state\":\"unanswered\","));
+                drop(rig);
+                SCRIPT.with_borrow_mut(|script| script.registers.extend(unproven_registers()));
+                let (env, other) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::registered(&env, &other);
+                connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let answered = SCRIPT.with_borrow(|script| {
+                        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+                        admin.count()
+                    });
+                    let _ = held.send((why.to_owned(), calls(), answered));
+                })));
+                stopped(disk, registration, std::time::Duration::ZERO)
+            });
+            let (why, log, answered) = parked
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the case's end parks in the stop path's hold");
+            assert_eq!(why, "the controller's stop stayed unproven");
+            let made = |call: Call| log.iter().filter(|made| **made == call).count();
+            assert_eq!(
+                [Call::LogPage, Call::Disconnect, Call::Free, Call::Detach].map(made),
+                [1, 1, 0, 0],
+                "one page command and the disable's start, and neither a freed queue pair nor a detach"
+            );
+            assert_eq!(answered, 0, "the page command's callback has not run");
+            assert!(
+                attached().contains("scripted:raw-volume-unproven-stop-262144"),
+                "the controller stays attached"
+            );
+            assert!(!ended.is_finished(), "the case's end returned or unwound");
+        },
     );
 }
 

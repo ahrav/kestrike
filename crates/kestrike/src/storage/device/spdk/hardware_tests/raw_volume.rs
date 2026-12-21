@@ -177,17 +177,19 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use super::super::connect;
+use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
+use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask,
-    PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure,
+    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask,
+    PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
     StatisticsHandle, SubmitRefusal, completion_is_durable,
 };
 
@@ -2104,6 +2106,26 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{name}: the file's bytes are no UTF-8 text"))
 }
 
+/// The case's end behind its run: the controller's stop and the attach's teardown, through the driver's own
+/// stop path within `patience`. That path starts the controller's disable and proves it from the
+/// controller's registers before it records the stop in `registration`, unregisters the arena and detaches.
+/// Where the disable stays unproven behind the patience, it parks the calling thread for good behind its
+/// notice on standard error: the call neither returns nor unwinds, so no code behind it hands the arena back
+/// or ends the process while the device may still hold a command, a page command that a reading left
+/// unanswered among them.
+///
+/// # Errors
+///
+/// A step that failed behind the proven disable, in that path's words: the stop's record, the unregistration
+/// or the detach. The controller then stays attached, disabled.
+fn stopped<N: Native>(
+    disk: SpdkDisk<'_, N>,
+    registration: ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<(), String> {
+    connect::stop(disk, registration, patience).map(drop)
+}
+
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object and, around each
 /// part, the two readings of the statistics page that PAGE states. The case checks the
@@ -2119,7 +2141,14 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
 /// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
 /// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
-/// abort there is the measuring cell's to order. A refusal behind the attach returns with no row's command
+/// abort there is the measuring cell's to order. The case ends through the driver's own stop path, as
+/// [`stopped`] states it. A controller whose disable stays unproven inside the cases' patience parks the
+/// case's thread there, behind the driver's notice on standard error, `kestrike: the controller's stop stayed
+/// unproven; custody stays held until the host is contained`: the controller stays attached and the arena
+/// registered, a page command that a reading left unanswered stays the driver's, and the case neither passes
+/// nor fails while its process lives. The park is no proof that the controller stopped either: the process
+/// keeps its memory only while it lives, and what follows a park, as what follows an abort, is the measuring
+/// cell's to order. A refusal behind the attach returns with no row's command
 /// and no held read
 /// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
 /// sentence.
@@ -2166,14 +2195,14 @@ fn the_raw_volume_is_timed() {
     // the teardown as a whole run does; a page request that a reading left with the driver, one that did not
     // return, came out of sequence or found the device lost, holds no buffer of the arena, and the driver
     // keeps it over the stop until the teardown's detach is accepted. The refusal's sentence is written
-    // first, since a stop that fails panics ahead of the report below, and
+    // first, since a stop that stays unproven parks the thread, and a step that fails behind the proven
+    // disable panics, ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {
         let _ = writeln!(std::io::stderr(), "the raw volume case ends: {reason}");
     }
-    stop(&mut disk);
-    teardown(registration, disk);
+    stopped(disk, registration, PATIENCE).unwrap_or_else(|reason| panic!("{reason}"));
     // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
     // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
     let passed = ended.map(|()| eprintln!("observe: raw-volume samples written"));
