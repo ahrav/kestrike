@@ -1,7 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, faults, faults_within, launches, listed, scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, faults, faults_within, gained, launches, listed, scanned,
+    starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -1293,4 +1294,28 @@ fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port
          from the list: {line}"
     );
     assert_eq!(faults(&held, &[("crates/a/src/b.rs", line)]), [fault, row]);
+}
+
+/// Of one path and line the hosted comparison admits as many rows as the first parent lists
+/// or, where that is more, as many as its tree holds: the greater count, and not their sum. A
+/// comparison that took the list's count wherever the parent lists the row would fault the
+/// second row of a line the parent holds twice, and one that added the counts would admit a
+/// third.
+#[test]
+fn a_row_enters_up_to_the_greater_of_the_first_parent_s_rows_and_its_tree_s_lines() {
+    let (path, line) = (
+        ".github/workflows/demo.yml",
+        "      - run: python3 tools/demo",
+    );
+    let rows = |count: usize| vec![(path.to_owned(), line.to_owned()); count];
+    for (listed, held) in [(1, 2), (2, 1)] {
+        let parent = rows(listed);
+        let starting = vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec()); held];
+        let faults = |count: usize| gained(&rows(count), &parent, &starting).len();
+        assert_eq!(
+            (faults(2), faults(3)),
+            (0, 1),
+            "{listed} listed, {held} held"
+        );
+    }
 }
