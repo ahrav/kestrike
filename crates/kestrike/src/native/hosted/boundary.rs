@@ -70,6 +70,10 @@ mod verification {
             assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
         }
         for size in [HugepageSize::TwoMiB, HugepageSize::OneGiB] {
+            // Names every page size with no catch-all arm, so a later size stops the proof's build until the list above holds it.
+            match size {
+                HugepageSize::TwoMiB | HugepageSize::OneGiB => {}
+            }
             assert!(abi::page_of(abi::page(size)) == Some(size));
         }
         let present: bool = kani::any();
