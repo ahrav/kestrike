@@ -1182,7 +1182,7 @@ object's absence is accounted to it.
   "shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure";
   in its body: "let due = now >= capture.start_at").
   The retry holds the closed log required while it runs, over what the tenure stored by its start, and its
-  proof requires the log until the open that runs again behind its Publish opens it
+  proof requires the log until the open that runs again behind a committed Publish opens it
   (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::start`, in its body:
   "Once an unrecorded change released a pass, each later pass holds the suffix required, so the changes that"
   "would release it refuse before their acknowledgment and the pass can publish.";
@@ -1198,7 +1198,7 @@ object's absence is accounted to it.
   `crates/kestrike/src/net/put.rs`, `publish_status`:
   "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A pass at the open
   that no fill races reaches its proof, and the log refuses the same way each fill published from that proof
-  until the open behind its Publish. The tree gives a
+  until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends and
   `s` the turn time at which the retry starts, `s >= e + v` for the view period `v`, plus one view period for
   each refused start between them (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
@@ -1207,7 +1207,7 @@ object's absence is accounted to it.
   `v <= 5,000,000 / 2 = 2,500,000` microseconds (`crates/kestrike/src/host/duties.rs`, `VIEW_US`:
   "The longest view period, half the availability withhold's `W_US`.";
   `crates/kestrike/src/failover/withhold.rs`: "pub const W_US: u64 = 5_000_000;"). The refused span runs from
-  the retry's start until the open that runs again behind its Publish opens the log, and the tree sizes two
+  the retry's start until the open that runs again behind a committed Publish opens the log, and the tree sizes two
   parts of it in work and bounds no part of it in time. The walk visits every slot of the pool, 41 a turn,
   whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`:
   "The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`."). The pass writes and reads back its units
