@@ -4247,6 +4247,41 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
     );
 }
 
+/// A staging entry that the sweep of the store's records keeps, under the exact staging name of a record a
+/// first run creates: a cut one of the shard record's, and a cut one of the first coverage page's where no
+/// page stands. The session's create of that record cannot link its staging name over the entry and answers
+/// `Unknown`, so the open refuses the store. The watermark beside the entry loads and holds no mark, and the
+/// reset's order removes the entry ahead of the local records. The reset refuses the plan with nothing
+/// removed. The open over the shard record's entry creates the first page ahead of its refused create of
+/// the shard, so that page stands beside the entry when the reset looks. An empty staging entry of the shard
+/// record is one the sweep removes: it guards nothing, and a reset over it completes.
+#[test]
+fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_first_run_creates() {
+    let rows = [
+        ("reset-plan-shard-stage", "shard-1.tmp"),
+        ("reset-plan-page-stage", "page-1-0.tmp"),
+    ];
+    for (name, record) in rows {
+        let cut = |state: &Path, store: &Path| {
+            fs::write(state.join("authority"), b"a local record").unwrap();
+            let staging = store.join(record);
+            staged(&staging, b"a cut record");
+            staging
+        };
+        let entry = format!("the staging entry {record:?} of a record its first run creates");
+        plan_refused(name, cut, &entry, ("soak store: Unknown", false));
+    }
+    let (state, mut lock) = shardless("reset-plan-empty-stage");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    staged(&store.join("shard-1.tmp"), b"");
+    let ended = emptied(&mut lock, &[]);
+    assert_eq!(ended, Ok(3), "the reset goes on over an empty entry");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// A lookup of the user the log runs as that fails inside the reset's look states nothing of the watermark's
 /// file, so it keeps no plan. Over a store with no shard record, an unmarked watermark and a first coverage
 /// page the create of the shard refuses, beside a local record, the reset whose look meets the failed lookup
