@@ -132,11 +132,11 @@ pub(super) struct Script {
     /// their callbacks.
     pub(super) log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
-    page: Option<Box<[u8; 4096]>>,
+    pub(super) page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.
-    log_page_rc: VecDeque<i32>,
+    pub(super) log_page_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next log-page completions; an empty queue answers success.
-    admin_status: VecDeque<u16>,
+    pub(super) admin_status: VecDeque<u16>,
     /// Results for the next admin polls in place of the completed count.
     pub(super) admin_rc: VecDeque<i32>,
     /// Queued I/O callbacks, oldest first, each admin poll runs with success status; the count persists across polls until a test resets it.
