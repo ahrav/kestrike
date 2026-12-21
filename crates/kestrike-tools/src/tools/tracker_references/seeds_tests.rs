@@ -145,7 +145,8 @@ fn spans(line: &str) -> Vec<(usize, usize)> {
 }
 
 /// A stretch runs between two bytes that no pattern reads, with both, and is returned where it
-/// holds a seed or a character outside ASCII: the offsets below are counted by hand.
+/// holds a seed or a character outside ASCII; two that share such a byte are returned as one.
+/// The offsets below are counted by hand.
 #[test]
 fn a_stretch_is_cut_at_the_bytes_no_pattern_reads_and_kept_for_its_seed() {
     let sign = '#';
@@ -157,6 +158,7 @@ fn a_stretch_is_cut_at_the_bytes_no_pattern_reads_and_kept_for_its_seed() {
     assert_eq!(spans("\u{e9},x"), [(0, 3)]);
     assert_eq!(spans("x;y\u{17f}"), [(1, 5)]);
     assert_eq!(spans("press, spread; prs_x"), []);
-    assert_eq!(spans("press, a pr; prs x"), [(5, 12), (11, 18)]);
+    assert_eq!(spans("press, a pr; prs x"), [(5, 18)]);
+    assert_eq!(spans("a pr; x; prs x"), [(0, 5), (7, 14)]);
     assert_eq!(spans(""), []);
 }

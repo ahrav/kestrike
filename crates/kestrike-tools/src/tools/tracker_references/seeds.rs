@@ -202,7 +202,8 @@ impl<'b> Lines<'b> {
 /// `stretches` returns the stretches of `line` that can hold a match of the rule's whole-line
 /// patterns, in order. A stretch runs from one byte of [`INERT`] or the line's start to the next
 /// such byte or the line's end, both bytes included, and holds `#` in front of a digit, a seed's
-/// word other than `report`, or a character outside ASCII.
+/// word other than `report`, or a character outside ASCII; stretches that share their byte of
+/// [`INERT`] are returned as one.
 pub(super) fn stretches(line: &str) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
     let mut found = Vec::new();
@@ -212,7 +213,7 @@ pub(super) fn stretches(line: &str) -> Vec<Range<usize>> {
         let kind = KINDS[bytes[at] as usize];
         if kind == INERT {
             if held {
-                found.push(start..at + 1);
+                join(&mut found, start..at + 1);
             }
             (start, held) = (at, false);
         } else if kind != QUIET && !held {
@@ -221,9 +222,18 @@ pub(super) fn stretches(line: &str) -> Vec<Range<usize>> {
         at += 1;
     }
     if held {
-        found.push(start..bytes.len());
+        join(&mut found, start..bytes.len());
     }
     found
+}
+
+/// `join` appends `stretch` to `found`, as one stretch with the last where the two share their
+/// byte of [`INERT`]: a pattern then starts once over both.
+fn join(found: &mut Vec<Range<usize>>, stretch: Range<usize>) {
+    match found.last_mut() {
+        Some(last) if last.end == stretch.start + 1 => last.end = stretch.end,
+        _ => found.push(stretch),
+    }
 }
 
 #[cfg(test)]
