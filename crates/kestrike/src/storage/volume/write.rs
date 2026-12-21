@@ -411,9 +411,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        // `write_room` reads no write set, so its reading stands ahead of the set's borrow; a flush at a nonzero `write_join` reads it again.
-        let mut room = self.write_room();
-        // A direct write looks its set up once: this record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
+        // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
+        let mut room = if self.write_join == 0 {
+            self.write_room()
+        } else {
+            0
+        };
+        // At `write_join` 0 this is the write's one lookup of its set: the record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
         let Some(mut record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
@@ -461,7 +465,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if let Some((_, refusal)) = self.ending_before_submit(token) {
                 return Err((buffer, refusal));
             }
-            // The flush and the checks end runs and change counts, so the room and the set are read again behind them.
+            // The flush and the checks end runs and change counts, so the room is read and the set looked up again behind them.
             room = self.write_room();
             record = match self.writes.get_mut(set.slot, set.generation) {
                 Some(record) => record,
