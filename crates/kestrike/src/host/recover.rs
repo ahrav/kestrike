@@ -1243,7 +1243,8 @@ pub(super) fn fresh_rerun_status(
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
 /// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
 /// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind
-/// whose wait it replaces the wait's last `Standby` status in the agent's table. Its entry holds the role
+/// whose wait it replaces the wait's last `Standby` status in the agent's table once the agent takes it. Its
+/// entry holds the role
 /// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
 /// it has no reading to date one at. `None` for every other exit.
 pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
@@ -1262,9 +1263,10 @@ pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Opt
 /// every other metadata outcome, a refused load's `Unloadable` among them, whose final status [`held_load_status`]
 /// builds, and an authority that serves, which no rise that held short of `Live` reads.
 ///
-/// The label `held` reads the process held to the agent's host-health rule from the hand-over on. Without this
-/// status the first status to read so is the `Starting` status of the volume's next incarnation, which carries
-/// the label of this exit.
+/// The label `held` reads the process held to the agent's host-health rule from the turn in which the agent takes
+/// this status, where the `Starting` status of the volume's next incarnation has not replaced it in the cell
+/// first. Without this status the first status to read so is that `Starting` status, which carries the label of
+/// this exit.
 pub(super) fn unsupported_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,

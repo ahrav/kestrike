@@ -70,7 +70,7 @@
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
 //!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
 //!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
-//!   final status of an incarnation that ended ahead of serving (EARLY-END in [`recover`](super::recover)) carries
+//!   final status of an incarnation that ended ahead of serving (EARLY-END in [`recover`](mod@super::recover)) carries
 //!   no tenure and an entry that names none, in a phase other than `Standby`, `Parked` and `Held`. The agent seals
 //!   that entry while the status is fresh, so in the reports due within [`STALE_US`] of its receipt and ahead of
 //!   the `Starting` status of the volume's next incarnation, which replaces it, and the entry counts toward no

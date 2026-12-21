@@ -337,10 +337,12 @@ impl Event {
 pub enum Output {
     /// Start an incarnation numbered `incarnation`. `ended` is for that incarnation to report as
     /// [`Status::ended`] in the statuses it publishes while it runs. Its final status is what its last turn
-    /// left: a held status, the status of an end ahead of serving (EARLY-END in [`recover`](super::recover)) or
-    /// one that [`Status::parked`] builds, each of which carries the label of the child's own exit, or an ordinary
-    /// sample of a serving tenure such as a `Serving` or a `Withdrawn` one, whose `ended` is still the label
-    /// this start carried. The keeper hands each over unchanged, and the label of the child's exit is the
+    /// left: a held status, the status of an end ahead of serving (EARLY-END in [`recover`](mod@super::recover)) or
+    /// one that [`Status::parked`] builds, each of which carries the label of the exit it was handed over under,
+    /// or an ordinary sample of a serving tenure such as a `Serving` or a `Withdrawn` one, whose `ended` is still
+    /// the label this start carried. A final status that a bring-up handed over keeps its label where the
+    /// custody's release behind the hand-over unwinds and ends the child `Rerun(Unwound)` (`Announce::ended` in
+    /// `incarnation`). The keeper hands each over unchanged, and the label of the child's exit is the
     /// one its end carries.
     Start {
         incarnation: Incarnation,

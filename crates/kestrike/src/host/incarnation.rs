@@ -36,7 +36,11 @@
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
 //!   the unwind with its own payload.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
-//!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
+//!   once, inside an unwind boundary, ahead of its own hand-over of a final status the bring-up left
+//!   unpublished and of the custody's release. A bring-up hands a final status over itself, ahead of
+//!   [`settle`] and its fallback, for a held load whose checkpoint the fallback's verdict does not drop, for a
+//!   setup fault and for a hold over a root of an unsupported version (HELD-LOAD and EARLY-END in `serve`),
+//!   so a status in the cell does not show that the fallback ran. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
@@ -162,7 +166,7 @@ pub struct Announce<'l> {
     /// publishes are [`stand_by`]'s and carry none. A parked status carries the
     /// label of this run's own exit in its place. A final status of an end ahead of serving carries the label of
     /// the exit it was handed over under: `Held` for a held status, and the exit's own for the three ends
-    /// of EARLY-END in [`recover`](super::recover). That is the label of this run's exit but where the custody's
+    /// of EARLY-END in [`recover`](mod@super::recover). That is the label of this run's exit but where the custody's
     /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
     /// the hand-over ([`settle`]).
     pub ended: Option<Label>,
@@ -307,7 +311,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
 /// reading unwinds. A fresh acquisition whose sequence refuses with no retirement request and reruns hands over
 /// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
-/// [`recover`](super::recover)). An end that hands no status over, a held one with none among them, reads the
+/// [`recover`](mod@super::recover)). An end that hands no status over, a held one with none among them, reads the
 /// clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution [`recover`]
@@ -546,13 +550,13 @@ where
             // alone, so that is decided at the start's time first: a held end with no status to hand over, and
             // every other end with none, read no clock here.
             let key = (&holder, shard, announce.run);
-            let last = |at| {
+            let status_at = |at| {
                 held_status(key, &exit, recovery, at)
                     .or_else(|| fresh_rerun_status(key, &exit, recovery, at))
             };
-            let last = last(started)
+            let last = status_at(started)
                 .map(|_| contain(&mut now_us).unwrap_or(started))
-                .and_then(last);
+                .and_then(status_at);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
