@@ -195,11 +195,13 @@ use sha2::{Digest, Sha256};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::{ATTEMPTS_MAX, Host, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::status::positions;
-use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry};
+use crate::failover::report::{
+    Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
+};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, admitted_entries, entry_of, exiting, grade, graded, owner_entry, standby_of,
-    target,
+    Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
+    standby_of, target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -367,12 +369,48 @@ pub enum Command {
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
 /// admits nothing new, for the life of the gate: the gate keeps each handoff's row as its receipt and refuses a
 /// handoff under a new id once it holds [`MAX_HOSTS`] of them ([`Reason::Receipts`]). A rebuilt gate restores the
-/// controller's log alone.
+/// controller's log alone. The tick's outcome marks an answer from a receipt ([`Detail::Receipt`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Accepted,
     Admitted(Action),
     Refused(Reason),
+}
+
+/// What the gate read beside one decision of a tick ([`TickOutcome::details`]). A detail is a report alone: the
+/// decision beside it and the gate's state are the ones the gate reaches without it.
+///
+/// A `Handoff` that the admission checks refuse [`Reason::Busy`] carries the first fact they matched, in the order
+/// [`Gate::busy`] reads them: `Move`, then `Exit` or `Roll`, then `Unreleased`. Each names the host it stands on:
+/// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
+/// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host. Every
+/// other refusal, a `Busy` of another command included, stands with `None` beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
+    Move { host: Host, id: MoveId },
+    /// The last accepted report of `host` shows `exit` in progress on its entry of `shard`. `fresh` is that
+    /// report's [`HostFact::fresh`].
+    Exit {
+        host: Host,
+        shard: Shard,
+        exit: Exit,
+        fresh: bool,
+    },
+    /// The last accepted report of `host` shows an active roll on its entry of `shard`. `fresh` is that report's
+    /// [`HostFact::fresh`]. An entry that shows an exit in progress beside the roll reads `Exit`.
+    Roll {
+        host: Host,
+        shard: Shard,
+        fresh: bool,
+    },
+    /// The unreleased action `id` has `host` as its host or as its transfer's target.
+    Unreleased { host: Host, id: ExitOperation },
+    /// The decision answers a `Handoff` from its receipt ([`Gate::replayed`]): its action is the row the gate
+    /// holds under the command's id, with the time and the target of its admission, and the answer adds nothing
+    /// to the tick's admissions. A row that a rebuild restored holds the logged time, or the rebuild's clock where
+    /// that is earlier. An admission of the tick itself stands with `None` beside it.
+    Receipt,
 }
 
 /// The zone's gate state.
@@ -1254,15 +1292,22 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
             }
 }
 
-/// One tick's result: the command decisions in order, the actions admitted this tick, the zone's state and reason,
-/// and whether a hold has stood past the hold-alarm bound.
+/// One tick's result: the command decisions in order, one detail for each decision, the actions admitted this
+/// tick, the zone's state and reason, whether a hold has stood past the hold-alarm bound, and the tick's time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickOutcome {
     pub decisions: Vec<Decision>,
+    /// What the gate read beside each decision, in the decisions' order and of their number: a [`Detail`] beside a
+    /// handoff that the admission checks refused `Busy` or that the gate answered from its receipt, and `None`
+    /// beside every other decision.
+    pub details: Vec<Option<Detail>>,
     pub admitted: Vec<Action>,
     pub state: State,
     pub reason: Option<Reason>,
     pub hold_alarm: bool,
+    /// The time of the tick: [`Observation::now_us`] of the view it read, or the time [`Gate::unobserved`] was
+    /// given. Two ticks can share a time.
+    pub now_us: u64,
 }
 
 /// The gate of one zone.
@@ -1902,9 +1947,9 @@ impl Gate {
         self.grade_all(observation);
         let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
-        let decisions = (commands.into_iter())
+        let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
-            .collect();
+            .unzip();
         if commanded && self.halt.is_none() {
             raised = self.latch(observation);
         }
@@ -1918,16 +1963,19 @@ impl Gate {
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,
+            details,
             admitted,
             state,
             reason,
             hold_alarm,
+            now_us: observation.now_us,
         }
     }
 
-    /// The outcome of a tick that formed no observation (the zone view or a store read it needs failed): no decision
-    /// and no admission, the latched halt, else the rebuild wait, else a hold on the store input. A hold runs the
-    /// hold-alarm timer as a tick's hold does, so an outage longer than the hold-alarm bound raises the alarm.
+    /// The outcome of a tick that formed no observation (the zone view or a store read it needs failed): no decision,
+    /// so no detail, and no admission, the latched halt, else the rebuild wait, else a hold on the store input. A
+    /// hold runs the hold-alarm timer as a tick's hold does, so an outage longer than the hold-alarm bound raises
+    /// the alarm.
     /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
         let (state, reason) = match (self.halt, self.rebuilt) {
@@ -1943,10 +1991,12 @@ impl Gate {
         let hold_alarm = self.alarm(state, now_us);
         TickOutcome {
             decisions: Vec::new(),
+            details: Vec::new(),
             admitted: Vec::new(),
             state,
             reason,
             hold_alarm,
+            now_us,
         }
     }
 
@@ -2100,17 +2150,17 @@ impl Gate {
     }
 
     fn refuse(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
-        let decisions = (commands.into_iter())
+        let (decisions, details) = (commands.into_iter())
             .map(|command| match command {
                 Command::Removed { shard, directory } => {
-                    self.removed(shard, directory, observation)
+                    (self.removed(shard, directory, observation), None)
                 }
                 command => match self.replayed(&command, observation) {
-                    Some(decision) => decision,
-                    _ => Decision::Refused(Reason::Inventory),
+                    Some(decision) => (decision, receipt(&command, decision)),
+                    _ => (Decision::Refused(Reason::Inventory), None),
                 },
             })
-            .collect();
+            .unzip();
         self.mark(observation);
         self.follow(observation);
         for admitted in &mut self.actions {
@@ -2136,16 +2186,18 @@ impl Gate {
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,
+            details,
             admitted: Vec::new(),
             state,
             reason,
             hold_alarm,
+            now_us: observation.now_us,
         }
     }
 
     /// The decision of a command that repeats one the gate holds, and changes no state: one rule for every tick,
     /// which [`Gate::command`] asks first and a refused tick asks alone (KEPT). `None` for a command that would
-    /// change the gate.
+    /// change the gate. Each of the two marks a `Handoff` answered `Admitted` here a receipt ([`receipt`]).
     fn replayed(&self, command: &Command, observation: &Observation<'_>) -> Option<Decision> {
         let installed = |release: &Release, authorization: &Authorization, rollback: bool| {
             let head = self.start_head(release, authorization, observation, rollback);
@@ -2609,16 +2661,18 @@ impl Gate {
         first.map(|(_, reason)| reason)
     }
 
+    /// Takes one command and returns its decision with the detail the tick's outcome carries beside it
+    /// ([`Detail`]).
     fn command(
         &mut self,
         command: Command,
         observation: &Observation<'_>,
         out: &mut Vec<Action>,
-    ) -> Decision {
+    ) -> (Decision, Option<Detail>) {
         if let Some(decision) = self.replayed(&command, observation) {
-            return decision;
+            return (decision, receipt(&command, decision));
         }
-        match command {
+        let decision = match command {
             Command::Start {
                 release,
                 authorization,
@@ -2634,14 +2688,14 @@ impl Gate {
                 attempts,
             } => {
                 if self.receipts() >= MAX_HOSTS {
-                    return Decision::Refused(Reason::Receipts);
+                    return (Decision::Refused(Reason::Receipts), None);
                 }
                 match self.handoff(id, (shard, generation, attempts), observation) {
                     Ok(action) => {
                         self.admit(action, out);
                         Decision::Admitted(action)
                     }
-                    Err(reason) => Decision::Refused(reason),
+                    Err((reason, fact)) => return (Decision::Refused(reason), fact),
                 }
             }
             Command::Resume => {
@@ -2651,7 +2705,7 @@ impl Gate {
             }
             Command::Abandon { id } => {
                 let Some(at) = self.abandon_target(id) else {
-                    return Decision::Refused(Reason::Unknown);
+                    return (Decision::Refused(Reason::Unknown), None);
                 };
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified {
@@ -2664,7 +2718,8 @@ impl Gate {
             Command::HostMove { host, id } => self.host_move(host, id, observation),
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
-        }
+        };
+        (decision, None)
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -3146,24 +3201,31 @@ impl Gate {
         });
     }
 
+    /// The transfer a `Handoff` of the tenure admits.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, and beside a [`Reason::Busy`] of the admission checks the first fact behind it
+    /// ([`Gate::busy`]), read on the gate and the view the checks read.
     fn handoff(
         &self,
         id: ExitOperation,
         (shard, generation, attempts): (Shard, ShardGeneration, u32),
         observation: &Observation<'_>,
-    ) -> Result<Action, Reason> {
-        self.open(observation)?;
+    ) -> Result<Action, (Reason, Option<Detail>)> {
+        let plain = |reason: Reason| (reason, None);
+        self.open(observation).map_err(plain)?;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let Some(record) =
             record.filter(|record| record.generation == generation && record.attempts == attempts)
         else {
-            return Err(Reason::Moved);
+            return Err(plain(Reason::Moved));
         };
         let Some(target) = record.standby else {
-            return Err(Reason::NoStandby);
+            return Err(plain(Reason::NoStandby));
         };
         if self.moves.contains_key(&target) {
-            return Err(Reason::HostMove);
+            return Err(plain(Reason::HostMove));
         }
         let action = Action {
             id,
@@ -3176,8 +3238,15 @@ impl Gate {
             retry: 0,
         };
         let flight = self.flight(observation);
-        self.check(&action, observation, &flight, &observation.pairs())?;
-        Ok(action)
+        match self.check(&action, observation, &flight, &observation.pairs()) {
+            Ok(()) => Ok(action),
+            Err(reason @ Reason::Busy) => {
+                let owner = observation.host(action.host);
+                let fact = owner.and_then(|fact| self.busy(&action, fact));
+                Err((reason, fact))
+            }
+            Err(reason) => Err(plain(reason)),
+        }
     }
 
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, not halted, within
@@ -3815,7 +3884,8 @@ impl Gate {
     }
 
     /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
-    /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
+    /// standing move of the host or of its transfer's target, an exit or a roll the host's report shows, another
+    /// unreleased action on the host or on its transfer's target ([`Gate::busy`] holds the order of these), the
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
     /// stands by for. The gate checks fresh reports from the host and any transfer target for volumes that may hold a
@@ -3875,19 +3945,7 @@ impl Gate {
             }
         }
         let fact = observation.host(host).ok_or(Reason::Stale)?;
-        let reporting = fact.report.is_some_and(exiting);
-        let occupied = |at: Host| {
-            (self.unreleased()).any(|admitted| {
-                admitted.id != action.id && (admitted.host == at || target(admitted) == Some(at))
-            })
-        };
-        // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
-        // until the move's `HostMoved`: the controller may be restarting it.
-        let moving = |at: Host| self.moves.contains_key(&at);
-        if moving(host) || target(action).is_some_and(moving) {
-            return Err(Reason::Busy);
-        }
-        if reporting || occupied(host) || target(action).is_some_and(occupied) {
+        if self.busy(action, fact).is_some() {
             return Err(Reason::Busy);
         }
         let last = (self.actions.iter())
@@ -3984,6 +4042,57 @@ impl Gate {
         }
         Ok(())
     }
+
+    /// The first fact for which [`Gate::check_in_place`] refuses `action` [`Reason::Busy`], in the order the check
+    /// reads them, and `None` where none of them stands: a standing move of the action's host, then of its
+    /// transfer's target; the first entry of the host's last accepted report that shows an exit in progress or an
+    /// active roll, the exit ahead of the roll on that entry; another unreleased action that has the host as its
+    /// host or as its transfer's target; then one that has the transfer's target so. `fact` is the view's row of
+    /// the action's host. The check refuses `Busy` exactly where this returns a fact, so the order stands here
+    /// alone.
+    fn busy(&self, action: &Action, fact: &HostFact<'_>) -> Option<Detail> {
+        // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
+        // until the move's `HostMoved`: the controller may be restarting it.
+        let moving = |host: Host| {
+            let id = self.moves.get(&host)?.id;
+            Some(Detail::Move { host, id })
+        };
+        let reporting = || {
+            let entry = exiting_entry(fact.report?)?;
+            let (host, shard, fresh) = (fact.host, entry.shard, fact.fresh);
+            Some(match entry.exit.filter(active) {
+                Some(exit) => Detail::Exit {
+                    host,
+                    shard,
+                    exit,
+                    fresh,
+                },
+                None => Detail::Roll { host, shard, fresh },
+            })
+        };
+        let occupied = |host: Host| {
+            let held = (self.unreleased()).find(|admitted| {
+                admitted.id != action.id
+                    && (admitted.host == host || target(admitted) == Some(host))
+            })?;
+            Some(Detail::Unreleased { host, id: held.id })
+        };
+        moving(action.host)
+            .or_else(|| target(action).and_then(moving))
+            .or_else(reporting)
+            .or_else(|| occupied(action.host))
+            .or_else(|| target(action).and_then(occupied))
+    }
+}
+
+/// The detail beside a decision that [`Gate::replayed`] gave for `command`: the mark of a receipt where it
+/// answered a `Handoff` with the action the gate holds under its id, and `None` beside every other answer.
+fn receipt(command: &Command, decision: Decision) -> Option<Detail> {
+    let held = matches!(
+        (command, decision),
+        (Command::Handoff { .. }, Decision::Admitted(_))
+    );
+    held.then_some(Detail::Receipt)
 }
 
 #[cfg(test)]

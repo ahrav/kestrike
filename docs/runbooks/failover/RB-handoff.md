@@ -104,8 +104,10 @@
   runs decides a queued command (`ZoneLoop::deployed`). The readbacks of the enqueue result and of the command's
   decision read `TBD - BLOCKS EXECUTION`: no production command sends the request, and none reads the outcome
   that `ZoneLoop::deployed` returns.
-  If present, that outcome is the last one the open phase stored: its deploy decisions are in command order
-  and it names neither a tick nor, for a refusal, a request id (`TickOutcome` and `Decision` in
+  If present, that outcome is the last one the open phase stored: its deploy decisions are in command order,
+  each with a detail or none beside it, and it names the time of its tick, which another tick can share, but no
+  tick number; a refusal names no id of the request it refused, and the ids in its detail are those of the move,
+  the exit or the other unreleased action that the detail names (`TickOutcome`, `Decision` and `Detail` in
   `failover/rollout/gate.rs`); a tick that ran no deploy phase can leave the earlier outcome in place, store
   one with no decision, or leave none. So a decision is this submission's only where the read ties it to the deploy phase
   that took the submission from the queue and to the submission's place among that phase's commands. That tie
@@ -128,7 +130,13 @@
   its whole life, a released or abandoned one included (`Gate::command` in `failover/rollout/gate.rs`), so a
   resend under that id refuses `unknown` again: send under a new id. A new gate, rebuilt from the controller's
   log of the actions in flight, holds no row of a handoff that an earlier gate completed or abandoned, so no
-  such id is sent to it. No refusal shows that the record still stands
+  such id is sent to it. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
+  action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
+  the action carries its stored admission time and target;
+  an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
+  ahead of the receipts' bound, so at `MAX_HOSTS` rows a copy under a held id still answers so. On a rebuilt gate
+  a copy under the id of a row the rebuild restored answers from that row, whose time is the one the
+  controller's log holds for the admission, or the rebuild's clock where the clock reads earlier. No refusal shows that the record still stands
   at step 1's `(g, E)`: `receipts`, `rebuilding`, `halted` and a zone hold return before the gate reads the shard
   record, and `moved` says the record names another tenure (`Gate::handoff` in the same file). An owner's roll or a
   takeover can write one between step 1's read and the command. So read the shard record again after every refusal
@@ -144,8 +152,12 @@
   ([RB-wave](RB-wave.md) step 3); a report of the owner host shows an exit in progress or an
   active roll on any of its entries; the owner host is the host or the target of another unreleased action, as it
   is after it handed off a shard until the gate releases that handoff's action (step 4); or the target host is the
-  host or the target of another unreleased action. Wait for that move, exit, roll or release to end and send
-  again.
+  host or the target of another unreleased action. The decision's detail names the first of the four that the
+  gate matched, in that order (`Detail` in the same file): the move by its host and its id; for the first entry
+  of that report that shows either, the exit by its host, shard, id and status, or, where that entry shows no
+  exit in progress, the roll by its host and shard, each with whether the gate read the report fresh or stale;
+  or the unreleased action by its id and the host it holds, the owner host or the target. Wait for the move, the
+  exit or roll the detail names to end, or for the named action's release, and send again.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, less than
   `{wave_spacing_us}` ago; wait out the rest and send again. The admission checks read the whole owner host: a
   ready standby for every shard it owns, and a serving owner with no roll due or active for every shard it stands
@@ -230,7 +242,7 @@
   counted from the read of the `spacing` decision then applies.
 - **Rollback or roll-forward:** before the withdrawal the owner resumes in place.
 - **Evidence:** for each submission, in this order: the request id, the shard and the `(g, E)` it names, and the
-  time; the enqueue result against that id; the deciding tick and decision if any; and, if admitted, the returned action's target
+  time; the enqueue result against that id; if you read this submission's decision, the deciding tick, its outcome time, and the decision with its detail, if any, and beside a receipt the returned action's admission time; and, if admitted, the returned action's target
   with its actual `state` in `{directory_file}`, read before the lock is released (`active` on the expected path). The gate
   takes the target from the record's standby at admission, which can differ from step 1's when the loop designated
   another standby at the same `(g, E)`; steps 3 and 4 compare against that target. A handoff that must reach the

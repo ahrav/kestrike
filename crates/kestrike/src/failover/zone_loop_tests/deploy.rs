@@ -51,7 +51,7 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
+use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -5628,6 +5628,11 @@ fn a_host_that_moves_to_another_report_schema_holds_an_accepted_rollback_stale_a
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let handoff = zone.tick_with(&[]);
     assert_eq!(handoff.outcome.decisions, [Decision::Refused(Reason::Busy)]);
+    let restart = Detail::Unreleased {
+        host: host(OWNER),
+        id: ticks[0].outcome.admitted[0].id,
+    };
+    assert_eq!(handoff.outcome.details, [Some(restart)]);
 
     let (_, failures, gates) = stale_host_failures(BYSTANDER);
     assert_eq!(gates, [(State::Held, Some(Reason::Stale)); 10]);
@@ -5859,13 +5864,15 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
     let conflict = crate::failover::rollout::RebuildError::Move(host(1));
     assert_eq!(failed, Some(Err(conflict)));
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
-    let outcome = |state: (State, Option<Reason>), decisions: Vec<Decision>| {
+    let outcome = |state: (State, Option<Reason>), decisions: Vec<Decision>, now_us: u64| {
         crate::failover::rollout::TickOutcome {
+            details: vec![None; decisions.len()],
             decisions,
             admitted: Vec::new(),
             state: state.0,
             reason: state.1,
             hold_alarm: false,
+            now_us,
         }
     };
     let held = |zone: &Zone| {
@@ -5884,7 +5891,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(rebuilding),
         "a whole survey publishes the reading of the phase ahead of it"
     );
-    let phase = outcome(rebuilding, refused);
+    let phase = outcome(rebuilding, refused, zone.now_us - 10 * S);
     assert_eq!(zone.fixture.zone.deployed(), Some(&phase));
     assert_eq!(held(&zone), (halted.1, false));
 
@@ -5894,7 +5901,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(halted),
         "an unread survey publishes the halt the gate holds"
     );
-    let refreshed = outcome(halted, Vec::new());
+    let refreshed = outcome(halted, Vec::new(), zone.now_us - 10 * S);
     assert_eq!(
         zone.fixture.zone.deployed(),
         Some(&refreshed),
@@ -5908,7 +5915,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(halted),
         "the next whole survey publishes the outcome the unread survey cached"
     );
-    let phase = outcome(rebuilding, Vec::new());
+    let phase = outcome(rebuilding, Vec::new(), zone.now_us - 10 * S);
     assert_eq!(zone.fixture.zone.deployed(), Some(&phase));
     assert_eq!(held(&zone), (halted.1, false));
     let whole = zone.step();
