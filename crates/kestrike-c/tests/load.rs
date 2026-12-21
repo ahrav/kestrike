@@ -45,6 +45,8 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
+const EXPORTED: [&str; 1] = ["kestrike_version"];
+
 /// Runs `command` to its end and returns its standard output.
 ///
 /// # Panics
@@ -164,12 +166,21 @@ fn constructors(symbols: &str) -> Result<(), String> {
     }
 }
 
+/// `exported` expects `nm -D --defined-only` output, where each symbol name
+/// occupies the final field.
+fn exported(symbols: &str) -> Vec<&str> {
+    symbols
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .collect()
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod library {
     use super::{
-        ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped,
+        ENA_CONSTRUCTOR, EXPORTED, LOADED, SHARED_NATIVE, constructors, exported, foreign_entries,
+        listing, probe, shipped,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
@@ -192,6 +203,14 @@ mod library {
         );
         assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
+        let defined = listing("nm", &["-D", "--defined-only"], library);
+        assert_eq!(exported(&defined), EXPORTED);
+        let hooked = "0000000000025f20 T kestrike_version\n\
+                      00000000000e6a40 T pthread_create\n\
+                      00000000000e6b90 T pthread_detach\n";
+        let names = ["kestrike_version", "pthread_create", "pthread_detach"];
+        assert_eq!(exported(hooked), names);
+        assert_ne!(exported(hooked), EXPORTED);
     }
 
     /// Four checks fail on their planted defects. The symbol listing of the
