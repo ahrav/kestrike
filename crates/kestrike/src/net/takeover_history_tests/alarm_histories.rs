@@ -89,6 +89,8 @@ impl Driver {
     }
 
     /// Observes the shard view the store holds now and publishes `serving`'s entry through `Owner::report_entry`.
+    /// The entry reads no phase and no exit label: `Owner::report_entry` sets neither, and a history with no duties
+    /// holds no status to seal them from.
     fn served(&mut self, world: &World, host: Host, serving: &mut Serving<'_>) {
         let mut reads = store_client(&world.records);
         let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
@@ -98,10 +100,13 @@ impl Driver {
         let now = serving.time();
         (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
         let entry = serving.owner.report_entry(now, &self.observed());
-        self.publish(
-            host,
-            entry.expect("an entry once the view names the volume"),
+        let entry = entry.expect("an entry once the view names the volume");
+        assert_eq!(
+            (entry.phase, entry.ended),
+            (None, None),
+            "a served tenure's entry with no status behind it: {entry:?}"
         );
+        self.publish(host, entry);
     }
 
     /// Publishes the entry of an attempt that refused before any tenure: the record's active volume and shard, the
