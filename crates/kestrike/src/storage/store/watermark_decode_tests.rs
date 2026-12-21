@@ -2,7 +2,9 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed};
+use super::{
+    ENTRY, Entry, FREE, HEAD_BODY, MAX_SLOTS, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed,
+};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version};
@@ -41,7 +43,7 @@ fn valid() -> (Watermark, Vec<u8>) {
         .marks
         .insert(Entry::Page(shard(1), 4), mark(9, (6, 0), None));
     assert_eq!(watermark.marks.len(), MARKS);
-    let file = watermark.encode();
+    let file = watermark.encode().unwrap();
     assert_eq!(file.len(), SLOT * (1 + MIN_SLOTS));
     assert_eq!(MIN_SLOTS, 64);
     assert_eq!(Watermark::decode(&file).as_ref(), Ok(&watermark));
@@ -205,14 +207,14 @@ fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_e
     let mut watermark = Watermark::default();
     let refused = watermark.observe(key, (Version::FIRST, (6, 1)));
     let held = watermark.held(&key);
-    let loaded = Watermark::decode(&watermark.encode());
+    let loaded = Watermark::decode(&watermark.encode().unwrap());
     assert_eq!(
         (refused, held, loaded),
         (Err(Regression::Value(key)), None, Ok(Watermark::default())),
         "the observation, the mark behind it, and the decode of the watermark's encoding"
     );
     let admitted = watermark.observe(key, (Version::FIRST, (6, 0)));
-    let loaded = Watermark::decode(&watermark.encode());
+    let loaded = Watermark::decode(&watermark.encode().unwrap());
     assert_eq!(
         (admitted, loaded.as_ref()),
         (Ok(true), Ok(&watermark)),
@@ -249,7 +251,7 @@ fn a_table_past_the_least_slots_that_no_whole_record_and_no_raise_leaves_is_refu
     };
     let least = [header(MIN_SLOTS), free(0, MIN_SLOTS)].concat();
     assert_eq!(Watermark::decode(&least), Ok(Watermark::default()));
-    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
+    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS, MAX_SLOTS] {
         let all_free = [header(count), free(0, count)].concat();
         assert_eq!(
             Watermark::decode(&all_free),
@@ -258,7 +260,7 @@ fn a_table_past_the_least_slots_that_no_whole_record_and_no_raise_leaves_is_refu
         );
     }
     let (marks, slots) = (40, 80);
-    let whole = filled(marks).encode();
+    let whole = filled(marks).encode().unwrap();
     assert_eq!(whole.len(), SLOT * (1 + slots));
     assert_eq!(Watermark::decode(&whole), Ok(filled(marks)));
     let fewer = with_slot(whole.clone(), usize::from(marks) - 1, &[FREE]);
@@ -342,11 +344,11 @@ fn a_shard_value_outside_its_generation_or_its_attempts_is_refused_at_its_observ
         assert_eq!(watermark.held(&key), None, "{value:?}");
     }
     assert_eq!(
-        Watermark::decode(&watermark.encode()),
+        Watermark::decode(&watermark.encode().unwrap()),
         Ok(Watermark::default())
     );
     let admitted = watermark.observe(key, (Version::FIRST, (u64::from(u32::MAX), most)));
-    let loaded = Watermark::decode(&watermark.encode());
+    let loaded = Watermark::decode(&watermark.encode().unwrap());
     assert_eq!(
         (admitted, loaded.as_ref()),
         (Ok(true), Ok(&watermark)),
