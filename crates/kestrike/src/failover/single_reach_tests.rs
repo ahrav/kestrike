@@ -2043,16 +2043,29 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
         assert_eq!(check, SingleReachCheck::Named, "{at}");
         let shared = named(restart_fixture::shard_record(3), slot, units);
         let store = restart_fixture::store(shared, restart_fixture::volume_record());
+        let unwritten = restart_fixture::writes(&store);
         let mut card = restart_fixture::Card::new();
-        let reserved = restart_fixture::restart()
-            .run(&mut client(&store), &restart_fixture::sample(), &mut card)
-            .unwrap_or_else(|refused| panic!("{at}: the reservation restart {refused:?}"));
-        assert_eq!(
-            shard_now(&store).attempts,
-            4,
-            "{at}: the reservation bump ran"
+        let reserved = restart_fixture::restart().run(
+            &mut client(&store),
+            &restart_fixture::sample(),
+            &mut card,
         );
-        assert!(reserved.warm().is_some(), "{at}");
+        assert!(
+            card.log.is_empty(),
+            "{at}: no device command of the reservation restart: {:?}",
+            card.log
+        );
+        assert_eq!(
+            restart_fixture::writes(&store),
+            unwritten,
+            "{at}: no bump of the reservation restart"
+        );
+        let refused = reserved.expect_err(&at);
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (restart::Check::Named, None, None),
+            "{at}"
+        );
     }
     let (slot, units) = (layout.slots - 1, layout.slot_units);
     let store = restart_store(named(base, slot, units));
