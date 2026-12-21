@@ -10670,8 +10670,9 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 }
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let passed = format!("passed {id}");
@@ -10696,7 +10697,10 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let child = crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
+    let lent = Scratch::new();
+    let root = lent.path().to_str().expect("the lent root's path is text");
+    let child =
+        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &[(LENT, root)]);
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {
@@ -10725,7 +10729,8 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
-    let bound = Bound::on("nvme");
+    let lent = std::env::var_os(LENT).expect("the parent lends its child a root");
+    let bound = Bound::under(Scratch::under(std::path::Path::new(&lent)), "nvme");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");
     std::fs::create_dir(&aside).unwrap();
