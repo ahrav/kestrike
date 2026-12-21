@@ -74,7 +74,10 @@
 //!     clock that an authority took drops with that authority, and that drop is contained where no volume took
 //!     the authority: a success of `recover` or of `stand_by` whose fencer kept a command or whose lent closure
 //!     unwound as it dropped, a standby's tenure that `incarnate` ends ahead of its bring-up, and a start-up of
-//!     `bring_up` that is refused ahead of the volume's attach or whose attach-shape check unwinds.
+//!     `bring_up` that is refused ahead of the volume's attach or by it, or whose attach-shape check or attach
+//!     unwinds. The attach takes the authority at its claim of the storage: a refusal and an unwind ahead of
+//!     the claim leave it with the start-up, which drops it, and behind the claim the attach drops it itself,
+//!     where its command table's build refuses or unwinds, and reports no drop that unwound there.
 //!   - The vetting step that `begin` did not call: in `incarnate`, at the periods' refusal, behind each return
 //!     of `begin` and behind an unwind that leaves through `begin`.
 //!   - The connect closure that was never called: at the periods' refusal of `incarnate`, at each end of
@@ -87,8 +90,8 @@
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
-//!   transport, in a custody, in a result or in a frame that unwound; a serving clock from the volume's attach
-//!   on, inside its authority; the nonce fill of a start-up; the view period, the nominations, the witness
+//!   transport, in a custody, in a result or in a frame that unwound; a serving clock inside a volume that
+//!   took its authority; the nonce fill of a start-up; the view period, the nominations, the witness
 //!   clock and the persist step of a standby's wait; and every other closure, writer and source these
 //!   functions take. A caller whose value cannot hold to that lends a reference to it, or a closure that owns
 //!   nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the text of one of these

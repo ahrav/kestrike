@@ -2737,6 +2737,64 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
     );
 }
 
+/// A refused volume attach leaves the tenure's unused authority with the start-up, which drops it inside an
+/// unwind boundary behind the refusal. The storage is closed, so the attach refuses `Closed` ahead of its claim.
+/// Under a serving clock that drops in quiet and under one whose drop unwinds, no unwind leaves `incarnate`, the
+/// clock drops once while its thread is not panicking, the attach's typed error is the cause the refused open
+/// holds, and the caller's stop runs once with the driver. The drop that unwinds is the exit, `Rerun(Unwound)`,
+/// where the quiet drop leaves the attach's fault. Where the attach drops the authority in its own frame, the
+/// unwind of that drop leaves through `incarnate`; where the start-up writes its fault over the cause, the
+/// refused open loses the typed error.
+#[test]
+fn a_refused_volume_attach_keeps_its_typed_cause_and_its_stop_where_the_unused_authority_s_drop_unwinds()
+ {
+    for unwinds in [false, true] {
+        let (world, link) = (World::warm(false), Link::default());
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let drive = Drive {
+            closed: true,
+            clock,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let ran = std::panic::catch_unwind(run).unwrap_or_else(|payload| {
+            panic!(
+                "{unwinds}: an unwind left `incarnate` with {:?} behind the drops {:?}",
+                payload.downcast_ref::<&str>(),
+                watch.borrow()
+            )
+        });
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let exit = match unwinds {
+            true => Exit::Rerun(Rerun::Unwound),
+            false => Exit::Fault("volume attach: Closed".to_owned()),
+        };
+        assert_eq!(ending.exit, exit, "{unwinds}");
+        let cause = Cause::Open(OpenReason::Attach(AttachError::Closed));
+        assert_eq!(
+            ending.open,
+            Opening::Refused(cause),
+            "{unwinds}: the refused open holds the typed cause"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{unwinds}: the authority dropped once, outside an unwind"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver)),
+            "{unwinds}: the stop ran with the driver"
+        );
+        let stops = ran.events.iter().filter(|event| **event == "stop").count();
+        assert_eq!(stops, 1, "{unwinds}: {:?}", ran.events);
+    }
+}
+
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
 /// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
 /// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as

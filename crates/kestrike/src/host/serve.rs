@@ -152,8 +152,10 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
     /// commit.
     pub unpublished: Option<Box<Status>>,
-    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
-    /// every other end, but a start-up refused ahead of the attach whose unused authority unwound as it dropped:
+    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. It stays
+    /// where the unused authority unwound as it dropped behind that refusal, beside the exit [`Rerun::Unwound`].
+    /// `None` for every other end, but a start-up refused ahead of the attach whose unused authority unwound as
+    /// it dropped:
     /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
@@ -292,7 +294,8 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
 /// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
 /// attach untouched; a refused attach also returns its `AttachError` in [`Unbrought::cause`], beside a fault text
-/// that keeps the error's `Debug` form.
+/// that keeps the error's `Debug` form, and keeps that cause where its unused authority unwinds as it drops and
+/// the exit reads [`Rerun::Unwound`].
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -304,9 +307,10 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
-/// the tenure's unused authority, with its serving clock, ahead of the volume's attach, as `start_up` states;
-/// LENT-DROPS in [`super`] lists that path among the drops the host contains, and every other value the caller
-/// lends here (the driver, the transport, the clock from the attach on) drops without unwinding.
+/// the tenure's unused authority, with its serving clock, until the volume's attach takes it, as `start_up`
+/// states, and the attach contains that drop behind its claim of the storage;
+/// LENT-DROPS in [`super`] lists those paths among the drops the host contains, and every other value the caller
+/// lends here (the driver, the transport, the clock inside a volume) drops without unwinding.
 /// [`Unbrought::unpublished`] holds the
 /// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
@@ -675,13 +679,17 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// # Errors
 ///
 /// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
-/// refused ahead of the attach, for a facade already issued or a refused attach shape, drops the tenure's unused
-/// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
-/// same custody and the fault as the cause ([`Unbrought::cause`]). An unwind of the driver's code inside the
-/// attach shape's check is no refusal: it leaves the start-up with its own payload, behind the drop of the
-/// tenure's unused authority inside an unwind boundary, and past the driver, the transport and the nonce fill
-/// in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. From the volume's attach
-/// on, the serving clock drops inside its authority, under the same rule. [`Exit::Held`]
+/// refused ahead of the attach, for a facade already issued or a refused attach shape, or by the attach ahead of
+/// its claim of the storage, drops the tenure's unused authority inside an unwind boundary behind that end: a
+/// drop that unwinds there ends [`Rerun::Unwound`] with the same custody and, as the cause
+/// ([`Unbrought::cause`]), the attach's typed error or else the fault. An unwind of the driver's code inside the
+/// attach shape's check, or of the driver's or the clock's code inside the attach ahead of its claim, is no
+/// refusal: it leaves the start-up with its own payload, behind the drop of the tenure's unused authority inside
+/// an unwind boundary, and past the driver, in this frame or in the attach's, and the transport and the nonce
+/// fill in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. Behind its claim the
+/// attach drops the authority itself, inside a boundary of its own, where its command table's build refuses or
+/// unwinds, and a drop that unwinds there changes neither end ([`Volume::attach_lent`]). From the volume the
+/// attach returns on, the serving clock drops inside its volume's authority, under the same rule. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -786,15 +794,27 @@ where
         );
         return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
-        Ok(volume) => volume,
-        Err((error, disk)) => {
+    // The attach reads the driver and the clock too, ahead of its claim of the storage, and takes the authority
+    // out of `lent` only at that claim. A refusal ahead of it and an unwind ahead of it therefore both leave the
+    // authority here: the refusal ends through `unattached` with its typed cause, and the unwind is caught as the
+    // shape check's is. Behind the claim the attach disposes of the authority itself.
+    let mut lent = Some(authority);
+    let attached = catch_unwind(AssertUnwindSafe(|| {
+        Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+    }));
+    let volume = match attached {
+        Ok(Ok(volume)) => volume,
+        Ok(Err((error, disk))) => {
             let mut refused = fault(
                 format!("volume attach: {error:?}"),
                 Custody::Driver { disk, transport },
             );
             refused.cause = Some(cause::Cause::Open(OpenReason::Attach(error)));
-            return Err(refused);
+            return Err(unattached((lent, fencing, enrolled, named), refused));
+        }
+        Err(payload) => {
+            let _ = contain(move || drop((lent, fencing, enrolled, named)));
+            resume_unwind(payload)
         }
     };
     let issued = storage
@@ -862,19 +882,20 @@ where
     Ok(owner)
 }
 
-/// The end `refused` of a start-up that was refused ahead of the volume's attach, behind the drop of `unused`,
-/// what the tenure held beside its driver: the authority with its serving clock, the fencing and the reads. No
-/// volume took the authority there, so it drops here, inside an unwind boundary, with the custody outside it:
-/// the driver reaches the caller's stop whatever that drop does (an incarnation ends through one exit). A drop
-/// that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the fault it had stands as
-/// the refused open's cause.
+/// The end `refused` of a start-up that was refused ahead of the volume's attach or by it, behind the drop of
+/// `unused`, what the tenure held beside its driver: the authority with its serving clock, the fencing and the
+/// reads. No volume took the authority there, so it drops here, inside an unwind boundary, with the custody
+/// outside it: the driver reaches the caller's stop whatever that drop does (an incarnation ends through one
+/// exit). A drop that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the cause it
+/// carried stays, the attach's typed error of a refused attach, and an end that carried none keeps the fault it
+/// had as the refused open's cause.
 fn unattached<'s, 'a, 'm, P: Platform, D: Disk, T, U>(
     unused: U,
     mut refused: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
 ) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
     if contain(move || drop(unused)).is_err() {
         let fault = std::mem::replace(&mut refused.exit, Exit::Rerun(Rerun::Unwound));
-        refused.cause = Some(cause::Cause::Exit(fault));
+        refused.cause.get_or_insert(cause::Cause::Exit(fault));
     }
     refused
 }
