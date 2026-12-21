@@ -77,8 +77,10 @@
 //!   write: behind a reading that is `unanswered` or `out-of-sequence`, a reading that returned a page or
 //!   holds another state than `unasked`, and an open reading with no look ahead of it; a reading that is
 //!   `unasked`, and a look, with neither of those two before it; a look that reads `not ended` behind one
-//!   that read `ended`; and any line behind a reading that is `lost`, where the case ends its run, so a file
-//!   is cut at that reading and is not read on as behind another failure. A file whose failed lines hold no
+//!   that read `ended`; and a reading that is `lost`. The case ends its run at a reading that finds the
+//!   device lost and writes neither reading and no line of that part, so no file it completed holds that
+//!   state: a file that does is refused at the reading and is not read on as behind another failure, whether
+//!   a part's lines stand behind the reading or it is the file's last line. A file whose failed lines hold no
 //!   `state`, `{"page":AT,"failed":REASON}`, is one the case wrote ahead of that member. The reader takes it
 //!   for its rows and holds its page lines to their form and their stamps to that order, and it reads no
 //!   reading and no look from it: each reading of such a file is stated as [`STATELESS`], and
@@ -1217,9 +1219,10 @@ impl<R: BufRead> Opened<R> {
     ///
     /// # Errors
     ///
-    /// A state in a file whose earlier failed lines hold none, a state outside the closed set, another state
-    /// than `unasked` behind a reading that did not return or came out of sequence, `unasked` with no such
-    /// reading before it, and, at its own line, a line behind a reading that is `lost`.
+    /// A state in a file whose earlier failed lines hold none, a state outside the closed set, the state
+    /// `lost`, which no file the case completed holds, another state
+    /// than `unasked` behind a reading that did not return or came out of sequence, and `unasked` with no such
+    /// reading before it.
     fn failed(&mut self, name: &str, at: &str, state: &str) -> Result<(), Refused> {
         if self.latch.stated == Some(false) {
             return Err(self.lines.refused(
@@ -1229,7 +1232,11 @@ impl<R: BufRead> Opened<R> {
         self.latch.stated = Some(true);
         let silent = self.latch.silent;
         let fault = match state {
-            "unanswered" | "out-of-sequence" | "lost" | "failed" if silent => format!(
+            "lost" => {
+                "holds the state \"lost\", and the raw volume case ends its run at a reading that finds the device lost, with neither reading and no line of that part written"
+                    .to_owned()
+            }
+            "unanswered" | "out-of-sequence" | "failed" if silent => format!(
                 "holds the state {state:?} behind a reading that did not return or came out of sequence, where the raw volume case asks no page and writes each reading as unasked"
             ),
             "unasked" if !silent => {
@@ -1241,14 +1248,6 @@ impl<R: BufRead> Opened<R> {
                 return Ok(());
             }
             "unasked" | "failed" => return Ok(()),
-            "lost" => {
-                return match self.lines.opens_with(b"")? {
-                    true => Err(self.lines.refused(format!(
-                        "stands behind the {at} reading of the part {name}, which found the device lost: the raw volume case ends its run at that reading"
-                    ))),
-                    false => Ok(()),
-                };
-            }
             _ => format!(
                 "holds the state {state:?}, which is none of unanswered, out-of-sequence, unasked, lost and failed"
             ),

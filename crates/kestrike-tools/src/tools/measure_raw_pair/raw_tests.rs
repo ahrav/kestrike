@@ -3083,9 +3083,11 @@ fn admitted(text: &str) -> Result<Vec<Shape>, (usize, String)> {
 /// the one with a reading that `failed` beside pages; a file whose first reading came out of sequence, with
 /// each later reading `unasked` behind its look; and one whose fourth reading, the close reading of `read-1`,
 /// came out of sequence, with the three readings ahead of it as pages and a look from `read` on. A file
-/// whose last reading is `lost` is cut there and taken, nothing standing behind that reading; with the ninth
-/// reading `lost`, the open reading of `write`, the line behind it is refused, where a reader that took
-/// `lost` for another failure would read the part on. Each other order of lines the case cannot write is
+/// that holds a reading that is `lost` is refused at that reading, by the state: the case ends its run
+/// there with no line of the part written, so both the file whose ninth reading is `lost`, the open reading
+/// of `write` with the part's rows behind it, and the file whose last reading is `lost`, behind its part's
+/// closing line, are files the case did not complete, where a reader that took `lost` for another failure
+/// would take both and give their lines. Each other order of lines the case cannot write is
 /// refused at the line that shows it: the first look left out, which no look of an earlier part shows; a
 /// look that reads `not ended` behind one that read `ended`; another state than `unasked` behind the reading
 /// that did not return; `unasked` with no such reading before it; a look behind a reading that `failed`,
@@ -3129,23 +3131,22 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
         [None, None, Some(false), Some(false), Some(true)]
     );
     // The file with both readings at every part holds 4,941 lines: the last close reading stands at the
-    // lines 4,939 to 4,941, and the open reading of the part `write` at the lines 4,534 to 4,536, ahead of
-    // the part's opening line.
+    // lines 4,939 to 4,941, behind its part's closing line, and the open reading of the part `write` at the
+    // lines 4,534 to 4,536, ahead of the part's opening line and its rows.
     let held = paged(&plain);
     assert_eq!(held.lines().count(), 4941);
     let gone = "the driver's device is gone with the code 6";
+    let lost = |at: &str| {
+        format!(
+            "the {at} reading of the part write holds the state \"lost\", and the raw volume case ends its run at a reading that finds the device lost, with neither reading and no line of that part written"
+        )
+    };
     let tenth = page_lines("close", (10_021_041, 10_021_042, 10));
-    let cut = held.replacen(&tenth, &failed_line("close", "lost", gone), 1);
-    assert_eq!(admitted(&cut).unwrap()[4], (true, false, None));
+    let last = held.replacen(&tenth, &failed_line("close", "lost", gone), 1);
+    assert_eq!(refusal(Which::Volume, &last), (4939, lost("close")));
     let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
-    let behind = "stands behind the open reading of the part write, which found the device lost: the raw volume case ends its run at that reading";
-    assert_eq!(
-        refusal(
-            Which::Volume,
-            &held.replacen(&ninth, &failed_line("open", "lost", gone), 1)
-        ),
-        (4535, behind.to_owned())
-    );
+    let rows = held.replacen(&ninth, &failed_line("open", "lost", gone), 1);
+    assert_eq!(refusal(Which::Volume, &rows), (4534, lost("open")));
     // In the file whose first reading did not return each reading is one line: the open part's close reading
     // stands at line 3,005, the look of `read-1` at line 3,006 and the look of `read` at line 3,261.
     let quiet = silent(&plain, ("unanswered", LATE), words);
@@ -3207,8 +3208,8 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
 /// reason are replaced by the words the case writes under another state, and the file is admitted as it
 /// was: taken with the same pages and looks, or, under `lost`, refused at the same line with the same
 /// sentence. A reader that told the states by those words would take the reading that `failed` under the
-/// words of one that did not return for the latch and ask a look behind it, and would read on behind the
-/// reading that is `lost` under the words of a failed command.
+/// words of one that did not return for the latch and ask a look behind it, and would take the file whose
+/// reading is `lost` under the words of a failed command.
 #[test]
 fn the_words_of_a_failed_line_change_no_admission() {
     let plain = samples(Which::Volume, 3);

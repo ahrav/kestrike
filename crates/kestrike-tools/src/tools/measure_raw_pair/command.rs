@@ -224,7 +224,9 @@ returned a page stands outside every part's span and returned less than a second
 case's bound of a reading, and the readings and the looks to the case's latch,
 which it tells by the state and by no word of a reason: behind a reading that is unanswered or
 out-of-sequence each reading is unasked and each later part holds its look, no look reads not ended behind
-one that read ended, and no line stands behind a reading that is lost, where the case ends its run. It
+one that read ended, and no reading is lost: the case ends its run at a reading that finds the device lost
+and writes no line of that part, so lines refuses a file that holds that state and prints no line from
+it. It
 compares no two readings. A file whose failed lines hold no state, as the case wrote them ahead of that
 member, is taken for its rows: lines holds its page lines to their form and reads no reading and no look
 from it, and a file that holds failed lines of both forms is refused.
