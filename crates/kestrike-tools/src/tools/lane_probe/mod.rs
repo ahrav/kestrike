@@ -12,7 +12,7 @@
 //! file that a name reaches. It exits 0 where the command exited with `STATUS` and the first line
 //! of its standard error that starts with `PREFIX` is `LINE`, whole and by its bytes; an empty
 //! `PREFIX` takes the first line. With the word `pair` ahead of `STATUS`, `LINE` is that line's
-//! head, by its bytes, and behind it the line holds, to its end, a pair of digests:
+//! opening, by its bytes, and behind it the line holds, to its end, a pair of digests:
 //! `{"install":H,"commit":H}` with no space, each `H` 64 lowercase hexadecimal digits in double
 //! quotes, or `null` in the first one's place. The tool holds the pair to that form and to no
 //! digest's value. Every other ending exits 1 with one line behind the command's

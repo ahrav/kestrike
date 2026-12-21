@@ -16,6 +16,10 @@ use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "usage: lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]";
 
+/// What a fault says of the pair that stands behind an opening: the form the reader holds it to.
+const PAIRED: &str = "with a pair of digests behind it, {\"install\":H,\"commit\":H}, each H 64 lowercase \
+                      hexadecimal digits in double quotes or null in the install's place";
+
 /// `status` reads an exit status as a command gives one: decimal digits alone, at most 255.
 fn status(word: &OsStr) -> Option<u8> {
     let digits = word.to_str()?;
@@ -65,13 +69,14 @@ fn ending(ended: ExitStatus, expected: u8) -> Option<String> {
 }
 
 /// `line` is the fault of a standard error whose first line that starts with `prefix` is not
-/// `expected`, or, for a pair, is not `expected` with a pair of digests behind it. The two texts
-/// stand in the fault as [`Text::repr`] writes them.
-fn line(found: Found, prefix: &OsStr, expected: &OsStr, pair: bool) -> Option<String> {
-    let mut expected = Text::from_os(expected).repr();
-    if pair {
-        expected.push_str(" and a pair of digests behind it");
-    }
+/// the `wanted` one. The texts stand in the fault as [`Text::repr`] writes them, and a pair's
+/// fault names the opening and states the form of the pair behind it ([`PAIRED`]).
+fn line(found: Found, prefix: &OsStr, wanted: Wanted<'_>) -> Option<String> {
+    let repr = |bytes: &[u8]| Text::from_os(OsStr::from_bytes(bytes)).repr();
+    let expected = match wanted {
+        Wanted::Line(line) => repr(line),
+        Wanted::Pair(opening) => format!("{} {PAIRED}", repr(opening)),
+    };
     let starts = if prefix.is_empty() {
         String::new()
     } else {
@@ -97,7 +102,7 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
         Some((word, rest)) if word == "pair" => (true, rest),
         _ => (false, args),
     };
-    let [expected, prefix, wanted, command, arguments @ ..] = args else {
+    let [expected, prefix, stated, command, arguments @ ..] = args else {
         return Err(Stop::exit(2, USAGE));
     };
     let Some(expected) = status(expected) else {
@@ -110,11 +115,11 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
         .spawn()
         .map_err(|error| Stop::refused(format!("the command is not started: {error}")))?;
     let stream = child.stderr.take();
-    let held = match pair {
-        true => Wanted::Pair(wanted.as_bytes()),
-        false => Wanted::Line(wanted.as_bytes()),
+    let wanted = match pair {
+        true => Wanted::Pair(stated.as_bytes()),
+        false => Wanted::Line(stated.as_bytes()),
     };
-    let mut first = First::new(prefix.as_bytes(), held);
+    let mut first = First::new(prefix.as_bytes(), wanted);
     let stderr = io::stderr();
     let (unread, unwritten) = match stream {
         Some(stream) => relay(stream, Unbuffered(stderr.as_fd()), &mut first),
@@ -125,7 +130,7 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
         .map_err(|error| Stop::refused(format!("the command's exit was not read: {error}")))?;
     let faults: Vec<String> = [
         ending(ended, expected),
-        line(first.end(), prefix, wanted, pair),
+        line(first.end(), prefix, wanted),
         unread.map(|error| format!("the read of its standard error failed: {error}")),
         unwritten.map(|error| format!("the copy of its standard error failed: {error}")),
     ]

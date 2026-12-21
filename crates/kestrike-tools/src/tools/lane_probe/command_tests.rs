@@ -153,42 +153,45 @@ fn an_ending_other_than_an_exit_with_the_given_status_is_a_fault() {
 fn a_first_line_other_than_the_given_one_is_a_fault_that_names_the_prefix_and_the_line() {
     let word = OsStr::new;
     assert_eq!(
-        line(Found::Line, word("error"), word("error: x"), false),
+        line(Found::Line, word("error"), Wanted::Line(b"error: x")),
         None
     );
     assert_eq!(
-        line(Found::Other, word("error"), word("error: x"), false).as_deref(),
+        line(Found::Other, word("error"), Wanted::Line(b"error: x")).as_deref(),
         Some("the first line of its standard error that starts with 'error' is not 'error: x'")
     );
     assert_eq!(
-        line(Found::Other, word(""), word("lab\tbuild"), false).as_deref(),
+        line(Found::Other, word(""), Wanted::Line(b"lab\tbuild")).as_deref(),
         Some("the first line of its standard error is not 'lab\\tbuild'")
     );
     assert_eq!(
-        line(Found::None, word("error"), word("error: x"), false).as_deref(),
+        line(Found::None, word("error"), Wanted::Line(b"error: x")).as_deref(),
         Some(
             "its standard error holds no line that starts with 'error', where the first is 'error: x'"
         )
     );
     assert_eq!(
-        line(Found::None, word(""), word("lab"), false).as_deref(),
+        line(Found::None, word(""), Wanted::Line(b"lab")).as_deref(),
         Some("its standard error holds no line, where the first is 'lab'")
     );
     assert_eq!(
-        line(Found::Line, word(""), word("lab patches="), true),
+        line(Found::Line, word(""), Wanted::Pair(b"lab patches=")),
         None
     );
     assert_eq!(
-        line(Found::Other, word(""), word("lab patches="), true).as_deref(),
+        line(Found::Other, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
         Some(
-            "the first line of its standard error is not 'lab patches=' and a pair of digests behind it"
+            "the first line of its standard error is not 'lab patches=' with a pair of digests behind \
+             it, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in double quotes or \
+             null in the install's place"
         )
     );
     assert_eq!(
-        line(Found::None, word(""), word("lab patches="), true).as_deref(),
+        line(Found::None, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
         Some(
-            "its standard error holds no line, where the first is 'lab patches=' and a pair of digests \
-             behind it"
+            "its standard error holds no line, where the first is 'lab patches=' with a pair of digests \
+             behind it, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in double \
+             quotes or null in the install's place"
         )
     );
 }

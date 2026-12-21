@@ -1,9 +1,9 @@
 //! [`First`] finds, in a stream that arrives in pieces, the first line that starts with a prefix
-//! and says whether that line is the expected one ([`Wanted`]): a given line, or a given head
+//! and says whether that line is the expected one ([`Wanted`]): a given line, or a given opening
 //! with a pair of digests behind it. A line ends at a line feed or, where it holds a byte, at the
-//! stream's end. The reader keeps the head of one line at a time, one byte more than the longer
-//! of the prefix and the longest expected line, so a line of any length costs that much memory
-//! and a longer line is never the expected one.
+//! stream's end. The reader keeps the first bytes of one line at a time, one byte more than the
+//! longer of the prefix and the longest expected line, so a line of any length costs that much
+//! memory and a longer line is never the expected one.
 
 use std::sync::LazyLock;
 
@@ -16,17 +16,22 @@ use crate::classes::compiled_bytes;
 pub(super) enum Wanted<'a> {
     /// The line, whole and by its bytes.
     Line(&'a [u8]),
-    /// The line's head by its bytes and, behind it to the line's end, a pair of digests
+    /// The line's opening by its bytes and, behind it to the line's end, a pair of digests
     /// ([`PAIR`]).
     Pair(&'a [u8]),
 }
 
-/// A pair of digests, whole: `{"install":H,"commit":H}` with no space, each `H` 64 lowercase
-/// hexadecimal digits in double quotes, or `null` in the first one's place for an install that
-/// gave no digest. It is the form in which a lab-built owner program states, at the end of its
-/// lab line, the two digests of the patch set it linked.
+/// A digest in a pair: 64 lowercase hexadecimal digits in double quotes.
+const DIGEST: &str = r#""[0-9a-f]{64}""#;
+
+/// A pair of digests, whole: `{"install":H,"commit":H}` with no space, each `H` a digest
+/// ([`DIGEST`]), or `null` in the first one's place for an install that gave no digest. It is
+/// the form in which a lab-built owner program states, at the end of its lab line, two digests
+/// of the native patch set: the linked install's and the one of the checkout the build read.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| {
-    compiled_bytes(r#"\A\{"install":(?:null|"[0-9a-f]{64}"),"commit":"[0-9a-f]{64}"\}\z"#)
+    compiled_bytes(&format!(
+        r#"\A\{{"install":(?:null|{DIGEST}),"commit":{DIGEST}\}}\z"#
+    ))
 });
 
 /// The bytes of the longest pair, the one that states both digests.
@@ -73,7 +78,7 @@ impl<'a> First<'a> {
     fn kept(&self) -> usize {
         let line = match self.wanted {
             Wanted::Line(line) => line.len(),
-            Wanted::Pair(head) => head.len() + PAIR_BYTES,
+            Wanted::Pair(opening) => opening.len() + PAIR_BYTES,
         };
         self.prefix.len().max(line) + 1
     }
@@ -103,9 +108,9 @@ impl<'a> First<'a> {
         if self.head.starts_with(self.prefix) {
             self.equal = Some(match self.wanted {
                 Wanted::Line(line) => self.head == line,
-                Wanted::Pair(head) => self
+                Wanted::Pair(opening) => self
                     .head
-                    .strip_prefix(head)
+                    .strip_prefix(opening)
                     .is_some_and(|pair| PAIR.is_match(pair)),
             });
         }

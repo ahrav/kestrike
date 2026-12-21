@@ -1579,8 +1579,9 @@ fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
 /// The words of the stand-in's lab line, which the stand-in lane gives the probe of the start.
 const LAB_LINE: &str = "owner: a lab build patches=";
 
-/// A pair of digests in the form the tool holds behind the words of a lab line: an install that gave none.
-const PAIR: &str = r#"{"install":null,"commit":"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}"#;
+/// A pair of digests in the form the tool `lane-probe` holds behind the words of a lab line: an install that
+/// gave none.
+pub(crate) const PAIR: &str = r#"{"install":null,"commit":"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}"#;
 
 /// The message the stand-in builds of the probe cases state.
 const GUARD: &str = "the guard [refuses] a.c";
@@ -1686,7 +1687,9 @@ fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_ev
     }
     assert!(!lane.path("evidence/exit.txt").exists());
     let other = format!(
-        "lane-probe: the first line of its standard error is not '{LAB_LINE}' and a pair of digests behind it"
+        "lane-probe: the first line of its standard error is not '{LAB_LINE}' with a pair of digests behind \
+         it, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double quotes or null \
+         in the install's place"
     );
     let failing = [
         (

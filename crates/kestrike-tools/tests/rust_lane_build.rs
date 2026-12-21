@@ -18,7 +18,7 @@ use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
-use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -1396,10 +1396,6 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         first(r"\Aspaced-[0-9a-f]+\texit 0\t[0-9]+\n", &text);
     }
 }
-
-/// A pair of digests in the form the tool `lane-probe` holds behind the words of a lab line: an install that
-/// gave none.
-const PAIR: &str = r#"{"install":null,"commit":"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}"#;
 
 /// `owner_fixture` writes under `root` a package `kestrike-aws` with no dependency, a workspace of its own, and
 /// one binary, `kestrike-owner`, which prints `built by cargo with N variables patches=` and [`PAIR`] on

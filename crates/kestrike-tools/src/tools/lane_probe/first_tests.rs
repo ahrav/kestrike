@@ -1,8 +1,9 @@
 use super::{First, Found, Wanted};
 
-/// `found` feeds `pieces` to a reader of `prefix` and `line` and closes the stream.
-fn found(prefix: &str, line: &str, pieces: &[&str]) -> Found {
-    let mut first = First::new(prefix.as_bytes(), Wanted::Line(line.as_bytes()));
+/// `found` feeds `pieces` to a reader of `prefix` and of the `wanted` line and closes the
+/// stream.
+fn found(prefix: &str, wanted: Wanted<'_>, pieces: &[&str]) -> Found {
+    let mut first = First::new(prefix.as_bytes(), wanted);
     for piece in pieces {
         first.take(piece.as_bytes());
     }
@@ -128,7 +129,8 @@ fn the_first_line_that_starts_with_the_prefix_is_compared_whole_and_by_its_bytes
         ),
     ];
     for (row, prefix, line, pieces, expected) in rows {
-        assert_eq!(found(prefix, line, pieces), expected, "{row}");
+        let wanted = Wanted::Line(line.as_bytes());
+        assert_eq!(found(prefix, wanted, pieces), expected, "{row}");
     }
 }
 
@@ -143,26 +145,23 @@ fn the_reader_keeps_one_byte_more_than_the_longer_of_the_prefix_and_the_line() {
     assert_eq!(first.end(), Found::None);
 }
 
-/// `paired` feeds `pieces` to a reader of `prefix` and of a line whose head is `head`, with a
-/// pair of digests behind it, and closes the stream.
-fn paired(prefix: &str, head: &str, pieces: &[&str]) -> Found {
-    let mut first = First::new(prefix.as_bytes(), Wanted::Pair(head.as_bytes()));
-    for piece in pieces {
-        first.take(piece.as_bytes());
-    }
-    first.end()
-}
+/// The opening of the lines the pair's cases feed.
+const OPENING: &str = "lab build patches=";
 
-/// Behind a head the line holds a pair of digests to its end: the install's digest or `null`,
-/// then the commit's digest, each digest 64 lowercase hexadecimal digits in double quotes, with
-/// no space. The head is compared by its bytes. Every other line is another line: one that ends
-/// at its head, as a program that states no pair writes it, and each pair that leaves the form
-/// by one byte or one member.
+/// Behind its opening the line holds a pair of digests to its end: the install's digest or
+/// `null`, then the commit's digest, each digest 64 lowercase hexadecimal digits in double
+/// quotes, with no space. The opening is compared by its bytes. Every other line is another
+/// line: one that ends at its opening, as a program that states no pair writes it, a byte
+/// between the opening and the pair, and each pair that leaves the form by one byte or one
+/// member. Each defect of a digest is stated once in the install's place and once in the
+/// commit's, so a form that held one place alone to a digest fails on a row of the other.
 #[test]
-fn a_pair_of_digests_behind_the_head_is_held_to_its_form_and_the_head_to_its_bytes() {
+fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_its_bytes() {
+    let wanted = Wanted::Pair(OPENING.as_bytes());
     let (install, commit) = ("0f".repeat(32), "a5".repeat(32));
+    let every = "0123456789abcdef".repeat(4);
     let pair = |install: &str, commit: &str| {
-        format!(r#"lab build patches={{"install":{install},"commit":{commit}}}"#)
+        format!(r#"{OPENING}{{"install":{install},"commit":{commit}}}"#)
     };
     let quoted = |digest: &str| format!("\"{digest}\"");
     let (stated, given) = (quoted(&install), quoted(&commit));
@@ -170,52 +169,59 @@ fn a_pair_of_digests_behind_the_head_is_held_to_its_form_and_the_head_to_its_byt
         ("both digests", pair(&stated, &given)),
         ("an install that gave no digest", pair("null", &given)),
         ("one digest in both places", pair(&given, &given)),
+        (
+            "each of the sixteen digits in both places",
+            pair(&quoted(&every), &quoted(&every)),
+        ),
     ];
     for (row, line) in passing {
         let whole = format!("{line}\nrefused\n");
-        assert_eq!(
-            paired("", "lab build patches=", &[&whole]),
-            Found::Line,
-            "{row}"
-        );
+        assert_eq!(found("", wanted, &[&whole]), Found::Line, "{row}");
         let bytes: Vec<&str> = whole.split_inclusive(|_: char| true).collect();
         assert_eq!(
-            paired("", "lab build patches=", &bytes),
+            found("", wanted, &bytes),
             Found::Line,
             "{row}, a byte at a time"
         );
     }
     let whole = pair(&stated, &given);
+    let defects = [
+        ("a digest of 63 digits", quoted(&commit[1..])),
+        ("a digest of 65 digits", quoted(&format!("{commit}0"))),
+        ("an uppercase digit", given.to_uppercase()),
+        ("a digit past f", given.replacen('a', "g", 1)),
+        ("a digest with no quotes", commit.clone()),
+        ("null in quotes", "\"null\"".to_owned()),
+    ];
+    for (row, digest) in &defects {
+        let places = [
+            ("the install's", pair(digest, &given)),
+            ("the commit's", pair(&stated, digest)),
+        ];
+        for (place, line) in places {
+            let line = format!("{line}\n{whole}\n");
+            assert_eq!(
+                found("", wanted, &[&line]),
+                Found::Other,
+                "{row} in {place} place"
+            );
+        }
+    }
     let other = [
-        ("the head alone", "lab build patches=".to_owned()),
+        ("the opening alone", OPENING.to_owned()),
         (
             "the line of a program that states no pair",
             "lab build".to_owned(),
         ),
         (
-            "a head that differs by a byte",
+            "an opening that differs by a byte",
             whole.replacen("lab build", "lab-build", 1),
         ),
         (
-            "a pattern's byte in the head's place",
-            whole.replacen("lab build", "lab.build", 1),
-        ),
-        (
-            "a digest of 63 digits",
-            pair(&stated, &quoted(&commit[1..])),
-        ),
-        (
-            "a digest of 65 digits",
-            pair(&quoted(&format!("{install}0")), &given),
-        ),
-        ("an uppercase digit", pair(&stated, &given.to_uppercase())),
-        (
-            "a digit past f",
-            pair(&stated, &given.replacen('a', "g", 1)),
+            "a byte between the opening and the pair",
+            whole.replacen("patches={", "patches=x{", 1),
         ),
         ("no digest for the commit", pair(&stated, "null")),
-        ("null in quotes", pair("\"null\"", &given)),
-        ("a digest with no quotes", pair(&install, &given)),
         (
             "a space behind a colon",
             whole.replacen("\"install\":", "\"install\": ", 1),
@@ -226,7 +232,7 @@ fn a_pair_of_digests_behind_the_head_is_held_to_its_form_and_the_head_to_its_byt
         ),
         (
             "the commit's digest first",
-            format!(r#"lab build patches={{"commit":{given},"install":{stated}}}"#),
+            format!(r#"{OPENING}{{"commit":{given},"install":{stated}}}"#),
         ),
         (
             "another name for a member",
@@ -234,53 +240,54 @@ fn a_pair_of_digests_behind_the_head_is_held_to_its_form_and_the_head_to_its_byt
         ),
         (
             "the commit's member alone",
-            format!(r#"lab build patches={{"commit":{given}}}"#),
+            format!(r#"{OPENING}{{"commit":{given}}}"#),
         ),
         (
             "the install's member alone",
-            format!(r#"lab build patches={{"install":{stated}}}"#),
+            format!(r#"{OPENING}{{"install":{stated}}}"#),
         ),
         ("a byte behind the pair", format!("{whole} ")),
         ("a carriage return behind the pair", format!("{whole}\r")),
         (
             "a second pair behind the pair",
-            format!("{whole}{}", &whole["lab build patches=".len()..]),
+            format!("{whole}{}", &whole[OPENING.len()..]),
         ),
     ];
     for (row, line) in other {
         let line = format!("{line}\n{whole}\n");
-        assert_eq!(
-            paired("", "lab build patches=", &[&line]),
-            Found::Other,
-            "{row}"
-        );
+        assert_eq!(found("", wanted, &[&line]), Found::Other, "{row}");
     }
-    assert_eq!(paired("", "lab build patches=", &[]), Found::None);
+    assert_eq!(found("", wanted, &[]), Found::None);
     let behind = format!("Compiling\n{whole}\n");
     assert_eq!(
-        paired("lab", "lab build patches=", &[&behind]),
+        found("lab", wanted, &[&behind]),
         Found::Line,
         "a line that does not start with the prefix is passed over"
     );
     assert_eq!(
-        found("", "lab build patches=", &[&whole]),
+        found("", Wanted::Pair(b"lab.build patches="), &[&whole]),
         Found::Other,
-        "without the word, the head alone is the line"
+        "an opening that the line matches as a pattern and not by its bytes"
+    );
+    assert_eq!(
+        found("", Wanted::Line(OPENING.as_bytes()), &[&whole]),
+        Found::Other,
+        "without the word, the opening alone is the line"
     );
 }
 
-/// For a pair the reader keeps one byte more than the head and the longest pair, the one of two
-/// digests, so a longer line is never the expected one.
+/// For a pair the reader keeps one byte more than the opening and the longest pair, the one of
+/// two digests, so a longer line is never the expected one.
 #[test]
-fn the_reader_of_a_pair_keeps_one_byte_more_than_the_head_and_the_longest_pair() {
+fn the_reader_of_a_pair_keeps_one_byte_more_than_the_opening_and_the_longest_pair() {
     let longest = format!(
         r#"{{"install":"{}","commit":"{}"}}"#,
         "0f".repeat(32),
         "a5".repeat(32)
     );
-    let mut first = First::new(b"", Wanted::Pair(b"lab"));
+    let mut first = First::new(b"", Wanted::Pair(OPENING.as_bytes()));
     first.take(&[b'a'; 1 << 20]);
-    assert_eq!(first.head.len(), "lab".len() + longest.len() + 1);
+    assert_eq!(first.head.len(), OPENING.len() + longest.len() + 1);
     first.take(b"\n");
     assert_eq!(first.end(), Found::Other);
 }

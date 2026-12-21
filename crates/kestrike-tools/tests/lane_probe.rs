@@ -190,51 +190,71 @@ fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
     }
 }
 
-/// Behind the word `pair` the tool takes the line as the head of the first line and holds, behind it to the
-/// line's end, a pair of digests to its form: a start that states the head and a pair passes with its
+/// The owner program's renderer of a pair, `pair` of `crates/kestrike-aws/src/bin/kestrike-owner/lab.rs`, by
+/// its two lines. The case below holds that file's text to [`RENDERER`], so the pairs it feeds the tool are
+/// the ones the program writes, for an install's digest and for none.
+fn rendered(install: Option<&str>, commit: &str) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
+}
+
+/// The body of the owner program's renderer, as its file holds it.
+const RENDERER: &str = concat!(
+    "    let install = install.map_or_else(|| \"null\".to_owned(), |digest| format!(\"\\\"{digest}\\\"\"));\n",
+    "    format!(\"{{\\\"install\\\":{install},\\\"commit\\\":\\\"{commit}\\\"}}\")\n",
+);
+
+/// Behind the word `pair` the tool takes the line as the opening of the first line and holds, behind it to
+/// the line's end, a pair of digests to its form: a start that states the opening and a pair passes with its
 /// standard error copied, for an install's digest and for an install that gave none, and a start that states
-/// the head alone, as a program without the pair does, or a pair outside the form exits 1 with the fault that
-/// names the head and the pair.
+/// the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the fault
+/// that names the opening and the pair. The pairs that pass are the owner program's own: its renderer's two
+/// lines write them here, and the program's file holds those two lines once, so a renderer and a form that
+/// part fail this case on either arm, whatever digest the install of the lane's host gives. The word is read
+/// in the first place alone: without it the opening alone is the line, and behind the status the word is a
+/// prefix and a line as any other.
 #[test]
-fn behind_the_word_pair_the_first_line_is_the_given_head_and_a_pair_of_digests() {
-    const HEAD: &str = "owner: a lab build patches=";
+fn behind_the_word_pair_the_first_line_is_the_given_opening_and_a_pair_of_digests() {
+    const OPENING: &str = "owner: a lab build patches=";
+    let lab =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike-aws/src/bin/kestrike-owner/lab.rs");
+    let lab = std::fs::read_to_string(lab).expect("the owner program's lab module reads");
+    assert_eq!(lab.matches(RENDERER).count(), 1, "{lab}");
     let digest = "a5".repeat(32);
-    let pairs = [
-        format!(r#"{{"install":"{digest}","commit":"{digest}"}}"#),
-        format!(r#"{{"install":null,"commit":"{digest}"}}"#),
-    ];
+    let pairs = [rendered(Some(&digest), &digest), rendered(None, &digest)];
+    assert_eq!(
+        pairs,
+        [
+            format!(r#"{{"install":"{digest}","commit":"{digest}"}}"#),
+            format!(r#"{{"install":null,"commit":"{digest}"}}"#),
+        ]
+    );
     for pair in &pairs {
-        let program = format!("echo '{HEAD}{pair}' >&2; echo refused >&2; echo out; exit 2");
-        let ran = probed(&["pair", "2", "", HEAD, "bash", "-c", &program]);
+        let program = format!("echo '{OPENING}{pair}' >&2; echo refused >&2; echo out; exit 2");
+        let ran = probed(&["pair", "2", "", OPENING, "bash", "-c", &program]);
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
         assert_eq!(ran.status.code(), Some(0), "{pair}: {out}{err}");
         assert_eq!(
             (out.as_str(), err),
-            ("", format!("{HEAD}{pair}\nrefused\n")),
+            ("", format!("{OPENING}{pair}\nrefused\n")),
             "{pair}"
         );
     }
     let fault = format!(
-        "lane-probe: the first line of its standard error is not '{HEAD}' and a pair of digests behind it"
+        "lane-probe: the first line of its standard error is not '{OPENING}' with a pair of digests behind \
+         it, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double quotes or null \
+         in the install's place"
     );
     let other = [
-        ("the head alone", HEAD.to_owned()),
+        ("the opening alone", OPENING.to_owned()),
         (
             "a digest of uppercase digits",
-            format!("{HEAD}{}", pairs[0].replace("a5", "A5")),
-        ),
-        (
-            "a pair with a space",
-            format!("{HEAD}{}", pairs[1].replacen(',', ", ", 1)),
-        ),
-        (
-            "the pair on the second line",
-            format!("refused\n{HEAD}{}", pairs[0]),
+            format!("{OPENING}{}", pairs[0].replace("a5", "A5")),
         ),
     ];
     for (row, stated) in other {
         let program = format!("echo '{stated}' >&2; exit 2");
-        let ran = probed(&["pair", "2", "", HEAD, "bash", "-c", &program]);
+        let ran = probed(&["pair", "2", "", OPENING, "bash", "-c", &program]);
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
         assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
         assert_eq!(
@@ -243,18 +263,24 @@ fn behind_the_word_pair_the_first_line_is_the_given_head_and_a_pair_of_digests()
             "{row}"
         );
     }
-    let program = format!("echo '{HEAD}{}' >&2; exit 2", pairs[0]);
-    let ran = probed(&["2", "", HEAD, "bash", "-c", &program]);
+    let program = format!("echo '{OPENING}{}' >&2; exit 2", pairs[0]);
+    let ran = probed(&["2", "", OPENING, "bash", "-c", &program]);
     assert_eq!(
         (ran.status.code(), text(&ran.stderr)),
         (
             Some(1),
             format!(
-                "{HEAD}{}\nlane-probe: the first line of its standard error is not '{HEAD}'\n",
+                "{OPENING}{}\nlane-probe: the first line of its standard error is not '{OPENING}'\n",
                 pairs[0]
             )
         ),
-        "without the word, the head alone is the line"
+        "without the word, the opening alone is the line"
+    );
+    let ran = probed(&["2", "pair", "pair", "bash", "-c", "echo pair >&2; exit 2"]);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr)),
+        (Some(0), "pair\n".to_owned()),
+        "behind the status the word is a prefix and a line"
     );
 }
 
