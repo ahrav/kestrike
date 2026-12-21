@@ -8103,6 +8103,18 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
             vec![placed.clone()],
         ),
         (
+            format!("-pkestrike -p sim-host --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("-qp kestrike -p sim-host --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("{{--workspace,}} -p sim-host --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
             format!("-p kestrike --lib -- --skip --skip {HOST_CASE}"),
             vec![placed.clone()],
         ),
@@ -8273,6 +8285,18 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             "native::hosted::)".to_owned(),
             format!("native::hosted::);EXTRA={GATE_CASE}"),
             vec![unread.clone()],
+        ),
+        (
+            SCRIPT,
+            "native::hosted::)".to_owned(),
+            format!("native::hosted::);TSAN_CONTROL={MOVED_CASE}"),
+            moved(MOVED_CASE),
+        ),
+        (
+            SCRIPT,
+            format!("TSAN_POSITIVE={GATE_CASE}"),
+            format!("TSAN_POSITIVE={GATE_CASE};TSAN_CONTROL={MOVED_CASE}"),
+            [moved(MOVED_CASE), vec![unread.clone()]].concat(),
         ),
         (
             SCRIPT,
