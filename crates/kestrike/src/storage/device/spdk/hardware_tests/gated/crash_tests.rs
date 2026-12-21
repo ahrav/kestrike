@@ -10155,6 +10155,88 @@ fn a_restart_given_loss_behind_three_starts_is_held_to_its_own_predecessor_and_t
     }
 }
 
+/// The witness rule holds each loss record to its start's accepted open also where no interrupted start reads
+/// it: behind a later start's clean stop the cycle holds no interruption, and a loss record of another session
+/// than its start's open, or of a start that holds no accepted open, still leaves the cycle no result.
+#[test]
+fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_start() {
+    let (armed, unarmed) = (loss(), Given::default());
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    // Start 1 is armed with loss, loses its device behind its fill and leaves its loss record.
+    let lost = |lose: &AtomicBool| {
+        let (exit, _) = fill(exercise, &armed);
+        lose.store(true, Ordering::Release);
+        served_out(dir);
+        exit
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (first, filled_exit, _) = tenure_to(&cycle, rigs, (1, &armed), End::Loss, lost);
+    assert_eq!(filled_exit, 0, "{first:?}");
+    let record = Lost::read(dir, base, 1).unwrap();
+    let record = record.expect("the loss record of start 1");
+    // Start 2 is given no instant, opens warm and stops clean, with its clean end record.
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    // Start 3 leaves its start record and its tenure record and no open: its owner ended ahead of its open.
+    let start = start_record(base, 3, FIRST_BOOT, (3_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 3), start.as_bytes()).unwrap();
+    let tenure_3 = tenure_record(base, 3);
+    state::publish(dir, &record_name("tenure", 3), tenure_3.as_bytes()).unwrap();
+    // Start 4 is given no instant and stands behind the clean stop of start 2, so no interrupted start is read.
+    let again = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &again);
+    let (fourth, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &unarmed), |_| {
+        let own = check_with(exercise, None, 4);
+        let name = record_name("loss", 1);
+        let mut foreign = record.clone();
+        foreign.session += 1;
+        state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
+        let other = check_with(exercise, None, 4);
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        // A loss record at start 3, which was armed with loss and holds no accepted open.
+        let given = Armed::of((base, 3), &armed).unwrap();
+        state::publish(dir, &record_name("armed", 3), line(&given).as_bytes()).unwrap();
+        let mut third: Value = serde_json::from_str(line(&record).trim_end()).unwrap();
+        third["ordinal"] = 3.into();
+        let third: Lost = serde_json::from_value(third).unwrap();
+        state::publish(dir, &record_name("loss", 3), line(&third).as_bytes()).unwrap();
+        [own, other, check_with(exercise, None, 4)]
+    });
+    assert_eq!(
+        (fourth.open, &fourth.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{fourth:?}"
+    );
+    let [(exit, result, _), cut @ ..] = judged;
+    assert_eq!(
+        (exit, &result["ok"]),
+        (0, &json!(true)),
+        "the control: the loss record of start 1 under its own open's session leaves the standing line"
+    );
+    let whys = [
+        "cell-loss.1 names another session than the open of its start",
+        "start 3 left a loss record and no accepted open",
+    ];
+    for ((exit, result, report), why) in cut.into_iter().zip(whys) {
+        assert_eq!((exit, &result), (1, &Value::Null), "no RESULT line: {why}");
+        assert_eq!(
+            (result_of(&report), report["no_result"].as_str()),
+            (&Value::Null, Some(why))
+        );
+    }
+}
+
 /// A loss interrupts no fill, so a loss session that is short of its owed acts is no result at one row too, where
 /// the lacking key hits and where it misses. The fill's one call ends with no reply behind the owner's
 /// acknowledgment, so the ledger holds no row; the loss record's counts are then written by the case. A hold's

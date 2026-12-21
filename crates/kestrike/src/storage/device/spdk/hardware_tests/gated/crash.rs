@@ -1845,10 +1845,13 @@ fn lost_under(
     }
 }
 
-/// `witnessed` holds the cycle's loss records to its armed records and its end records, whatever ended each
-/// start's tenure: every start below `last` that was armed with `loss` left a loss record, every loss record
-/// stands beside its start's armed record of `loss`, and no loss record stands beside a clean end record of its
-/// start, since a tenure that a loss ended does not stop cleanly. The judged start `last` owes no loss record: it
+/// `witnessed` holds the cycle's loss records to its armed records, its end records and its accepted opens,
+/// whatever ended each start's tenure: every start below `last` that was armed with `loss` left a loss record,
+/// every loss record stands beside its start's armed record of `loss`, no loss record stands beside a clean end
+/// record of its start, since a tenure that a loss ended does not stop cleanly, and every loss record names the
+/// session of its start's accepted open, as [`accepted_opens`] lists the cycle's opens: [`Interrupted::read`]
+/// holds that for an interrupted start alone, and a loss record behind a later start's clean stop, or at the
+/// judged start, is read by no interrupted start. The judged start `last` owes no loss record: it
 /// is the restart, whose owner serves. Where `last` was given `loss`, `behind`, the interrupted start it stands
 /// behind, was armed with it too. [`judged`] calls it as a link of its chain of interruptions, so its refusal
 /// stands behind a standing failure of rule 1 or of rule 2 and ahead of each return that passes a standing
@@ -1857,9 +1860,10 @@ fn lost_under(
 /// # Errors
 ///
 /// `witnessed` names the start that was armed with `loss` and left no loss record, the loss record whose start
-/// was armed with another word or with none, the loss record whose start's end record reads a clean stop, and
-/// the start `behind` that was not armed with `loss`. It returns the failure of the directory's scan and the
-/// refusal of a record it reads.
+/// was armed with another word or with none, the loss record whose start's end record reads a clean stop, the
+/// loss record whose start holds no accepted open or opened under another session, and
+/// the start `behind` that was not armed with `loss`. It returns the failure of the directory's scan, the
+/// error of [`accepted_opens`] where a loss record stands, and the refusal of a record it reads.
 fn witnessed(
     dir: &Path,
     base: &Base,
@@ -1880,7 +1884,13 @@ fn witnessed(
             ));
         }
     }
-    for ordinal in listed("loss")? {
+    let lost = listed("loss")?;
+    // The opens are read only where a loss record stands, so a cycle of another exercise reads none here.
+    let opens = match lost.is_empty() {
+        true => Vec::new(),
+        false => accepted_opens(dir, base, last)?,
+    };
+    for ordinal in lost {
         let name = record_name("loss", ordinal);
         if !armed(ordinal)? {
             return Err(format!("{name} stands beside no armed record of loss"));
@@ -1888,6 +1898,16 @@ fn witnessed(
         if end_status(dir, ordinal, base)? == Some(0) {
             return Err(format!(
                 "{name} stands beside a clean end record of its start, which no loss leaves"
+            ));
+        }
+        let Some(&(_, session)) = opens.iter().find(|(start, _)| *start == ordinal) else {
+            return Err(format!(
+                "start {ordinal} left a loss record and no accepted open"
+            ));
+        };
+        if lost_under(dir, base, (ordinal, Some(session)))?.is_none() {
+            return Err(format!(
+                "{name} left its name behind the listing of the loss records"
             ));
         }
     }
