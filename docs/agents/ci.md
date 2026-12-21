@@ -5370,7 +5370,9 @@ pull request that cites a mutation report, follow
   ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
   lane makes `EVIDENCE` at its start, behind the refusals above, and its
   `fail` and its signal handler write `failure.txt` and `exit.txt` there
-  from then on.
+  from then on. A single `rust-lane.sh quint` run or a shard also ends at an
+  `EVIDENCE` that holds `shards`, a join's directory, and writes its refusal
+  into `failure.txt` there.
   [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.

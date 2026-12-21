@@ -93,6 +93,8 @@ pub enum Role {
     Unnamed,
     /// The volume is retired: its record shows retired or deleted, or shows active while the shard record names
     /// another active volume (`flip::volume_state`). This takes precedence over the shard record's host assignments.
+    /// A volume whose record names another shard than the shard record's reads `Retired` as well: it is that shard's
+    /// volume, and this host issues it no command (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     Retired,
 }
 
@@ -190,13 +192,18 @@ pub fn survey<S: Store, L: WatermarkLog>(
     Ok((role, volume.into_value(), record.into_value()))
 }
 
-/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments.
+/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments, and so does a
+/// volume whose record names another shard.
 fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role {
     match volume_state(shard, volume) {
         Ok(VolumeState::Active) => {}
         Ok(VolumeState::Provisioning | VolumeState::Fresh) => return Role::Unnamed,
         Ok(VolumeState::Retired | VolumeState::Deleted)
-        | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
+        | Err(
+            VolumeMismatch::ActiveElsewhere
+            | VolumeMismatch::RetiredNamedActive
+            | VolumeMismatch::ForeignShard,
+        ) => {
             return Role::Retired;
         }
     }
@@ -368,10 +375,13 @@ pub struct Ended<'a, D: Disk> {
     /// unused clock or authority unwound as it dropped: it keeps the exit it had ahead of that drop here, as
     /// [`Cause::Exit`], where it carried no cause.
     pub cause: Option<Cause>,
-    /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
-    /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
-    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
-    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
+    /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
+    /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
+    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
+    /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
     /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
     /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`
@@ -534,8 +544,9 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    // A refusal with no flip target takes the bump's state from its check: the coverage
-                    // refusals that park follow the acknowledged bump and carry no target.
+                    // A refusal with no flip target takes the bump's state from its check: the fence's
+                    // refusals that park follow the acknowledged bump and carry no target, and the page cap
+                    // that the record checks refuse parks ahead of the bump.
                     let restarts = refused.check.restarts();
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
@@ -850,7 +861,8 @@ pub struct Signals<'w, W, N, T> {
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
 /// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
 /// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
-/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// attach that binds this host's instance or none, on an active volume the shard record names active whose record
+/// names no other shard than the shard record's, and `Unrecorded`
 /// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
 /// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
@@ -1055,7 +1067,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)` with no tenure, and an entry with no tenure and no serving state whose role is `Standby` while the
 /// volume read lists this host's enrolled pair for a live attach that binds this host's instance or none
-/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active, and `Unrecorded`
+/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active whose record names no
+/// other shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover::flip`), and `Unrecorded`
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(
@@ -1282,7 +1295,8 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
 enum Coverage {
     /// A page holds a later tenure's fence: the tenure is deposed.
     Deposed,
-    /// The refusal recurs on every rerun over the same pages, each of which would take another `E`.
+    /// The refusal recurs on every rerun over the same record and pages. A rerun whose refusal stands behind its
+    /// bump would take another `E` each time.
     Parks,
     /// The sequence's own split decides.
     Sequence,
@@ -1352,7 +1366,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`;
+/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
+///   ahead of the bump among them;
 /// - every other refusal ends the incarnation as `Rerun(Unactivated)`, and the next role read finds the record's
 ///   current `E`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
@@ -1376,6 +1391,8 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
+        // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
+        F::PageCap => fenced(FenceRefused::Fencing(FencingRefusal::PageCap)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),
         F::Unobserved
         | F::Volume(_)
