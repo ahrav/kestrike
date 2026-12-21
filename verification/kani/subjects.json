@@ -258,6 +258,10 @@
   ],
   "crates/kestrike/src/failover/serving/record_window_kani.rs": [
    "crates/kestrike/src/storage/volume/fence.rs"
+  ],
+  "crates/kestrike/src/native/hosted/boundary.rs": [
+   "crates/kestrike/src/storage/device/config.rs",
+   "crates/kestrike/src/storage/os.rs"
   ]
  }
 }
