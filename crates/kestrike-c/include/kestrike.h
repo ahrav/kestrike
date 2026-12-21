@@ -274,7 +274,11 @@ typedef struct kestrike_pool {
 	uint32_t buffer_len;
 } kestrike_pool;
 
-/* One peer: its IPv4 address, in network order, and its base UDP port. */
+/*
+ * One peer: its IPv4 address, four bytes in network order, and its base UDP
+ * port, a number in the host's order as the record's `port` is: 9000 is
+ * written 9000, with no htons.
+ */
 typedef struct kestrike_peer {
 	uint8_t address[4];
 	uint16_t port;
@@ -351,7 +355,10 @@ typedef struct kestrike_config {
 
 /*
  * The one initializer of a configuration record: it writes the two head
- * words and zero into every other member.
+ * words and zero into every other member. A start from the record as the
+ * initializer leaves it returns KESTRIKE_REFUSED until `key`, `page` and
+ * `no_iommu` are written: a null credential and the zero of an enumeration
+ * form no configuration.
  */
 #define KESTRIKE_CONFIG_INIT                                                   \
 	{                                                                      \
