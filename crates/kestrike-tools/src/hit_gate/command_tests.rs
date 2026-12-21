@@ -820,7 +820,7 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// follows the committed manifest and not the recorded one: the receipt's `manifest_sha256` in the
 /// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
 /// file. The change that adds a profile here also writes that file's SHA-256 there.
-const ADDED_SINCE_THE_RECORDING: [&str; 1] = ["ena-failed-start"];
+const ADDED_SINCE_THE_RECORDING: [&str; 2] = ["ena-failed-start", "spdk-grant-shape"];
 
 /// `manifest` with the lines of the profile `id` taken out: the line that opens it at the profiles'
 /// indent, the lines of its roles below, and the line that closes it.

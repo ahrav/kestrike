@@ -43,7 +43,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// numbers in its `owner` and `excluded` texts replaced by names, and with the profile
 /// `ena-failed-start` ahead of the kill profile. The recorded rows read neither text and name no
 /// role of that profile, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "f7b96ee72617f452cda5bbdf221e004ec9533186";
+pub(crate) const REPLAYED: &str = "81317e27de9e9dd5681bd283a8c726b496cbd673";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
