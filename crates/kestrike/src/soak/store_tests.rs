@@ -3305,6 +3305,165 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
     remove(&state);
 }
 
+/// A store directory with a record appears at the store's name behind a hold that found no entry there:
+/// `held_dir` refuses the name and the record keeps its bytes.
+#[test]
+fn a_store_that_takes_its_name_behind_a_hold_that_found_none_is_refused_and_keeps_its_record() {
+    let state = state("hold-appears");
+    let lock = lock(&state);
+    let held = Hold::take(&lock);
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("shard-1"), b"a shard record").unwrap();
+    let refused = held_dir(&lock, held).map(drop);
+    let kept = fs::read(store.join("shard-1")).unwrap();
+    let expected = format!(
+        "soak store: an entry took {} behind this run's first open of that name",
+        lock.state_dir().join(STORE_DIR).display()
+    );
+    drop(lock);
+    remove(&state);
+    assert_eq!(refused, Err(expected));
+    assert_eq!(kept, b"a shard record", "the record keeps its bytes");
+}
+
+/// Behind the create of the store directory and ahead of its open, a directory that holds a record takes the
+/// store's name: `held_dir` refuses the directory it opened, which is no directory it made.
+#[test]
+fn a_directory_with_a_record_that_takes_the_created_store_s_name_ahead_of_its_open_is_refused() {
+    let state = state("hold-made");
+    let lock = lock(&state);
+    let store = state.join(STORE_DIR);
+    let named = store.clone();
+    let refused = behind_step(
+        Admission::Made,
+        move || {
+            drop(set_aside(&named, 0o700));
+            fs::write(named.join("shard-1"), b"a shard record").unwrap();
+        },
+        || store_dir(&lock).map(drop),
+    );
+    let kept = fs::read(store.join("shard-1")).unwrap();
+    let made = fs::read_dir(aside(&store)).unwrap().count();
+    let expected = format!(
+        "soak store: {} holds an entry at the open behind its create",
+        lock.state_dir().join(STORE_DIR).display()
+    );
+    fs::remove_dir(aside(&store)).unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(refused, Err(expected));
+    assert_eq!(kept, b"a shard record", "the record keeps its bytes");
+    assert_eq!(made, 0, "the directory the call made holds no entry");
+}
+
+#[test]
+fn a_store_directory_removed_behind_its_open_is_refused_by_its_link_count() {
+    const MADE: &str = "`held_dir` made the directory";
+    const TAKEN: &str =
+        "the hold opened the directory, and a private directory took its name behind the removal";
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in ["the hold opened the directory", MADE, TAKEN] {
+        let state = state("hold-removed");
+        let lock = lock(&state);
+        let store = state.join(STORE_DIR);
+        let refused = if row == MADE {
+            let named = store.clone();
+            behind_step(
+                Admission::Opened,
+                move || fs::remove_dir(&named).unwrap(),
+                || store_dir(&lock).map(drop),
+            )
+        } else {
+            DirBuilder::new().mode(0o700).create(&store).unwrap();
+            let held = Hold::take(&lock);
+            fs::remove_dir(&store).unwrap();
+            if row == TAKEN {
+                DirBuilder::new().mode(0o700).create(&store).unwrap();
+            }
+            held_dir(&lock, held).map(drop)
+        };
+        let named = fs::symlink_metadata(&store)
+            .map(|named| named.is_dir())
+            .map_err(|error| error.kind());
+        let removed = format!(
+            "soak store: the directory this run holds at {} was removed",
+            lock.state_dir().join(STORE_DIR).display()
+        );
+        drop(lock);
+        remove(&state);
+        seen.push((row, refused, named));
+        let stands = if row == TAKEN {
+            Ok(true)
+        } else {
+            Err(std::io::ErrorKind::NotFound)
+        };
+        expected.push((row, Err(removed), stands));
+    }
+    assert_eq!(
+        seen, expected,
+        "(how the run came to hold the directory it then lost; the refusal; whether a directory stands at the \
+         store's name)"
+    );
+}
+
+/// `held_dir` returns the directory the hold opened where another directory stands under the store's name, and
+/// the client's records go to the held directory.
+#[test]
+fn the_store_client_writes_the_held_directory_where_a_stand_in_took_its_name_behind_the_hold() {
+    let state = state("hold-stand-in");
+    let mut lock = lock(&state);
+    let first = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    let store = state.join(STORE_DIR);
+    let held = Hold::take(&lock);
+    let aside = set_aside(&store, 0o700);
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let second = held_dir(&lock, held)
+        .and_then(|(dir, owner)| open_in(dir, owner, &volume, Reach::Shared))
+        .map(|opened| opened.session.epoch().get());
+    let stand_in = fs::read_dir(&store).unwrap().count();
+    fs::remove_dir(&store).unwrap();
+    fs::rename(&aside, &store).unwrap();
+    let attempts = shard_record(&state).attempts;
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (first, second),
+        (Ok(2), Ok(4)),
+        "the second run's session follows the held store's record"
+    );
+    assert_eq!(stand_in, 0, "the stand-in receives no record");
+    assert_eq!(attempts, 2, "the held store's record holds both bumps");
+}
+
+#[test]
+fn the_shared_registry_keys_a_store_by_its_directory_s_place_and_refuses_a_place_with_no_mount_id()
+{
+    use crate::bind::UNREPORTED;
+    let state = state("shared-place");
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let owner = fs::metadata(&store).unwrap().uid();
+    let dir = HeldDir::open(&store).unwrap();
+    UNREPORTED.set(libc::STATX_MNT_ID);
+    let unplaced = Shared::over(dir.clone(), owner)
+        .map(drop)
+        .map_err(|error| error.kind());
+    UNREPORTED.set(0);
+    let first = Shared::over(dir.clone(), owner).unwrap();
+    let second = Shared::over(dir, owner).unwrap();
+    let one = Arc::ptr_eq(first.0.as_ref().unwrap(), second.0.as_ref().unwrap());
+    drop((first, second));
+    remove(&state);
+    assert_eq!(
+        unplaced,
+        Err(io::ErrorKind::Unsupported),
+        "an answer that holds no mount ID keys no store"
+    );
+    assert!(one, "two opens of one place share one store");
+}
+
 /// The names of `dir`'s entries, in name order.
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
