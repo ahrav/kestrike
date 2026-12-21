@@ -69,7 +69,7 @@
 //! there the replay gives the unit to the filled key and supersedes the lost entry (ONE-OWNER of the same module).
 //! `Kept` runs that end, with the removal of another entry of the cut behind the insert.
 //!
-//! In the first two arms D's load reads the data unit whole, reports no failed and no unread unit
+//! In `Unwritten` and in `Removed` D's load reads the data unit whole, reports no failed and no unread unit
 //! and installs all 50 entries, and beside those installs and one unflushed tail of C's suffix its
 //! loss record holds no other count and no cause, so it counts no entry omitted and none withheld.
 //! D then holds resident the 50 objects of the cut and no other slot, each on the payload unit its
@@ -89,27 +89,27 @@
 //! the removal. A load that does not walk C's suffix counts no tail, and it raises the suffix's recorded end where
 //! the ancestry it is handed holds C's suffix and no end where it does not, so the one tail and the end past the
 //! removal exclude both; they do not show where the replay began. The reads are the device's: the case does not
-//! hold the bytes that the replay took for an LSN to the read of that LSN's unit. The arm's observations do not show
-//! apart that the replay applied both records: a replay that applies the insert and its removal and a replay that
-//! walks the blocks and applies neither leave the same counts, the same end, the same entries, the same allocator
-//! and the same GET.
+//! hold the bytes that the replay took for an LSN to the read of that LSN's unit. The observations of `Removed` do
+//! not show apart that the replay applied both records: a replay that applies the insert and its removal and a
+//! replay that walks the blocks and applies neither leave the same counts, the same end, the same entries, the same
+//! allocator and the same GET.
 //!
-//! In the first two arms the client's outcome is `Missing` and over the GET the owner's count of lookup false positives
-//! rises by one. The owner answers a first header that names another key `Missing`, as a lookup's fingerprint false
-//! positive, and any other failing header check `IntegrityError`, and the client reads the wire statuses `Missing`
-//! and `Expired` of a GET that handed out no byte as the one outcome `Missing`. A lookup that finds no entry also
-//! ends `Missing`, and the owner counts a false positive only for a first header that names another key, so the
-//! count tells this end from a lookup's miss. The history fixes which of the header checks that the case makes
-//! through `verify_header`, at the lengths the case gives, the fill's header fails: it verifies the header on the
-//! media as a first extent of this harness's one object size, so the header passes those of them ahead of its key,
-//! and the header names another key. The volume's own read also holds the end of the record that the header claims
-//! against the record end of the slot it reads, ahead of the key. In the control the same GET returns the entry's
-//! exact bytes and the count stays. In every arm but `Kept` D's device delivers with success a read whose range covers
-//! the first-extent header on the asked entry's payload unit, and the device accepted the read between the client's
-//! admission of the GET and the end of the round in which the client has its outcome. The owner's count is sampled
-//! at the same two points, so its rise over the GET is its rise between them. The case compares that read's range and
-//! its delivery: it does not compare the bytes the device returned for the read, and it does not tie the owner's
-//! count to that read.
+//! In `Unwritten` and in `Removed` the client's outcome is `Missing` and over the GET the owner's count of lookup
+//! false positives rises by one. The owner answers a first header that names another key `Missing`, as a lookup's
+//! fingerprint false positive, and any other failing header check `IntegrityError`, and the client reads the wire
+//! statuses `Missing` and `Expired` of a GET that handed out no byte as the one outcome `Missing`. A lookup that
+//! finds no entry also ends `Missing`, and the owner counts a false positive only for a first header that names
+//! another key, so the count tells this end from a lookup's miss. The history fixes which of the header checks that
+//! the case makes through `verify_header`, at the lengths the case gives, the fill's header fails: it verifies the
+//! header on the media as a first extent of this harness's one object size, so the header passes those of them
+//! ahead of its key, and the header names another key. The volume's own read also holds the end of the record that
+//! the header claims against the record end of the slot it reads, ahead of the key. In the control the same GET
+//! returns the entry's exact bytes and the count stays. In every arm but `Kept` D's device delivers with success a
+//! read whose range covers the first-extent header on the asked entry's payload unit, and the device accepted the
+//! read between the client's admission of the GET and the end of the round in which the client has its outcome. The
+//! owner's count is sampled at the same two points, so its rise over the GET is its rise between them. The case
+//! compares that read's range and its delivery: it does not compare the bytes the device returned for the read, and
+//! it does not tie the owner's count to that read.
 //!
 //! The two records of `Kept` do not cancel, so what D holds and reports shows each of them applied. D's load reads the
 //! data unit whole and reports no failed and no unread unit. The insert gives the fill's payload unit to the filled
