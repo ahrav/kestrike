@@ -1892,12 +1892,16 @@ fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
 
 #[test]
 fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
-    let dir = scratch("failed-close");
+    // The case's directories stand in a root whose name holds a space and a colon, at which the
+    // loader splits `LD_PRELOAD` as a list. The library loads by a path that holds neither: the
+    // path from a run's directory, which stands beside the library's in that root, with names
+    // that are a fixed label, the process's id, a count and the library's own.
+    let tree = scratch("failed-close");
+    let (judged, root) = (OnceLock::new(), tree.join("a b:c"));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let dir = scratch_under(&judged, &root, "library");
     let preload = built(&dir, "cdylib", "failing_close", FAILING_CLOSE);
-    // The loader reads `LD_PRELOAD` as a list that a space or a colon splits, so it gets the
-    // library by a path from a run's directory, which stands beside `dir` in the judged root: the
-    // names on that path are a fixed label, the process's id, a count and the library's own.
-    let preload = Path::new("..").join(preload.strip_prefix(dir.parent().unwrap()).unwrap());
+    let preload = Path::new("..").join(preload.strip_prefix(&root).unwrap());
     let stand_in = ": >started; cat >/dev/null; printf '\"WANT\" 1\\n'";
     let mut runs = Vec::new();
     for (stem, input, args) in [
@@ -1914,7 +1918,7 @@ fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs(
     ] {
         let program = compiled(&dir, stem);
         for failing in [input, "absent"] {
-            let run = scratch("failed-close-run");
+            let run = scratch_under(&judged, &root, "run");
             fs::write(run.join("all.h"), "#define WANT 1\n").unwrap();
             fs::write(
                 run.join("bindings.rs"),
@@ -1963,7 +1967,7 @@ fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs(
             (Some(0), String::new(), "all.h bindings.rs c rust".into()),
         ]
     );
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&tree).unwrap();
 }
 
 #[test]
