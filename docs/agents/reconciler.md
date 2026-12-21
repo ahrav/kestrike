@@ -220,9 +220,9 @@ owner default the constant of the same name states, an absent
 `population_cap` is the directory's shard count when the service starts,
 and an absent `debt_max_us` is the larger of its owner default, 900 s, and
 three times the `detach_settle_us` in force. The service refuses to start
-on a `debt_max_us` of zero, with
+on a `debt_max_us` of zero, with a line that opens
 `zone configuration refused: Zero(DebtMaxUs)`, and on one at or below
-`detach_settle_us`, with `zone configuration refused: DebtMax`.
+`detach_settle_us`, with one that opens `zone configuration refused: DebtMax`.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with
@@ -242,7 +242,7 @@ the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
-remain cover the enrollments in flight; the service refuses to start otherwise, with
+remain cover the enrollments in flight; the service refuses to start otherwise, with a line that opens
 `zone configuration refused: Calls`.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
@@ -256,7 +256,8 @@ that cap, and the status's `cap_below` reports a shard count above it.
 Every field of this table is optional. A time is a whole number of microseconds on the loop's clock and a
 count is a whole number; a fraction, a negative number, a number in quotation marks and a number written with
 `_` or an exponent are refused as a parse error with the value's line and column. Every field must be nonzero:
-a zero is refused with `zone configuration refused: Zero(<Field>)`, where `<Field>` is the field's name in
+a zero is refused with a line that opens `zone configuration refused: Zero(<Field>)`, where `<Field>` is the
+field's name in
 capitals without `_` (`Zero(TickUs)` for `tick_us`). The table gives the value an absent field takes, the rule
 `ZoneConfig::validate` holds the field to with the word its refusal prints, and what the loop uses the field
 for.
@@ -292,7 +293,9 @@ for.
 
 The check answers one refusal a start, the first in the order of `ZoneConfig::validate`, and a relation's word
 can name another field than the one the file changed: a `standby_target_us` at or below a dwell reads
-`Dwell(StoppedDwellUs)`, and a `report_period_us` below `tick_us` reads `Tick`.
+`Dwell(StoppedDwellUs)`, and a `report_period_us` below `tick_us` reads `Tick`. Behind the word the line names
+each field the check compared, as the file spells it, with the value in force, the default where the file gives
+none: `zone configuration refused: Tick: tick_us 20000000 is above report_period_us 10000000`.
 
 `report_period_us` has no default. It is the period, in microseconds, at which the hosts' report producers seal
 a report. It is nonzero (`Zero(ReportPeriodUs)`) and at least `tick_us` (`Tick`), and the loop's fresh and

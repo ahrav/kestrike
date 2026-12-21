@@ -12,11 +12,13 @@ use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
-use kestrike::failover::records::Host;
+use kestrike::failover::bounds::{BoundsError, Parameter};
+use kestrike::failover::records::{Host, LayoutRefusal};
 use kestrike::failover::report::status::StatusKey;
-use kestrike::failover::standbys::Zone;
+use kestrike::failover::standbys::{MAX_SLOTS, Zone};
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
+    ConfigRefusal, Controller, DETACH_SETTLE_FLOOR_US, FENCE_PERIODS, Field, Fraction, OwnerBounds,
+    ZoneBounds, ZoneConfig, debt_max_default,
 };
 use serde::Deserialize;
 
@@ -74,7 +76,9 @@ pub enum ConfigError {
         config: Zone,
         directory: Zone,
     },
-    Zone(ConfigRefusal),
+    /// The diagnostic lists the fields the failed zone check read, using their configuration file names and
+    /// effective values.
+    Zone(ConfigRefusal, String),
     StatusKey(FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
@@ -95,7 +99,9 @@ impl fmt::Display for ConfigError {
                 "directory file: zone {}, the configuration's zone is {}",
                 directory.0, config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}"),
+            Self::Zone(refusal, read) => {
+                write!(f, "zone configuration refused: {refusal:?}: {read}")
+            }
             Self::StatusKey(error) => write!(f, "status key file: {error}"),
             Self::StatusKeyDigits => {
                 f.write_str("status key file: expected 64 lowercase hexadecimal digits")
@@ -215,6 +221,190 @@ config_file! {
 }
 
 /// A DynamoDB table name: 3 to 255 bytes of ASCII letters, digits, `_`, `-` and `.`.
+fn file_name(field: Field) -> &'static str {
+    match field {
+        Field::ReportPeriodUs => "report_period_us",
+        Field::TickUs => "tick_us",
+        Field::FreshPeriods => "fresh_periods",
+        Field::SilentPeriods => "silent_periods",
+        Field::StoppedDwellUs => "stopped_dwell_us",
+        Field::ImpairedDwellUs => "impaired_dwell_us",
+        Field::AbsentTicks => "absent_ticks",
+        Field::LossTicks => "loss_ticks",
+        Field::AttachSettleUs => "attach_settle_us",
+        Field::AttachStuckUs => "attach_stuck_us",
+        Field::DetachSettleUs => "detach_settle_us",
+        Field::DebtMaxUs => "debt_max_us",
+        Field::EnrollStuckUs => "enroll_stuck_us",
+        Field::CreateSettleUs => "create_settle_us",
+        Field::StandbyTargetUs => "standby_target_us",
+        Field::ReplacementsInflightMax => "replacements_inflight_max",
+        Field::CreateAttemptsMax => "create_attempts_max",
+        Field::CreateBackoffUs => "create_backoff_us",
+        Field::CreateBackoffMaxUs => "create_backoff_max_us",
+        Field::EnrollInflightMax => "enroll_inflight_max",
+        Field::AttachStartsPerWindow => "attach_starts_per_window",
+        Field::AttachWindowUs => "attach_window_us",
+        Field::HostHold => "host_hold",
+        Field::StandbysPerHostMax => "standbys_per_host_max",
+        Field::PopulationCap => "population_cap",
+        Field::WritesPerTick => "writes_per_tick",
+        Field::CallsPerTick => "calls_per_tick",
+    }
+}
+
+fn owner_name(parameter: Parameter) -> &'static str {
+    match parameter {
+        Parameter::RegistrantMax => "registrant_max",
+        Parameter::RetryMax => "retry_max",
+        Parameter::Window => "window",
+        Parameter::ReportDeadline => "report_deadline",
+        Parameter::ReportPeriod => "report_period",
+    }
+}
+
+/// Lists the failed check's inputs by configuration key and effective value; an absent key shows its default.
+fn read_by(refusal: ConfigRefusal, config: &ZoneConfig) -> String {
+    let c = config;
+    let o = c.owner;
+    let target = c.standby_target_us;
+    let span = |ticks: u32| u64::from(ticks.saturating_sub(1)).saturating_mul(c.tick_us);
+    match refusal {
+        ConfigRefusal::Name => format!(
+            "name {:?} is not 1 to 63 bytes of lowercase letters, digits and hyphens",
+            c.name
+        ),
+        ConfigRefusal::Directory => format!("directory {:?} is not an absolute path", c.directory),
+        ConfigRefusal::Zero(Field::HostHold) => format!(
+            "host_hold {}/{} has a zero term",
+            c.host_hold.numerator, c.host_hold.denominator
+        ),
+        ConfigRefusal::Zero(Field::PopulationCap) => {
+            "population_cap is 0; an absent population_cap is the directory file's shard count"
+                .to_owned()
+        }
+        ConfigRefusal::Zero(field) => format!("{} is 0", file_name(field)),
+        ConfigRefusal::Bounds(BoundsError::Zero(parameter)) => {
+            format!("owner.{} is 0", owner_name(parameter))
+        }
+        ConfigRefusal::Bounds(BoundsError::Overflow) => format!(
+            "owner.report_period {} plus owner.report_deadline {} plus owner.clock_error {} does not fit 64 bits",
+            o.report_period, o.report_deadline, o.clock_error
+        ),
+        ConfigRefusal::Bounds(BoundsError::WindowTooShort {
+            window,
+            needed_above,
+        }) => format!(
+            "owner.window {window} is not above {needed_above}, the sum of owner.report_period {}, \
+             owner.report_deadline {} and owner.clock_error {}",
+            o.report_period, o.report_deadline, o.clock_error
+        ),
+        ConfigRefusal::PairCap => {
+            format!("owner.registrant_max {} is below 3", o.registrant_max)
+        }
+        ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots }) => {
+            format!("replacement.slots {slots} is below 3")
+        }
+        ConfigRefusal::Layout(LayoutRefusal::SlotUnits { recorded, required }) => format!(
+            "replacement.slot_units {recorded} is not {required}, which replacement.entries {} requires",
+            { c.replacement.entries }
+        ),
+        ConfigRefusal::Layout(LayoutRefusal::BelowFloor { units, floor }) => format!(
+            "replacement.units {units} is below {floor}, 9 plus replacement.slots {} times replacement.slot_units {}",
+            { c.replacement.slots },
+            { c.replacement.slot_units }
+        ),
+        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units }) => format!(
+            "replacement.units {units} equals 9 plus replacement.slots {} times replacement.slot_units {}, which \
+             leaves no delta block",
+            { c.replacement.slots },
+            { c.replacement.slot_units }
+        ),
+        ConfigRefusal::Layout(LayoutRefusal::TooWide { units, max }) => {
+            format!("replacement.units {units} is above {max}")
+        }
+        ConfigRefusal::Layout(tag @ LayoutRefusal::Tag { .. }) => format!("replacement: {tag:?}"),
+        ConfigRefusal::FreshPeriods => format!("fresh_periods {} is below 2", c.fresh_periods),
+        ConfigRefusal::SilentPeriods => format!(
+            "silent_periods {} is not above fresh_periods {}",
+            c.silent_periods, c.fresh_periods
+        ),
+        ConfigRefusal::LossTicks => format!("loss_ticks {} is below 2", c.loss_ticks),
+        ConfigRefusal::Tick => format!(
+            "tick_us {} is above report_period_us {}",
+            c.tick_us, c.report_period_us
+        ),
+        ConfigRefusal::Dwell(Field::StoppedDwellUs) => format!(
+            "stopped_dwell_us {} is not below standby_target_us {target}",
+            c.stopped_dwell_us
+        ),
+        ConfigRefusal::Dwell(Field::ImpairedDwellUs) => format!(
+            "impaired_dwell_us {} is not below standby_target_us {target}",
+            c.impaired_dwell_us
+        ),
+        ConfigRefusal::Dwell(Field::AbsentTicks) => format!(
+            "absent_ticks {} spans {} us at tick_us {}, which is not below standby_target_us {target}",
+            c.absent_ticks,
+            span(c.absent_ticks),
+            c.tick_us
+        ),
+        ConfigRefusal::Dwell(Field::LossTicks) => format!(
+            "loss_ticks {} spans {} us at tick_us {}, which is not below standby_target_us {target}",
+            c.loss_ticks,
+            span(c.loss_ticks),
+            c.tick_us
+        ),
+        ConfigRefusal::Dwell(field) => format!(
+            "{} is not below standby_target_us {target}",
+            file_name(field)
+        ),
+        ConfigRefusal::AttachStuck => format!(
+            "attach_stuck_us {} is not above attach_settle_us {}",
+            c.attach_stuck_us, c.attach_settle_us
+        ),
+        ConfigRefusal::DetachSettle => format!(
+            "detach_settle_us {} is not above {DETACH_SETTLE_FLOOR_US}",
+            c.detach_settle_us
+        ),
+        ConfigRefusal::FenceBound => format!(
+            "detach_settle_us {} times {FENCE_PERIODS} does not fit 64 bits",
+            c.detach_settle_us
+        ),
+        ConfigRefusal::DebtMax => format!(
+            "debt_max_us {} is not above detach_settle_us {}",
+            c.debt_max_us, c.detach_settle_us
+        ),
+        ConfigRefusal::Backoff => format!(
+            "create_backoff_max_us {} is below create_backoff_us {}",
+            c.create_backoff_max_us, c.create_backoff_us
+        ),
+        ConfigRefusal::CreateAttempts => format!(
+            "create_attempts_max {} is not below {}",
+            c.create_attempts_max,
+            u32::MAX
+        ),
+        ConfigRefusal::HostHold => format!(
+            "host_hold {}/{} is not below one",
+            c.host_hold.numerator, c.host_hold.denominator
+        ),
+        ConfigRefusal::PopulationCap => {
+            format!("population_cap {} is above {MAX_SLOTS}", c.population_cap)
+        }
+        ConfigRefusal::Calls => format!(
+            "calls_per_tick {} is not above enroll_inflight_max {}",
+            c.calls_per_tick, c.enroll_inflight_max
+        ),
+        ConfigRefusal::Overflow => format!(
+            "report_period_us {} times fresh_periods {} or times silent_periods {} does not fit 64 bits",
+            c.report_period_us, c.fresh_periods, c.silent_periods
+        ),
+        ConfigRefusal::Silence => format!(
+            "silent_periods {} times report_period_us {} is not below standby_target_us {target}",
+            c.silent_periods, c.report_period_us
+        ),
+    }
+}
+
 fn table_name(name: &str) -> bool {
     (3..=255).contains(&name.len())
         && name
@@ -297,7 +487,10 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     if parsed.debt_max_us.is_none() {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
-    let bounds = config.validate().map_err(ConfigError::Zone)?;
+    let judged = config.clone();
+    let bounds = config
+        .validate()
+        .map_err(|refusal| ConfigError::Zone(refusal, read_by(refusal, &judged)))?;
     let status_key = status_key(&parsed.status_key)?;
     let service = Service {
         state: parsed.state,

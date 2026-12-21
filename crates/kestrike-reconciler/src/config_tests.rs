@@ -91,7 +91,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
     assert!(
         matches!(
             load(&past),
-            Err(ConfigError::Zone(ConfigRefusal::FenceBound))
+            Err(ConfigError::Zone(ConfigRefusal::FenceBound, _))
         ),
         "{:?}",
         load(&past).err()
@@ -110,9 +110,18 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let service = load(&given(DEBT_MAX_US + 1)).unwrap();
     assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
     for (bound_us, refusal) in [
-        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
-        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
-        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+        (
+            DEBT_MAX_US,
+            "zone configuration refused: DebtMax: debt_max_us 900000000 is not above detach_settle_us 900000000",
+        ),
+        (
+            DEBT_MAX_US - 1,
+            "zone configuration refused: DebtMax: debt_max_us 899999999 is not above detach_settle_us 900000000",
+        ),
+        (
+            0,
+            "zone configuration refused: Zero(DebtMaxUs): debt_max_us is 0",
+        ),
     ] {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
@@ -447,23 +456,26 @@ fn the_first_failed_zone_check_is_the_one_named() {
         config["loss_ticks"] = json!(1);
     });
     assert!(
-        matches!(error, ConfigError::Zone(ConfigRefusal::Zero(Field::TickUs))),
+        matches!(
+            error,
+            ConfigError::Zone(ConfigRefusal::Zero(Field::TickUs), _)
+        ),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "zone configuration refused: Zero(TickUs)"
+        "zone configuration refused: Zero(TickUs): tick_us is 0"
     );
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
-        matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
+        matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks, _)),
         "{loss:?}"
     );
     let debt = refusal(&scratch, |config| {
         config["debt_max_us"] = json!(300_000_000_u64);
     });
     assert!(
-        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax)),
+        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax, _)),
         "{debt:?}"
     );
 }
@@ -633,7 +645,10 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
         config["tick_us"] = json!(0);
     });
     widen("status.key", 0o640);
-    assert_eq!(named(&path), "zone configuration refused: Zero(TickUs)");
+    assert_eq!(
+        named(&path),
+        "zone configuration refused: Zero(TickUs): tick_us is 0"
+    );
     widen("directory.json", 0o640);
     assert_eq!(named(&path), format!("directory file: {shared}"));
     scratch.config(|config| {
@@ -663,4 +678,153 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
         "entries": entries,
     });
     assert_eq!(loaded, stated);
+}
+
+/// Each zone check a configuration file can fail prints its name and then every field it compared, under the
+/// field's name in the file, with the value in force. A line that drops a field, shows another field's value or
+/// keeps the check's name alone differs from its row. `ConfigRefusal::Directory` has no row: the directory file's
+/// read refuses a relative path first.
+#[test]
+fn each_zone_refusal_names_the_fields_it_compared_with_their_values() {
+    let rows: [(Edit<'_>, &str); 31] = [
+        (
+            Box::new(|c| c["tick_us"] = json!(0)),
+            "Zero(TickUs): tick_us is 0",
+        ),
+        (
+            Box::new(|c| c["host_hold"] = json!({ "numerator": 0, "denominator": 4 })),
+            "Zero(HostHold): host_hold 0/4 has a zero term",
+        ),
+        (
+            Box::new(|c| c["name"] = json!("us-east-1A")),
+            "Name: name \"us-east-1A\" is not 1 to 63 bytes of lowercase letters, digits and hyphens",
+        ),
+        (
+            Box::new(|c| c["owner"]["retry_max"] = json!(0)),
+            "Bounds(Zero(RetryMax)): owner.retry_max is 0",
+        ),
+        (
+            Box::new(|c| c["owner"]["report_period"] = json!(u64::MAX)),
+            "Bounds(Overflow): owner.report_period 18446744073709551615 plus owner.report_deadline 10 plus \
+             owner.clock_error 5 does not fit 64 bits",
+        ),
+        (
+            Box::new(|c| c["owner"]["window"] = json!(35)),
+            "Bounds(WindowTooShort { window: 35, needed_above: 35 }): owner.window 35 is not above 35, the sum \
+             of owner.report_period 20, owner.report_deadline 10 and owner.clock_error 5",
+        ),
+        (
+            Box::new(|c| c["owner"]["registrant_max"] = json!(2)),
+            "PairCap: owner.registrant_max 2 is below 3",
+        ),
+        (
+            Box::new(|c| c["replacement"]["slots"] = json!(2)),
+            "Layout(TooFewSlots { slots: 2 }): replacement.slots 2 is below 3",
+        ),
+        (
+            Box::new(|c| c["replacement"]["slot_units"] = json!(4)),
+            "Layout(SlotUnits { recorded: 4, required: 3 }): replacement.slot_units 4 is not 3, which \
+             replacement.entries 64 requires",
+        ),
+        (
+            Box::new(|c| c["replacement"]["units"] = json!(17)),
+            "Layout(BelowFloor { units: 17, floor: 18 }): replacement.units 17 is below 18, 9 plus \
+             replacement.slots 3 times replacement.slot_units 3",
+        ),
+        (
+            Box::new(|c| c["replacement"]["units"] = json!(18)),
+            "Layout(NoDeltaBlock { units: 18 }): replacement.units 18 equals 9 plus replacement.slots 3 times \
+             replacement.slot_units 3, which leaves no delta block",
+        ),
+        (
+            Box::new(|c| c["replacement"]["units"] = json!(u64::MAX)),
+            "Layout(TooWide { units: 18446744073709551615, max: 137438953470 }): replacement.units \
+             18446744073709551615 is above 137438953470",
+        ),
+        (
+            Box::new(|c| c["fresh_periods"] = json!(1)),
+            "FreshPeriods: fresh_periods 1 is below 2",
+        ),
+        (
+            Box::new(|c| c["silent_periods"] = json!(3)),
+            "SilentPeriods: silent_periods 3 is not above fresh_periods 3",
+        ),
+        (
+            Box::new(|c| c["loss_ticks"] = json!(1)),
+            "LossTicks: loss_ticks 1 is below 2",
+        ),
+        (
+            Box::new(|c| c["tick_us"] = json!(10_000_001)),
+            "Tick: tick_us 10000001 is above report_period_us 10000000",
+        ),
+        (
+            Box::new(|c| c["standby_target_us"] = json!(300_000_000)),
+            "Dwell(StoppedDwellUs): stopped_dwell_us 300000000 is not below standby_target_us 300000000",
+        ),
+        (
+            Box::new(|c| c["impaired_dwell_us"] = json!(600_000_000)),
+            "Dwell(ImpairedDwellUs): impaired_dwell_us 600000000 is not below standby_target_us 600000000",
+        ),
+        (
+            Box::new(|c| c["absent_ticks"] = json!(61)),
+            "Dwell(AbsentTicks): absent_ticks 61 spans 600000000 us at tick_us 10000000, which is not below \
+             standby_target_us 600000000",
+        ),
+        (
+            Box::new(|c| c["loss_ticks"] = json!(61)),
+            "Dwell(LossTicks): loss_ticks 61 spans 600000000 us at tick_us 10000000, which is not below \
+             standby_target_us 600000000",
+        ),
+        (
+            Box::new(|c| c["attach_stuck_us"] = json!(30_000_000)),
+            "AttachStuck: attach_stuck_us 30000000 is not above attach_settle_us 30000000",
+        ),
+        (
+            Box::new(|c| c["detach_settle_us"] = json!(120_000_000)),
+            "DetachSettle: detach_settle_us 120000000 is not above 120000000",
+        ),
+        (
+            Box::new(|c| c["detach_settle_us"] = json!(u64::MAX / FENCE_PERIODS + 1)),
+            "FenceBound: detach_settle_us 6148914691236517206 times 3 does not fit 64 bits",
+        ),
+        (
+            Box::new(|c| c["debt_max_us"] = json!(300_000_000)),
+            "DebtMax: debt_max_us 300000000 is not above detach_settle_us 300000000",
+        ),
+        (
+            Box::new(|c| c["create_backoff_max_us"] = json!(59_999_999)),
+            "Backoff: create_backoff_max_us 59999999 is below create_backoff_us 60000000",
+        ),
+        (
+            Box::new(|c| c["create_attempts_max"] = json!(u32::MAX)),
+            "CreateAttempts: create_attempts_max 4294967295 is not below 4294967295",
+        ),
+        (
+            Box::new(|c| c["host_hold"] = json!({ "numerator": 1, "denominator": 1 })),
+            "HostHold: host_hold 1/1 is not below one",
+        ),
+        (
+            Box::new(|c| c["population_cap"] = json!(4097)),
+            "PopulationCap: population_cap 4097 is above 4096",
+        ),
+        (
+            Box::new(|c| c["calls_per_tick"] = json!(4)),
+            "Calls: calls_per_tick 4 is not above enroll_inflight_max 4",
+        ),
+        (
+            Box::new(|c| c["report_period_us"] = json!(1_u64 << 62)),
+            "Overflow: report_period_us 4611686018427387904 times fresh_periods 3 or times silent_periods 6 \
+             does not fit 64 bits",
+        ),
+        (
+            Box::new(|c| c["report_period_us"] = json!(100_000_000)),
+            "Silence: silent_periods 6 times report_period_us 100000000 is not below standby_target_us \
+             600000000",
+        ),
+    ];
+    let scratch = Scratch::new("refusal-fields");
+    for (edit, read) in rows {
+        let line = refusal(&scratch, |config| edit(config)).to_string();
+        assert_eq!(line, format!("zone configuration refused: {read}"));
+    }
 }
