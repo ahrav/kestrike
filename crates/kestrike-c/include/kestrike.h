@@ -57,8 +57,12 @@ extern "C" {
  * What kestrike_start returns beside the three above: its start error. Each
  * wrote nothing. The number 4 names no error of this header.
  *
- * KESTRIKE_START_STARTED: the process already started a runtime, running or
- * stopped, or a start is under way. The call took no native step.
+ * KESTRIKE_START_STARTED: the process's one start is taken. A start is under
+ * way, or an earlier one took it: one that came up, running or stopped, or
+ * one that failed behind the point that spends it. The number names no
+ * runtime and no token, and the call took no native step. The one start is
+ * held for one loaded image of this library: a process that also links the
+ * client directly is outside what the library promises.
  *
  * KESTRIKE_START_CONFIG_RECORD and the numbers KESTRIKE_START_CONFIG_*: the
  * configuration was refused ahead of any native step, and the corrected
@@ -274,7 +278,12 @@ typedef struct kestrike_pool {
 	uint32_t buffer_len;
 } kestrike_pool;
 
-/* One peer: its IPv4 address, in network order, and its base UDP port. */
+/*
+ * One peer: its IPv4 address, four octets in network order, and its base UDP
+ * port, a number in the host's byte order. A program that copies from a
+ * sockaddr_in passes ntohs(sin_port). The `port` of kestrike_config, the
+ * client's own base port, is in the host's byte order too.
+ */
 typedef struct kestrike_peer {
 	uint8_t address[4];
 	uint16_t port;
@@ -442,8 +451,16 @@ typedef struct kestrike_counters_record {
 	uint64_t fetch_session_ended;
 	/* Entry k - 1 counts the datagrams taken that carried k GET frames. */
 	uint64_t fetch_gets_per_datagram[8];
+	/*
+	 * A sum, in microseconds and saturating, of the time from each GET's
+	 * admission to the poll in which the transport took its first GET frame.
+	 */
 	uint64_t fetch_first_send_us;
-	/* Bucket k counts first sends from 2^k microseconds after admission. */
+	/*
+	 * The times that sum holds, counted by size: bucket k starts at 2^k
+	 * microseconds, bucket 0 also counts zero, and the last bucket counts
+	 * every time at or above its start.
+	 */
 	uint64_t fetch_first_sends[24];
 	uint64_t refusals_no_session;
 	uint64_t refusals_receive_pressure;
@@ -463,13 +480,21 @@ uint32_t kestrike_version(void);
  * Starts the process's hosted client from `config` and writes its runtime's
  * token into `result`. The start awaits no session with an owner.
  *
- * A `config` or a `result` that is null or off its record's alignment
- * returns KESTRIKE_REFUSED, ahead of any read. The library then reads the
- * two head words of `config` first and alone. Unless the size equals its
- * own size of the record and the version equals KESTRIKE_ABI_VERSION, it
- * returns KESTRIKE_START_CONFIG_RECORD: it has then read nothing else of
- * the record, taken no native step, written nothing and started no thread,
- * and the start is not spent.
+ * A `config` that is null or off a word's alignment returns
+ * KESTRIKE_REFUSED, ahead of any read. The library then reads the two head
+ * words of `config` first and alone, and compares them ahead of every other
+ * refusal. Unless the size equals its own size of the record and the
+ * version equals KESTRIKE_ABI_VERSION, it returns
+ * KESTRIKE_START_CONFIG_RECORD, whatever `result` is: it has then read
+ * nothing else of the record, taken no native step, written nothing and
+ * started no thread, and the start is not spent. Behind matching head words
+ * a `result` that is null or off its record's alignment, and a `config` off
+ * its record's alignment, return KESTRIKE_REFUSED.
+ *
+ * The process that calls this is not forked from the call until it exits,
+ * as the head of this file states; a refusal ahead of any native step, each
+ * KESTRIKE_REFUSED and KESTRIKE_START_CONFIG_* among them, begins no such
+ * rule.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -482,7 +507,10 @@ int32_t kestrike_start(const kestrike_config *config,
 
 /*
  * Stops the runtime, which spends `runtime`, and writes what the stop left
- * into `report`. A second stop of one runtime is refused. The call returns
+ * into `report`. A second stop of one runtime is refused, at once: the
+ * token is spent ahead of the stop's own work, so a refused stop does not
+ * show that admission has closed. Only the stop that returned its report
+ * shows it. The call returns
  * behind the release; where the port's stop stays unproven it does not
  * return. A program ends through this call: the library stops no runtime at
  * the process's exit.

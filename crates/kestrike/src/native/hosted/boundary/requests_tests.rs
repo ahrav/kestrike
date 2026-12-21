@@ -20,13 +20,17 @@ use super::abi::{
     TAKEN_GONE, TAKEN_PENDING, Taken, Ticket,
 };
 use super::calls_tests::{
-    COUNTERS, PROMPT, counters, handle_of, now_us, proven, sentinel, started_over, stop,
+    COUNTERS, PROMPT, Plain, counters, handle_of, now_us, proven, sentinel, started_over, stop,
 };
 use super::requests;
 use crate::net::Status;
 use crate::net::driver::table::Work;
 use crate::net::driver::{Object, Request, Submit, Terminal};
 use crate::storage::CacheVersion;
+
+impl Plain for SubmitResult {}
+impl Plain for LendResult {}
+impl Plain for Taken {}
 
 /// The caller's own instant of every request of the cases: a number no clock of a case reaches, so no other instant of a completion equals it.
 const INTENDED_US: u64 = 1 << 40;

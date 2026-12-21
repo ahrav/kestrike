@@ -25,7 +25,7 @@ A program is built against the header of the library it loads; one built against
 - "The caller passes the size of its counters record. Unless that size equals the library's own size of the counters record, the call refuses with the C form's invalid-argument result and writes nothing, no partial CD10 result either."
 - "Beyond the two head words, the library reads no record at another size or version. It copies no prefix of the smaller of two sizes and fills no missing tail. The equality checks one compiled layout and chooses no layout at run time. A proposal to take another size or version, by a prefix copy or a filled tail as well, reopens this rule for a new ruling."
 
-The C code a caller reads for a mismatch of the size or of the version is `KESTRIKE_START_CONFIG_RECORD`, one code for both, and the library writes no other code for it. The initializer is `KESTRIKE_CONFIG_INIT`. The invalid-argument result of the counters' call is `KESTRIKE_REFUSED`. The committed ABI table the ruling names is the table of the test target that pins the layouts and the exported names; until that target stands, the header's constant, the initializer's word and the version call's answer are held equal by the `header` target's probe.
+The C code a caller reads for a mismatch of the size or of the version is `KESTRIKE_START_CONFIG_RECORD`, one code for both, and the library writes no other code for it. The start compares the two head words ahead of every other refusal but one, a `config` that is null or off a word's alignment and so cannot hold them: a mismatched header returns that code whatever `result` is and wherever the record stands, since a caller built against another header need not hold this header's alignment. Behind matching head words a null or misplaced `result`, and a `config` off the record's alignment, return `KESTRIKE_REFUSED`. The initializer is `KESTRIKE_CONFIG_INIT`. The invalid-argument result of the counters' call is `KESTRIKE_REFUSED`. The committed ABI table the ruling names is the table of the test target that pins the layouts and the exported names; until that target stands, the header's constant, the initializer's word and the version call's answer are held equal by the `header` target's probe.
 
 ## What a call returns
 
@@ -43,7 +43,7 @@ A call that returns anything but `KESTRIKE_OK` wrote no out-parameter. `kestrike
 
 | Numbers | Start error |
 | --- | --- |
-| 3, `KESTRIKE_START_STARTED` | A second start in the process, also behind a stop. The number 4 is unassigned: the change that brings the containment numbers a contained start. |
+| 3, `KESTRIKE_START_STARTED` | The process's one start is taken: a start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token. The number 4 is reserved and names no start error. |
 | 100, `KESTRIKE_START_CONFIG_RECORD` | The record's size or version is not the library's own. |
 | 101 to 123, `KESTRIKE_START_CONFIG_*` | A refused configuration, one number for each field name the hosted client's `ConfigError::field` gives, in the order that function first names each. The header states the record's member beside each. |
 | 200 to 218, `KESTRIKE_START_STAGE_*` | A refused stage, one number for each: the polling thread, the bring-up's sixteen stages in the start's order, the client's memory, the driver. |
@@ -60,7 +60,7 @@ Outcomes and wire statuses are two sets of numbers. The header states all thirte
 
 | Member | Form |
 | --- | --- |
-| `pools`, `nodes`, `peers`, `clients` | A list: a pointer and a count, `pools_count` and so on, of at most `KESTRIKE_LIST_CAP` elements. A pool's `kind` is a `KESTRIKE_POOL_*` value; a node is an index below 1,024; a peer is its IPv4 address in network order and its base port; a client is one record of the engine's client configuration. |
+| `pools`, `nodes`, `peers`, `clients` | A list: a pointer and a count, `pools_count` and so on, of at most `KESTRIKE_LIST_CAP` elements. A pool's `kind` is a `KESTRIKE_POOL_*` value; a node is an index below 1,024; a peer is its IPv4 address, four octets in network order, and its base port, a number in the host's byte order, as the client's own `port` is, so a program that copies from a `sockaddr_in` passes `ntohs(sin_port)`; a client is one record of the engine's client configuration. |
 | `hugepage_dir`, `mappings` | A path: a pointer and a length in bytes, `hugepage_dir_len` and `mappings_len`, of at most `KESTRIKE_PATH_CAP`, with no terminator. |
 | `key` | The principal's credential: `KESTRIKE_KEY_LEN` bytes behind a pointer. |
 | `batch`, `engine_bytes` | `uint64_t`; a value that fits no size of the host is refused. |
@@ -77,7 +77,7 @@ Three rulings on the specification bind the record in words:
 
 ## One start for a process, and no fork
 
-A process starts one runtime: a second `kestrike_start` returns `KESTRIKE_START_STARTED`, also behind a stop. The limit on a fork applies to the C interface as text, and the interface has no call for a fork and no value for a copy. In the ruling's words:
+A process starts one runtime: a second `kestrike_start` returns `KESTRIKE_START_STARTED`, also behind a stop. The one start is held for one loaded image of the library: a process that links the hosted client directly and also loads this library holds two, and is outside what the interface promises. The limit on a fork applies to the C interface as text, and the interface has no call for a fork and no value for a copy. In the ruling's words:
 
 - "The hosted client runtime belongs to one process: the one that calls `start`. From that call until that process exits, do not fork it. Create every other process your service needs before `start`. A `Config` refusal before any native step opens no window. A failed start after a native step, a returned `stop` and containment all leave the window open."
 - "Copying that process's address space during the window falls outside the contract. This includes `fork` and a clone with a separate address space (`clone` or `clone3` without `CLONE_VM`), even if `exec` follows at once. It includes a library call that forks to start a program. This makes no claim about a program started without a copy or about the safety of any child start."
@@ -88,8 +88,8 @@ A process starts one runtime: a second `kestrike_start` returns `KESTRIKE_START_
 
 A runtime, its handle and a loan are each named by a token, a `uint32_t` slot and a `uint64_t` generation, and a request by its ticket, a `uint32_t` entry and a `uint64_t` generation. A token and a ticket are compared by their two members, never by their bytes: each record holds padding between them. The all-zero token names nothing, and a token that names nothing is refused with `KESTRIKE_REFUSED`; the all-zero ticket names no request, which the hosted client itself answers: it reads `KESTRIKE_TAKEN_GONE` and cancels nothing.
 
-- `kestrike_start` writes the runtime's token, and `kestrike_stop` spends it: a second stop is refused.
-- `kestrike_handle` writes the handle's token, the same one at every call for one runtime. A stopped runtime is refused, so a program takes the handle ahead of the stop. The handle lives until the process exits: the clock and the counters stay readable through its token behind the stop.
+- `kestrike_start` writes the runtime's token, and `kestrike_stop` spends it: a second stop is refused. The token is spent ahead of the stop's own work, which is what closes admission, so a refused stop does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
+- `kestrike_handle` writes the handle's token, the same one at every call for one runtime. A stopped runtime is refused, so a program takes the handle ahead of the stop. The library keeps a runtime's handle from the first of those calls until the process exits: the clock and the counters stay readable through its token behind the stop, and a runtime whose handle was never asked keeps nothing behind its stop.
 
 Any thread may make any call, and a token is plain data that threads share by value. The boundary's tables stand under one lock, which is held for a lookup alone: no call of the handle, no stop, no wait and no copy of a caller's bytes runs under it. They hold, for each runtime, one place for each entry of its configuration for a loan and one for a taken completion, allocated at the start, so no request allocates at the boundary. `kestrike_stop` returns behind the release, as the hosted client's stop does, and does not return where the port's stop stays unproven.
 
