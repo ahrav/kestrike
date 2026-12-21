@@ -3342,7 +3342,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table larger than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3384,8 +3384,8 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let registration = cache.register().unwrap();
     let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
     let wide = OwnerConfig {
-        request_slots: 5,
-        peer_requests: 5,
+        request_slots: 7,
+        peer_requests: 7,
         ..OWNER
     };
     let refused = Owner::start(

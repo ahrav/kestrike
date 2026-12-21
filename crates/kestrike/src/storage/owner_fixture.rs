@@ -99,7 +99,7 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
     sequence_storage_for_puts(body_cap, shape, (4, PUTS, PUTS as usize))
 }
 
-/// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT.
+/// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT. Fills past the eight whose two lease credits each the fixture's lease limit holds raise that limit to two credits a fill and one a read record.
 pub(crate) fn sequence_storage_for_puts(
     body_cap: usize,
     shape: Shape,
@@ -107,6 +107,9 @@ pub(crate) fn sequence_storage_for_puts(
 ) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
+    if fills > config.lease_limit / 2 {
+        config.lease_limit = 2 * fills + read_ops as usize;
+    }
     config.volume.maintenance = None;
     let largest = largest_charge(&config);
     config.volume.maintenance = Some(floor_marks(&config, puts, largest));

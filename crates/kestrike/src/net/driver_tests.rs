@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body, set_clock,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    sequence_storage_with_body, set_clock, write_tokens,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
@@ -29,7 +30,8 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, sourced_client,
+    OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
+    sourced_client,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
@@ -201,7 +203,7 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
@@ -211,9 +213,10 @@ struct Sizes {
     uploader: bool,
     limits: Limits,
     store_body: usize,
+    owner: super::OwnerConfig,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, no uploader, and [`LIMITS`] for the driver and for the store's body.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`].
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
@@ -222,9 +225,10 @@ const SIZES: Sizes = Sizes {
     uploader: false,
     limits: LIMITS,
     store_body: LIMITS.body_cap as usize,
+    owner: OWNER,
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve. The widths of `sizes.owner` size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap and a read operation record for each request slot past that cap, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -256,12 +260,16 @@ fn scene_of(
     body: impl FnOnce(Scene<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
+    let wide = sizes.owner;
+    let puts = wide.put.puts;
     let shape = Shape {
         units: 512,
-        slots: 8,
+        slots: 8.max(puts as usize + 4),
     };
     let build = || {
-        let mut storage = sequence_storage_with_body(sizes.store_body, shape);
+        let reads = 4.max(wide.request_slots - puts);
+        let limits = (reads, puts, puts as usize);
+        let mut storage = sequence_storage_for_puts(sizes.store_body, shape, limits);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
@@ -276,18 +284,21 @@ fn scene_of(
     let later: Vec<_> = (0..spares).map(|_| build()).collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = super::put_tests::Controls::default();
-    let owner_receive = pool();
+    let owner_receive = super::packet::test_pool(8 + 24.max(puts * wide.put.window), 8).unwrap();
     // The uploader's receive pool, its source arena and its release set, which stand ahead of every link end of the scene.
     let upload_memory = (sizes.uploader).then(|| {
         let releases = Releases::new(client_config(1).caps.slots, &mut EngineBudget::new(1 << 20));
         (pool(), arena(2), releases.unwrap())
     });
     let shape = EndpointConfig {
+        request_slots: wide.caps.slots,
+        peer_requests: wide.caps.slots,
         receive_reserve: sizes.batch,
         batch: sizes.batch,
         ..SHAPE
     };
-    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(4));
+    let sourced = 4.max(sizes.peer_puts);
+    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(sourced));
     let mut budget = EngineBudget::new(1 << 24);
     let endpoint = shape.validate(packets.config()).unwrap();
     let receive = PacketPool::new(
@@ -296,7 +307,7 @@ fn scene_of(
         shape.receive_reserve,
     )
     .unwrap();
-    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
@@ -317,14 +328,14 @@ fn scene_of(
         publish(&storage, &mut device, key, *metadata, bytes);
     }
     let owner_config = super::OwnerConfig {
-        peer_requests: OWNER
+        peer_requests: wide
             .peer_requests
-            .max(sizes.peer_puts + OWNER.peer_get_reserve),
+            .max(sizes.peer_puts + wide.peer_get_reserve),
         put: super::PutConfig {
             peer_puts: sizes.peer_puts,
-            ..OWNER.put
+            ..wide.put
         },
-        ..OWNER
+        ..wide
     };
     let (mut owner, control) = super::put_tests::start_on(
         device,
@@ -341,11 +352,12 @@ fn scene_of(
         receive: &receive,
         releases: &releases,
         endpoint,
-        sources: sources(&sourcing, 4, &mut budget).unwrap(),
+        sources: sources(&sourcing, sourced, &mut budget).unwrap(),
         routes: routes.clone(),
     };
     let config = DriverConfig {
         client: ClientConfig {
+            caps: wide.caps,
             batch: sizes.batch,
             bootstrap_attempts: sizes.bootstrap_attempts,
             ..client_config(0)
@@ -3243,4 +3255,124 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
         terminal.decided_us >= deadline_us && terminal.decided_us <= deadline_us + ROUND_US,
         "the reader's own deadline decided: {terminal:?}"
     );
+}
+
+/// The sizes of the scene whose owner runs under [`WIDE_OWNER`]: its one principal runs the owner's whole PUT cap of 32, the table holds each of those PUTs, one get and one entry more, and an object's body is two fragments at the most, so the storage's 512 units hold 32 objects in flight beside its headroom.
+const WIDE: Sizes = Sizes {
+    entries: WIDE_OWNER.put.puts + 2,
+    peer_puts: WIDE_OWNER.put.peer_puts,
+    limits: Limits {
+        metadata_cap: 64,
+        body_cap: 2 * FRAGMENT_LEN,
+    },
+    store_body: 2 * FRAGMENT_LEN as usize,
+    owner: WIDE_OWNER,
+    ..SIZES
+};
+
+/// Holds every write the owner's device has pending, so no fill of the scene lands its bytes and no PUT publishes until [`release_writes`]. A write the device already delivered is no longer pending and takes no hold.
+fn hold_writes(scene: &Scene<'_, '_>) {
+    for token in write_tokens(&scene.control) {
+        let _ = scene.control.try_hold(token);
+    }
+}
+
+fn release_writes(scene: &Scene<'_, '_>) {
+    for token in write_tokens(&scene.control) {
+        scene.control.release(token);
+    }
+}
+
+/// The owner's live PUT records.
+fn live_puts(scene: &Scene<'_, '_>) -> u32 {
+    let owner = scene.owner.as_ref().expect("an owner stands");
+    owner.put_occupancy().live
+}
+
+/// Through the driver, one client holds 32 PUTs in flight under the owner's table of 40 with a PUT cap of 32 for its one principal. The device holds each PUT's writes, so all 32 stay live at the owner while the driver offers a get of a key published before the owner started: the get completes with the object's bytes beside the 32 live PUTs. Once the writes are released each PUT publishes. No PUT and no get meets request pressure, and the owner's peak of live PUTs reads 32.
+#[test]
+fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put_publishes() {
+    let stored = payload(FRAGMENT_LEN as usize + 500, 77);
+    let width = WIDE_OWNER.put.puts;
+    let published = [(key(200), 4, stored.as_slice())];
+    scene_sized(0x5EED_0E32, slot_zero, &published, WIDE, |mut scene| {
+        scene.open(1);
+        let objects: Vec<Vec<u8>> = (0..u64::from(width))
+            .map(|n| payload(FRAGMENT_LEN as usize + 100, n))
+            .collect();
+        let puts: Vec<OperationId> = (objects.iter().zip(1u8..))
+            .map(|(object, name)| {
+                let request = Request::Put {
+                    version: CacheVersion(1),
+                    metadata_len: 4,
+                    body_len: object.len() as u32 - 4,
+                    ttl_ms: 60_000,
+                };
+                scene.submit(key(name), request, object, 30_000_000)
+            })
+            .collect();
+        for _ in 0..5_000 {
+            if live_puts(&scene) == width {
+                break;
+            }
+            scene.round();
+            hold_writes(&scene);
+        }
+        assert_eq!(live_puts(&scene), width, "every PUT is live at the owner");
+
+        let get = scene.submit(key(200), Request::Get, &[], 30_000_000);
+        let mut answered = None;
+        for _ in 0..5_000 {
+            scene.round();
+            hold_writes(&scene);
+            if let Taken::Done(terminal) = scene.take(get) {
+                answered = Some(terminal);
+                break;
+            }
+        }
+        let answered = answered.expect("the get ends beside the live PUTs");
+        assert_eq!(
+            (answered.outcome, answered.status, answered.endpoint),
+            (Outcome::Complete, None, Some(0))
+        );
+        assert!(
+            answered.bytes() == stored.as_slice(),
+            "the get returned other bytes than the object's"
+        );
+        assert_eq!(
+            live_puts(&scene),
+            width,
+            "the get completed while all 32 PUTs were in flight"
+        );
+        for &put in &puts {
+            assert_eq!(scene.take(put), Taken::Pending, "no PUT ended while held");
+        }
+
+        release_writes(&scene);
+        for &put in &puts {
+            let terminal = scene.end(put, 50_000);
+            assert_eq!(
+                (terminal.outcome, terminal.status, terminal.endpoint),
+                (Outcome::Published, None, Some(0)),
+                "each PUT publishes"
+            );
+        }
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let (put, serve) = (owner.put_report(), owner.serve_report());
+        assert_eq!(put.live_peak, width, "the owner's peak of live PUTs");
+        let read_ops =
+            serve.refused_of(Status::ReadOpsPressure) + serve.errors_of(Status::ReadOpsPressure);
+        assert_eq!(
+            (
+                put.refused_live,
+                serve.refused_of(Status::RequestPressure),
+                serve.errors_of(Status::RequestPressure),
+                read_ops,
+            ),
+            (0, 0, 0, 0),
+            "no PUT and no get met request pressure or a volume out of read records"
+        );
+        assert_eq!(scene.begins.len(), width as usize, "one BEGIN a PUT");
+        scene.drain();
+    });
 }

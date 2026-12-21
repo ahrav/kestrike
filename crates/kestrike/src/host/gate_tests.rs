@@ -182,10 +182,10 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let storage = storage_of(EBS);
     let wire = Wire::new();
     let receive = wire.pool();
-    // Nine request slots exceed the eight read operations, so the owner's start refuses and returns the volume.
+    // Of eleven request slots the PUT cap of two leaves nine for reads to back, one more than the eight read operations, so the owner's start refuses and returns the volume.
     let refusing = Endpoint {
         config: crate::net::OwnerConfig {
-            request_slots: 9,
+            request_slots: 11,
             ..OWNER
         },
         ..endpoint(&wire, &receive)
@@ -199,7 +199,7 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
         None,
     );
     let Err(unbrought) = started else {
-        panic!("nine request slots started over eight read operations");
+        panic!("nine slots past the PUT cap started over eight read operations");
     };
     let Exit::Fault(text) = &unbrought.exit else {
         panic!("the start ended {:?}", unbrought.exit);

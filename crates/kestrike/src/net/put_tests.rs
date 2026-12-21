@@ -294,7 +294,7 @@ pub(super) struct Successor {
 /// client 1 with none. The read-response buffers are counted for a volume
 /// that reads no command ahead ([`read_buffers`]): a successor whose
 /// storage reads ahead fits only while its owner's need,
-/// `BUFFERS_PER_READ + read_ahead` buffers a request slot, stays within
+/// `BUFFERS_PER_READ + read_ahead` buffers a request slot past its PUT cap, stays within
 /// that count, and its owner refuses to start over fewer. A successor's
 /// arenas reach `body` scoped
 /// ([`Scoped`]), as the first scene's do, so each device `body` attaches
@@ -698,7 +698,7 @@ fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
 }
 
-/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` a request slot and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
+/// The read-response buffers a scene's owner under `config` takes over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` for each request slot past its PUT cap and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
 fn read_buffers(config: &OwnerConfig) -> u32 {
     (super::BUFFERS_PER_READ * config.request_slots).max(16)
 }
@@ -13034,11 +13034,12 @@ fn a_successor_starts_under_the_first_scenes_request_slots() {
 }
 
 /// A successor's read-response buffers are counted for a volume that reads
-/// no command ahead, as the doc of [`scene_relaunching`] states. Under
-/// [`OWNER`]'s four request slots the floor of sixteen still serves a
-/// successor whose storage reads two commands ahead, which needs sixteen,
-/// and a successor whose storage reads three ahead needs twenty, which its
-/// owner refuses to start over.
+/// no command ahead, as the doc of [`scene_relaunching`] states. [`OWNER`]'s
+/// four request slots leave two past its PUT cap of two, each of which needs
+/// a read's buffers: the floor of sixteen still serves a successor whose
+/// storage reads six commands ahead, which needs sixteen, and a successor
+/// whose storage reads seven ahead needs eighteen, which its owner refuses
+/// to start over.
 #[test]
 fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
     use crate::storage::owner_fixture::storage_reading_ahead_by;
@@ -13059,12 +13060,13 @@ fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
             });
         })
     };
-    assert_eq!(OWNER.request_slots * (super::BUFFERS_PER_READ + 2), 16);
+    let backed = OWNER.request_slots - OWNER.put.puts;
+    assert_eq!(backed * (super::BUFFERS_PER_READ + 6), 16);
     assert!(
-        starts(2).is_ok(),
+        starts(6).is_ok(),
         "a need of sixteen read-response buffers fits the floor"
     );
-    let refused = starts(3).expect_err("a need of twenty read-response buffers passes the floor");
+    let refused = starts(7).expect_err("a need of eighteen read-response buffers passes the floor");
     assert_eq!(
         refused.downcast_ref::<&str>(),
         Some(&"an incarnation's owner starts"),

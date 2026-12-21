@@ -281,12 +281,13 @@ impl Derived {
                 1 <= self.read_commands && self.read_commands < self.depth,
             ),
             (
-                "read operations cover the request slots",
-                self.read_ops >= self.request_slots,
+                "read operations cover the request slots past the PUT cap",
+                self.read_ops >= self.request_slots.saturating_sub(self.puts),
             ),
             (
-                "response buffers cover two per request and its read-ahead",
-                self.response_buffers >= self.request_slots * (2 + self.read_ahead),
+                "response buffers cover two per slot past the PUT cap and its read-ahead",
+                self.response_buffers
+                    >= self.request_slots.saturating_sub(self.puts) * (2 + self.read_ahead),
             ),
             (
                 "peer shares fit the request slots",
@@ -963,12 +964,12 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
             "read commands below the table depth",
         ),
         (
-            |d| d.read_ops = d.request_slots - 1,
-            "read operations cover the request slots",
+            |d| d.read_ops = d.request_slots - d.puts - 1,
+            "read operations cover the request slots past the PUT cap",
         ),
         (
-            |d| d.response_buffers -= 1,
-            "response buffers cover two per request and its read-ahead",
+            |d| d.response_buffers = (d.request_slots - d.puts) * (2 + d.read_ahead) - 1,
+            "response buffers cover two per slot past the PUT cap and its read-ahead",
         ),
         (|d| d.peer_requests = 0, "peer shares fit the request slots"),
         (|d| d.batch = 1, "batch of at least two"),
