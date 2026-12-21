@@ -740,3 +740,86 @@ the statements of `main` ahead of its dispatch free of the names by which
 the binary opens the state directory and the store table. The branch of
 `process::verdict` for a boot clock that fails to read is run by no test
 either, since the clock is the process's own.
+
+### One service for a zone
+
+Run one reconciler service for a zone. The lock is the lock of one state
+directory: a second `init` or `run` on that directory exits 4, and a service
+with a state directory of its own starts and runs, on the same host under a
+second configuration file and on a second host alike. Each service reads the
+table and the zone's listings for itself, prints its own lines and writes
+its own `status.json`, and no line or file of one names another. Two
+services of a zone send twice the store and EC2 reads of one.
+
+A sealed status carries its writer in its header, behind the schema: the
+configured `writer` as a big-endian number in bytes 6 to 13, the boot the
+run drew at its start in bytes 14 to 29 and the status's sequence in bytes
+30 to 37.
+
+```sh
+od -An -tx1 -j6 -N8 <state>/status.sealed
+od -An -tx1 -j14 -N16 <state>/status.sealed
+```
+
+Each run is one boot, so two running services are two boots, under one
+`writer` or under two. A verifier that accepts statuses of two boots for
+one zone tick after tick reads two running services, and that is the read
+of a deployment's reconciler count for a zone: the count of boots whose
+statuses it accepted within the last tick period. An evaluator that forms a
+zone's series from the writer number and the zone, as the reference
+evaluator in `crates/kestrike/src/failover/report/alarm_tests/mod.rs` does,
+reads two services under one `writer` as one series. That series stays
+present while either service publishes, so `status-absent` stays quiet when
+one of the two stops, and a row that counts statuses in a row, such as
+`store-unread`, counts the statuses of both in turn and stays quiet while
+one of the two reads the condition and the other does not.
+
+### Moving the service to another host
+
+The service keeps four things on its host: the configuration file, the
+directory file, the status key file and the state directory. A move ends
+the old service, carries all four as they stand and starts the new service
+on them.
+
+1. On the old host, stop the unit and take it out of the boot:
+   `sudo systemctl disable --now kestrike-reconciler`. The unit is wanted by
+   `multi-user.target`, so an enabled unit starts again when the old host
+   boots and then runs beside the service on the new host. Go on once
+   `systemctl is-active kestrike-reconciler` prints `inactive` and
+   `systemctl is-enabled kestrike-reconciler` prints `disabled`.
+2. Copy the state directory whole to the same path on the new host, with
+   its owner and mode, for example as root with
+   `rsync -a /var/lib/kestrike-reconciler/ <new host>:/var/lib/kestrike-reconciler/`.
+   A copy taken behind the stop holds every raise the service made:
+   `sha256sum /var/lib/kestrike-reconciler/watermark` prints the same digest
+   on both hosts. Run no `init` on the new host. `init` records the empty
+   watermark, and a run over the empty watermark takes the table as its
+   first tick reads it for its floor: it accepts a table that went back
+   between the old service's last tick and that tick, where a run over the
+   carried watermark ends at exit 3.
+3. Copy the configuration file, the directory file and the status key file
+   to the same paths, with their owner and mode. Keep `writer` and the key
+   as they are: the new service's statuses then continue the old service's
+   series at the evaluator as a new boot of the same writer. Under a new
+   `writer` they form a second series: a verifier that holds no key for the
+   new number refuses each as `Writer`, and `status-absent` fires on the old
+   series 60 s behind the old service's last status and stands until the
+   evaluator's owner takes the old number off its list. Under the old
+   `writer` and a new key a verifier refuses each as `Tag` until it holds
+   the new key. Take the directory file from the old host behind the stop:
+   a start admits the file it finds, a `version` below the one the old
+   service last admitted included.
+4. On the new host, start the unit and put it into the boot:
+   `sudo systemctl enable --now kestrike-reconciler`. The run prints
+   `status_schema=<n>` and a status line a tick, and the boot in its
+   `status.sealed` is another than the old host's.
+
+A host that is lost together with its state directory leaves no copy that
+holds the service's raises. That is the lost watermark of
+[RB-store-degraded](../runbooks/failover/RB-store-degraded.md#a-lost-watermark-file),
+on a directory that never ran: `init` on the new host exits 0 there, and
+the run behind it starts the zone's service over the empty watermark. Hold
+that start as step W1 of that runbook holds a restored copy, with the
+approver and the store escalation contact that step names, and state in the
+request that the floor of the lost service is gone and when its last status
+was sealed.
