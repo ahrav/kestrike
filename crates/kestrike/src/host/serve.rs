@@ -303,7 +303,11 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// - every other end is [`Exit::Held`] at that tenure.
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
-/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
+/// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
+/// the tenure's unused authority, with its serving clock, ahead of the volume's attach, as `start_up` states;
+/// LENT-DROPS in [`super`] lists that path among the drops the host contains, and every other value the caller
+/// lends here (the driver, the transport, the clock from the attach on) drops without unwinding.
+/// [`Unbrought::unpublished`] holds the
 /// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
@@ -675,7 +679,9 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
 /// same custody and the fault as the cause ([`Unbrought::cause`]). An unwind of the driver's code inside the
 /// attach shape's check is no refusal: it leaves the start-up with its own payload, behind the drop of the
-/// tenure's unused authority inside an unwind boundary. [`Exit::Held`]
+/// tenure's unused authority inside an unwind boundary, and past the driver, the transport and the nonce fill
+/// in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. From the volume's attach
+/// on, the serving clock drops inside its authority, under the same rule. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(

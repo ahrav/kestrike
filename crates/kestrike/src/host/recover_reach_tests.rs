@@ -2547,3 +2547,389 @@ fn a_single_reach_fencer_with_an_admitted_connector_refuses_a_start_under_the_ot
         );
     }
 }
+
+/// What a case's admission closure holds, watched as a connector's capture is
+/// ([`WatchedCapture`](super::recover_tests::WatchedCapture)). A single-reach fencer keeps its admission closure
+/// whether or not a sequence called it, so the closure drops with what it holds as the fencer's sequence ends.
+struct WatchedAdmission {
+    watch: super::recover_tests::Watch,
+    unwinds: bool,
+}
+
+impl Drop for WatchedAdmission {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("admission", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the admission's capture unwound"));
+        }
+    }
+}
+
+/// The calls of the two closures a case lent a single-reach fencer: the connects and the admissions.
+type Calls = Rc<std::cell::Cell<(u32, u32)>>;
+
+/// The two closures a case lends a single-reach fencer, each over a watched capture that unwinds as it drops
+/// where its flag of `unwinds` is set: a connector that returns `disk` connected as `own`, and an admission
+/// that passes where `admits` and returns an invalid configuration otherwise. Each call of either is counted.
+fn lent<'a>(
+    watch: &super::recover_tests::Watch,
+    (connector_unwinds, admission_unwinds): (bool, bool),
+    (disk, own): (SimDisk, crate::failover::evidence::Pair),
+    admits: bool,
+) -> (
+    (
+        impl super::fencer::Connect<SimDisk>,
+        super::fencer::Admit<'a>,
+    ),
+    Calls,
+) {
+    let calls = Calls::default();
+    let connector = super::recover_tests::WatchedCapture {
+        watch: Rc::clone(watch),
+        unwinds: connector_unwinds,
+    };
+    let admission = WatchedAdmission {
+        watch: Rc::clone(watch),
+        unwinds: admission_unwinds,
+    };
+    let (connects, admissions) = (Rc::clone(&calls), Rc::clone(&calls));
+    let connect = super::fencer::Admitted(move |_| {
+        let _held = &connector;
+        let (connected, admitted) = connects.get();
+        connects.set((connected + 1, admitted));
+        Ok((disk, own, compared()))
+    });
+    let admit: super::fencer::Admit<'a> = Box::new(move |reach| {
+        let _held = &admission;
+        let (connected, admitted) = admissions.get();
+        admissions.set((connected, admitted + 1));
+        match admits {
+            true => Ok(admission_of(mapped_at(reach))),
+            false => Err(crate::storage::SpdkAttachError::Config),
+        }
+    });
+    ((connect, admit), calls)
+}
+
+/// A release of a single-reach fencer by `recover`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Releasing {
+    /// A fresh sequence whose admission returns an invalid configuration: it refuses ahead of its bump and of
+    /// its connect, and its fencer releases nothing connected.
+    Admission,
+    /// A restart whose driver states no single reach: it refuses its statement behind its connect, and its
+    /// fencer releases the driver.
+    Statement,
+    /// A restart that reaches the fencing boundary: its fencer releases the driver for the tenure.
+    Success,
+    /// A restart role given a fencer that an earlier sequence connected: `recover` runs no sequence and its
+    /// fencer releases the driver.
+    Connected,
+}
+
+/// What a case reads of one `recover` over a single-reach fencer.
+#[derive(Debug, Clone, PartialEq)]
+struct Lent {
+    /// The exit, the cause and the refusal's class of an end, and `None` for a tenure.
+    end: Option<(
+        Exit,
+        Option<super::cause::Cause>,
+        Option<super::recover_tests::Class>,
+    )>,
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    device: &'static str,
+    /// The connects and the admissions that ran.
+    calls: (u32, u32),
+}
+
+/// One `recover` on `path` over a single-reach fencer whose connector and admission hold watched captures,
+/// under a watched serving clock; each of the three unwinds as it drops where its flag of `unwinds` is set, in
+/// the order clock, connector, admission. Returns what `recover` returned and the watched drops as they stood
+/// when it did. An unwind that leaves `recover` fails the case.
+fn lent_recovery(
+    path: Releasing,
+    (clock_unwinds, connector_unwinds, admission_unwinds): (bool, bool, bool),
+) -> (Lent, Vec<(&'static str, bool)>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::recover_tests::{Watch, WatchedClock, class_of};
+    use crate::failover::single_reach::tests::restart_for;
+    let reach = instance();
+    let watch = Watch::default();
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let (gate, log) = (HostGate::qualified(), fresh_tests::Log::default());
+    let (role, store) = match path {
+        Releasing::Admission => {
+            let record = single(fresh_tests::shard_record(0), reach);
+            (Role::Fresh, fresh_store(record))
+        }
+        _ => {
+            let record = single(restart::tests::shard_record(3), reach);
+            (Role::Restart, restart_store(record))
+        }
+    };
+    let own = role_pair(role, &store);
+    let stated = (path != Releasing::Statement).then_some(reach);
+    let (disk, control) = disk_over(&device, stated, own);
+    let unwinds = (connector_unwinds, admission_unwinds);
+    let admits = path != Releasing::Admission;
+    let (parts, calls) = lent(&watch, unwinds, (disk, own), admits);
+    let mut fencer = single_fencer(&gate, &mapped_at(reach), parts, &arena)
+        .expect("nvme is recorded as single-reach");
+    if path == Releasing::Connected {
+        restart_for(restart::tests::restart().holder, reach)
+            .run(&mut client(&store), &restart::tests::sample(), &mut fencer)
+            .map(drop)
+            .expect("the earlier sequence reaches the fencing boundary over the fencer");
+    }
+    let mut local = local_for(role, &store, &log);
+    let serving = Box::new(WatchedClock {
+        watch: Rc::clone(&watch),
+        unwinds: clock_unwinds,
+    });
+    let reached = Reached::of(&shard_now(&store), execution_bytes());
+    let run = AssertUnwindSafe(|| {
+        recover(
+            &gate,
+            (role, reached),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            serving,
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        )
+    });
+    let recovery = catch_unwind(run).unwrap_or_else(|payload| {
+        panic!(
+            "{path:?}: an unwind left `recover` with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    let drops = watch.borrow().clone();
+    assert_eq!(medium(&control), 0, "{path:?}: no medium command");
+    let (end, device) = match recovery {
+        Recovery::Tenure(_) => (None, "driver"),
+        Recovery::Ended(ended) => {
+            let super::recover::Ended {
+                exit,
+                device,
+                refusal,
+                cause,
+                ..
+            } = *ended;
+            let device = match device {
+                Release::Driver(_) => "driver",
+                Release::Outstanding(_) => "outstanding",
+                Release::Unconnected => "unconnected",
+            };
+            (Some((exit, cause, class_of(refusal))), device)
+        }
+        Recovery::Waits => panic!("{path:?}: the role waits"),
+    };
+    let lent = Lent {
+        end,
+        device,
+        calls: calls.get(),
+    };
+    (lent, drops)
+}
+
+/// A single-reach fencer holds two closures of its caller: the connector, which a call consumes, and the
+/// admission, which stays in the fencer whether or not its sequence called it. On each release of the fencer
+/// `recover` takes a connector that was never called and then the admission out of it and drops each once,
+/// inside an unwind boundary of its own, apart from the clock's, and calls neither to dispose of it. So beside
+/// an admission whose capture unwinds as it drops, alone and with a clock and an uncalled connector that unwind
+/// too, no unwind leaves `recover`, no value drops while its thread is panicking, and each release keeps what
+/// it carries where all three drop in quiet but its exit:
+///
+/// - a fresh admission that returns an invalid configuration refuses ahead of its bump and of its connect. The
+///   clock drops first, then the connector, never called, then the admission, which ran once. The end keeps
+///   the refusal's class, its cause and its unconnected release, and its exit reads `Rerun(Unwound)` where it
+///   read the parked refusal;
+/// - a restart that refuses its statement behind its connect, which consumed the connector, drops the clock and
+///   then the admission, and its end keeps the class, the cause and the driver;
+/// - a restart given a fencer an earlier sequence connected drops the admission as its fencer releases the
+///   driver, ahead of the clock, and its end keeps the driver and takes the fault it read as its cause;
+/// - a restart that reaches the boundary takes its tenure where the admission drops in quiet. Where that drop
+///   unwinds it takes none: the end reads `Rerun(Unwound)` with the driver for the caller's stop, and the clock
+///   drops with the authority the sequence built, behind the admission.
+///
+/// An admission left in the fencer drops in the frame of the fencer's release: its unwind leaves `recover` and
+/// takes the released driver with it.
+#[test]
+fn each_release_of_a_single_reach_fencer_keeps_its_end_beside_an_admission_whose_drop_unwinds() {
+    use super::cause::Cause;
+    use crate::storage::{OpenReason, SpdkAttachError};
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let (clock, connector, admission) =
+        (("clock", false), ("connector", false), ("admission", false));
+    let config = SingleReachCheck::Attach(SpdkAttachError::Config);
+    let taker = "a single-reach sequence took a fencer that had connected";
+    let paths = [
+        (
+            Releasing::Admission,
+            &[clock, connector, admission][..],
+            (0, 1),
+        ),
+        (
+            Releasing::Statement,
+            &[connector, clock, admission][..],
+            (1, 0),
+        ),
+        (
+            Releasing::Connected,
+            &[connector, admission, clock][..],
+            (1, 0),
+        ),
+    ];
+    for (path, order, calls) in paths {
+        let (quiet, drops) = lent_recovery(path, (false, false, false));
+        assert_eq!(drops, order, "{path:?}: the quiet drops");
+        assert_eq!(
+            quiet.calls, calls,
+            "{path:?}: the connects and the admissions"
+        );
+        let (exit, cause, class) = quiet.end.clone().expect("a release with no tenure ends");
+        let (parked, device) = match path {
+            Releasing::Admission => {
+                let parked = Exit::Refused(super::Refusal::SingleReach(config.clone()));
+                let open = Cause::Open(OpenReason::SingleReach(config.clone()));
+                assert_eq!(cause, Some(open), "{path:?}");
+                assert!(class.is_some(), "{path:?}: the refusal's class");
+                (parked, "unconnected")
+            }
+            Releasing::Statement => {
+                assert!(
+                    matches!(cause, Some(Cause::Open(OpenReason::SingleReach(_))))
+                        && class.is_some(),
+                    "{path:?}: {cause:?} {class:?}"
+                );
+                (exit.clone(), "driver")
+            }
+            _ => {
+                assert_eq!((&cause, class), (&None, None), "{path:?}");
+                (Exit::Fault(taker.to_owned()), "driver")
+            }
+        };
+        assert_eq!(
+            (&exit, quiet.device),
+            (&parked, device),
+            "{path:?}: the quiet end"
+        );
+        assert_ne!(exit, unwound, "{path:?}: the quiet end's exit");
+        // The connector of a sequence that connected was consumed by that call, inside the sequence.
+        let uncalled = path == Releasing::Admission;
+        for unwinds in [(false, false, true), (true, uncalled, true)] {
+            let (burst, drops) = lent_recovery(path, unwinds);
+            assert_eq!(drops, order, "{path:?} {unwinds:?}");
+            let kept = Lent {
+                end: Some((
+                    unwound.clone(),
+                    cause.clone().or(Some(Cause::Exit(exit.clone()))),
+                    class,
+                )),
+                ..quiet.clone()
+            };
+            assert_eq!(burst, kept, "{path:?} {unwinds:?}: the exit alone changes");
+        }
+    }
+    let (quiet, drops) = lent_recovery(Releasing::Success, (false, false, false));
+    assert_eq!(drops, [connector, admission], "the tenure holds the clock");
+    assert_eq!(
+        (quiet.end, quiet.device, quiet.calls),
+        (None, "driver", (1, 0))
+    );
+    for unwinds in [(false, false, true), (true, false, true)] {
+        let (burst, drops) = lent_recovery(Releasing::Success, unwinds);
+        assert_eq!(drops, [connector, admission, clock], "{unwinds:?}");
+        let end = Some((unwound.clone(), Some(Cause::Exit(unwound.clone())), None));
+        assert_eq!(
+            (burst.end, burst.device, burst.calls),
+            (end, "driver", (1, 0)),
+            "{unwinds:?}: no tenure, and the driver for the stop"
+        );
+    }
+}
+
+/// The wait of a standby calls its caller's signals outside its unwind boundary, with the fencer unconnected.
+/// Behind an unwind of one of them `stand_by` drops the serving clock, then the connector, which was never
+/// called, then the admission, then the rest of the fencer, each inside an unwind boundary of its own, and
+/// resumes the unwind with its own payload. So beside a connector and an admission whose captures both unwind
+/// as they drop, under a clock that drops in quiet and under one whose drop unwinds, the caller of `stand_by`
+/// receives the view period's own payload, each of the three values drops once and in that order while its
+/// thread is not panicking, and neither closure was called. Where the two closures drop inside one boundary,
+/// the admission drops as the connector's unwind passes it: it enters its drop while its thread is panicking,
+/// which a capture whose drop always unwinds turns into a second panic.
+#[test]
+fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_lent_closure() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::atomic::AtomicBool;
+
+    use super::recover::{Signals, stand_by};
+    use super::recover_tests::{Watch, WatchedClock};
+    use crate::failover::reconcile::StandbyGate;
+    for clock_unwinds in [false, true] {
+        let reach = instance();
+        let watch = Watch::default();
+        let (device, arena) = (media(MEDIA), arena_with(16, 9));
+        let store = restart_store(single(restart::tests::shard_record(3), reach));
+        let own = restart::tests::own();
+        let (disk, control) = disk_over(&device, Some(reach), own);
+        let (parts, calls) = lent(&watch, (true, true), (disk, own), true);
+        let gate = HostGate::qualified();
+        let fencer = single_fencer(&gate, &mapped_at(reach), parts, &arena)
+            .expect("nvme is recorded as single-reach");
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: clock_unwinds,
+        });
+        let (stop, link) = (AtomicBool::new(false), super::Link::default());
+        let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            stand_by(
+                (&gate, &StandbyGate::qualified()),
+                (&inputs(), &|_| None),
+                &mut client(&store),
+                &restart::tests::sample(),
+                |_| panic!("a wait whose first view period unwinds persists nothing"),
+                fencer,
+                serving,
+                Signals {
+                    stop: &stop,
+                    period: |_| -> bool { resume_unwind(Box::new("the view period unwound")) },
+                    nominations: || None,
+                    now: || 0,
+                    status: &link.status,
+                    run: crate::host::link::tests::run(7),
+                    window_us: 2 * super::duties::STATUS_US,
+                    recovery: &mut attempts,
+                },
+            )
+            .map(drop)
+            .map_err(drop)
+        });
+        let payload = catch_unwind(run).expect_err("the view period's unwind leaves `stand_by`");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the view period unwound"),
+            "{clock_unwinds}: the unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false), ("connector", false), ("admission", false)],
+            "{clock_unwinds}"
+        );
+        assert_eq!(calls.get(), (0, 0), "{clock_unwinds}: neither closure ran");
+        assert_eq!(medium(&control), 0, "{clock_unwinds}");
+    }
+}

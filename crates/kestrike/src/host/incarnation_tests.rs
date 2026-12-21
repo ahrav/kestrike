@@ -6105,6 +6105,20 @@ impl Unclocked {
 /// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
 /// its registry took.
 fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
+    let clock: Box<dyn ServingClock> = match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    };
+    unused(path, clock, Box::new(|| {}))
+}
+
+/// One incarnation on `path` under `clock`, with `connecting` held by its connect, which no path of
+/// [`Unclocked`] calls, and the device commands its registry took.
+fn unused(
+    path: Unclocked,
+    clock: Box<dyn ServingClock>,
+    connecting: Box<dyn FnMut()>,
+) -> (Ran, usize) {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Unclocked::Retired => World::retired(),
@@ -6122,12 +6136,9 @@ fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
         _ => {}
     }
     let (sum, periods) = periods_past_their_sum();
-    let clock: Box<dyn ServingClock> = match sours {
-        true => Box::new(SourClock),
-        false => Box::new(ZeroClock),
-    };
     let drive = Drive {
         clock,
+        connecting,
         ..Drive::plain()
     };
     let drive = match path {
@@ -6239,4 +6250,76 @@ fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_as_a_refused_open_and_
     assert_eq!(sour.events, ["told"]);
     assert_eq!((ending.stopped, sour.custody), (Stopped::Nothing(()), None));
     assert!(ending.client.is_some() && commands == 0);
+}
+
+/// No path of [`Unclocked`] calls its connect: `recover` holds the fencer of a retired role and of a role that
+/// waits, and every other path ends ahead of a fencer, in `begin` or, for refused periods, in the driver. Each
+/// drops the unused serving clock and then the connect, never called, inside an unwind boundary of its own.
+/// So beside a connect whose capture unwinds as it drops, under a clock that drops in quiet and under one whose
+/// drop unwinds, no unwind leaves through `incarnate`: the clock drops first and neither drops while its thread
+/// is panicking, the connect is not called, the incarnation ends `Rerun(Unwound)` as a refused open that keeps
+/// the cause the same path ends with where both drop in quiet, told once, no stop and no park run, the
+/// transport and the store client return, and no device command was issued. A connect left to the implicit
+/// drop of the frame that holds it unwinds through `incarnate` in the place of that end.
+#[test]
+fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    let paths = Unclocked::ALL.into_iter();
+    for (path, clock_unwinds) in paths.flat_map(|path| [(path, false), (path, true)]) {
+        let (quiet, _) = unclocked(path, false);
+        let quiet = quiet.ending.map(|ending| ending.open);
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: clock_unwinds,
+        });
+        let held = WatchedCapture {
+            watch: Rc::clone(&watch),
+            unwinds: true,
+        };
+        let connected = Rc::new(Cell::new(false));
+        let connects = Rc::clone(&connected);
+        let connecting = Box::new(move || {
+            let _held = &held;
+            connects.set(true);
+        });
+        let run = std::panic::AssertUnwindSafe(|| unused(path, clock, connecting));
+        let ran = std::panic::catch_unwind(run);
+        let drops = watch.borrow().clone();
+        let Ok((ran, commands)) = ran else {
+            left.push((path, clock_unwinds, drops));
+            continue;
+        };
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{path:?} {clock_unwinds}");
+        assert!(!connected.get(), "{path:?}: the connect was not called");
+        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?} {clock_unwinds}");
+        let cause = quiet.unwrap_or(Opening::Refused(Cause::Exit(unwound.clone())));
+        // The two ends the driver and `begin` reach first, by their own values: the periods' fault and the
+        // failed role read's rerun.
+        let named = match path {
+            Unclocked::Periods => Some(Exit::Fault(UNWINDOWED.to_owned())),
+            Unclocked::RoleRead => Some(Exit::Rerun(Rerun::Records)),
+            _ => None,
+        };
+        if let Some(named) = named {
+            assert_eq!(cause, Opening::Refused(Cause::Exit(named)), "{path:?}");
+        }
+        assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
 }

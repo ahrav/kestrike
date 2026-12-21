@@ -62,6 +62,37 @@
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
+//! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
+//!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
+//!   while another unwind passes it ends the process. The host contains the drop of four such values, each
+//!   inside an unwind boundary apart from the others', on the paths named here. A contained drop that unwinds
+//!   changes the exit of the end that holds it to `Rerun::Unwound` and keeps what that end carries, as the
+//!   function that drops it states; behind an unwind that leaves, that unwind goes on with its own payload.
+//!   - The serving clock that no authority took: at the periods' refusal of `incarnate`, at each end of
+//!     [`incarnation::begin`] ahead of its sequence and of the wait, at each return of `recover` and of
+//!     `stand_by` with no tenure, and behind an unwind of the caller's code inside the wait of `stand_by`. A
+//!     clock that an authority took drops with that authority, and that drop is contained where no volume took
+//!     the authority: a success of `recover` or of `stand_by` whose fencer kept a command or whose lent closure
+//!     unwound as it dropped, a standby's tenure that `incarnate` ends ahead of its bring-up, and a start-up of
+//!     `bring_up` that is refused ahead of the volume's attach or whose attach-shape check unwinds.
+//!   - The vetting step that `begin` did not call: in `incarnate`, at the periods' refusal, behind each return
+//!     of `begin` and behind an unwind that leaves through `begin`.
+//!   - The connect closure that was never called: at the periods' refusal of `incarnate`, at each end of
+//!     `begin` ahead of a fencer, at each release of the fencer by `recover` and by `stand_by`, and behind an
+//!     unwind of the caller's code inside the wait.
+//!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
+//!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
+//!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
+//!     takes both closures with it in that caller's frame.
+//!
+//!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
+//!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
+//!   transport, in a custody, in a result or in a frame that unwound; a serving clock from the volume's attach
+//!   on, inside its authority; the nonce fill of a start-up; the view period, the nominations, the witness
+//!   clock and the persist step of a standby's wait; and every other closure, writer and source these
+//!   functions take. A caller whose value cannot hold to that lends a reference to it, or a closure that owns
+//!   nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the text of one of these
+//!   functions states.
 
 pub mod agent;
 pub mod cause;
