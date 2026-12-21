@@ -403,30 +403,39 @@ the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
 (`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input, in bash. Run the
-first line alone and paste the key on one line at the prompt it waits on: the
-key enters as data, and the decoder's key check reads it as written. A key
+decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
+the commands whole, then type or paste the key on one line where they wait.
+The commands read the key in their own subshell, into a name they unset there
+first, so no value and no attribute that the shell holds under one of their
+names reaches the read: the key enters as data, and the decoder's key check
+reads it as written. Behind the key check the commands print `pk:` and the
+key they read, and a decoded record opens with the decoder's `key:` line.
+Compare both lines with the key entered: a reading whose `pk:` line or
+`key:` line names another key is a reading of that other key, and the record
+of the key entered stays unread. A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
 escalation owner.
 
 ```bash
-IFS= read -r pk
 (
   LC_ALL=C; shopt -u nocasematch
+  unset -v pk probe refusal expected reply row ver val fields s &&
+    IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
     1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
     0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
   esac
+  echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
       --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "$reply" != $'None\n.' ] || { echo 'no item'; exit 2; }
+  [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
   row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
   row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
   [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
@@ -443,7 +452,8 @@ IFS= read -r pk
 )
 ```
 
-The commands print `ver:`, then the decoder's `key:` line, its `format:` line,
+The commands print `pk:` and the key they read, then `ver:`, then the
+decoder's `key:` line, its `format:` line,
 the format version the value carries, and the record's fields one a line, each
 under its name: volumes and instances by their IDs, hosts by their fleet
 numbers. `kestrike-record --help` lists each kind's lines. A shard record
@@ -466,8 +476,10 @@ coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
 Six outcomes leave the record unread or undecoded, and a step takes each as
-unknown and never as evidence of what the record holds: a key the decoder
-refuses prints `key refused`, and a decoder that does not run, or whose key
+unknown and never as evidence of what the record holds: a key line that the
+commands do not read whole, a name of theirs that the shell holds read-only
+and a key the decoder refuses each print `key refused`, and a decoder that
+does not run, or whose key
 check ends with another status or another message than its refusal of the
 one byte it is given, prints `no decoder`, each ahead of the read; a read that
 fails prints `read failed`; a reply that is not the one line of a
@@ -484,6 +496,9 @@ a decode that ends with another status, or that a signal ends, prints the
 `val:` line and no field, and leaves the record undecoded. Each outcome word
 above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
 the operator's host: correct the key or the decoder's build, and read again.
+The commands read no whole key line where the line ends without its newline;
+where the shell holds one of their names read-only, the shell's message on
+standard error names it, and the read is made again in a new shell.
 `read failed` also covers a fault of the operator's side, a profile that does
 not resolve or credentials that have expired among them, which the AWS CLI's
 message on standard error names: correct it and read again, and take a step's
@@ -491,7 +506,8 @@ path for a failed read where the message names the store or the read's
 deadline. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
 escalation owner with the printed lines. A reply that holds no item prints
-`no item`: the strongly consistent read shows that no item stands under the key as
+`no item:` and the key the read asked for: the strongly consistent read shows
+that no item stands under that key as
 written. A step that states a rule for that absence follows it, and every
 other step takes the reply as it takes a record that cannot be read. The read
 ignores the endpoint URLs that the shell's environment and the profile's

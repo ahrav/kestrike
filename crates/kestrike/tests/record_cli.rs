@@ -1324,7 +1324,8 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
     let readme = fs::read_to_string(path).unwrap();
     let fence = "```bash\n";
-    let opened = readme.find(&format!("{fence}IFS= read -r pk\n")).unwrap() + fence.len();
+    let first = OPENING.trim_start();
+    let opened = readme.find(&format!("{fence}{first}\n")).unwrap() + fence.len();
     let block = &readme[opened..];
     let block = &block[..block.find("\n```\n").unwrap()];
     let expected = example_text()
