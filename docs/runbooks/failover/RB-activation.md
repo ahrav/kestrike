@@ -87,6 +87,18 @@ staging name, the entries of a link's target among them, through the store direc
 under the key file's staging name beside the key file. Neither removes an
 entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
 a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
+`init` removes an entry under the staging name of a host key or an assignment it is about to write where that
+entry is a regular file of its own user with one name that is empty or whole: a whole host key is 32 bytes,
+and a whole assignment verifies under the host key that stands. It ends with status 1, with the entry as it
+stood and nothing written, over an entry under such a name that another user owns, that has a second name or
+whose bytes are neither empty nor whole, over an entry under another spelling of such a name, and over any
+entry under the staging name of a key file it is about to write, the staged key file that an `init` which
+ended ahead of the rename leaves among them; that refusal's line holds `the staging name of` and names the file.
+Such an entry stays until the lab host's operator moves it aside and runs `init` again: the reads, the move
+and the sync of the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation,
+under that item's guard for the state directory's owner lock, with `dir` set to the directory that holds the
+entry, the key file's own for a key file and the state directory for a host key or an assignment, and
+`pattern` set from the file's name with `.tmp` behind it as that item sets it from a kept line's text.
 `init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
 where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
 so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
