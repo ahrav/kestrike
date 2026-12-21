@@ -21,7 +21,10 @@
 //! A lab build answers a third word, which the last two sentences count beside the two: an invocation whose
 //! first word is `run` is told from every other as well and is not refused.
 //! `run`, the word of its module `run`, runs one incarnation of an owner: it constructs both gates from the
-//! qualification of the state directory's verified assignment and serves the volume of its mappings.
+//! qualification of the state directory's verified assignment and serves the volume of its mappings, behind the
+//! bound claim of the mapped device entry. The mappings file's format holds no mark of the instance a bind
+//! bound, so that claim is refused for an entry read from the file: a `run` ends there on every host, behind
+//! its gates and ahead of the dataplane's first acquisition.
 
 use std::io::Write;
 use std::process::ExitCode;
