@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,757 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -373,7 +373,9 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. With a nonempty path
+shards judged with no run identity or with another run's. A single run or a
+shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
+writes its refusal into `failure.txt` there. With a nonempty path
 from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
 step each ask for 14 days if `job.status` is `success` at that upload, or
 90 days otherwise. A join whose workflow uploads its `shards` directory includes
