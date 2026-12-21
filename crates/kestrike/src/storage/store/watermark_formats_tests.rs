@@ -2002,6 +2002,110 @@ fn a_log_file_of_another_user_is_not_private() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// Each row of the log's mode table, on the rule itself. A file of the log's user is private at mode 0600 and
+/// at no other: not with a bit of the group or of others, not with an owner's bit more or less, and not with
+/// a set-user-ID, a set-group-ID or a sticky bit beside mode 0600. Each mode is set on the opened file and
+/// read back there.
+#[test]
+fn the_log_s_rule_of_owner_and_mode_admits_mode_0600_and_no_special_bit() {
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-mode", 0o700);
+    let path = directory.join("mark");
+    put(&path, V3);
+    let file = std::fs::File::open(&path).unwrap();
+    let modes = [
+        0o600, 0o640, 0o604, 0o660, 0o606, 0o700, 0o400, 0o200, 0o1600, 0o2600, 0o4600,
+    ];
+    let seen = modes.map(|mode| {
+        file.set_permissions(PermissionsExt::from_mode(mode))
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        (
+            mode,
+            meta.mode() & 0o7777,
+            super::private(&meta, meta.uid()),
+        )
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    let expected = modes.map(|mode| (mode, mode, mode == 0o600));
+    assert_eq!(
+        seen, expected,
+        "(the mode set, the mode read back, whether the file is private)"
+    );
+}
+
+/// A log file with a special bit is refused at each reader of the log's admission. Over a format 3 file of
+/// the log's user with mode 0600 and a sticky, a set-group-ID or a set-user-ID bit, a load and a reload
+/// refuse `InvalidData` and leave the file's bytes, inode and mode. The sweep of the log's open, which
+/// reads the log beside a staged file that holds marks, takes it for no log that loads: it keeps that stage
+/// and names it. With the bit cleared the load returns the marks, and the sweep removes the stage.
+#[test]
+fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep_s_read_of_the_log()
+{
+    use std::io::ErrorKind::InvalidData;
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-special", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let expected = watermark(&committed());
+    let kind = |error: std::io::Error| error.kind();
+    for bit in [0o1000, 0o2000, 0o4000] {
+        put(&path, V3);
+        put(&staged, V2);
+        let set = |mode: u32| {
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+            std::fs::metadata(&path).unwrap().mode() & 0o7777
+        };
+        assert_eq!(
+            set(0o600 | bit),
+            0o600 | bit,
+            "premise: the bit {bit:o} is set"
+        );
+        let stood = inode(&path);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let held = std::fs::File::open(&directory).unwrap();
+        let refused = [log.load().map_err(kind), log.reload().map_err(kind)];
+        assert_eq!(refused, [Err(InvalidData), Err(InvalidData)], "{bit:o}");
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            matches!(&kept[..], [line] if line.starts_with("kept the staging entry \"mark.tmp\": ")
+                && line.contains("does not load")),
+            "{bit:o}: {kept:?}"
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        let left = (
+            std::fs::read(&path).unwrap() == V3,
+            meta.ino() == stood,
+            meta.mode() & 0o7777,
+            std::fs::read(&staged).unwrap() == V2,
+        );
+        assert_eq!(
+            left,
+            (true, true, 0o600 | bit, true),
+            "{bit:o}: the log and the stage"
+        );
+
+        assert_eq!(set(0o600), 0o600);
+        let loaded = log.load().map_err(kind);
+        assert_eq!(
+            loaded.as_ref(),
+            Ok(&expected),
+            "{bit:o}: a load at mode 0600"
+        );
+        let kept = log.swept(held.as_fd()).len();
+        assert_eq!(
+            (kept, staged.exists()),
+            (0, false),
+            "{bit:o}: the sweep at mode 0600"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A load and a reload look up the user the log runs as ahead of the log's open. A lookup that fails with `ENOENT`
 /// over an intact format 3 file returns as kind `Other` with the lookup's error as its cause; the file keeps its
 /// bytes and its inode, and loads its marks once the lookup passes. A load of a path that names no file returns
@@ -2040,6 +2144,58 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
     let lost = FileLog::new(path).unwrap().load();
     let lost = lost.map_err(|error| error.kind());
     assert_eq!(lost, Err(std::io::ErrorKind::NotFound), "a lost log");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A record looks up the user the log runs as ahead of its write, for the look behind the write, which holds
+/// the new file's owner to that user. A lookup that fails refuses a record, and a raise that falls to a
+/// record, with the lookup's error, kind `Other` over its `ENOENT`: the writer reaches no step, nothing is
+/// staged, and the log's file stands with its bytes and its inode. With the lookup passing, the same call
+/// replaces the file.
+#[test]
+fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_with_nothing_staged()
+{
+    use crate::bind::record_step::{SCRIPT, Script};
+
+    let directory =
+        crate::scratch::own_dir(&std::env::temp_dir(), "watermark-record-lookup", 0o700);
+    let path = directory.join("mark");
+    let (theirs, bytes) = another_log();
+    let page = Key::Page(shard(9), 0);
+    for call in ["record", "raise"] {
+        put(&path, V2);
+        let stood = inode(&path);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let write = |log: &mut FileLog| match call {
+            "record" => log.record(&theirs),
+            _ => log.raise(&theirs, &[page]),
+        };
+        super::OWNER_ERRNO.set(Some(libc::ENOENT));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
+        let refused = write(&mut log);
+        let reached = SCRIPT.take().unwrap().reached.len();
+        assert_eq!(super::OWNER_ERRNO.take(), None, "{call}: the lookup ran");
+        let refused = refused.map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            (error.kind(), system.and_then(std::io::Error::raw_os_error))
+        });
+        let lookup = Err((std::io::ErrorKind::Other, Some(libc::ENOENT)));
+        assert_eq!(refused, lookup, "{call}");
+        assert_eq!(reached, 0, "{call}: the steps of the writer");
+        let entries = std::fs::read_dir(&directory).unwrap().count();
+        let left = (held(&path, &bytes), inode(&path) == stood, entries);
+        assert_eq!(left, ("format 2", true, 1), "{call}: the log as it stood");
+
+        assert_eq!(write(&mut log).map_err(|error| error.kind()), Ok(()));
+        let left = (held(&path, &bytes), inode(&path) == stood);
+        assert_eq!(left, ("theirs", false), "{call}: with the lookup passing");
+        std::fs::remove_file(&path).unwrap();
+    }
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -2123,7 +2279,8 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
             std::fs::rename(&theirs, &held).unwrap();
         }
         let stood = named.then(|| inode(&path));
-        let recorded = super::written(&path, &marks, slots, Some(&read))
+        let owner = read.metadata().unwrap().uid();
+        let recorded = super::written(&path, &marks, slots, Some(&read), owner)
             .map(drop)
             .map_err(super::unconverted)
             .map_err(|error| error.kind());

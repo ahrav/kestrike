@@ -717,6 +717,18 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// before its first record or reload and after a failed record, reload or raise. A whole replacement changes which
 /// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
 /// more than one hard link returns `InvalidData`.
+///
+/// The log holds its file to one rule of owner and mode (`private`), read on the opened file: at each
+/// admission of a file it loads, reloads or reads for its sweep, and at the look behind a whole record.
+///
+/// | The opened file's | Admitted |
+/// | --- | --- |
+/// | owner | the user the log runs as, the owner of `/proc/self` |
+/// | permission bits, under `0o777` | `0o600`: the owner's read and write, and no bit of the group or of others |
+/// | special bits, under `0o7000` | none: a set-user-ID, a set-group-ID or a sticky bit refuses the file |
+///
+/// The link count is read apart from that rule: a reload and an in-place raise refuse a file with a second
+/// name before they write, and the look behind a whole record refuses a new file that has one.
 pub struct FileLog {
     path: PathBuf,
     name: std::ffi::OsString,
@@ -875,7 +887,8 @@ impl FileLog {
 }
 
 impl WatermarkLog for FileLog {
-    /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
+    /// Loads a log file of this process's user with mode 0600 and no special bit, the rule of [`FileLog`]'s mode
+    /// table, of either format this build reads, at most
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
@@ -888,11 +901,14 @@ impl WatermarkLog for FileLog {
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
-    /// refuse, before it replaces the file. Its other errors are those of the whole replacement (`written`), and
-    /// behind each the log holds no open file.
+    /// refuse, before it replaces the file. It looks up the user the log runs as ahead of the write, since the
+    /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
+    /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
+    /// replacement (`written`), and behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
-        self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
+        let owner = owner()?;
+        self.table = Some(written(&self.path, mark, mark.doubled(), None, owner)?);
         Ok(())
     }
 
@@ -969,8 +985,9 @@ impl WatermarkLog for FileLog {
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
     /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
-    /// nothing staged. Behind the writer's return the reload reads the mode and the new file's link count
-    /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
+    /// nothing staged. Behind the writer's return the reload reads the new file's owner, its mode and its link
+    /// count through the written descriptor: an owner other than the log's user, a mode other than 0600, or a
+    /// second name, returns `PermissionDenied` with
     /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
@@ -1016,7 +1033,7 @@ impl WatermarkLog for FileLog {
                 // The record reads the marks and the source's slot count alone. The file's bytes and the decoder's
                 // slot map end here, so they do not stand beside the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
+                written(&self.path, &mark, capacity, Some(&file), owner).map_err(unconverted)?
             }
         };
         if !names(&self.path, &table.file)? {
@@ -1035,10 +1052,12 @@ impl WatermarkLog for FileLog {
 /// since the marks it writes are the client's own.
 ///
 /// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
-/// return `written` reads the file once through the returned descriptor and keeps it only where its mode reads
-/// 0600 and its link count is not above one. The count is the new file's own: the file it replaced may have
+/// return `written` reads the file once through the returned descriptor and keeps it only where it passes the
+/// log's one rule of owner and mode ([`private`]), with `owner` the user the log runs as, and its link count
+/// is not above one. The count is read apart from that rule, and is the new file's own: the file it replaced
+/// may have
 /// other names. A count of 0 passes this look: the file then has no name and the path names another file or
-/// none, which the callers' looks at the path answer. Both are read at that look and held against no change
+/// none, which the callers' looks at the path answer. Each is read at that look and held against no change
 /// behind it.
 ///
 /// # Errors
@@ -1052,10 +1071,17 @@ impl WatermarkLog for FileLog {
 /// refused; with `read`, `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
 /// own error on a file system that refuses it, each with `read` at the path and nothing of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
-/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
-/// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
+/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where it
+/// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
+/// writer's error
 /// otherwise.
-fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
+fn written(
+    path: &Path,
+    mark: &Watermark,
+    slots: usize,
+    read: Option<&File>,
+    owner: u32,
+) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -1065,10 +1091,10 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
         None => crate::bind::Mappings::write_private(path, &bytes)?,
     };
     let meta = file.metadata()?;
-    if meta.mode() & 0o7777 != 0o600 || meta.nlink() > 1 {
+    if !private(&meta, owner) || meta.nlink() > 1 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the recorded file's mode is not its owner's alone, or the file has a second name",
+            "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
         ));
     }
     let indices = mark
@@ -1123,8 +1149,14 @@ fn names(path: &Path, file: &File) -> io::Result<bool> {
     Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
 }
 
+/// The log's one rule of owner and mode, read on an opened file's metadata: the file's owner is `owner`, the
+/// user the log runs as, and its mode's bits under `0o7777` read `0o600`, the owner's read and write and no
+/// other bit. A bit of the group or of others refuses the file, and so does a set-user-ID, a set-group-ID
+/// or a sticky bit. The admission of a file the log loads, reloads or reads for its sweep holds the file to
+/// this rule, and so does the look behind a whole record (`written`); the record writer holds its own file
+/// to the same mode ahead of the file's link.
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
-    meta.mode() & 0o777 == 0o600 && meta.uid() == owner
+    meta.mode() & 0o7777 == 0o600 && meta.uid() == owner
 }
 
 #[cfg(test)]
