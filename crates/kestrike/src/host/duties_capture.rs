@@ -77,8 +77,9 @@ pub(super) struct Capture {
     pub(super) refusal: Option<WriteRefused>,
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
-    /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, or the
-    /// tenure's suffix reservation was refused, which leaves the log closed until a Publish commits. The tenure's
+    /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
+    /// suffix reservation was refused, which leaves the log closed until a Publish commits, or the tenure opened
+    /// cold, over a record that names no checkpoint, and owes its first publication from that open. The tenure's
     /// entry reports it as `publication_due`.
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
@@ -200,8 +201,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// inside that headroom, so the next walk and the next encode write into memory they already hold; the first
     /// pass of a tenure reserves them.
     ///
-    /// Under such a policy a pass becomes due on the time ceiling: the duties feed no changed bytes to the byte
-    /// trigger, and pass `planned_restart` and `fill_stopped` as `false`. The paced interval spaces the pass's unit
+    /// Under such a policy a pass becomes due on the time ceiling or on a due publication. The duties feed the byte
+    /// trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so
+    /// that start is due whatever the ceiling. A publication is due once a suffix step sampled one, once the
+    /// tenure's suffix reservation was refused, and from the open of a cold tenure, whose opened record names no
+    /// checkpoint, until a Publish settles it. The duties pass `planned_restart` and `fill_stopped` as `true` for
+    /// the pass a planned exit asks for and as `false` for every other. The paced interval spaces the pass's unit
     /// writes; the walk takes the side list before the first write, so the fast interval does not apply.
     ///
     /// # Errors

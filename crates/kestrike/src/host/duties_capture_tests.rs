@@ -1869,7 +1869,8 @@ struct Released {
     gauge: Gauge,
 }
 
-/// Removing a snapshot member while the suffix is closed ends the fresh tenure's first pass. If `after_write` is
+/// Removing a snapshot member while the suffix is closed ends the fresh tenure's first pass. The member's FILL lands
+/// ahead of the open's settle, where that pass starts, so the pass's snapshot holds it. If `after_write` is
 /// true, removal follows the first staged unit write; otherwise, removal occurs on the walk's first turn.
 fn removal_with_the_suffix_closed(after_write: bool) -> Released {
     staged_fresh(fresh_store(), |mut stage| {
@@ -1888,11 +1889,13 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                if duties.open == Open::Opened && filled.is_none() {
+                if filled.is_none() {
                     assert!(
                         !log_open(storage),
                         "a record naming no checkpoint leaves the log closed"
                     );
+                    let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                    assert!(idle, "the FILL lands ahead of the first pass");
                     filled = fill_step(owner, storage, &mut filling, 9);
                 }
                 let capture = duties.capture.as_ref().unwrap();

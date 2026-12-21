@@ -1232,6 +1232,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    /// A written open whose record names no checkpoint sets the capture's first publication due.
     fn settle(
         &mut self,
         written: Result<(Read<ShardRecord>, bool), WriteRefused>,
@@ -1257,6 +1258,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.open_at = now.saturating_add(self.periods.view_us);
                 } else {
                     self.reopen(next);
+                }
+                // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
+                // stays closed until a Publish commits, and a pass that starts now walks what little the tenure
+                // stored. A record that names one, a warm tenure's or one behind a committed Publish, owes nothing.
+                if next == Open::Opened
+                    && !named
+                    && let Some(capture) = self.capture.as_mut()
+                {
+                    capture.publish_due = true;
                 }
             }
             Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {
