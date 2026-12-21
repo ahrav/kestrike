@@ -163,6 +163,12 @@ greatest value over the reads of either outcome; the record's lag_us also takes 
 above that greatest value. A figure that no row gives reads none. The figures are an observation: they
 enter no line and no record, and nothing compares them with another file's. They are ranked in lists of 16
 bytes for each read of the part, which can hold up to twice their rows while they grow.
+Behind the arrival's form lines states, for each of the wire's four rate parts in the file's order, the slot
+time its rows occupied: one sentence that gives the sum, over the part's rows of either outcome, of the
+microseconds each row was in flight inside the part's first saturation_s, a row cut at that span's two ends,
+and the part's slot time there as its depth times the span's microseconds. On the wire the depth is a target
+and an upper bound, and the figure shows how far a part held it. It is an observation: it enters no line and
+no record, and no bound and no refusal reads it.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -404,7 +410,8 @@ fn samples(path: &Path) -> io::Result<File> {
 
 /// Reads the volume's and the wire's samples files against `workload` and against `reference`, and derives
 /// the output, with the record where `record` asks for it. The sentences of the two files end with the
-/// arrival's form of the volume's open part, which stands in no line and no record. The output's last note
+/// arrival's form of the volume's open part and, behind it, the slot time that the rows of each of the wire's
+/// rate parts occupied, which stand in no line and no record. The output's last note
 /// states the reference, and so does the record's last member.
 ///
 /// # Errors
@@ -472,6 +479,7 @@ pub fn judged(
         device.held_read().is_some(),
         device.stateless(),
     ));
+    notes.extend(derive::occupancy(workload, &transport));
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"
     ));

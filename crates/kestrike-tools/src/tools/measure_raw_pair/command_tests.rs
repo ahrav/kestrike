@@ -241,14 +241,18 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, and, with
+    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, behind
+    /// that the slot time that the rows of each of the wire's four rate parts occupied, and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
     /// no directory among the causes. The arrival's form is one sentence on what it is and one for each of the
     /// fixture's four body sizes, in the classes' order: the counts of a size's four forms are its class's reads
     /// of the tape, 472, 577, 690 and 472, none of which ended otherwise; the tape's first row is a read of the
     /// second class, which lasts 2,000 microseconds from its intended send and 1,998 from its start, and is the
-    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send.
+    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send. The
+    /// four sentences of the wire's rate parts stand in the file's order between the arrival's form and the
+    /// reference: each fixture part holds its rows at equal gaps over its second, each row for half its gap,
+    /// so each part's rows occupied 500,000 microseconds of its depth, 1 or 4, times 1,000,000.
     #[test]
     fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         let (scratch, paths) = planted("raw-pair-written");
@@ -266,7 +270,7 @@ mod on_files {
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (8, None));
+        assert_eq!((notes.len(), record), (12, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
         assert!(notes[2].starts_with("arrival: the volume's open part by body size, "));
         let sizes = [(8192, 472), (15743, 577), (241_011, 690), (8076, 472)];
@@ -286,8 +290,15 @@ mod on_files {
             let tail = "; ended otherwise 0; lag of a start behind its intended time, median 2 us, p99 2 us, greatest 2 us";
             assert!(figures.contains(first) && figures.ends_with(tail), "{note}");
         }
+        let parts = [("hit-1", 1), ("hit", 4), ("fill-1", 1), ("fill", 4)];
+        for (note, (name, depth)) in notes[7..].iter().zip(parts) {
+            let opening = format!(
+                "slots: the wire's part {name}: 500000 of {depth} times 1000000 slot-microseconds occupied "
+            );
+            assert!(note.starts_with(&opening), "{note}");
+        }
         let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
-        assert_eq!(notes[7], named, "the run states its reference last");
+        assert_eq!(notes[11], named, "the run states its reference last");
         let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
         let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
@@ -437,7 +448,7 @@ mod on_files {
         assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 8);
+        assert_eq!(notes.lines().count(), 12);
         assert!(!notes.contains("MEASURE"), "no line on standard error");
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
@@ -449,7 +460,7 @@ mod on_files {
             err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 9);
+        assert_eq!(err.lines().count(), 13);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
@@ -787,7 +798,7 @@ mod on_files {
         fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
         let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         // The held run's first note names its arm, ahead of the two notes on the files' rows.
-        assert_eq!((plain.notes.len(), held.notes.len()), (8, 9));
+        assert_eq!((plain.notes.len(), held.notes.len()), (12, 13));
         assert!(!plain.notes[2].contains("held"));
         let clause = "; the run held one read in flight through the part, which is no row and stands in no \
                       form, so each form is of the rows alone and none says that the volume was idle";
@@ -838,7 +849,8 @@ mod on_files {
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
     /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
     /// not printed, and standard error names each with the class, the operations and both counts ahead of the
-    /// two sentences on the files' rows and the five of the arrival's form.
+    /// two sentences on the files' rows, the five of the arrival's form, the four of the wire's rate parts and
+    /// the reference.
     #[test]
     fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
         let (scratch, mut paths) = planted("raw-pair-bare");
@@ -863,7 +875,7 @@ mod on_files {
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
         );
-        assert_eq!(sentences.len(), 11);
+        assert_eq!(sentences.len(), 15);
         assert!(
             sentences[5..10]
                 .iter()
