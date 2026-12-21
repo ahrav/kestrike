@@ -1152,7 +1152,9 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// return. A helper that sends a group signal of its own, at the limit or behind a return, ends the
 /// sleeper. Its row fails where it pins the sleeper, since the pin takes a process that runs, or,
 /// where the sleeper has not yet ended by the signal, where it reads the signal as sent to the
-/// sleeper: nothing else sends the sleeper one.
+/// sleeper: nothing else sends the sleeper one. In both rows a wait of the helper has taken the
+/// leader: behind the call the calling thread has no child of the leader's number, which the
+/// sleeper's group keeps from every other process while the sleeper runs.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
     let rows = [
@@ -1216,6 +1218,11 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             (sent, sleeper.ended()),
             (0, false),
             "{row}: the signals sent to the sleeper of the group {group}, and whether it has ended"
+        );
+        assert_eq!(
+            leader(group),
+            Leader::Reaped,
+            "{row}: a wait of the helper took the leader {group}, whose number the sleeper's group holds"
         );
         killed(
             &sleeper,
