@@ -4,6 +4,7 @@
 //! - [`parse`] reads the page's fixed offsets and refuses a page whose magic differs or whose histogram names more than [`HISTOGRAM_BINS`] bins.
 //! - [`StatisticsHandle::request`] sets a flag that a running driver's service call reads once no log-page command is outstanding; that call submits the command or publishes SPDK's refusal, the service call during which the command's callback runs publishes the reading, and every native call runs on the driver's thread.
 //! - A stopping or gone driver publishes [`StatisticsFailure::DeviceGone`] at its next service call for the command outstanding or the request pending at that call. A quiesce returning `Stopped` publishes `DeviceGone` at once, and later requests publish it inside [`StatisticsHandle::request`].
+//! - [`StatisticsHandle::list_read_outstanding`] reads a flag that the driver's thread stores where it assigns its log-page request: whether the driver's own read of the Changed Namespace List, behind a page of a controller that advertises namespace notices, stands outstanding.
 
 use std::sync::Arc;
 #[cfg(not(all(test, loom)))]
@@ -154,6 +155,9 @@ pub fn parse(page: &[u8; PAGE_LEN]) -> Result<EbsStatistics, StatisticsError> {
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     requested: AtomicBool,
+    /// Whether the driver's read of the Changed Namespace List is outstanding. The driver's thread alone stores it,
+    /// where it assigns its log-page request, so the flag orders nothing and a relaxed load reads the last store.
+    listing: std::sync::atomic::AtomicBool,
     latest: Mutex<Published>,
 }
 
@@ -188,6 +192,12 @@ impl Shared {
         self.latest().push(outcome);
     }
 
+    /// Records whether the driver's read of the Changed Namespace List is outstanding, for
+    /// [`StatisticsHandle::list_read_outstanding`].
+    pub(super) fn set_listing(&self, listing: bool) {
+        self.listing.store(listing, Ordering::Relaxed);
+    }
+
     /// Sets the stop mark and publishes `DeviceGone` for a pending request.
     /// The mark and [`StatisticsHandle::request`]'s check both run under the `latest` mutex, so a request either finds the mark or sets its flag before this call consumes it.
     pub(super) fn stop(&self) {
@@ -216,5 +226,14 @@ impl StatisticsHandle {
 
     pub fn latest(&self) -> Option<Reading> {
         self.0.latest().reading
+    }
+
+    /// Whether the driver's own read of the Changed Namespace List stands outstanding: `true` from the service
+    /// call that issued the read, behind a published statistics page of a controller that advertises namespace
+    /// notices, until the service call that took its completion, and `false` otherwise, for a read the driver
+    /// abandoned when it left the running state included.
+    /// On the driver's thread the answer is exact; another thread reads the last value the driver stored.
+    pub fn list_read_outstanding(&self) -> bool {
+        self.0.listing.load(Ordering::Relaxed)
     }
 }

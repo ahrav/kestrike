@@ -1261,6 +1261,70 @@ fn a_controller_that_advertises_no_namespace_notices_gets_no_list_read_and_serve
     released(Handed::Driver(disk), registration);
 }
 
+/// The statistics handle shows whether the driver's own read of the Changed Namespace List stands outstanding,
+/// to a caller that holds no driver: `false` while the statistics page alone is outstanding, `true` from the
+/// service call that issued the read, through each call that leaves it open, and `false` from the service call
+/// that took its completion. Another thread's clone reads the same. A second request's read reads `true` again,
+/// and `false` once the driver left the running state under a failed admin poll: the read is then SPDK's still,
+/// but the driver abandoned it and waits for nothing.
+#[test]
+fn the_statistics_handle_reads_the_list_read_outstanding_from_its_issue_to_its_completion() {
+    let rig = rig("0000:bc:08.0");
+    super::disk_tests::advertise_notices();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let handle = disk.statistics();
+    let held = |held| SCRIPT.with_borrow_mut(|script| script.driver_list_held = held);
+    let installed = listed();
+    assert!(
+        !handle.list_read_outstanding(),
+        "an outstanding statistics page is no list read"
+    );
+    held(true);
+    disk.service();
+    assert_eq!(
+        (listed() - installed, handle.list_read_outstanding()),
+        (1, true),
+        "from the service call that issued the read"
+    );
+    let other = handle.clone();
+    let read = std::thread::spawn(move || other.list_read_outstanding());
+    assert!(read.join().unwrap(), "another thread's clone reads it");
+    disk.service();
+    assert_eq!(
+        (listed() - installed, handle.list_read_outstanding()),
+        (1, true),
+        "through a service call that leaves the read open"
+    );
+    held(false);
+    disk.service();
+    assert!(
+        !handle.list_read_outstanding() && !disk.lost(),
+        "to the service call that took its completion"
+    );
+    handle.request();
+    disk.service();
+    held(true);
+    disk.service();
+    assert_eq!(
+        (listed() - installed, handle.list_read_outstanding()),
+        (2, true),
+        "the second request's read"
+    );
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    disk.service();
+    assert_eq!(
+        (
+            disk.lost(),
+            SCRIPT.with_borrow(|script| script.lists.len()),
+            handle.list_read_outstanding()
+        ),
+        (true, 1, false),
+        "a read the driver abandoned is SPDK's still and none the driver waits for"
+    );
+    released(Handed::Driver(disk), registration);
+}
+
 /// The native calls of `log` but the reads of the failure flag, which stand behind each call outside a poll.
 fn commands(log: &[Call]) -> Vec<Call> {
     let kept = log.iter().filter(|call| **call != Call::Failed);

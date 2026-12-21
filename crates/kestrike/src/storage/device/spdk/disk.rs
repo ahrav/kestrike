@@ -2048,6 +2048,16 @@ impl<N: Native> SpdkDisk<'_, N> {
         StatisticsHandle(Arc::clone(&self.statistics))
     }
 
+    /// The one assignment of `log_page` behind the attach: it also tells the statistics handles whether the
+    /// driver's read of the Changed Namespace List is outstanding
+    /// ([`StatisticsHandle::list_read_outstanding`]), which is exactly while `log_page` is [`LogPage::Listing`].
+    /// Only the statistics road and the install's list read come here; no submission does.
+    fn set_log_page(&mut self, next: LogPage) {
+        self.statistics
+            .set_listing(matches!(next, LogPage::Listing(_)));
+        self.log_page = next;
+    }
+
     /// Advances the statistics request of a running driver: while the log-page command is outstanding, polls the admin queue once and publishes the reading once the command's callback ran; otherwise submits the command when a handle asked for one.
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
@@ -2082,7 +2092,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 N::get_log_page(ctrlr, LOG_PAGE, nsid, payload, len, callback, arg)
             });
             if rc == 0 {
-                self.log_page = LogPage::Outstanding(request);
+                self.set_log_page(LogPage::Outstanding(request));
                 if self.state != State::Running {
                     self.abandon_statistics();
                 } else {
@@ -2117,7 +2127,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
             return listing.then_some(ListVerdict::Open);
         };
-        self.log_page = LogPage::None;
+        self.set_log_page(LogPage::None);
         // SAFETY: The callback has completed, and the driver exclusively owns the request allocated with `Box`.
         let request = unsafe { Box::from_raw(request.as_ptr()) };
         let completed = DeviceStatus::Nvme(status);
@@ -2182,7 +2192,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             self.failed(ControllerEvent::Reset, Some(-rc));
             return Some(ListVerdict::Unread);
         }
-        self.log_page = LogPage::Listing(request);
+        self.set_log_page(LogPage::Listing(request));
         if self.state != State::Running {
             return Some(ListVerdict::Open);
         }
@@ -2203,12 +2213,12 @@ impl<N: Native> SpdkDisk<'_, N> {
     fn abandon_statistics(&mut self) {
         let owed = match self.log_page {
             LogPage::Outstanding(request) => {
-                self.log_page = LogPage::Abandoned(request);
+                self.set_log_page(LogPage::Abandoned(request));
                 self.statistics.take_request();
                 true
             }
             LogPage::Listing(request) => {
-                self.log_page = LogPage::Abandoned(request);
+                self.set_log_page(LogPage::Abandoned(request));
                 self.statistics.take_request()
             }
             LogPage::None | LogPage::Abandoned(_) => self.statistics.take_request(),

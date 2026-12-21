@@ -47,7 +47,8 @@
 //!   SPDK leaves that list unread, so a namespace notice would stay
 //!   uncleared and the controller would report no later one. A list that
 //!   names the driver's namespace or every namespace, or a read that fails,
-//!   turns the driver gone. A terminal staged during the service call's admin poll turns
+//!   turns the driver gone. [`StatisticsHandle::list_read_outstanding`] shows a caller
+//!   whether that read stands outstanding. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
 //!   Requested or SQ Deletion status turns the driver gone, records the first
