@@ -375,6 +375,24 @@ pub(crate) fn boundary(
     registry: &Registry,
     lenses: &mut Lenses,
 ) -> Result<usize, Failure> {
+    boundary_each(media, registry, lenses, |_| {})
+}
+
+/// [`boundary`], which also hands `each` the payload of every bound record,
+/// in the bindings' order, once the record passed the registry: a caller
+/// that judges the bound records by a rule of its own reads them in this
+/// walk and reads the device no second time. A walk that fails handed
+/// `each` the payloads ahead of the failure alone.
+///
+/// # Errors
+///
+/// As [`boundary`].
+pub(crate) fn boundary_each(
+    media: &Media<'_>,
+    registry: &Registry,
+    lenses: &mut Lenses,
+    mut each: impl FnMut(&[u8]),
+) -> Result<usize, Failure> {
     if registry.overflow {
         return Err(Failure::Unsuccessful(
             "the content registry passed its bound",
@@ -413,6 +431,7 @@ pub(crate) fn boundary(
         if !registry.holds(&key, metadata, payload) {
             return Err(Failure::Violation(Obligation::Bytes, UNREGISTERED_BYTES));
         }
+        each(payload);
         let fingerprint = lenses.facts[binding.identity.slot as usize].fingerprint;
         lenses.routes.push((binding.shard, fingerprint));
     }

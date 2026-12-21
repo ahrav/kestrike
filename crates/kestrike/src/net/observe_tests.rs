@@ -20,7 +20,7 @@ use crate::storage::owner_fixture::{
 use super::adapters::{Attempt, bound, get, tenures};
 use super::observe::{
     Cuts, FREE_RUNS, Failure, FirstFailure, LEDGER, Lenses, MALFORMED, OVERLAP, Observer, Registry,
-    Tables, UNBOUND, Witnesses, boundary, conservation_failure, conserved, tables,
+    Tables, UNBOUND, Witnesses, boundary, boundary_each, conservation_failure, conserved, tables,
 };
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, scene};
@@ -111,6 +111,34 @@ fn bindings_and_raw_media_agree_with_the_registry() {
         let (_, object) = uploaded(&mut scene, 6, Label(6));
         registry.register(key(6), Label(6), 0, object);
         assert_eq!(checked(&scene, &registry), Ok(2));
+    });
+}
+
+/// A boundary that passes hands its reader the payload of each bound record
+/// once. One that fails at a record hands its reader no payload of that
+/// record: here the upload's, whose key the registry does not know.
+#[test]
+fn a_boundary_hands_its_reader_each_payload_that_passed_the_registry() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (_, object) = uploaded(&mut scene, 6, Label(6));
+        let mut registry = registry();
+        let mut refused = Vec::new();
+        let unknown = boundary_each(&scene.media(), &registry, &mut Lenses::default(), |read| {
+            refused.push(read.to_vec());
+        });
+        assert_eq!(unknown, Err(UNEXPECTED));
+        assert!(refused.iter().all(|read| *read == payload(1000, 1)));
+        assert!(refused.len() <= 1);
+        registry.register(key(6), Label(6), 0, object.clone());
+        let mut passed = Vec::new();
+        let known = boundary_each(&scene.media(), &registry, &mut Lenses::default(), |read| {
+            passed.push(read.to_vec());
+        });
+        assert_eq!(known, Ok(2));
+        passed.sort();
+        let mut bound = vec![payload(1000, 1), object];
+        bound.sort();
+        assert_eq!(passed, bound);
     });
 }
 
