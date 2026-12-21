@@ -766,7 +766,6 @@ pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
 };
 pub use sources::{
-    Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
-    check_sections, source_text,
+    Declaration, Sections, Seen, anchored_source, bound_sources, check_action, check_sections,
 };
 pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};
